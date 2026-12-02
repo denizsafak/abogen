@@ -11,12 +11,14 @@ Usage:
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import BinaryIO, Callable, Optional
 
 import numpy as np
 
@@ -36,6 +38,51 @@ class AudioSink:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self.close()
+
+
+class _BackgroundWriter:
+    """Writes to a pipe from a thread, so that a slow encoder doesn't stall TTS.
+
+    Holds up to ``MAX_PENDING`` bytes (about 45 minutes of audio), after which
+    ``write`` blocks until the encoder has caught up.
+    """
+
+    MAX_PENDING = 256 * 1024 * 1024
+    _BLOCK = 1024 * 1024
+
+    def __init__(self, pipe: BinaryIO) -> None:
+        self._pipe = pipe
+        self._queue: queue.Queue[Optional[bytes]] = queue.Queue(self.MAX_PENDING // self._BLOCK)
+        self._error: Optional[OSError] = None
+        self._discard = False
+        self._thread = threading.Thread(target=self._run, name="audio-sink", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while (block := self._queue.get()) is not None:
+            # After an error or when discarding, only drain the queue
+            if self._error is None and not self._discard:
+                try:
+                    self._pipe.write(block)
+                except OSError as exc:
+                    self._error = exc
+
+    def write(self, data: bytes) -> None:
+        for start in range(0, len(data), self._BLOCK):
+            if self._error is not None:
+                raise self._error
+            self._queue.put(data[start : start + self._BLOCK])
+
+    def close(self, discard: bool = False) -> Optional[OSError]:
+        """Write (or discard) pending data, close the pipe, return any error."""
+        self._discard = discard
+        self._queue.put(None)
+        self._thread.join()
+        try:
+            self._pipe.close()
+        except OSError as exc:
+            self._error = self._error or exc
+        return self._error
 
 
 def _ensure_ffmpeg() -> None:
@@ -123,14 +170,23 @@ def open_audio_sink(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr_file
     )
 
+    writer = _BackgroundWriter(process.stdin)
+
     def _write_compressed(data: np.ndarray) -> None:
-        if (cancel_check and cancel_check()) or process.stdin is None or process.stdin.closed:
+        if (cancel_check and cancel_check()) or process.stdin.closed:
             return
-        process.stdin.write(data.tobytes())
+        writer.write(data.tobytes())
+
+    def _is_cancelled() -> bool:
+        try:
+            return bool(cancel_check and cancel_check())
+        except Exception:  # some callers signal cancellation by raising
+            return True
 
     def _close_compressed() -> None:
-        if process.stdin and not process.stdin.closed:
-            process.stdin.close()
+        write_error = None
+        if not process.stdin.closed:
+            write_error = writer.close(discard=_is_cancelled())
         returncode = process.wait()
         tail = ""
         if not stderr_file.closed:
@@ -150,5 +206,7 @@ def open_audio_sink(
                 f"audio-sink ffmpeg failed (exit {returncode}) for {path}. "
                 f"stderr tail:\n{tail}"
             )
+        if write_error is not None:
+            raise write_error
 
     return AudioSink(write=_write_compressed, close=_close_compressed)

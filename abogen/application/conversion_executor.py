@@ -11,10 +11,14 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import ExitStack
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from dataclasses import dataclass
+from itertools import tee
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from abogen.application.conversion_models import (
+    ChapterPlan,
     ConversionPlan,
+    SegmentPlan,
 )
 from abogen.application.conversion_ports import (
     AudioSink,
@@ -30,8 +34,10 @@ from abogen.domain.conversion_engine import (
     SegmentStats,
     SynthParams,
     process_and_write_subtitles,
+    run_tts_segment_loop,
     synthesize_text,
 )
+from abogen.domain.conversion_pipeline import spacy_pre_tts_segmentation
 from abogen.domain.enums import OutputFormat, SubtitleMode
 from abogen.domain.normalization import TTSContext
 from abogen.domain.chapter_titles import (
@@ -39,6 +45,7 @@ from abogen.domain.chapter_titles import (
     headings_equivalent as _headings_equivalent,
 )
 from abogen.domain.output_paths import sanitize_filename_for_chapter
+from abogen.domain.speech_queue import SpeechJob, SpeechQueue
 from abogen.infrastructure.subtitle_writer import make_subtitle_writer
 
 
@@ -143,6 +150,133 @@ class MarkerCollector:
     @property
     def chunk_markers(self) -> List[Dict[str, Any]]:
         return self._chunk_markers
+
+
+@dataclass
+class _SegmentWork:
+    """A body segment with its voice resolved and its text ready for TTS."""
+
+    index: int
+    segment: SegmentPlan
+    provider: str
+    voice: Any
+    jobs: List[SpeechJob]
+
+
+@dataclass
+class _ChapterWork:
+    """A chapter prepared for synthesis."""
+
+    chapter: ChapterPlan
+    heading: Optional[SpeechJob]
+    segments: List[_SegmentWork]
+
+    def jobs(self) -> Iterator[SpeechJob]:
+        """All jobs, in the order in which they are spoken."""
+        if self.heading:
+            yield self.heading
+        for work in self.segments:
+            yield from work.jobs
+
+
+def _prepare_chapter(
+    chapter: ChapterPlan,
+    chapter_idx: int,
+    request: Any,
+    events: ConversionEvents,
+    pipeline_provider: PipelineProvider,
+    voice_resolver: VoiceResolver,
+    tts_context: TTSContext,
+    use_spacy: bool,
+) -> _ChapterWork:
+    """Resolve voices and normalize text, without synthesizing anything."""
+
+    def resolve(voice_spec: str) -> Tuple[str, Any, Any, float, Optional[int]]:
+        provider, voice, speed, steps = _resolve_voice(
+            voice_resolver, voice_spec, request,
+            log_callback=lambda msg: events.log(msg, level="warning"),
+        )
+        backend = pipeline_provider.get(provider, request.language, request.use_gpu)
+        return provider, backend, voice, speed or request.speed, steps
+
+    chapter_voice = resolve(chapter.voice_spec)
+    provider, backend, voice, speed, _ = chapter_voice
+    logging.info("[executor] Chapter %d voice: provider=%s voice=%s speed=%s", chapter_idx, provider, voice, speed)
+
+    heading = None
+    heading_text = _format_heading(chapter.title, chapter_idx, request) if chapter.title else ""
+    if heading_text:
+        heading = SpeechJob(
+            text=tts_context.normalize(heading_text),
+            backend=backend,
+            voice=voice,
+            speed=speed,
+            split_pattern=tts_context.split_pattern,
+        )
+
+    # Heading dedup: check if first line of body matches heading
+    pending_heading_strip = False
+    if heading_text and chapter.body_text:
+        first_line = next(
+            (line.strip() for line in chapter.body_text.splitlines() if line.strip()),
+            "",
+        )
+        if first_line and _headings_equivalent(first_line, heading_text):
+            pending_heading_strip = True
+
+    segments: List[_SegmentWork] = []
+    for seg_idx, segment in enumerate(chapter.segments):
+        # Apply heading dedup to first segment (consume-once)
+        seg_text = segment.text
+        if pending_heading_strip and seg_text.strip():
+            seg_text, heading_removed, _ = apply_chapter_text_transforms(
+                seg_text,
+                heading_text=heading_text,
+                raw_title=chapter.title,
+                strip_heading=True,
+                normalize_caps=False,
+            )
+            if heading_removed:
+                pending_heading_strip = False
+            if not seg_text.strip():
+                continue
+
+        # Resolve segment voice (may differ from chapter voice)
+        seg_provider, seg_backend, seg_voice, seg_speed, seg_steps = (
+            chapter_voice
+            if segment.voice_spec == chapter.voice_spec
+            else resolve(segment.voice_spec)
+        )
+
+        # spaCy pre-TTS segmentation
+        sentences, active_split = spacy_pre_tts_segmentation(
+            seg_text,
+            request.language,
+            request.subtitle.mode,
+            is_subtitle_input=bool(request.subtitle_input),
+            use_spacy_segmentation=use_spacy,
+            log_callback=lambda msg: events.log(msg),
+        )
+        segments.append(_SegmentWork(
+            index=seg_idx,
+            segment=segment,
+            provider=seg_provider,
+            voice=seg_voice,
+            jobs=[
+                SpeechJob(
+                    text=tts_context.normalize(sentence),
+                    backend=seg_backend,
+                    voice=seg_voice,
+                    speed=seg_speed,
+                    split_pattern=active_split or tts_context.split_pattern,
+                    total_steps=seg_steps,
+                )
+                for sentence in sentences
+                if sentence.strip()
+            ],
+        ))
+
+    return _ChapterWork(chapter=chapter, heading=heading, segments=segments)
 
 
 def execute_conversion(
@@ -296,21 +430,42 @@ def execute_conversion(
             intro_emitted = True
             events.log("Intro synthesized.")
 
+        # Chapters are prepared lazily, as far ahead as the speech queue needs to
+        # fill its batches. Both iterators see the same prepared chapters.
+        # Don't check for cancellation here: this runs inside the TTS engine,
+        # which would report it as a synthesis error.
+        def prepare_chapters() -> Iterator[_ChapterWork]:
+            for idx, chapter in enumerate(plan.chapters, 1):
+                yield _prepare_chapter(
+                    chapter, idx, request, events,
+                    pipeline_provider, voice_resolver, tts_context, use_spacy,
+                )
+
+        chapter_works, upcoming = tee(prepare_chapters())
+        speech = SpeechQueue(job for work in upcoming for job in work.jobs())
+
+        def speak(job: SpeechJob, prefix: str, chapter_sink: Optional[AudioSink]) -> List[Dict[str, Any]]:
+            _, tokens = run_tts_segment_loop(
+                text=job.text,
+                params=synth,
+                backend=speech.next_backend(),
+                voice=job.voice,
+                speed=job.speed,
+                split_pattern=job.split_pattern,
+                total_steps=job.total_steps,
+                chapter_sink=chapter_sink,
+                preview_callback=lambda text: events.log(f"  {prefix}{text[:80]}"),
+            )
+            return tokens
+
         # Chapter loop
-        for chapter_idx, chapter in enumerate(plan.chapters, 1):
+        for chapter_idx, work in enumerate(chapter_works, 1):
             check_cancelled()
+            chapter = work.chapter
 
             chapter_display = f"Chapter {chapter_idx}/{len(plan.chapters)}: {chapter.title}"
             events.log(f"Processing {chapter_display}")
             logging.info("[executor] Chapter %d/%d: %s", chapter_idx, len(plan.chapters), chapter.title)
-
-            # Resolve chapter voice
-            chapter_provider, chapter_voice, chapter_speed, chapter_steps = _resolve_voice(
-                voice_resolver, chapter.voice_spec, request,
-                log_callback=lambda msg: events.log(msg, level="warning"),
-            )
-            logging.info("[executor] Chapter %d voice: provider=%s voice=%s speed=%s", chapter_idx, chapter_provider, chapter_voice, chapter_speed)
-            chapter_backend = pipeline_provider.get(chapter_provider, request.language, request.use_gpu)
 
             # Record chapter start for markers
             collector.on_chapter_start(chapter_idx - 1, chapter.title, stats.current_time)
@@ -376,105 +531,28 @@ def execute_conversion(
                     )
 
             # Process heading
-            heading_text = ""
-            if chapter.title:
-                heading_text = _format_heading(chapter.title, chapter_idx, request)
-                if heading_text:
-                    synthesize_text(
-                        text=heading_text,
-                        params=synth,
-                        backend=chapter_backend,
-                        voice=chapter_voice,
-                        speed=chapter_speed or request.speed,
+            if work.heading:
+                speak(work.heading, "Title: ", chapter_sink)
+                if request.chapter_intro_delay > 0:
+                    _append_silence(
+                        request.chapter_intro_delay,
                         chapter_sink=chapter_sink,
-                        preview_callback=lambda text: events.log(f"  Title: {text[:80]}"),
+                        audio_sink=audio_sink,
+                        stats=stats,
                     )
-                    if request.chapter_intro_delay > 0:
-                        _append_silence(
-                            request.chapter_intro_delay,
-                            chapter_sink=chapter_sink,
-                            audio_sink=audio_sink,
-                            stats=stats,
-                        )
-
-            # Heading dedup: check if first line of body matches heading
-            pending_heading_strip = False
-            if heading_text and chapter.body_text:
-                first_line = next(
-                    (line.strip() for line in chapter.body_text.splitlines() if line.strip()),
-                    "",
-                )
-                if first_line and _headings_equivalent(first_line, heading_text):
-                    pending_heading_strip = True
 
             # Process body segments
-            for seg_idx, segment in enumerate(chapter.segments):
+            for seg_work in work.segments:
                 check_cancelled()
-
-                # Apply heading dedup to first segment (consume-once)
-                seg_text = segment.text
-                if pending_heading_strip and seg_text.strip():
-                    seg_text, heading_removed, _ = apply_chapter_text_transforms(
-                        seg_text,
-                        heading_text=heading_text,
-                        raw_title=chapter.title,
-                        strip_heading=True,
-                        normalize_caps=False,
-                    )
-                    if heading_removed:
-                        pending_heading_strip = False
-                    if not seg_text.strip():
-                        continue
-
-                # Resolve segment voice (may differ from chapter voice)
-                if segment.voice_spec != chapter.voice_spec:
-                    seg_provider, seg_voice, seg_speed, seg_steps = _resolve_voice(
-                        voice_resolver, segment.voice_spec, request,
-                        log_callback=lambda msg: events.log(msg, level="warning"),
-                    )
-                    seg_backend = pipeline_provider.get(seg_provider, request.language, request.use_gpu)
-                else:
-                    seg_provider = chapter_provider
-                    seg_voice = chapter_voice
-                    seg_speed = chapter_speed
-                    seg_steps = chapter_steps
-                    seg_backend = chapter_backend
+                segment = seg_work.segment
 
                 # Track voice for chapter marker
-                collector.on_segment(seg_provider, seg_voice, segment.voice_spec)
-
-                # spaCy pre-TTS segmentation
-                from abogen.domain.conversion_pipeline import spacy_pre_tts_segmentation
-
-                is_subtitle_input = bool(
-                    request.subtitle_input
-                )
-                spacy_segments, active_split = spacy_pre_tts_segmentation(
-                    seg_text,
-                    request.language,
-                    request.subtitle.mode,
-                    is_subtitle_input=is_subtitle_input,
-                    use_spacy_segmentation=use_spacy,
-                    log_callback=lambda msg: events.log(msg),
-                )
+                collector.on_segment(seg_work.provider, seg_work.voice, segment.voice_spec)
 
                 seg_start_time = stats.current_time
                 accumulated_tokens: List[Dict[str, Any]] = []
-                for spacy_seg in spacy_segments:
-                    if not spacy_seg.strip():
-                        continue
-                    _, seg_tokens = synthesize_text(
-                        text=spacy_seg,
-                        params=synth,
-                        backend=seg_backend,
-                        voice=seg_voice,
-                        speed=seg_speed or request.speed,
-                        total_steps=seg_steps,
-                        chapter_sink=chapter_sink,
-                        preview_callback=lambda text: events.log(f"  {text[:80]}"),
-                        split_pattern_override=active_split,
-                    )
-                    accumulated_tokens.extend(seg_tokens)
+                for job in seg_work.jobs:
+                    accumulated_tokens.extend(speak(job, "", chapter_sink))
 
                 # Process subtitles
                 if audio_sink and accumulated_tokens:
@@ -502,11 +580,11 @@ def execute_conversion(
                     collector.on_chunk(
                         chunk_id=segment.chunk_id or "",
                         chapter_index=chapter_idx - 1,
-                        chunk_index=segment.chunk_index or seg_idx,
+                        chunk_index=segment.chunk_index or seg_work.index,
                         start=seg_start_time,
                         end=stats.current_time,
                         speaker_id=segment.speaker_id or "narrator",
-                        provider=seg_provider,
+                        provider=seg_work.provider,
                         voice_spec=segment.voice_spec,
                         level=segment.level or (request.chapter_chunk.chunk_level if request.chapter_chunk else "paragraph"),
                         characters=len(segment.text),
