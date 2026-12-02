@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -114,11 +115,9 @@ def open_audio_sink(
         if extra_ffmpeg_args:
             cmd[2:2] = extra_ffmpeg_args
 
-    # Capture ffmpeg's stderr (previously DEVNULL) so a failed encode is
-    # diagnosable instead of silently producing a truncated file. The log path
-    # lives next to the output so it can be inspected after the fact.
-    stderr_path = path.with_suffix(path.suffix + ".ffmpeg.log")
-    stderr_file = open(stderr_path, "wb")
+    # Keep ffmpeg's stderr so a failed encode can be explained. It goes to an
+    # unnamed temp file, which leaves nothing next to the user's output.
+    stderr_file = tempfile.TemporaryFile()
 
     process = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=stderr_file
@@ -133,16 +132,16 @@ def open_audio_sink(
         if process.stdin and not process.stdin.closed:
             process.stdin.close()
         returncode = process.wait()
-        stderr_file.close()
+        tail = ""
+        if not stderr_file.closed:
+            if returncode != 0:
+                stderr_file.seek(0)
+                lines = stderr_file.read().decode("utf-8", errors="replace").splitlines()
+                tail = "\n".join(lines[-25:])
+            stderr_file.close()
         if returncode != 0:
             # Surface the real ffmpeg failure instead of letting a truncated
             # file cascade into the metadata-embed step with a misleading error.
-            tail = ""
-            try:
-                with open(stderr_path, "r", errors="replace") as fh:
-                    tail = "".join(fh.readlines()[-25:])
-            except OSError:
-                pass
             try:
                 path.unlink(missing_ok=True)
             except OSError:

@@ -36,6 +36,7 @@ from abogen.domain.output_paths import (
 from abogen.domain.audio_helpers import build_ffmpeg_command, to_float32
 from abogen.domain.audio_sink import open_audio_sink
 from abogen.domain.conversion_engine import run_tts_segment_loop, synthesize_text, SynthParams, SegmentStats, SegmentInfo
+from abogen.application.conversion_ports import ConversionCancelled
 from abogen.domain.intro_outro import resolve_intro, resolve_outro
 from abogen.domain.audio_buffer import (
     create_silence,
@@ -723,6 +724,7 @@ class ConversionThread(QThread):
                     )
                     if merged_subtitle_writer:
                         merged_subtitle_writer.open()
+                        sink_stack.callback(merged_subtitle_writer.close)
                 else:
                     merged_subtitle_path = None
                     merged_subtitle_writer = None
@@ -782,6 +784,7 @@ class ConversionThread(QThread):
 
             # Instead of processing the whole text, process by chapter
             for chapter_idx, (chapter_name, voice_segments) in enumerate(chapters, 1):
+                self._raise_if_cancelled()
                 chapter_out_path = None
                 chapter_sink = None
                 chapter_subtitle_writer = None
@@ -835,6 +838,7 @@ class ConversionThread(QThread):
                         )
                         if chapter_subtitle_writer:
                             chapter_subtitle_writer.open()
+                            sink_stack.callback(chapter_subtitle_writer.close)
                     else:
                         chapter_subtitle_writer = None
                 else:
@@ -937,11 +941,7 @@ class ConversionThread(QThread):
 
                     for text_segment in text_segments:
                         def _qt_check_cancel() -> bool:
-                            if self.cancel_requested:
-                                sink_stack.close()
-                                self.conversion_finished.emit("Cancelled", None)
-                                return True
-                            return False
+                            return self.cancel_requested
 
                         def _qt_on_progress(pct: int, etr: str) -> None:
                             self.processed_char_count = stats.processed_chars
@@ -1029,6 +1029,9 @@ class ConversionThread(QThread):
                                 (f"Warning: TTS failed: {exc}", "orange")
                             )
 
+                        # Outside the try above, which would report it as a TTS failure
+                        self._raise_if_cancelled()
+
                         self.processed_char_count = stats.processed_chars
                         current_time = stats.current_time
 
@@ -1110,6 +1113,8 @@ class ConversionThread(QThread):
                     current_time = outro_stats.current_time
                     self.log_updated.emit(("Outro synthesized.", "grey"))
 
+            self._raise_if_cancelled()
+
             # Finalize merged output file ONLY if merging
             if merge_chapters_at_end:
                 self.log_updated.emit(("\nFinalizing audio. Please wait...", "grey"))
@@ -1163,6 +1168,12 @@ class ConversionThread(QThread):
                     (f"\nAll chapters saved to: {chapters_dir}", "green"),
                     chapters_dir,
                 )
+        except ConversionCancelled:
+            try:
+                sink_stack.close()
+            except Exception:
+                logger.warning("Cleanup after cancelling failed", exc_info=True)
+            self.conversion_finished.emit("Cancelled", None)
         except Exception as e:
             # Cleanup all sinks on error
             try:
@@ -1384,6 +1395,10 @@ class ConversionThread(QThread):
                 (f"Warning: Metadata extraction error: {e}", "orange")
             )
             return [], None
+
+    def _raise_if_cancelled(self):
+        if self.cancel_requested:
+            raise ConversionCancelled("Conversion cancelled by user")
 
     def cancel(self):
         self.cancel_requested = True

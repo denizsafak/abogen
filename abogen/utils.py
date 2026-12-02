@@ -500,29 +500,21 @@ def create_process(cmd, stdin=None, text=True, capture_output=False):
     if proc.stdout and not capture_output:
 
         def _stream_output(stream):
-            if text:
-                # For text mode, read character by character for real-time output
-                while True:
-                    char = stream.read(1)
-                    if not char:
-                        break
-                    # Direct write to stdout for immediate feedback
-                    sys.stdout.write(char)
+            # Keep reading whatever happens: once the pipe is full, the process
+            # blocks forever. Echoing can fail, e.g. sys.stdout is None in the
+            # desktop app (pythonw), or the console can't encode a character.
+            while True:
+                # Read one at a time for real-time output
+                chunk = stream.read(1)
+                if not chunk:
+                    break
+                try:
+                    if not text:
+                        chunk = chunk.decode(default_encoding, errors="replace")
+                    sys.stdout.write(chunk)
                     sys.stdout.flush()
-            else:
-                # For binary mode, read small chunks
-                while True:
-                    chunk = stream.read(1)  # Read byte by byte for real-time output
-                    if not chunk:
-                        break
-                    try:
-                        # Try to decode binary data for display
-                        sys.stdout.write(
-                            chunk.decode(default_encoding, errors="replace")
-                        )
-                        sys.stdout.flush()
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
             stream.close()
 
         # Start a daemon thread to handle output streaming

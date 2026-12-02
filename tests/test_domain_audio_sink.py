@@ -1,10 +1,11 @@
 """Tests for domain/audio_sink.py"""
 
 import numpy as np
+import pytest
 import soundfile as sf
 from pathlib import Path
 from unittest.mock import MagicMock, patch, call
-import subprocess
+import sys
 
 from abogen.domain.audio_sink import AudioSink, open_audio_sink, _ensure_ffmpeg
 
@@ -216,26 +217,22 @@ class TestOpenAudioSinkCompressed:
         assert raised, "close() should raise when ffmpeg exits non-zero"
 
     @patch("abogen.domain.audio_sink._ensure_ffmpeg")
-    @patch("abogen.domain.audio_sink.build_ffmpeg_command")
-    @patch("abogen.domain.audio_sink.subprocess.Popen")
-    def test_ffmpeg_stderr_captured_to_log_file(
-        self, mock_popen, mock_build, mock_ensure, tmp_path: Path
+    @pytest.mark.parametrize("exit_code", [0, 3])
+    def test_ffmpeg_messages_are_reported_but_leave_no_log_file(
+        self, mock_ensure, tmp_path: Path, exit_code
     ):
-        """ffmpeg stderr is redirected to <out>.ffmpeg.log (no longer DEVNULL)
-        so a failed encode is diagnosable after the fact."""
-        mock_build.return_value = ["ffmpeg", "-y", "-i", "pipe:0", "out.mp3"]
-        proc = MagicMock()
-        proc.stdin = MagicMock()
-        proc.stdin.closed = False
-        proc.wait.return_value = 0
-        mock_popen.return_value = proc
-
-        out = tmp_path / "log.mp3"
-        sink = open_audio_sink(out, "mp3")
+        """A failed encode is explained in the error, not in a file next to the output."""
+        script = (
+            "import sys; sys.stdin.buffer.read(); "
+            f"print('encoder message', file=sys.stderr); sys.exit({exit_code})"
+        )
+        sink = open_audio_sink(
+            tmp_path / "book.mp3", "mp3", ffmpeg_cmd=[sys.executable, "-c", script]
+        )
         sink.write(np.zeros(100, dtype="float32"))
-        sink.close()
-
-        # Popen must have been given a real stderr file handle (not DEVNULL).
-        stderr_arg = mock_popen.call_args.kwargs.get("stderr")
-        assert stderr_arg is not None
-        assert stderr_arg is not subprocess.DEVNULL
+        if exit_code:
+            with pytest.raises(RuntimeError, match="encoder message"):
+                sink.close()
+        else:
+            sink.close()
+        assert list(tmp_path.iterdir()) == []
