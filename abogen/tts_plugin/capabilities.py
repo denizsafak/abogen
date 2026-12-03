@@ -6,10 +6,15 @@ Capabilities are additive; implementing new capabilities doesn't break old plugi
 
 from __future__ import annotations
 
-from typing import Iterator, Protocol, runtime_checkable
+from typing import Iterable, Iterator, Protocol, runtime_checkable
 
 from abogen.tts_plugin.manifest import VoiceManifest
-from abogen.tts_plugin.types import SynthesisRequest, SynthesizedAudio, VoiceSelection
+from abogen.tts_plugin.types import (
+    AudioSegment,
+    SynthesisRequest,
+    SynthesizedAudio,
+    VoiceSelection,
+)
 
 
 @runtime_checkable
@@ -81,6 +86,32 @@ class StreamingSynthesizer(Protocol):
         ...
         # This is a generator function; implementation will use yield
         yield b""  # pragma: no cover
+
+
+@runtime_checkable
+class BatchSynthesizer(Protocol):
+    """Protocol for synthesizing several requests together.
+
+    Optional capability of EngineSession, not Engine. Engines that are faster
+    when they see more text at once (e.g. on a GPU) should implement this.
+    """
+
+    def synthesizeBatch(
+        self, requests: Iterable[SynthesisRequest]
+    ) -> Iterator[tuple[int, AudioSegment]]:
+        """Synthesize requests, reading ahead in them as needed.
+
+        Args:
+            requests: The requests. Consumed lazily, so it may be a generator.
+
+        Yields:
+            (request index, segment) pairs, ordered by request and then by
+            position in its text. Requests without audio yield nothing.
+
+        Raises:
+            EngineError: On synthesis failure.
+        """
+        ...
 
 
 @runtime_checkable

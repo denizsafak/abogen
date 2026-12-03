@@ -73,10 +73,33 @@ when it contains multiple sentences.
    resolved to EN_US and disabled spaCy pre-TTS for every language in WebUI).
 4. English must never use spaCy for PRE-TTS segmentation — only for subtitles.
 
+## GPU batching
+
+Segmentation decides *what* a segment is; batching only decides which segments
+share a GPU pass. It must never change segment boundaries, order or tokens.
+
+- `plugins/kokoro/batching.py` runs many segments per forward pass on CUDA.
+  Segments still come from the stock `KPipeline`. CPU/MPS use the stock model.
+- Padding must not affect shorter items. Any layer with a bias (or a kernel
+  wider than 1) makes padding non-zero, so clear it again before the next
+  convolution. Check changes in float64: float32 phase drift hides such leaks.
+- VRAM is capped on purpose. Windows pages VRAM to system RAM instead of
+  failing, which is far slower than using smaller batches.
+- Callers with many small texts (chunks, spaCy sentences) must go through
+  `SpeechQueue` (`abogen/domain/speech_queue.py`), not call the backend in a
+  loop. Both UIs do this; keep them in sync.
+- Don't check for cancellation in a job generator: it runs inside the engine.
+- Batches finish many segments at once, so GUI progress/log handlers get bursts.
+  They must not call `processEvents()`: it nests the handlers until the stack overflows.
+
 ## Guarded by tests
 
 - `tests/test_split_pattern.py` — English newline-only; non-English sentence
   patterns; CJK behavior.
 - `tests/test_domain_conversion_pipeline.py` — `tts_segments` / spaCy
   segmentation helpers.
-- Full suite: `python -m pytest tests/ -q` (expect 1566+ passing).
+- `tests/test_kokoro_batching.py` — batched output equals the stock model;
+  order, batch budget and out-of-memory handling.
+- `tests/test_speech_queue.py` — read-ahead order, background audio writer.
+- `tests/test_pyqt_progress.py` — bursts of progress updates don't nest.
+- Full suite: `python -m pytest tests/ -q` (expect 1755+ passing).

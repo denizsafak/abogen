@@ -134,8 +134,8 @@ class TestOpenAudioSinkCompressed:
         sink = open_audio_sink(out, "mp3")
         assert isinstance(sink, AudioSink)
         sink.write(np.zeros(100, dtype="float32"))
+        sink.close()  # writes happen in the background until here
         assert proc.stdin.write.called
-        sink.close()
 
     @patch("abogen.domain.audio_sink._ensure_ffmpeg")
     @patch("abogen.domain.audio_sink.build_ffmpeg_command")

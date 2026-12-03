@@ -11,7 +11,7 @@ Callers outside this module never see engine-specific codes.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 
@@ -98,6 +98,43 @@ def language_for_voice_id(voice_id: str | None) -> Language:
     return language_for_code(voice_id)
 
 
+def _create_batched_pipeline(pipeline: Any) -> Any:
+    """Return a BatchedPipeline for CUDA pipelines, else None."""
+    if getattr(pipeline, "model", None) is None:
+        return None
+    try:
+        from plugins.kokoro.batching import BatchedPipeline
+
+        return BatchedPipeline.create(pipeline)
+    except Exception:
+        logger.warning("Kokoro batching unavailable; using the slower path", exc_info=True)
+        return None
+
+
+def _to_audio_segment(result: Any) -> AudioSegment | None:
+    """Convert a Kokoro result, or return None if it has no audio."""
+    audio = result.audio
+    if hasattr(audio, "numpy"):
+        audio = audio.numpy()
+    audio = np.asarray(audio, dtype="float32")
+    if audio.size == 0:
+        return None
+    return AudioSegment(
+        graphemes=str(getattr(result, "graphemes", "") or ""),
+        audio=audio.tobytes(),
+        sample_rate=_KOKORO_SAMPLE_RATE,
+        tokens=tuple(
+            TokenTiming(
+                text=str(tok.text),
+                whitespace=str(tok.whitespace or ""),
+                start=float(tok.start_ts or 0.0),
+                end=float(tok.end_ts or 0.0),
+            )
+            for tok in (getattr(result, "tokens", None) or [])
+        ),
+    )
+
+
 class KokoroSession:
     """EngineSession implementation for Kokoro.
 
@@ -107,74 +144,61 @@ class KokoroSession:
 
     def __init__(self, pipeline: Any) -> None:
         self._pipeline = pipeline
+        self._batched = _create_batched_pipeline(pipeline)
         self._disposed = False
 
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
         """Synthesize audio from text using Kokoro."""
+        segments = tuple(segment for _, segment in self.synthesizeBatch([request]))
+        data = b"".join(segment.audio for segment in segments)
+        samples = len(data) // np.dtype("float32").itemsize
+        return SynthesizedAudio(
+            data=data,
+            format=AudioFormat(mime="audio/wav", extension="wav"),
+            duration=Duration(seconds=samples / _KOKORO_SAMPLE_RATE),
+            segments=segments,
+        )
+
+    def synthesizeBatch(
+        self, requests: Iterable[SynthesisRequest]
+    ) -> Iterator[tuple[int, AudioSegment]]:
+        """Synthesize requests together. Implements BatchSynthesizer capability."""
         if self._disposed:
             raise EngineError("Session disposed")
+        return self._stream(requests)
 
+    def _stream(
+        self, requests: Iterable[SynthesisRequest]
+    ) -> Iterator[tuple[int, AudioSegment]]:
         try:
-            voice = request.voice.key
-            speed = request.parameters.values.get("speed", 1.0)
-            split_pattern = request.parameters.values.get("split_pattern", None)
-
-            sample_rate = _KOKORO_SAMPLE_RATE
-            audio_parts: list[np.ndarray] = []
-            segments: list[AudioSegment] = []
-            for segment in self._pipeline(
-                request.text,
-                voice=voice,
-                speed=speed,
-                split_pattern=split_pattern,
-            ):
-                audio = segment.audio
-                if hasattr(audio, "numpy"):
-                    audio = audio.numpy()
-                audio = np.asarray(audio, dtype="float32")
-                if audio.size == 0:
-                    continue
-                audio_parts.append(audio)
-
-                tokens = tuple(
-                    TokenTiming(
-                        text=str(tok.text),
-                        whitespace=str(tok.whitespace or ""),
-                        start=float(tok.start_ts or 0.0),
-                        end=float(tok.end_ts or 0.0),
-                    )
-                    for tok in (getattr(segment, "tokens", None) or [])
-                )
-                segments.append(
-                    AudioSegment(
-                        graphemes=str(getattr(segment, "graphemes", "") or ""),
-                        audio=audio.tobytes(),
-                        sample_rate=sample_rate,
-                        tokens=tokens,
-                    )
-                )
-
-            if not audio_parts:
-                return SynthesizedAudio(
-                    data=b"",
-                    format=AudioFormat(mime="audio/wav", extension="wav"),
-                    duration=Duration(seconds=0.0),
-                )
-
-            combined = np.concatenate(audio_parts).astype("float32", copy=False)
-            audio_bytes = combined.tobytes()
-            duration_seconds = len(combined) / sample_rate
-
-            return SynthesizedAudio(
-                data=audio_bytes,
-                format=AudioFormat(mime="audio/wav", extension="wav"),
-                duration=Duration(seconds=duration_seconds),
-                segments=tuple(segments),
-            )
+            for index, result in self._results(requests):
+                segment = _to_audio_segment(result)
+                if segment is not None:
+                    yield index, segment
         except EngineError:
             raise
         except Exception as e:
             raise EngineError(f"Synthesis failed: {e}") from e
+
+    def _results(self, requests: Iterable[SynthesisRequest]) -> Iterator[tuple[int, Any]]:
+        """Yield (request index, Kokoro result), batched when possible."""
+        calls = (
+            dict(
+                text=request.text,
+                voice=request.voice.key,
+                speed=request.parameters.values.get("speed", 1.0),
+                split_pattern=request.parameters.values.get("split_pattern", None),
+            )
+            for request in requests
+        )
+        if self._batched is not None:
+            from plugins.kokoro.batching import SpeechCall
+
+            yield from self._batched.stream(SpeechCall(**call) for call in calls)
+            return
+        for index, call in enumerate(calls):
+            for result in self._pipeline(call.pop("text"), **call):
+                yield index, result
 
     def dispose(self) -> None:
         """Release session resources. Idempotent."""

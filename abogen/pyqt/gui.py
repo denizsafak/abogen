@@ -2014,8 +2014,8 @@ class abogen(QWidget):
         if value >= 98:
             self.btn_cancel.setEnabled(False)
 
-        self.progress_bar.repaint()
-        QApplication.processEvents()
+        # Don't call processEvents() here. Updates arrive in bursts, and it would
+        # run the next one inside this one until the stack overflows.
 
     def enable_disable_queue_buttons(self):
         enabled = bool(self.queued_items)

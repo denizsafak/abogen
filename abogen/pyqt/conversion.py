@@ -36,6 +36,7 @@ from abogen.domain.output_paths import (
 from abogen.domain.audio_helpers import build_ffmpeg_command, to_float32
 from abogen.domain.audio_sink import open_audio_sink
 from abogen.domain.conversion_engine import run_tts_segment_loop, synthesize_text, SynthParams, SegmentStats, SegmentInfo
+from abogen.domain.speech_queue import SpeechJob, SpeechQueue
 from abogen.application.conversion_ports import ConversionCancelled
 from abogen.domain.intro_outro import resolve_intro, resolve_outro
 from abogen.domain.audio_buffer import (
@@ -939,6 +940,18 @@ class ConversionThread(QThread):
                         # Logging must never break processing
                         logger.warning("Using split pattern: (unprintable)")
 
+                    # Lets the engine batch the sentences together on the GPU
+                    speech = SpeechQueue(
+                        SpeechJob(
+                            text=self._tts_context.normalize(text_segment),
+                            backend=self.backend,
+                            voice=loaded_voice,
+                            speed=self.speed,
+                            split_pattern=active_split_pattern,
+                        )
+                        for text_segment in text_segments
+                    )
+
                     for text_segment in text_segments:
                         def _qt_check_cancel() -> bool:
                             return self.cancel_requested
@@ -1013,17 +1026,38 @@ class ConversionThread(QThread):
                             use_spacy_segmentation=getattr(self, "use_spacy_segmentation", False),
                         )
 
+                        chars_before = stats.processed_chars
                         try:
-                            synthesize_text(
-                                text=text_segment,
-                                params=synth_params,
-                                backend=self.backend,
-                                voice=loaded_voice,
-                                speed=self.speed,
-                                chapter_sink=chapter_sink,
-                                on_segment=_qt_on_segment,
-                                split_pattern_override=active_split_pattern,
-                            )
+                            if speech is not None:
+                                try:
+                                    run_tts_segment_loop(
+                                        text=text_segment,
+                                        params=synth_params,
+                                        backend=speech.next_backend(),
+                                        voice=loaded_voice,
+                                        speed=self.speed,
+                                        split_pattern=active_split_pattern,
+                                        chapter_sink=chapter_sink,
+                                        on_segment=_qt_on_segment,
+                                    )
+                                except Exception:
+                                    # Any sentence in the batch may be at fault, so
+                                    # go on one by one to lose only that sentence.
+                                    speech = None
+                                    if stats.processed_chars != chars_before:
+                                        raise  # already partly written
+                                    logger.warning("Batched TTS failed", exc_info=True)
+                            if speech is None:
+                                synthesize_text(
+                                    text=text_segment,
+                                    params=synth_params,
+                                    backend=self.backend,
+                                    voice=loaded_voice,
+                                    speed=self.speed,
+                                    chapter_sink=chapter_sink,
+                                    on_segment=_qt_on_segment,
+                                    split_pattern_override=active_split_pattern,
+                                )
                         except Exception as exc:
                             self.log_updated.emit(
                                 (f"Warning: TTS failed: {exc}", "orange")

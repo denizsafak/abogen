@@ -6,12 +6,21 @@ calling the Plugin Manager directly.
 
 from __future__ import annotations
 
-from typing import Any, Iterator
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Iterator, Mapping
 
 import numpy as np
 
 from abogen.domain.enums import Language
+from abogen.tts_plugin.capabilities import BatchSynthesizer
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
+from abogen.tts_plugin.types import (
+    AudioFormat,
+    AudioSegment,
+    ParameterValues,
+    SynthesisRequest,
+    VoiceSelection,
+)
 
 
 def get_voices(plugin_id: str) -> tuple[str, ...]:
@@ -119,6 +128,55 @@ def resolve_voice_to_plugin(spec: str, fallback: str = "kokoro") -> str:
     return fallback
 
 
+@dataclass
+class Token:
+    """Word timing, in the shape of Kokoro's own tokens."""
+
+    text: str
+    whitespace: str = ""
+    start_ts: float = 0.0
+    end_ts: float = 0.0
+
+
+@dataclass
+class Segment:
+    """One engine segment, as yielded by Pipeline."""
+
+    graphemes: str
+    audio: np.ndarray
+    tokens: list[Token] = field(default_factory=list)
+
+
+def _to_request(
+    text: str,
+    voice: Any = "default",
+    speed: float = 1.0,
+    split_pattern: str | None = None,
+    **kwargs: Any,
+) -> SynthesisRequest:
+    params: dict[str, Any] = {"speed": speed}
+    if split_pattern is not None:
+        params["split_pattern"] = split_pattern
+    params.update(kwargs)
+    return SynthesisRequest(
+        text=text,
+        voice=VoiceSelection(source="builtin", key=voice),
+        parameters=ParameterValues(values=params),
+        format=AudioFormat(mime="audio/wav", extension="wav"),
+    )
+
+
+def _to_segment(seg: AudioSegment) -> Segment:
+    return Segment(
+        graphemes=seg.graphemes,
+        audio=np.frombuffer(seg.audio, dtype=np.float32),
+        tokens=[
+            Token(text=tok.text, whitespace=tok.whitespace, start_ts=tok.start, end_ts=tok.end)
+            for tok in seg.tokens
+        ],
+    )
+
+
 class Pipeline:
     """Callable wrapper around Engine / EngineSession.
 
@@ -146,62 +204,35 @@ class Pipeline:
         speed: float = 1.0,
         split_pattern: str | None = None,
         **kwargs: Any,
-    ) -> Iterator[Any]:
-        from abogen.tts_plugin.types import (
-            AudioFormat,
-            ParameterValues,
-            SynthesisRequest,
-            VoiceSelection,
-        )
+    ) -> Iterator[Segment]:
+        call = dict(text=text, voice=voice, speed=speed, split_pattern=split_pattern, **kwargs)
+        for _, segment in self.stream_batch([call]):
+            yield segment
 
+    def stream_batch(self, calls: Iterable[Mapping[str, Any]]) -> Iterator[tuple[int, Segment]]:
+        """Synthesize several calls, letting the engine batch them if it can.
+
+        Args:
+            calls: Keyword arguments for ``__call__``, one mapping per call.
+                Consumed lazily, so it may be a generator.
+
+        Yields:
+            (call index, segment) pairs in order.
+        """
         session = self._ensure_session()
-
-        params: dict[str, Any] = {"speed": speed}
-        if split_pattern is not None:
-            params["split_pattern"] = split_pattern
-        params.update(kwargs)
-
-        request = SynthesisRequest(
-            text=text,
-            voice=VoiceSelection(source="builtin", key=voice),
-            parameters=ParameterValues(values=params),
-            format=AudioFormat(mime="audio/wav", extension="wav"),
-        )
-
-        result = session.synthesize(request)
-
-        from dataclasses import dataclass, field
-
-        @dataclass
-        class Token:
-            text: str
-            whitespace: str = ""
-            start_ts: float = 0.0
-            end_ts: float = 0.0
-
-        @dataclass
-        class Segment:
-            graphemes: str
-            audio: np.ndarray
-            tokens: list[Any] = field(default_factory=list)
-
-        if result.segments:
-            for seg in result.segments:
-                audio_array = np.frombuffer(seg.audio, dtype=np.float32)
-                tokens = [
-                    Token(
-                        text=tok.text,
-                        whitespace=tok.whitespace,
-                        start_ts=tok.start,
-                        end_ts=tok.end,
-                    )
-                    for tok in seg.tokens
-                ]
-                yield Segment(graphemes=seg.graphemes, audio=audio_array, tokens=tokens)
+        if isinstance(session, BatchSynthesizer):
+            for index, seg in session.synthesizeBatch(_to_request(**call) for call in calls):
+                yield index, _to_segment(seg)
             return
 
-        audio_array = np.frombuffer(result.data, dtype=np.float32)
-        yield Segment(graphemes=text, audio=audio_array)
+        for index, call in enumerate(calls):
+            result = session.synthesize(_to_request(**call))
+            if result.segments:
+                for seg in result.segments:
+                    yield index, _to_segment(seg)
+            else:
+                audio = np.frombuffer(result.data, dtype=np.float32)
+                yield index, Segment(graphemes=call["text"], audio=audio)
 
     def load_single_voice(self, voice_name: str) -> Any:
         engine_pipeline = getattr(self._engine, '_pipeline', None)
