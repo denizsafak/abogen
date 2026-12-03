@@ -1,4 +1,7 @@
 # Unreleased
+- Fixed cancelling in the desktop app: the remaining chapters were still processed in the background, and the next queued item could start.
+- Fixed the desktop app hanging at "Embedding metadata into M4B output" when started without a console.
+- No more `.ffmpeg.log` files next to the output. If encoding fails, ffmpeg's messages are shown in the error.
 - Fixed repeat conversions overwriting the previous audiobook and its subtitles. The merged output now gets a `_2`, `_3`, ... suffix when a file with the same name already exists, issue mentioned in [#203](https://github.com/denizsafak/abogen/issues/203).
 - When no original filename is set, the merged output is now named after the source file (e.g. `my_novel.wav`) instead of `output.wav`.
 
