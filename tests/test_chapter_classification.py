@@ -95,3 +95,74 @@ class TestEnsureAtLeastOneChapterEnabled:
         chapters = [{"title": "Only", "enabled": False}]
         ensure_at_least_one_chapter_enabled(chapters)
         assert chapters[0]["enabled"] is True
+
+
+class TestLongChapterKeywords:
+    """Regression tests for #147: a passing keyword mention in a long chapter."""
+
+    LONG_BODY = "The engineers argued about the schedule all afternoon. " * 200
+
+    def _with(self, sentence: str) -> str:
+        mid = len(self.LONG_BODY) // 2
+        return self.LONG_BODY[:mid] + sentence + self.LONG_BODY[mid:]
+
+    def test_mentions_keep_numbered_chapter_selected(self):
+        text = self._with(
+            " The newsletter's publisher needed permission to quote her. "
+        )
+        assert should_preselect_chapter("Chapter 4: Success", text, 8, 20) is True
+
+    def test_newsletter_mention_keeps_untitled_chapter_selected(self):
+        text = self._with(" She had read about it in the company newsletter. ")
+        assert should_preselect_chapter("Cogs in the Great Machine", text, 12, 20) is True
+
+    def test_several_mentions_keep_long_chapter_selected(self):
+        text = self._with(
+            " The publisher refused permission to reprint the newsletter,"
+            " printed in Ohio with an index. "
+        )
+        assert should_preselect_chapter("Cogs in the Great Machine", text, 12, 20) is True
+
+    def test_short_newsletter_page_still_unselected(self):
+        text = "Sign up for my newsletter to hear about new releases first."
+        assert should_preselect_chapter("Stay in Touch", text, 30, 31) is False
+
+    def test_short_copyright_page_still_unselected(self):
+        text = "Copyright 2024. All rights reserved. ISBN 978-0-00-000000-0. Printed in the USA."
+        assert should_preselect_chapter("Legal", text, 1, 20) is False
+
+    def test_issue_title_without_chapter_prefix_stays_selected(self):
+        # The web UI prints "Chapter N ·" itself; the EPUB title is "4 . Success".
+        text = self._with(
+            " She acknowledged that the publisher had given permission"
+            " to print the index. "
+        )
+        assert should_preselect_chapter("4 . Success", text, 5, 20) is True
+
+    def test_long_supplement_title_still_unselected(self):
+        assert should_preselect_chapter("Glossary", self.LONG_BODY, 30, 31) is False
+        assert should_preselect_chapter("Bibliography", self.LONG_BODY, 30, 31) is False
+
+    def test_untitled_copyright_page_near_threshold_still_unselected(self):
+        text = (
+            "Copyright 2024 by the author. All rights reserved. "
+            "ISBN 978-0-00-000000-0. Printed in the United States of America. "
+        )
+        text = (text * 12)[:1400]
+        assert should_preselect_chapter("", text, 1, 20) is False
+
+
+class TestKeywordFadeBoundaries:
+    @staticmethod
+    def _text(length: int) -> str:
+        prefix = "newsletter "
+        return prefix + "a" * (length - len(prefix))
+
+    def test_full_weight_up_to_1500_chars(self):
+        assert supplement_score("Some Title", self._text(1500), 5) == 3.2
+
+    def test_half_weight_at_3000_chars(self):
+        assert abs(supplement_score("Some Title", self._text(3000), 5) - 1.6) < 1e-9
+
+    def test_empty_text_does_not_divide_by_zero(self):
+        assert supplement_score("Some Title", "", 5) == 0.9

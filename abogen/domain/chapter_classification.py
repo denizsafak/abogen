@@ -66,6 +66,13 @@ _SUPPLEMENT_TEXT_KEYWORDS: List[Tuple[str, float]] = [
     ("sign-up", 2.2),
 ]
 
+# Body keywords are evidence of a supplement page (copyright notice,
+# newsletter sign-up, ...), and those pages are short.  In a long chapter a
+# single passing mention ("she read the newsletter") says nothing about the
+# chapter, so past this length the keyword weights fade in proportion to the
+# length of the text.  1,500 characters is a little under one printed page.
+_TEXT_KEYWORD_FULL_WEIGHT_CHARS = 1500
+
 
 def supplement_score(title: str, text: str, index: int) -> float:
     """Return a score indicating how likely *title*/*text* is a supplement.
@@ -94,9 +101,10 @@ def supplement_score(title: str, text: str, index: int) -> float:
         score += 0.35
 
     lowercase_text = stripped_text.lower()
+    keyword_scale = min(1.0, _TEXT_KEYWORD_FULL_WEIGHT_CHARS / max(length, 1))
     for keyword, weight in _SUPPLEMENT_TEXT_KEYWORDS:
         if keyword in lowercase_text:
-            score += weight
+            score += weight * keyword_scale
 
     if index == 0 and score > 0:
         score += 0.25
