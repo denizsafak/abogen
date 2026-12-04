@@ -282,7 +282,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Expand contractions"),
     Setting("normalization_apostrophes_plural_possessives", bool, True,
             description="Collapse plural possessives"),
-    Setting("normalization_apostrophes_sibilant_possessives", bool, True,
+    Setting("normalization_apostrophes_sibilant_possessives", bool, False,
             description="Mark sibilant possessives"),
     Setting("normalization_apostrophes_decades", bool, True,
             description="Expand decades"),

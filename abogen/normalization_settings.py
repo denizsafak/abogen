@@ -44,7 +44,7 @@ _SETTINGS_DEFAULTS: Dict[str, Any] = {
     "normalization_internet_slang": False,
     "normalization_apostrophes_contractions": True,
     "normalization_apostrophes_plural_possessives": True,
-    "normalization_apostrophes_sibilant_possessives": True,
+    "normalization_apostrophes_sibilant_possessives": False,
     "normalization_apostrophes_decades": True,
     "normalization_apostrophes_leading_elisions": True,
     "normalization_apostrophe_mode": "spacy",
@@ -200,7 +200,7 @@ def build_apostrophe_config(
     )
     config.sibilant_possessive_mode = (
         "mark"
-        if settings.get("normalization_apostrophes_sibilant_possessives", True)
+        if settings.get("normalization_apostrophes_sibilant_possessives", False)
         else "keep"
     )
     config.decades_mode = (
