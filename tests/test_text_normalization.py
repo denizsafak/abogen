@@ -344,7 +344,7 @@ def mock_settings():
         "normalization_caps_quotes": True,
         "normalization_apostrophes_contractions": True,
         "normalization_apostrophes_plural_possessives": True,
-        "normalization_apostrophes_sibilant_possessives": True,
+        "normalization_apostrophes_sibilant_possessives": False,
         "normalization_apostrophes_decades": True,
         "normalization_apostrophes_leading_elisions": True,
         "normalization_apostrophe_mode": "spacy",
@@ -413,3 +413,51 @@ def test_numeric_slash_dates_and_fractions(
         ).lower()
 
     assert all(value in normalized for value in expected)
+
+
+def test_sibilant_possessive_defaults_are_keep() -> None:
+    """#197: every place that defines the default must agree on "keep"."""
+    from abogen.domain.settings_core import settings_defaults
+    from abogen.kokoro_text_normalization import ApostropheConfig, normalize_apostrophes
+    from abogen.normalization_settings import _SETTINGS_DEFAULTS
+
+    assert ApostropheConfig().sibilant_possessive_mode == "keep"
+    assert _SETTINGS_DEFAULTS["normalization_apostrophes_sibilant_possessives"] is False
+    assert settings_defaults()["normalization_apostrophes_sibilant_possessives"] is False
+    assert build_apostrophe_config(settings={}).sibilant_possessive_mode == "keep"
+    assert "Church's" in normalize_apostrophes("The Church's reply.")[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("He does not contradict the Church's spiritual economy.", "Church's"),
+        ("The boss's chair wobbled.", "boss's"),
+        ("Saint James's letter arrived.", "James's"),
+        ("That authority belongs to the Church's.", "Church's"),
+        ("The monarch's decree was final.", "monarch's"),
+    ],
+)
+def test_sibilant_possessives_kept_by_default(text: str, word: str) -> None:
+    """#197: the default must not turn "church's" into "church iz".
+
+    kokoro already reads the plain possessive as one word ending in /ɪz/;
+    the " iz" hint splits the word in the audio and leaks into subtitles.
+    """
+    from abogen.normalization_settings import _SETTINGS_DEFAULTS
+
+    settings = dict(_SETTINGS_DEFAULTS)
+    config = build_apostrophe_config(settings=settings)
+    normalized = normalize_for_pipeline(text, config=config, settings=settings)
+    assert word in normalized
+    assert " iz" not in normalized
+
+
+def test_sibilant_possessive_marking_still_available_when_enabled() -> None:
+    normalized = _normalize_text(
+        "The boss's chair wobbled.",
+        normalization_overrides={
+            "normalization_apostrophes_sibilant_possessives": True
+        },
+    )
+    assert "boss iz" in normalized.lower()

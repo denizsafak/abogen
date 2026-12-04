@@ -63,7 +63,7 @@ class ApostropheConfig:
     irregular_possessive_mode: str = (
         "keep"  # keep|expand (expand just means keep or add hints; modify if needed)
     )
-    sibilant_possessive_mode: str = "mark"  # keep|mark|approx
+    sibilant_possessive_mode: str = "keep"  # keep|mark|approx
     fantasy_mode: str = "keep"  # keep|mark|collapse_internal
     acronym_possessive_mode: str = "keep"  # keep|collapse_add_s
     decades_mode: str = "expand"  # keep|expand
