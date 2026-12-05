@@ -82,6 +82,40 @@ class TestAssFormatTime:
             expected = f"{h:01d}:{m:02d}:{s:02d}.{cs:02d}"
             assert AssWriter._format_time(t) == expected, f"Mismatch at t={t}"
 
+    @pytest.mark.parametrize(
+        ("seconds", "expected"),
+        [
+            (59.996, "0:01:00.00"),
+            (119.9999, "0:02:00.00"),
+            (3599.9999, "1:00:00.00"),
+        ],
+    )
+    def test_rounding_carries_into_minutes(self, seconds: float, expected: str) -> None:
+        assert AssWriter._format_time(seconds) == expected
+
+
+# ===================================================================
+# VttWriter._format_time
+# ===================================================================
+
+class TestVttFormatTime:
+    def test_zero(self) -> None:
+        assert VttWriter._format_time(0.0) == "00:00:00.000"
+
+    def test_hours(self) -> None:
+        assert VttWriter._format_time(3661.123) == "01:01:01.123"
+
+    @pytest.mark.parametrize(
+        ("seconds", "expected"),
+        [
+            (59.9996, "00:01:00.000"),
+            (119.9999, "00:02:00.000"),
+            (3599.9999, "01:00:00.000"),
+        ],
+    )
+    def test_rounding_carries_into_minutes(self, seconds: float, expected: str) -> None:
+        assert VttWriter._format_time(seconds) == expected
+
 
 # ===================================================================
 # SrtWriter full write
