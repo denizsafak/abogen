@@ -152,10 +152,12 @@ class VttWriter(SubtitleWriter):
     
     @staticmethod
     def _format_time(seconds: float) -> str:
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = seconds % 60
-        return f"{hours:02d}:{minutes:02d}:{secs:06.3f}".replace(".", ".")
+        # Round before splitting so 59.9996 becomes 01:00.000, not 00:60.000.
+        total_ms = round(round(float(seconds), 3) * 1000)
+        hours, remainder = divmod(total_ms, 3600_000)
+        minutes, remainder = divmod(remainder, 60_000)
+        secs, millis = divmod(remainder, 1000)
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}.{millis:03d}"
 
 
 class AssWriter(SubtitleWriter):
@@ -244,10 +246,12 @@ class AssWriter(SubtitleWriter):
     
     @staticmethod
     def _format_time(seconds: float) -> str:
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = seconds % 60
-        return f"{hours}:{minutes:02d}:{secs:05.2f}"
+        # Round before splitting so 59.996 becomes 0:01:00.00, not 0:00:60.00.
+        total_cs = round(round(float(seconds), 2) * 100)
+        hours, remainder = divmod(total_cs, 360_000)
+        minutes, remainder = divmod(remainder, 6_000)
+        secs, centis = divmod(remainder, 100)
+        return f"{hours}:{minutes:02d}:{secs:02d}.{centis:02d}"
 
 
 def _coerce_mode(mode: str) -> SubtitleMode:
