@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import socket
 import threading
 from pathlib import Path
 from typing import Optional, Sequence, Set
@@ -25,10 +26,69 @@ from abogen.tts_plugin.plugin_manager import get_plugin_manager
 from abogen.utils import get_user_settings_dir
 
 
+DEFAULT_WEB_PORT = 8808
+
+
+def is_port_available(host: str, port: int) -> bool:
+    """Return True if ``(host, port)`` can be bound cleanly."""
+    bind_host = "127.0.0.1" if host in {"", "0.0.0.0"} else ("::1" if host == "::" else host)
+    family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((host if host in {"0.0.0.0", "::"} else bind_host, int(port)))
+            return True
+        except OSError:
+            return False
+
+
+def resolve_server_port(
+    host: str,
+    requested_port: Optional[int] = None,
+    *,
+    settings_port: Optional[int] = None,
+    check_available: bool = True,
+) -> int:
+    """Resolve the deterministic server port from CLI, env, settings, or default 8808.
+
+    Raises ``RuntimeError`` with an actionable message if the port is already occupied.
+    """
+    if requested_port is not None and int(requested_port) > 0:
+        port = int(requested_port)
+    else:
+        env_raw = (os.environ.get("ABOGEN_PORT") or "").strip()
+        if env_raw:
+            try:
+                port = int(env_raw)
+            except ValueError as exc:
+                raise ValueError(f"Invalid ABOGEN_PORT value: {env_raw!r}") from exc
+        elif settings_port is not None and int(settings_port) > 0:
+            port = int(settings_port)
+        else:
+            try:
+                from abogen.application.settings_service import SettingsService
+
+                saved = SettingsService().get_all().get("web_port", DEFAULT_WEB_PORT)
+                port = int(saved or DEFAULT_WEB_PORT)
+            except Exception:
+                port = DEFAULT_WEB_PORT
+
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Port must be between 1 and 65535, got {port}")
+
+    if check_available and not is_port_available(host, port):
+        display_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+        raise RuntimeError(
+            f"Port {port} on {display_host} is already in use. "
+            f"Another Abogen instance or service may be running. "
+            f"Pass --port <port> or set ABOGEN_PORT to choose a different port."
+        )
+    return port
+
+
 def run_http_server(
     *,
     host: str = "127.0.0.1",
-    port: int = 8808,
+    port: Optional[int] = None,
     runtime: Optional[AppRuntime] = None,
     enforce_host: bool = True,
     verbose: bool = False,
@@ -37,14 +97,24 @@ def run_http_server(
     bootstrap_process()
     configure_server_logging(verbose=verbose)
 
+    resolved_port = resolve_server_port(
+        host,
+        port,
+        settings_port=(
+            int(runtime.settings_service.get_all().get("web_port", DEFAULT_WEB_PORT))
+            if runtime is not None
+            else None
+        ),
+    )
+
     own_runtime = runtime is None
     if runtime is None:
         is_loopback = host in {"127.0.0.1", "::1", "localhost"}
         auth_token = os.environ.get("ABOGEN_AUTH_TOKEN") or None
         allowed: Set[str] = {
-            f"{host}:{port}",
-            f"127.0.0.1:{port}",
-            f"localhost:{port}",
+            f"{host}:{resolved_port}",
+            f"127.0.0.1:{resolved_port}",
+            f"localhost:{resolved_port}",
             host,
             "127.0.0.1",
             "localhost",
@@ -78,7 +148,7 @@ def run_http_server(
         print_startup_banner(
             mode="Standalone Web Server",
             host_shell=None,
-            url=f"http://{display_host}:{port}/",
+            url=f"http://{display_host}:{resolved_port}/",
             device=device,
             providers=providers,
             outputs_dir=runtime.outputs_dir,
@@ -86,14 +156,14 @@ def run_http_server(
         )
         if host == "0.0.0.0":
             logging.getLogger("abogen.runtime").info(
-                "Listening on all interfaces (0.0.0.0:%d)", port
+                "Listening on all interfaces (0.0.0.0:%d)", resolved_port
             )
 
         app = create_api_app(runtime, enforce_host=enforce_host, own_runtime=own_runtime)
         config = uvicorn.Config(
             app,
             host=host,
-            port=port,
+            port=resolved_port,
             log_level="debug" if verbose else "info",
             log_config=None,
             access_log=verbose,
@@ -148,8 +218,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("ABOGEN_PORT", "8808")),
-        help="HTTP port number (default: $ABOGEN_PORT or 8808)",
+        default=None,
+        help=f"HTTP port number (default: $ABOGEN_PORT, saved setting, or {DEFAULT_WEB_PORT})",
     )
     parser.add_argument(
         "--no-host-check",
@@ -172,8 +242,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
 
 __all__ = [
+    "DEFAULT_WEB_PORT",
     "ScrubTokenAccessFilter",
+    "is_port_available",
     "main",
+    "resolve_server_port",
     "run_http_server",
     "start_background_server",
 ]

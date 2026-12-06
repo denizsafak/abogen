@@ -25,7 +25,7 @@ from abogen.adapters.http.console_log import (
     print_startup_banner,
 )
 from abogen.adapters.http.runtime import AppRuntime, create_default_runtime
-from abogen.adapters.http.server import start_background_server
+from abogen.adapters.http.server import DEFAULT_WEB_PORT, resolve_server_port, start_background_server
 from abogen.bootstrap import bootstrap_process
 from abogen.domain.device import select_device
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
@@ -100,7 +100,7 @@ def launch_desktop(
     files: Optional[Sequence[str]] = None,
     *,
     host_pref: Optional[str] = None,
-    port: int = 0,
+    port: Optional[int] = None,
     open_browser: bool = True,
     verbose: bool = False,
     desktop_host: Optional[DesktopHost] = None,
@@ -111,7 +111,19 @@ def launch_desktop(
     configure_server_logging(verbose=verbose)
 
     resolved_host = "127.0.0.1"
-    resolved_port = port or find_free_port(resolved_host)
+    if port == 0:
+        resolved_port = find_free_port(resolved_host)
+    else:
+        settings_port = (
+            int(runtime.settings_service.get_all().get("web_port", DEFAULT_WEB_PORT))
+            if runtime is not None
+            else None
+        )
+        resolved_port = resolve_server_port(
+            resolved_host,
+            port,
+            settings_port=settings_port,
+        )
     host_obj = desktop_host or select_desktop_host(host_pref, open_browser=open_browser)
     shutdown_event = threading.Event()
 
@@ -232,8 +244,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--port",
         type=int,
-        default=0,
-        help="Local port to bind on 127.0.0.1 (default: automatic free port)",
+        default=None,
+        help=f"Local port to bind on 127.0.0.1 (default: {DEFAULT_WEB_PORT} or $ABOGEN_PORT)",
     )
     parser.add_argument(
         "--no-browser",

@@ -1,27 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  BookOpen,
-  ListOrdered,
+  Activity,
+  Library,
   Mic2,
   Moon,
   Plus,
   Search,
   Settings,
-  Sliders,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { STRINGS } from "../../i18n/strings";
 import { useTheme } from "../../lib/theme";
 import { Input, Modal } from "../ui";
 
+/**
+ * Quick command launcher modal triggered via Ctrl+K / Cmd+K.
+ */
 export function CommandPalette({
   open,
   onClose,
+  onOpenActivity,
 }: {
   open: boolean;
   onClose: () => void;
+  onOpenActivity?: () => void;
 }) {
   const navigate = useNavigate();
   const { resolvedTheme, setTheme } = useTheme();
@@ -33,13 +37,16 @@ export function CommandPalette({
 
   const actions = useMemo(
     () => [
-      { id: "new", label: "New Audiobook", icon: Plus, run: () => navigate("/") },
-      { id: "queue", label: "Library & Queue", icon: ListOrdered, run: () => navigate("/queue") },
-      { id: "models", label: "AI Models & API Providers", icon: Sparkles, run: () => navigate("/models") },
-      { id: "voices", label: "Voices & Formula Mixer", icon: Mic2, run: () => navigate("/voices") },
-      { id: "overrides", label: "Pronunciation Dictionary", icon: Sliders, run: () => navigate("/overrides") },
-      { id: "books", label: "Calibre Books (OPDS)", icon: BookOpen, run: () => navigate("/books") },
-      { id: "settings", label: "Settings & Search", icon: Settings, run: () => navigate("/settings") },
+      { id: "library", label: STRINGS.nav.library, icon: Library, run: () => navigate("/") },
+      { id: "new", label: STRINGS.nav.newAudiobook, icon: Plus, run: () => navigate("/new") },
+      { id: "voices", label: STRINGS.nav.voices, icon: Mic2, run: () => navigate("/voices") },
+      { id: "settings", label: STRINGS.nav.settings, icon: Settings, run: () => navigate("/settings") },
+      {
+        id: "activity",
+        label: "Open Activity & Queue Drawer",
+        icon: Activity,
+        run: () => onOpenActivity?.(),
+      },
       {
         id: "theme",
         label: `Switch to ${resolvedTheme === "dark" ? "Light" : "Dark"} Theme`,
@@ -48,12 +55,12 @@ export function CommandPalette({
       },
       {
         id: "clear",
-        label: "Clear Finished Jobs",
+        label: STRINGS.library.clearFinished,
         icon: Trash2,
         run: () => void api.clearFinishedJobs(),
       },
     ],
-    [navigate, resolvedTheme, setTheme]
+    [navigate, onOpenActivity, resolvedTheme, setTheme]
   );
 
   const filtered = actions.filter((a) =>
@@ -69,7 +76,7 @@ export function CommandPalette({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to a page or run an action..."
+            placeholder="Jump to a screen or run an action..."
             className="pl-9"
             onKeyDown={(e) => {
               if (e.key === "Enter" && filtered[0]) {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -17,6 +17,8 @@ from abogen.adapters.http.schemas import (
     JobEventsResponse,
     JobListResponse,
     JobResponse,
+    RegenerateChapterRequest,
+    ReorderJobRequest,
 )
 from abogen.adapters.http.security import resolve_allowed_path
 from abogen.application.conversion_config import (
@@ -37,6 +39,8 @@ from abogen.application.storage import (
     _parse_save_mode,
     _parse_subtitle_format,
     _parse_subtitle_mode,
+    request_from_dict,
+    request_to_dict,
 )
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -46,8 +50,72 @@ def _get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
 
 
+def _load_job_metadata_json(job: ManagedJob) -> Dict[str, Any]:
+    meta_path = job.result.artifacts.get("metadata")
+    if meta_path and Path(meta_path).is_file():
+        try:
+            data = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def _build_book_meta(job: ManagedJob) -> Dict[str, Any]:
+    tags = dict(job.request.metadata_tags or {})
+    raw_name = job.request.original_filename or "Untitled Book"
+    title = str(tags.get("title") or Path(raw_name).stem or raw_name).strip()
+    author = str(tags.get("artist") or tags.get("album_artist") or "").strip()
+
+    meta_json = _load_job_metadata_json(job)
+    chapters_meta = list(meta_json.get("chapters") or [])
+    req_chapters = [
+        ch for ch in (job.request.chapter_chunk.chapter_overrides or []) if ch.get("enabled", True)
+    ]
+    chapter_count = len(chapters_meta) or len(req_chapters) or 1
+
+    duration_seconds: Optional[float] = None
+    if meta_json.get("duration"):
+        try:
+            duration_seconds = round(float(meta_json["duration"]), 2)
+        except (TypeError, ValueError):
+            duration_seconds = None
+    elif chapters_meta:
+        try:
+            duration_seconds = round(float(chapters_meta[-1].get("end") or 0.0), 2)
+        except (TypeError, ValueError):
+            duration_seconds = None
+    elif job.state.total_chars > 0:
+        speed = max(0.5, float(job.request.speed or 1.0))
+        duration_seconds = round(job.state.total_chars / (15.0 * speed), 1)
+
+    has_cover = bool(job.request.cover.path and Path(job.request.cover.path).is_file())
+    if not has_cover and job.request.source_path:
+        has_cover = Path(job.request.source_path).suffix.lower() == ".epub"
+
+    folder_path: Optional[str] = None
+    if job.result.audio_path:
+        folder_path = str(Path(job.result.audio_path).parent)
+    elif job.request.source_path:
+        folder_path = str(Path(job.request.source_path).parent)
+
+    return {
+        "title": title,
+        "author": author,
+        "chapter_count": chapter_count,
+        "duration_seconds": duration_seconds,
+        "has_cover": has_cover,
+        "voice_label": job.request.voice_profile or job.request.voice,
+        "provider_id": job.request.tts_provider,
+        "folder_path": folder_path,
+    }
+
+
 def _to_job_response(job: ManagedJob) -> JobResponse:
-    return JobResponse(**job.to_dict())
+    payload = job.to_dict()
+    payload["book_meta"] = _build_book_meta(job)
+    return JobResponse(**payload)
 
 
 def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) -> ConversionRequest:
@@ -245,6 +313,181 @@ def delete_job(job_id: str, request: Request) -> dict:
     if not _get_runtime(request).job_manager.delete(job_id):
         raise HTTPException(status_code=409, detail="Job not found or currently active")
     return {"deleted": True}
+
+
+@router.post("/{job_id}/reorder")
+def reorder_job(job_id: str, payload: ReorderJobRequest, request: Request) -> dict:
+    direction = payload.direction.strip().lower()
+    if direction not in {"up", "down"}:
+        raise HTTPException(status_code=400, detail="direction must be 'up' or 'down'")
+    ok = _get_runtime(request).job_manager.reorder_pending(job_id, direction)
+    if not ok:
+        raise HTTPException(status_code=400, detail="Job cannot be moved in that direction")
+    return {"status": "ok"}
+
+
+@router.get("/{job_id}/cover")
+def get_job_cover(job_id: str, request: Request) -> FileResponse:
+    runtime = _get_runtime(request)
+    job = runtime.job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if job.request.cover.path and Path(job.request.cover.path).is_file():
+        return FileResponse(
+            Path(job.request.cover.path),
+            media_type=job.request.cover.mime or "image/jpeg",
+        )
+
+    cover_cache = runtime.uploads_dir / "covers" / f"job_{job_id}.jpg"
+    if cover_cache.is_file():
+        return FileResponse(cover_cache, media_type="image/jpeg")
+
+    if job.request.source_path and Path(job.request.source_path).is_file():
+        src = Path(job.request.source_path)
+        if src.suffix.lower() == ".epub":
+            try:
+                import ebooklib
+                from ebooklib import epub
+                from abogen.domain.metadata_extraction import extract_book_metadata_epub
+
+                book = epub.read_epub(str(src))
+                meta = extract_book_metadata_epub(book)
+                cover_bytes = meta.get("cover_image")
+                if cover_bytes:
+                    cover_cache.parent.mkdir(parents=True, exist_ok=True)
+                    cover_cache.write_bytes(cover_bytes)
+                    return FileResponse(cover_cache, media_type="image/jpeg")
+            except Exception:
+                pass
+
+    raise HTTPException(status_code=404, detail="Cover image not found")
+
+
+@router.get("/{job_id}/chapters")
+def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
+    runtime = _get_runtime(request)
+    job = runtime.job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    meta_json = _load_job_metadata_json(job)
+    live_data = runtime.job_manager.get_live_manifest(job_id)
+    completed_chapters = list(meta_json.get("chapters") or [])
+    live_chapters = list(live_data.get("chapters") or [])
+    req_chapters = [
+        ch for ch in (job.request.chapter_chunk.chapter_overrides or []) if ch.get("enabled", True)
+    ]
+
+    count = max(len(completed_chapters), len(live_chapters), len(req_chapters))
+    if count == 0:
+        title = str(job.request.metadata_tags.get("title") or job.request.original_filename or "Book")
+        est = (
+            round(float(completed_chapters[-1].get("end", 0.0)), 2)
+            if completed_chapters
+            else (round(job.state.total_chars / (15.0 * max(0.5, float(job.request.speed or 1.0))), 1) if job.state.total_chars else 0.0)
+        )
+        return {
+            "chapters": [
+                {
+                    "index": 0,
+                    "title": title,
+                    "status": "ready" if job.state.status == JobStatus.COMPLETED else job.state.status.value,
+                    "start": 0.0,
+                    "end": est,
+                    "duration": est,
+                    "voice": job.request.voice,
+                    "characters": job.state.total_chars,
+                }
+            ]
+        }
+
+    chapters_out: List[Dict[str, Any]] = []
+    for idx in range(count):
+        req_ch = req_chapters[idx] if idx < len(req_chapters) else {}
+        comp_ch = next(
+            (c for c in completed_chapters if int(c.get("chapter_index", int(c.get("index", 1)) - 1)) == idx),
+            completed_chapters[idx] if idx < len(completed_chapters) else None,
+        )
+        live_ch = next((c for c in live_chapters if int(c.get("index", -1)) == idx), None)
+
+        title = str(
+            (comp_ch or {}).get("title")
+            or (live_ch or {}).get("title")
+            or req_ch.get("title")
+            or f"Chapter {idx + 1}"
+        )
+        start = float((comp_ch or live_ch or {}).get("start") or 0.0)
+        end = float((comp_ch or live_ch or {}).get("end") or start)
+        chars = int(req_ch.get("characters") or len(str(req_ch.get("text") or "")))
+        duration = round(max(0.0, end - start), 2)
+        if duration <= 0 and chars > 0:
+            duration = round(chars / (15.0 * max(0.5, float(job.request.speed or 1.0))), 1)
+
+        if job.state.status == JobStatus.COMPLETED or comp_ch is not None or (live_ch and live_ch.get("ready")):
+            ch_status = "ready"
+        elif job.state.status == JobStatus.FAILED:
+            ch_status = "failed"
+        elif live_ch is not None and job.state.status == JobStatus.RUNNING:
+            ch_status = "generating"
+        else:
+            ch_status = "pending"
+
+        voice = str(req_ch.get("voice") or job.request.voice or "")
+        chapters_out.append(
+            {
+                "index": idx,
+                "title": title,
+                "status": ch_status,
+                "start": round(start, 3),
+                "end": round(end, 3),
+                "duration": duration,
+                "voice": voice,
+                "characters": chars,
+            }
+        )
+    return {"chapters": chapters_out}
+
+
+@router.post("/{job_id}/chapters/{chapter_index}/regenerate", response_model=JobResponse, status_code=201)
+def regenerate_job_chapter(
+    job_id: str,
+    chapter_index: int,
+    payload: RegenerateChapterRequest,
+    request: Request,
+) -> JobResponse:
+    runtime = _get_runtime(request)
+    job = runtime.job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    req_dict = request_to_dict(job.request)
+    overrides = list((req_dict.get("chapter_chunk") or {}).get("chapter_overrides") or [])
+    if overrides:
+        enabled_indices = [i for i, ch in enumerate(overrides) if ch.get("enabled", True)]
+        if 0 <= chapter_index < len(enabled_indices):
+            target_idx = enabled_indices[chapter_index]
+            ch_entry = dict(overrides[target_idx])
+            if payload.voice is not None:
+                ch_entry["voice"] = payload.voice
+            if payload.text is not None:
+                ch_entry["text"] = payload.text
+                ch_entry["characters"] = len(payload.text)
+            overrides[target_idx] = ch_entry
+            req_dict.setdefault("chapter_chunk", {})["chapter_overrides"] = overrides
+    elif payload.voice:
+        req_dict["voice"] = payload.voice
+
+    if payload.tts_provider:
+        req_dict["tts_provider"] = payload.tts_provider
+    if payload.tts_model is not None:
+        req_dict["tts_model"] = payload.tts_model
+    if payload.voice and not overrides:
+        req_dict["voice"] = payload.voice
+
+    new_req = request_from_dict(req_dict)
+    new_job = runtime.job_manager.enqueue(new_req)
+    return _to_job_response(new_job)
 
 
 def _resolve_artifact_path(job: ManagedJob, kind: str) -> Optional[Path]:

@@ -1,0 +1,412 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Mic2,
+  RotateCcw,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import { api, type ChapterEntry, type ProviderDescriptor } from "../../api/client";
+import { STRINGS } from "../../i18n/strings";
+import { Button, Input, Modal, Textarea, cn } from "../ui";
+import { VoicePickerModal } from "../voices/VoicePickerModal";
+import {
+  bulkToggleChapters,
+  countWords,
+  estimateDurationSeconds,
+  formatEstimatedDuration,
+  reorderChapters,
+} from "./chapterUtils";
+
+export interface ChapterEditorModalProps {
+  open: boolean;
+  draftId: string;
+  initialChapters: ChapterEntry[];
+  providers: ProviderDescriptor[];
+  defaultProviderId: string;
+  defaultVoiceId: string;
+  speed: number;
+  favoriteVoices?: string[];
+  disabledVoices?: string[];
+  onClose: () => void;
+  onConfirm: (chapters: ChapterEntry[]) => Promise<void> | void;
+}
+
+/**
+ * Spacious automatic Chapter Selection & Processed Text Editor modal.
+ * Allows selecting/reordering/renaming chapters, previewing cleaned speech text,
+ * editing OCR glitches or front/back matter inline, and assigning per-chapter voices.
+ */
+export function ChapterEditorModal({
+  open,
+  draftId,
+  initialChapters,
+  providers,
+  defaultProviderId,
+  defaultVoiceId,
+  speed,
+  favoriteVoices = [],
+  disabledVoices = [],
+  onClose,
+  onConfirm,
+}: ChapterEditorModalProps) {
+  const [chapters, setChapters] = useState<ChapterEntry[]>(initialChapters);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [search, setSearch] = useState("");
+  const [textViewMode, setTextViewMode] = useState<"source" | "processed">("source");
+  const [processedText, setProcessedText] = useState<string>("");
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [voiceTargetIdx, setVoiceTargetIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setChapters(initialChapters);
+    setSelectedIdx(0);
+    setSearch("");
+    setTextViewMode("source");
+  }, [open, initialChapters]);
+
+  const activeChapter = chapters[selectedIdx] ?? chapters[0];
+
+  useEffect(() => {
+    if (!open || textViewMode !== "processed" || !activeChapter) return;
+    let cancelled = false;
+    setLoadingPreview(true);
+    api
+      .previewProcessedChapters(draftId, {
+        chapter_index: activeChapter.index,
+        text: activeChapter.text,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setProcessedText(res.chapters[0]?.processed_text ?? activeChapter.text);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setProcessedText(activeChapter.text);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPreview(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, textViewMode, draftId, activeChapter]);
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return chapters
+      .map((ch, idx) => ({ ch, idx }))
+      .filter(({ ch }) => (!q ? true : ch.title.toLowerCase().includes(q)));
+  }, [chapters, search]);
+
+  const enabledCount = chapters.filter((c) => c.enabled).length;
+  const totalSelectedChars = chapters
+    .filter((c) => c.enabled)
+    .reduce((acc, c) => acc + (c.characters || c.text.length), 0);
+  const totalEstimatedSec = estimateDurationSeconds(totalSelectedChars, speed);
+
+  const handleConfirm = async () => {
+    setSaving(true);
+    try {
+      await onConfirm(chapters);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={STRINGS.studio.chapterModalTitle}
+      subtitle={STRINGS.studio.chapterModalSubtitle}
+      maxWidth="max-w-5xl"
+    >
+      <div className="flex flex-col gap-4">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Left Pane: Chapter Checklist, Reorder, & Per-Chapter Voice */}
+          <div className="lg:col-span-5 flex flex-col gap-2.5 rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-36">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter chapters..."
+                  className="h-8 pl-8 text-xs"
+                />
+              </div>
+              <div className="flex gap-1">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setChapters((c) => bulkToggleChapters(c, "all"))}
+                >
+                  {STRINGS.studio.selectAll}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setChapters((c) => bulkToggleChapters(c, "none"))}
+                >
+                  {STRINGS.studio.selectNone}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setChapters((c) => bulkToggleChapters(c, "invert"))}
+                >
+                  {STRINGS.studio.invertSelection}
+                </Button>
+              </div>
+            </div>
+
+            <div className="max-h-[420px] divide-y divide-[var(--c-border)]/70 overflow-y-auto rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)]">
+              {filteredRows.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">
+                  No matching chapters.
+                </div>
+              ) : (
+                filteredRows.map(({ ch, idx }) => {
+                  const active = idx === selectedIdx;
+                  const words = countWords(ch.text);
+                  const dur = formatEstimatedDuration(
+                    estimateDurationSeconds(ch.characters || ch.text.length, speed)
+                  );
+                  return (
+                    <div
+                      key={ch.id || idx}
+                      onClick={() => setSelectedIdx(idx)}
+                      className={cn(
+                        "flex items-center gap-2 px-2.5 py-2 transition-colors cursor-pointer",
+                        active ? "bg-[var(--c-accent-soft)]/70" : "hover:bg-[var(--c-hover)]",
+                        !ch.enabled && "opacity-55"
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={ch.enabled}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          setChapters((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, enabled: e.target.checked } : item
+                            )
+                          )
+                        }
+                        aria-label={`Include ${ch.title}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium text-[var(--c-ink)]">
+                          {ch.title || `Chapter ${idx + 1}`}
+                        </div>
+                        <div className="flex items-center gap-2 text-[10.5px] text-[var(--c-ink-3)]">
+                          <span>{words.toLocaleString()} words</span>
+                          <span>~{dur}</span>
+                          {ch.voice && (
+                            <span className="truncate text-[var(--c-accent)]">
+                              {ch.voice}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => {
+                            setChapters((prev) => reorderChapters(prev, idx, idx - 1));
+                            if (selectedIdx === idx) setSelectedIdx(idx - 1);
+                          }}
+                          title="Move chapter up"
+                          className="flex h-6 w-6 items-center justify-center rounded text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === chapters.length - 1}
+                          onClick={() => {
+                            setChapters((prev) => reorderChapters(prev, idx, idx + 1));
+                            if (selectedIdx === idx) setSelectedIdx(idx + 1);
+                          }}
+                          title="Move chapter down"
+                          className="flex h-6 w-6 items-center justify-center rounded text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Right Pane: Selected Chapter Title, Voice Override, & Processed Text Editor */}
+          <div className="lg:col-span-7 flex flex-col gap-3 rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface)] p-3.5">
+            {activeChapter ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    value={activeChapter.title}
+                    onChange={(e) =>
+                      setChapters((prev) =>
+                        prev.map((item, i) =>
+                          i === selectedIdx ? { ...item, title: e.target.value } : item
+                        )
+                      )
+                    }
+                    aria-label="Chapter title"
+                    className="h-8 flex-1 text-xs font-medium"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setVoiceTargetIdx(selectedIdx)}
+                    title="Override narrator voice for this chapter"
+                  >
+                    <Mic2 className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                    <span>{activeChapter.voice || "Default voice"}</span>
+                  </Button>
+                  {activeChapter.voice && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setChapters((prev) =>
+                          prev.map((item, i) =>
+                            i === selectedIdx ? { ...item, voice: null } : item
+                          )
+                        )
+                      }
+                      title="Reset chapter voice to book default"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex rounded-full border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setTextViewMode("source")}
+                      className={cn(
+                        "rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                        textViewMode === "source"
+                          ? "bg-[var(--c-surface)] text-[var(--c-ink)] shadow-xs"
+                          : "text-[var(--c-ink-2)]"
+                      )}
+                    >
+                      {STRINGS.studio.sourceTextMode}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTextViewMode("processed")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+                        textViewMode === "processed"
+                          ? "bg-[var(--c-surface)] text-[var(--c-ink)] shadow-xs"
+                          : "text-[var(--c-ink-2)]"
+                      )}
+                    >
+                      <Sparkles className="h-3 w-3 text-[var(--c-accent)]" />
+                      {STRINGS.studio.processedPreviewMode}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
+                    <span>{countWords(activeChapter.text).toLocaleString()} words</span>
+                    <span>
+                      ~
+                      {formatEstimatedDuration(
+                        estimateDurationSeconds(activeChapter.text.length, speed)
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                {textViewMode === "source" ? (
+                  <Textarea
+                    rows={15}
+                    value={activeChapter.text}
+                    onChange={(e) => {
+                      const nextText = e.target.value;
+                      setChapters((prev) =>
+                        prev.map((item, i) =>
+                          i === selectedIdx
+                            ? { ...item, text: nextText, characters: nextText.length }
+                            : item
+                        )
+                      );
+                    }}
+                    placeholder="Chapter text..."
+                    className="min-h-[340px] flex-1 font-sans text-[13px] leading-relaxed"
+                  />
+                ) : (
+                  <div className="min-h-[340px] max-h-[380px] overflow-y-auto rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--c-ink)]">
+                    {loadingPreview
+                      ? "Preparing cleaned speech preview..."
+                      : processedText || activeChapter.text}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="py-20 text-center text-xs text-[var(--c-ink-3)]">
+                No chapters extracted for this file.
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer Confirm Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--c-border)] pt-3">
+          <div className="text-xs text-[var(--c-ink-2)]">
+            <span className="font-semibold text-[var(--c-ink)]">
+              {enabledCount} of {chapters.length}
+            </span>{" "}
+            chapters selected · ~{formatEstimatedDuration(totalEstimatedSec)} estimated audio
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button variant="accent" disabled={saving || enabledCount === 0} onClick={() => void handleConfirm()}>
+              <Check className="h-4 w-4" />
+              {saving ? "Saving..." : STRINGS.studio.confirmChapters}
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <VoicePickerModal
+        open={voiceTargetIdx !== null}
+        onClose={() => setVoiceTargetIdx(null)}
+        providers={providers}
+        selectedProviderId={defaultProviderId}
+        selectedVoiceId={
+          voiceTargetIdx !== null
+            ? chapters[voiceTargetIdx]?.voice || defaultVoiceId
+            : defaultVoiceId
+        }
+        favoriteVoices={favoriteVoices}
+        disabledVoices={disabledVoices}
+        title="Chapter Narrator Voice"
+        onSelect={({ voiceId }) => {
+          if (voiceTargetIdx === null) return;
+          setChapters((prev) =>
+            prev.map((item, i) =>
+              i === voiceTargetIdx ? { ...item, voice: voiceId } : item
+            )
+          );
+        }}
+      />
+    </Modal>
+  );
+}

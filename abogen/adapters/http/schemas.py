@@ -141,6 +141,23 @@ class JobResponse(BaseModel):
     request: Dict[str, Any]
     state: JobStateDTO
     result: JobResultDTO
+    book_meta: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ReorderJobRequest(BaseModel):
+    direction: str = "up"
+
+
+class RegenerateChapterRequest(BaseModel):
+    voice: Optional[str] = None
+    tts_provider: Optional[str] = None
+    tts_model: Optional[str] = None
+    text: Optional[str] = None
+
+
+class PreviewProcessedChaptersRequest(BaseModel):
+    chapter_index: Optional[int] = None
+    text: Optional[str] = None
 
 
 class JobListResponse(BaseModel):

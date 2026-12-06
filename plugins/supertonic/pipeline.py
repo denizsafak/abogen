@@ -27,18 +27,67 @@ def _ensure_float32_mono(wav: Any) -> np.ndarray:
     return arr.reshape(-1)
 
 
-def _resample_linear(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
-    if src_rate == dst_rate:
-        return audio
-    if audio.size == 0:
-        return audio
+def _extract_scalar_duration(duration: Any) -> Optional[float]:
+    """Safely extract a scalar duration in seconds from NumPy 1-D/0-D arrays or numbers."""
+    if duration is None:
+        return None
+    try:
+        arr = np.asarray(duration).reshape(-1)
+        if arr.size == 0:
+            return None
+        val = float(arr[0])
+        return val if np.isfinite(val) and val > 0.0 else None
+    except Exception:
+        return None
+
+
+def _resample_audio(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+    """Resample float32 mono audio from ``src_rate`` to ``dst_rate`` with anti-aliasing."""
+    if src_rate == dst_rate or audio.size == 0:
+        return audio.astype("float32", copy=False)
+
+    # Prefer polyphase rational resampling when scipy is available.
+    try:
+        from math import gcd
+        from scipy.signal import resample_poly  # type: ignore[import-not-found]
+
+        g = gcd(int(src_rate), int(dst_rate))
+        up = int(dst_rate) // g
+        down = int(src_rate) // g
+        out = resample_poly(audio.astype("float64", copy=False), up, down)
+        return out.astype("float32", copy=False)
+    except Exception:
+        pass
+
     ratio = dst_rate / float(src_rate)
     new_len = int(round(audio.size * ratio))
     if new_len <= 1:
         return np.zeros(0, dtype="float32")
-    x_old = np.linspace(0.0, 1.0, num=audio.size, endpoint=False)
+
+    work = audio.astype("float64", copy=False)
+    if dst_rate < src_rate:
+        # Apply a 63-tap Hann-windowed sinc low-pass FIR filter before decimation
+        # to eliminate aliasing of high frequencies (> dst_rate / 2) that otherwise
+        # fold down and make Supertonic speech sound metallic/harsh.
+        cutoff_norm = 0.90 * (dst_rate / float(src_rate)) * 0.5
+        taps = 63
+        half = taps // 2
+        n = np.arange(-half, half + 1, dtype="float64")
+        sinc = 2.0 * cutoff_norm * np.sinc(2.0 * cutoff_norm * n)
+        window = np.hanning(taps)
+        kernel = sinc * window
+        kernel_sum = np.sum(kernel)
+        if kernel_sum > 0:
+            kernel /= kernel_sum
+        work = np.convolve(work, kernel, mode="same")
+
+    x_old = np.linspace(0.0, 1.0, num=work.size, endpoint=False)
     x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
-    return np.interp(x_new, x_old, audio).astype("float32", copy=False)
+    return np.interp(x_new, x_old, work).astype("float32", copy=False)
+
+
+# Backward-compatible alias
+_resample_linear = _resample_audio
 
 
 def _split_text(
@@ -258,18 +307,29 @@ class SupertonicPipeline:
                 continue
 
             audio = _ensure_float32_mono(wav)
+            dur_scalar = _extract_scalar_duration(duration)
 
-            src_rate = self.sample_rate
-            try:
-                dur = float(duration)
-                if dur > 0 and audio.size > 0:
-                    inferred = int(round(audio.size / dur))
-                    if 8000 <= inferred <= 96000:
-                        src_rate = inferred
-            except Exception:
-                pass
+            native_rate = int(getattr(self._tts, "sample_rate", 0) or 0)
+            if native_rate > 0:
+                src_rate = native_rate
+            elif dur_scalar is not None and audio.size > 0:
+                inferred = int(round(audio.size / dur_scalar))
+                src_rate = inferred if 8000 <= inferred <= 96000 else self.sample_rate
+            else:
+                src_rate = self.sample_rate
+
+            # Trim trailing vocoder latent padding past the predicted duration.
+            if dur_scalar is not None and audio.size > 0:
+                expected_samples = int(round(dur_scalar * src_rate))
+                if 0 < expected_samples < audio.size:
+                    audio = audio[:expected_samples]
 
             if src_rate != self.sample_rate:
-                audio = _resample_linear(audio, src_rate, self.sample_rate)
+                audio = _resample_audio(audio, src_rate, self.sample_rate)
+
+            if audio.size > 0:
+                peak = float(np.max(np.abs(audio)))
+                if peak > 0.98:
+                    audio = (audio * (0.98 / peak)).astype("float32", copy=False)
 
             yield SupertonicSegment(graphemes=chunk_to_speak, audio=audio)

@@ -15,6 +15,7 @@ from abogen.adapters.http.routers import (
     drafts,
     integrations,
     jobs,
+    library,
     models,
     overrides,
     providers,
@@ -112,6 +113,7 @@ def create_api_app(
     )
 
     app.include_router(system.router)
+    app.include_router(library.router)
     app.include_router(jobs.router)
     app.include_router(drafts.router)
     app.include_router(voices.router)

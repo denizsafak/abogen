@@ -161,7 +161,7 @@ def test_event_bus_logger_and_startup_banner(
     bus = EventBus()
     unsub = attach_event_bus_logger(bus)
     try:
-        with caplog.at_level(logging.INFO, logger="abogen.runtime"):
+        with caplog.at_level(logging.DEBUG, logger="abogen.runtime"):
             bus.publish(StatusEvent(job_id="abcdef1234", status="running"))
             bus.publish(ChapterEvent(job_id="abcdef1234", chapter_index=0, total_chapters=2, title="Intro"))
             bus.publish(LogEvent(job_id="abcdef1234", message="Synthesizing", level="info"))
@@ -181,13 +181,16 @@ def test_event_bus_logger_and_startup_banner(
     finally:
         unsub()
 
-    messages = "\n".join(r.message for r in caplog.records)
-    assert "status -> running" in messages
-    assert "chapter 1/2: Intro" in messages
-    assert "progress: 50%" in messages
-    assert "saved audio -> /tmp/out.m4b" in messages
-    assert "failed: boom" in messages
-    assert "secret_should_never_show" not in messages
+    info_messages = "\n".join(r.message for r in caplog.records if r.levelno >= logging.INFO)
+    all_messages = "\n".join(r.message for r in caplog.records)
+    assert "Job [abcdef12] started" in info_messages
+    assert "failed: boom" in info_messages
+    assert "chapter 1/2: Intro" not in info_messages
+    assert "Synthesizing" not in info_messages
+    assert "chapter 1/2: Intro" in all_messages
+    assert "progress: 50%" in all_messages
+    assert "saved audio -> /tmp/out.m4b" in all_messages
+    assert "secret_should_never_show" not in all_messages
 
 
 def test_diagnose_webview_and_clean_cli_error(

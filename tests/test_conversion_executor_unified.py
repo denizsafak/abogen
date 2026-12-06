@@ -622,7 +622,7 @@ class TestOptionalVoiceSpeed:
     def test_none_speed_logs_and_falls_back_to_request_speed(self, caplog):
         # caplog's handler re-raises formatting errors (like RichHandler, the
         # WebUI console handler), so an unsafe "%.2f" on None fails here.
-        caplog.set_level(logging.INFO)
+        caplog.set_level(logging.DEBUG)
         with tempfile.TemporaryDirectory() as tmpdir:
             req = ConversionRequest(
                 direct_text="Hello world",

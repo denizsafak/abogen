@@ -582,6 +582,21 @@ class JobManager:
                 removed += 1
         return removed
 
+    def reorder_pending(self, job_id: str, direction: str) -> bool:
+        """Move a pending job one slot up or down in the queue."""
+        with self._lock:
+            if job_id not in self._queue:
+                return False
+            idx = self._queue.index(job_id)
+            if direction == "up" and idx > 0:
+                self._queue[idx - 1], self._queue[idx] = self._queue[idx], self._queue[idx - 1]
+            elif direction == "down" and idx < len(self._queue) - 1:
+                self._queue[idx + 1], self._queue[idx] = self._queue[idx], self._queue[idx + 1]
+            else:
+                return False
+            self._update_queue_positions_locked()
+            return True
+
     def get_live_manifest(self, job_id: str) -> Dict[str, Any]:
         with self._lock:
             rec = self._live_recorders.get(job_id)

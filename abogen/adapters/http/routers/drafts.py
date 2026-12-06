@@ -10,6 +10,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
+from abogen.adapters.http.routers.jobs import _to_job_response
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
     CommitDraftRequest,
@@ -17,6 +18,7 @@ from abogen.adapters.http.schemas import (
     CreateTextDraftRequest,
     DraftResponse,
     JobResponse,
+    PreviewProcessedChaptersRequest,
     UpdateDraftRequest,
 )
 from abogen.adapters.http.security import resolve_allowed_path
@@ -202,6 +204,72 @@ async def upload_draft_cover(
     return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
 
 
+@router.post("/{draft_id}/chapters/preview-processed")
+def preview_processed_chapters(
+    draft_id: str,
+    payload: PreviewProcessedChaptersRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    runtime = _get_runtime(request)
+    draft = runtime.draft_service.get(draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+
+    from abogen.domain.pronunciation import (
+        apply_pronunciation_rules,
+        compile_pronunciation_rules,
+        merge_pronunciation_overrides,
+    )
+    from abogen.kokoro_text_normalization import normalize_for_pipeline
+
+    class _DraftPronProxy:
+        language = str(draft.options.get("language") or "en-US")
+        voice = str(draft.options.get("voice") or "")
+        speakers = draft.speakers
+        manual_overrides = list(draft.manual_overrides or [])
+        pronunciation_overrides = list(draft.pronunciation_overrides or [])
+
+    try:
+        merged = merge_pronunciation_overrides(_DraftPronProxy())
+        rules = compile_pronunciation_rules(merged)
+    except Exception:
+        rules = []
+
+    def _clean(raw_text: str) -> str:
+        text = raw_text or ""
+        if rules:
+            try:
+                text = apply_pronunciation_rules(text, rules)
+            except Exception:
+                pass
+        try:
+            text = normalize_for_pipeline(text)
+        except Exception:
+            pass
+        return text
+
+    speed = max(0.5, float(draft.options.get("speed") or 1.0))
+    chapters_out = []
+    for idx, ch in enumerate(draft.chapters):
+        if payload.chapter_index is not None and idx != payload.chapter_index:
+            continue
+        raw = payload.text if (payload.chapter_index is not None and payload.text is not None) else str(ch.get("text") or "")
+        processed = _clean(raw)
+        word_count = len(processed.split())
+        est_sec = round(len(processed) / (15.0 * speed), 1)
+        chapters_out.append(
+            {
+                "id": ch.get("id") or f"ch_{idx + 1}",
+                "index": idx,
+                "raw_text": raw,
+                "processed_text": processed,
+                "word_count": word_count,
+                "estimated_seconds": est_sec,
+            }
+        )
+    return {"chapters": chapters_out}
+
+
 @router.post("/{draft_id}/commit", response_model=JobResponse, status_code=201)
 def commit_draft(
     draft_id: str,
@@ -217,4 +285,4 @@ def commit_draft(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return JobResponse(**job.to_dict())
+    return _to_job_response(job)

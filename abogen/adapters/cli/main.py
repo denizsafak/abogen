@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from abogen.adapters.desktop.launcher import launch_desktop
-from abogen.adapters.http.server import run_http_server
+from abogen.adapters.http.server import DEFAULT_WEB_PORT, run_http_server
 from abogen.application.conversion_config import Epub3ExportConfig, SaveConfig
 from abogen.application.conversion_ports import ConversionCancelled
 from abogen.application.conversion_request import ConversionRequest
@@ -215,7 +215,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Window host mode: auto, webview, app, or browser",
     )
-    p_desktop.add_argument("--port", type=int, default=0, help="Local loopback port (default: auto)")
+    p_desktop.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help=f"Local loopback port (default: {DEFAULT_WEB_PORT} or $ABOGEN_PORT)",
+    )
     p_desktop.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
     p_desktop.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")
     p_desktop.add_argument("files", nargs="*", help="Optional files to open in Studio")
@@ -224,7 +229,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("web", "serve"):
         p_web = sub.add_parser(name, help="Start the standalone Abogen HTTP/SPA server")
         p_web.add_argument("--host", default=os.environ.get("ABOGEN_HOST", "0.0.0.0"), help="Bind address")
-        p_web.add_argument("--port", type=int, default=int(os.environ.get("ABOGEN_PORT", "8808")), help="Port number")
+        p_web.add_argument(
+            "--port",
+            type=int,
+            default=None,
+            help=f"Port number (default: $ABOGEN_PORT, saved setting, or {DEFAULT_WEB_PORT})",
+        )
         p_web.add_argument("--no-host-check", action="store_true", help="Disable HTTP Host header check")
         p_web.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")
 

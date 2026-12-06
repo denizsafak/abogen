@@ -1,25 +1,60 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Mic2, Play, Plus, Trash2, Upload } from "lucide-react";
-import { api } from "../api/client";
+import {
+  Copy,
+  Download,
+  Loader2,
+  Mic2,
+  Play,
+  Plus,
+  Square,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { api, type ProviderDescriptor } from "../api/client";
+import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import { Badge, Button, Card, Input, Select, cn } from "../components/ui";
-import { useAudioDock } from "../lib/audio";
+import { ProviderVoiceAccordion } from "../components/voices/ProviderVoiceAccordion";
+import type { EnrichedVoiceItem } from "../components/voices/voiceUtils";
+import { STRINGS } from "../i18n/strings";
+import { useVoicePreview } from "../lib/voicePreviewPlayer";
 
-type VoicesTab = "catalog" | "mixer" | "speakers";
+type VoicesTab = "catalog" | "blender" | "cast";
 
+const CAST_LANGUAGES = [
+  { code: "en-US", label: "English (US)" },
+  { code: "en-GB", label: "English (UK)" },
+  { code: "es", label: "Spanish" },
+  { code: "fr", label: "French" },
+  { code: "de", label: "German" },
+  { code: "it", label: "Italian" },
+  { code: "pt-BR", label: "Portuguese (BR)" },
+  { code: "ja", label: "Japanese" },
+  { code: "zh", label: "Chinese" },
+];
+
+/**
+ * Voices workspace sharing the collapsible Provider -> Voices layout with inline
+ * previews (isolated from the Book Player), "Use as current voice", enable/disable
+ * toggles, favorites, Voice Blender, and Cast Presets.
+ */
 export function VoicesPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { playWavBlob } = useAudioDock();
+  const { playingKey, loadingKey, togglePreview } = useVoicePreview();
+
   const [tab, setTab] = useState<VoicesTab>("catalog");
-  const [providerFilter, setProviderFilter] = useState("all");
-  const [search, setSearch] = useState("");
   const [sampleText, setSampleText] = useState(
-    "Hello! This is a preview of my synthesized audiobook voice."
+    "Hello! This is a preview of my audiobook narrator voice."
   );
-  const [previewBusy, setPreviewBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Voice Profile Builder state
+  const [apiModalOpen, setApiModalOpen] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
+
+  // Voice Blender state
   const [mixerProvider, setMixerProvider] = useState("kokoro");
   const [profileName, setProfileName] = useState("");
   const [mixEntries, setMixEntries] = useState<{ voice: string; weight: number }[]>([
@@ -30,7 +65,7 @@ export function VoicesPage() {
   const [supertonicSteps, setSupertonicSteps] = useState(5);
   const [supertonicSpeed, setSupertonicSpeed] = useState(1.0);
 
-  // Speaker config state
+  // Cast preset state
   const [cfgName, setCfgName] = useState("");
   const [cfgLang, setCfgLang] = useState("en-US");
 
@@ -51,181 +86,139 @@ export function VoicesPage() {
   });
 
   const providers = providersData?.providers ?? [];
-  const allVoices = providers.flatMap((p) =>
-    p.voices.map((v) => ({
-      ...v,
-      providerId: p.id,
-      providerName: p.name,
-      defaultModel: p.default_model || "",
-    }))
-  );
-  const filteredVoices = allVoices.filter((v) => {
-    if (providerFilter !== "all" && v.providerId !== providerFilter) return false;
-    const hay = `${v.id} ${v.display_name} ${v.language_label} ${v.providerName}`.toLowerCase();
-    return hay.includes(search.trim().toLowerCase());
-  });
-
-  const playPreview = async (
-    voiceSpec: string,
-    label: string,
-    providerId = "kokoro",
-    lang = "en-US",
-    steps = 5,
-    speed = 1.0,
-    model = ""
-  ) => {
-    setError(null);
-    setPreviewBusy(label);
-    try {
-      const blob = await api.previewVoice({
-        text: sampleText,
-        voice: voiceSpec,
-        language: lang,
-        speed,
-        tts_provider: providerId,
-        tts_model: model,
-        supertonic_total_steps: steps,
-      });
-      playWavBlob(blob, label, `${providerId} · ${voiceSpec}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Preview failed");
-    } finally {
-      setPreviewBusy(null);
-    }
-  };
-
-  const buildFormulaString = () =>
-    mixEntries.map((m) => `${m.voice}*${m.weight.toFixed(2)}`).join("+");
+  const defaultProviderId = providersData?.default_provider || "kokoro";
+  const defaultVoiceId = providersData?.default_voice || "af_heart";
+  const favoriteVoices = providersData?.favorite_voices ?? [];
+  const disabledVoices = providersData?.disabled_voices ?? [];
+  const presets = providersData?.presets ?? [];
 
   const kokoroVoices = providers.find((p) => p.id === "kokoro")?.voices ?? [];
   const supertonicVoices = providers.find((p) => p.id === "supertonic")?.voices ?? [];
 
+  const buildFormulaString = () =>
+    mixEntries.map((m) => `${m.voice}*${m.weight.toFixed(2)}`).join("+");
+
+  const handleUseAsCurrent = async (voice: EnrichedVoiceItem) => {
+    setError(null);
+    try {
+      await api.setDefaultProvider(voice.providerId, voice.id, voice.modelId || undefined);
+      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      setNotice(`Active narrator set to ${voice.display_name || voice.id} (${voice.providerName}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update default voice");
+    }
+  };
+
+  const handleToggleFavorite = async (voiceKey: string) => {
+    const next = favoriteVoices.includes(voiceKey)
+      ? favoriteVoices.filter((k) => k !== voiceKey)
+      : [...favoriteVoices, voiceKey];
+    await api.patchSettings({ favorite_voices: next });
+    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+  };
+
+  const handleToggleEnabled = async (voiceKey: string, nextEnabled: boolean) => {
+    const next = nextEnabled
+      ? disabledVoices.filter((k) => k !== voiceKey)
+      : disabledVoices.includes(voiceKey)
+        ? disabledVoices
+        : [...disabledVoices, voiceKey];
+    await api.patchSettings({ disabled_voices: next });
+    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+  };
+
+  const handleConfigureProvider = (provider: ProviderDescriptor) => {
+    if (provider.source === "api") {
+      setEditingProvider(provider);
+      setApiModalOpen(true);
+    } else {
+      navigate("/settings?section=providers");
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
+    <div className="mx-auto max-w-5xl space-y-5 animate-fade-up">
+      {/* Header + Sample Sentence */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Voices &amp; Profiles</h1>
-          <p className="text-sm text-[var(--c-ink-2)]">
-            Audition voices across all local engines and connected APIs, blend formulas, and save cast presets.
-          </p>
+          <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
+            {STRINGS.voices.title}
+          </h1>
+          <p className="text-sm text-[var(--c-ink-2)]">{STRINGS.voices.subtitle}</p>
         </div>
+
         <Input
           value={sampleText}
           onChange={(e) => setSampleText(e.target.value)}
-          placeholder="Sample preview sentence..."
+          placeholder={STRINGS.voices.samplePlaceholder}
+          aria-label="Preview sample sentence"
           className="max-w-md"
         />
       </div>
 
+      {/* Sibling Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-full border border-[var(--c-border)] bg-[var(--c-elevated)]/65 p-0.5">
+          {(
+            [
+              ["catalog", STRINGS.voices.tabCatalog],
+              ["blender", STRINGS.voices.tabBlender],
+              ["cast", STRINGS.voices.tabCast],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={cn(
+                "rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                tab === id
+                  ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                  : "text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {notice && (
+        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-600 dark:text-emerald-400">
+          {notice}
+        </div>
+      )}
       {error && (
         <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-500">
           {error}
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5">
-        {(
-          [
-            ["catalog", "Voice Catalog"],
-            ["mixer", "Profiles & Formula Mixer"],
-            ["speakers", "Speaker Cast Presets"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={cn(
-              "rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-              tab === id
-                ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
       {tab === "catalog" && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => setProviderFilter("all")}
-                className={cn(
-                  "rounded-full border px-3 py-1 text-xs font-medium cursor-pointer",
-                  providerFilter === "all"
-                    ? "border-transparent bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                    : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                )}
-              >
-                All Providers ({allVoices.length})
-              </button>
-              {providers.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setProviderFilter(p.id)}
-                  className={cn(
-                    "rounded-full border px-3 py-1 text-xs font-medium cursor-pointer",
-                    providerFilter === p.id
-                      ? "border-transparent bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                      : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                  )}
-                >
-                  {p.name} ({p.voices.length})
-                </button>
-              ))}
-            </div>
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search voices or languages..."
-              className="max-w-xs"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {filteredVoices.map((v) => (
-              <Card key={`${v.providerId}:${v.id}`} className="flex items-center justify-between p-3.5">
-                <div className="min-w-0 pr-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-medium">{v.display_name}</span>
-                    <Badge>{v.providerName}</Badge>
-                  </div>
-                  <div className="text-xs text-[var(--c-ink-2)]">
-                    {v.language_label} · {v.gender} · <span className="font-mono">{v.id}</span>
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  disabled={previewBusy !== null}
-                  onClick={() =>
-                    void playPreview(
-                      v.id,
-                      `${v.providerId}:${v.id}`,
-                      v.providerId,
-                      v.language || "en-US",
-                      5,
-                      1.0,
-                      v.defaultModel
-                    )
-                  }
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  {previewBusy === `${v.providerId}:${v.id}` ? "..." : "Listen"}
-                </Button>
-              </Card>
-            ))}
-          </div>
-        </div>
+        <ProviderVoiceAccordion
+          providers={providers}
+          selectedProviderId={defaultProviderId}
+          selectedVoiceId={defaultVoiceId}
+          favoriteVoices={favoriteVoices}
+          disabledVoices={disabledVoices}
+          sampleText={sampleText}
+          mode="catalog"
+          onSelectVoice={(v) => void handleUseAsCurrent(v)}
+          onToggleFavorite={(k) => void handleToggleFavorite(k)}
+          onToggleEnabled={(k, next) => void handleToggleEnabled(k, next)}
+          onBlendProvider={() => setTab("blender")}
+          onConfigureProvider={handleConfigureProvider}
+          onAddApiProvider={() => {
+            setEditingProvider(null);
+            setApiModalOpen(true);
+          }}
+        />
       )}
 
-      {tab === "mixer" && (
+      {tab === "blender" && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Card className="p-4 space-y-4">
+          <Card className="p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">Voice Profile Builder</h2>
               <Select
@@ -308,11 +301,23 @@ export function VoicesPage() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={previewBusy !== null}
-                    onClick={() => void playPreview(buildFormulaString(), "Formula Mix", "kokoro")}
+                    onClick={() =>
+                      void togglePreview("blender:kokoro", {
+                        text: sampleText,
+                        voice: buildFormulaString(),
+                        language: "en-US",
+                        tts_provider: "kokoro",
+                      })
+                    }
                   >
-                    <Mic2 className="h-3.5 w-3.5" />
-                    Listen to Blend
+                    {loadingKey === "blender:kokoro" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : playingKey === "blender:kokoro" ? (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Mic2 className="h-3.5 w-3.5" />
+                    )}
+                    {playingKey === "blender:kokoro" ? "Stop Preview" : "Listen to Blend"}
                   </Button>
                 </div>
               </>
@@ -369,20 +374,25 @@ export function VoicesPage() {
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={previewBusy !== null}
                   onClick={() =>
-                    void playPreview(
-                      supertonicVoice,
-                      "SuperTonic Profile",
-                      "supertonic",
-                      "en-US",
-                      supertonicSteps,
-                      supertonicSpeed
-                    )
+                    void togglePreview("blender:supertonic", {
+                      text: sampleText,
+                      voice: supertonicVoice,
+                      language: "en-US",
+                      speed: supertonicSpeed,
+                      tts_provider: "supertonic",
+                      supertonic_total_steps: supertonicSteps,
+                    })
                   }
                 >
-                  <Mic2 className="h-3.5 w-3.5" />
-                  Listen
+                  {loadingKey === "blender:supertonic" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : playingKey === "blender:supertonic" ? (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  ) : (
+                    <Mic2 className="h-3.5 w-3.5" />
+                  )}
+                  {playingKey === "blender:supertonic" ? "Stop" : "Listen"}
                 </Button>
               </div>
             )}
@@ -416,6 +426,7 @@ export function VoicesPage() {
                   }
                   setProfileName("");
                   await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
+                  setNotice("Voice profile saved.");
                 }}
               >
                 Save Profile
@@ -423,7 +434,7 @@ export function VoicesPage() {
             </div>
           </Card>
 
-          <Card className="p-4 space-y-3">
+          <Card className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">Saved Profiles</h2>
               <div className="flex gap-1.5">
@@ -460,56 +471,67 @@ export function VoicesPage() {
                   No saved voice profiles yet.
                 </div>
               ) : (
-                Object.entries(profilesData?.profiles ?? {}).map(([name, p]) => (
-                  <div key={name} className="flex items-center justify-between p-2.5 text-sm">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="truncate font-medium">{name}</span>
-                      <Badge>{String(p.provider ?? "kokoro")}</Badge>
+                Object.entries(profilesData?.profiles ?? {}).map(([name, p]) => {
+                  const previewKey = `profile:${name}`;
+                  const isPlaying = playingKey === previewKey;
+                  const isLoading = loadingKey === previewKey;
+                  return (
+                    <div key={name} className="flex items-center justify-between p-2.5 text-sm">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="truncate font-medium">{name}</span>
+                        <Badge>{String(p.provider ?? "kokoro")}</Badge>
+                      </div>
+                      <div className="flex gap-1">
+                        <Button
+                          size="sm"
+                          onClick={() =>
+                            void togglePreview(previewKey, {
+                              text: sampleText,
+                              voice: `profile:${name}`,
+                              tts_provider: String(p.provider ?? "kokoro"),
+                            })
+                          }
+                        >
+                          {isLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : isPlaying ? (
+                            <Square className="h-3.5 w-3.5 fill-current" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            await api.duplicateVoiceProfile(name, `${name} Copy`);
+                            await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            await api.deleteVoiceProfile(name);
+                            await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex gap-1">
-                      <Button
-                        size="sm"
-                        onClick={() =>
-                          void playPreview(
-                            `profile:${name}`,
-                            name,
-                            String(p.provider ?? "kokoro")
-                          )
-                        }
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={async () => {
-                          await api.duplicateVoiceProfile(name, `${name} Copy`);
-                          await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
-                        }}
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={async () => {
-                          await api.deleteVoiceProfile(name);
-                          await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </Card>
         </div>
       )}
 
-      {tab === "speakers" && (
-        <Card className="p-4 space-y-4">
+      {tab === "cast" && (
+        <Card className="p-5 space-y-4">
           <div className="flex flex-wrap gap-2">
             <Input
               value={cfgName}
@@ -517,12 +539,17 @@ export function VoicesPage() {
               placeholder="Cast preset name..."
               className="max-w-xs"
             />
-            <Input
+            <Select
               value={cfgLang}
               onChange={(e) => setCfgLang(e.target.value)}
-              placeholder="Language (e.g. en-US)"
-              className="w-36"
-            />
+              className="w-44"
+            >
+              {CAST_LANGUAGES.map((lang) => (
+                <option key={lang.code} value={lang.code}>
+                  {lang.label}
+                </option>
+              ))}
+            </Select>
             <Button
               variant="primary"
               disabled={!cfgName.trim()}
@@ -543,7 +570,7 @@ export function VoicesPage() {
           <div className="divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
             {Object.entries(speakerConfigsData?.configs ?? {}).length === 0 ? (
               <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">
-                No speaker presets saved yet.
+                No cast presets saved yet.
               </div>
             ) : (
               Object.entries(speakerConfigsData?.configs ?? {}).map(([name, cfg]) => (
@@ -552,7 +579,7 @@ export function VoicesPage() {
                     <div className="font-medium">{name}</div>
                     <div className="text-xs text-[var(--c-ink-2)]">
                       Language: {String(cfg.language ?? "en-US")} ·{" "}
-                      {Object.keys((cfg.speakers as Record<string, unknown>) ?? {}).length} speakers
+                      {Object.keys((cfg.speakers as Record<string, unknown>) ?? {}).length} characters
                     </div>
                   </div>
                   <Button
@@ -571,6 +598,16 @@ export function VoicesPage() {
           </div>
         </Card>
       )}
+
+      <ApiProviderModal
+        open={apiModalOpen}
+        onClose={() => setApiModalOpen(false)}
+        presets={presets}
+        editingProvider={editingProvider}
+        onSaved={() => {
+          setNotice("Provider updated.");
+        }}
+      />
     </div>
   );
 }

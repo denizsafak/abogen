@@ -282,9 +282,15 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
     if not default_model and active_meta:
         default_model = str(active_meta.get("default_model") or "")
 
+    favorite_voices = [str(v) for v in (settings.get("favorite_voices") or []) if v]
+    disabled_voices = [str(v) for v in (settings.get("disabled_voices") or []) if v]
+
     return {
         "default_provider": default_provider,
         "default_model": default_model,
+        "default_voice": str(settings.get("default_voice") or ""),
+        "favorite_voices": favorite_voices,
+        "disabled_voices": disabled_voices,
         "plugin_dirs": [str(p) for p, _ in get_plugin_search_dirs()],
         "user_plugins_dir": str(get_user_plugins_dir()),
         "api_providers_file": str(api_store.path),

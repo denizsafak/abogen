@@ -208,7 +208,7 @@ def _prepare_chapter(
 
     chapter_voice = resolve(chapter.voice_spec)
     provider, backend, voice, speed, _ = chapter_voice
-    logging.info("[executor] Chapter %d voice: provider=%s voice=%s speed=%s", chapter_idx, provider, voice, speed)
+    logging.debug("[executor] Chapter %d voice: provider=%s voice=%s speed=%s", chapter_idx, provider, voice, speed)
 
     heading = None
     heading_text = _format_heading(chapter.title, chapter_idx, request) if chapter.title else ""
@@ -315,7 +315,7 @@ def execute_conversion(
     result = ConversionResult(metadata=plan.metadata)
     collector = MarkerCollector()
 
-    logging.info(
+    logging.debug(
         "[executor] Starting: chapters=%d intro=%s outro=%s merge=%s",
         len(plan.chapters),
         bool(plan.intro and plan.intro.enabled),
@@ -358,12 +358,12 @@ def execute_conversion(
 
     # Resolve voices
     base_voice_spec = request.voice or "M1"
-    logging.info("[executor] Resolving base voice: spec=%s", base_voice_spec)
+    logging.debug("[executor] Resolving base voice: spec=%s", base_voice_spec)
     base_provider, base_voice_choice, base_speed, base_steps = _resolve_voice(
         voice_resolver, base_voice_spec, request,
         log_callback=lambda msg: events.log(msg, level="warning"),
     )
-    logging.info("[executor] Base voice resolved: provider=%s voice=%s speed=%s", base_provider, base_voice_choice, base_speed)
+    logging.debug("[executor] Base voice resolved: provider=%s voice=%s speed=%s", base_provider, base_voice_choice, base_speed)
 
     # Use ExitStack for resource management
     with ExitStack() as stack:
@@ -500,7 +500,7 @@ def execute_conversion(
 
             chapter_display = f"Chapter {chapter_idx}/{len(plan.chapters)}: {chapter.title}"
             events.log(f"Processing {chapter_display}")
-            logging.info("[executor] Chapter %d/%d: %s", chapter_idx, len(plan.chapters), chapter.title)
+            logging.debug("[executor] Chapter %d/%d: %s", chapter_idx, len(plan.chapters), chapter.title)
 
             # Record chapter start for markers
             collector.on_chapter_start(chapter_idx - 1, chapter.title, stats.current_time)
@@ -656,11 +656,11 @@ def execute_conversion(
             collector.on_chapter_end(stats.current_time)
             if callable(on_live_flush):
                 on_live_flush(False)
-            logging.info("[executor] Chapter %d/%d done: time=%.1fs", chapter_idx, len(plan.chapters), stats.current_time)
+            logging.debug("[executor] Chapter %d/%d done: time=%.1fs", chapter_idx, len(plan.chapters), stats.current_time)
 
         if callable(on_live_flush):
             on_live_flush(True)
-        logging.info("[executor] All chapters done: total=%.1fs", stats.current_time)
+        logging.debug("[executor] All chapters done: total=%.1fs", stats.current_time)
 
         # Process outro
         if plan.outro and plan.outro.enabled and merge_chapters:

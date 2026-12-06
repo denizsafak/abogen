@@ -159,15 +159,19 @@ def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
                 _runtime_log.error("Job [%s] failed: %s", short_id, data.get("error") or "Unknown error")
             elif status == "cancelled":
                 _runtime_log.warning("Job [%s] cancelled", short_id)
+            elif status == "running":
+                _runtime_log.info("Job [%s] started", short_id)
+            elif status == "completed":
+                _runtime_log.info("Job [%s] completed", short_id)
             else:
-                _runtime_log.info("Job [%s] status -> %s", short_id, status)
+                _runtime_log.debug("Job [%s] status -> %s", short_id, status)
             return
 
         if ev_type == "job.chapter":
             ch_idx = int(data.get("chapter_index") or 0)
             total_ch = max(1, int(data.get("total_chapters") or 1))
             title = str(data.get("title") or "")
-            _runtime_log.info("Job [%s] chapter %d/%d: %s", short_id, ch_idx + 1, total_ch, title)
+            _runtime_log.debug("Job [%s] chapter %d/%d: %s", short_id, ch_idx + 1, total_ch, title)
             return
 
         if ev_type == "job.log":
@@ -178,7 +182,7 @@ def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
             elif lvl == "warning":
                 _runtime_log.warning("Job [%s] %s", short_id, msg)
             else:
-                _runtime_log.info("Job [%s] %s", short_id, msg)
+                _runtime_log.debug("Job [%s] %s", short_id, msg)
             return
 
         if ev_type == "job.progress":
@@ -190,11 +194,11 @@ def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
                     last_milestone[job_id] = bucket
                 etr = str(data.get("etr") or "")
                 etr_part = f" (ETR {etr})" if etr else ""
-                _runtime_log.info("Job [%s] progress: %d%%%s", short_id, pct, etr_part)
+                _runtime_log.debug("Job [%s] progress: %d%%%s", short_id, pct, etr_part)
             return
 
         if ev_type == "job.artifact":
-            _runtime_log.info("Job [%s] saved %s -> %s", short_id, data.get("kind"), data.get("path"))
+            _runtime_log.debug("Job [%s] saved %s -> %s", short_id, data.get("kind"), data.get("path"))
             return
 
         if ev_type == "model.progress":
@@ -205,8 +209,10 @@ def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
             pct = f" ({int(float(raw_prog) * 100)}%)" if raw_prog is not None else ""
             if status.lower() in {"warning", "error", "failed"}:
                 _runtime_log.warning("Models [%s:%s]%s %s", category, status, pct, message)
-            else:
+            elif status.lower() in {"completed", "downloaded", "cancelled"}:
                 _runtime_log.info("Models [%s:%s]%s %s", category, status, pct, message)
+            else:
+                _runtime_log.debug("Models [%s:%s]%s %s", category, status, pct, message)
 
     return event_bus.subscribe(_on_event)
 

@@ -1,18 +1,14 @@
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAbogenEvents } from "./api/sse";
 import { AppShell } from "./components/layout/AppShell";
-import { AudioDockProvider } from "./lib/audio";
+import { BookPlayerProvider } from "./lib/bookPlayer";
 import { ThemeProvider } from "./lib/theme";
-import { FindBooksPage } from "./pages/FindBooksPage";
-import { JobDetailPage } from "./pages/JobDetailPage";
-import { ModelsPage } from "./pages/ModelsPage";
-import { OverridesPage } from "./pages/OverridesPage";
-import { QueuePage } from "./pages/QueuePage";
-import { QuickConvertPage } from "./pages/QuickConvertPage";
+import { BookDetailPage } from "./pages/BookDetailPage";
+import { LibraryPage } from "./pages/LibraryPage";
+import { NewAudiobookPage } from "./pages/NewAudiobookPage";
 import { ReaderPage } from "./pages/ReaderPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { StudioPage } from "./pages/StudioPage";
 import { VoicesPage } from "./pages/VoicesPage";
 
 const queryClient = new QueryClient({
@@ -24,39 +20,62 @@ const queryClient = new QueryClient({
   },
 });
 
+function LegacyStudioRedirect() {
+  const { draftId } = useParams<{ draftId: string }>();
+  return <Navigate to={draftId ? `/new/${encodeURIComponent(draftId)}` : "/new"} replace />;
+}
+
+function LegacyJobRedirect({ reader = false }: { reader?: boolean }) {
+  const { jobId } = useParams<{ jobId: string }>();
+  if (!jobId) return <Navigate to="/" replace />;
+  const base = `/books/${encodeURIComponent(jobId)}`;
+  return <Navigate to={reader ? `${base}/reader` : base} replace />;
+}
+
 function AppRoutes() {
   const { connected, modelNotice } = useAbogenEvents(queryClient);
 
   return (
     <AppShell sseConnected={connected}>
       <Routes>
-        <Route path="/" element={<QuickConvertPage />} />
-        <Route path="/studio/:draftId" element={<StudioPage />} />
-        <Route path="/queue" element={<QueuePage />} />
-        <Route path="/jobs/:jobId" element={<JobDetailPage />} />
-        <Route path="/jobs/:jobId/reader" element={<ReaderPage />} />
+        <Route path="/" element={<LibraryPage />} />
+        <Route path="/new" element={<NewAudiobookPage />} />
+        <Route path="/new/:draftId" element={<NewAudiobookPage />} />
+        <Route path="/books/:jobId" element={<BookDetailPage />} />
+        <Route path="/books/:jobId/reader" element={<ReaderPage />} />
         <Route path="/voices" element={<VoicesPage />} />
-        <Route path="/overrides" element={<OverridesPage />} />
-        <Route path="/books" element={<FindBooksPage />} />
-        <Route path="/models" element={<ModelsPage modelNotice={modelNotice} />} />
-        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/settings" element={<SettingsPage modelNotice={modelNotice} />} />
+
+        {/* Backward-compatible legacy route redirects */}
+        <Route path="/queue" element={<Navigate to="/" replace />} />
+        <Route path="/studio/:draftId" element={<LegacyStudioRedirect />} />
+        <Route path="/jobs/:jobId" element={<LegacyJobRedirect />} />
+        <Route path="/jobs/:jobId/reader" element={<LegacyJobRedirect reader />} />
+        <Route path="/models" element={<Navigate to="/settings?section=providers" replace />} />
+        <Route path="/overrides" element={<Navigate to="/settings?section=pronunciations" replace />} />
+        <Route path="/books" element={<Navigate to="/new?source=calibre" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppShell>
   );
 }
 
+/**
+ * Root application component providing query cache, theme, persistent book
+ * playback state, and router configuration.
+ */
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <AudioDockProvider>
+        <BookPlayerProvider>
           <BrowserRouter>
             <AppRoutes />
           </BrowserRouter>
-        </AudioDockProvider>
+        </BookPlayerProvider>
       </ThemeProvider>
     </QueryClientProvider>
   );
 }
+
 export default App;

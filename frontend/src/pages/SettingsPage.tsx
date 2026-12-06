@@ -1,93 +1,139 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
-  ChevronDown,
-  ChevronUp,
+  Check,
+  CheckCircle2,
+  CircleDashed,
+  Code2,
   Cpu,
-  FolderSearch,
-  Library,
+  Download,
+  FolderOpen,
+  FolderPlus,
+  Globe,
+  KeyRound,
   Mic2,
+  Pencil,
+  PlugZap,
+  Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
-  Sliders,
   Sparkles,
-  Subtitles,
+  Square,
   Trash2,
   Volume2,
-  Wand2,
   X,
 } from "lucide-react";
-import { api, type SettingSchemaItem } from "../api/client";
-import { ModelPicker } from "../components/models/ModelPicker";
-import { SettingRow } from "../components/settings/SettingRow";
-import { Badge, Button, Card, Input, Select, Switch, Textarea, cn } from "../components/ui";
-import { useAudioDock } from "../lib/audio";
+import { api, type ProviderDescriptor, type SettingSchemaItem } from "../api/client";
+import type { ModelDownloadNotice } from "../api/sse";
+import { FolderPicker } from "../components/FolderPicker";
+import { ApiProviderModal } from "../components/models/ApiProviderModal";
+import { SettingsField } from "../components/settings/SettingsField";
+import { Badge, Button, Card, Input, ProgressBar, Select, Switch, Textarea, cn } from "../components/ui";
+import { VoicePickerModal } from "../components/voices/VoicePickerModal";
+import { formatProviderName } from "../components/voices/voiceUtils";
+import { STRINGS } from "../i18n/strings";
 import { useTheme, type ThemeMode } from "../lib/theme";
+import { useVoicePreview } from "../lib/voicePreviewPlayer";
 
-const SETTING_GROUPS = [
+type SettingsSectionId =
+  | "general"
+  | "audio"
+  | "folders"
+  | "providers"
+  | "pronunciations"
+  | "system";
+
+const SETTINGS_SECTIONS: {
+  id: SettingsSectionId;
+  label: string;
+  description: string;
+  categories: string[];
+  icon: typeof BookOpen;
+}[] = [
   {
     id: "general",
-    label: "General & Output",
-    description: "Choose default audio formats, save folders, and how chapters pause and title themselves.",
-    categories: ["output", "chapters"],
+    label: "General",
+    description: "Theme, default audiobook formats, output folders, and chapter behavior.",
+    categories: ["ui", "output", "chapters"],
     icon: BookOpen,
   },
   {
-    id: "voice",
-    label: "Voice & AI Models",
-    description: "Pick your default TTS provider, AI model, narrator voice, and speaking pace.",
-    categories: ["voice"],
+    id: "audio",
+    label: "Audio & Defaults",
+    description:
+      "Default narrator voice, pacing, subtitles, text cleanup, and optional AI disambiguation.",
+    categories: ["voice", "subtitles", "text", "speakers", "normalization", "llm"],
     icon: Mic2,
   },
   {
-    id: "subtitles",
-    label: "Subtitles & Reader",
-    description: "Control synced captions, karaoke highlighting, and speaker dialogue segmentation.",
-    categories: ["subtitles", "speakers", "text"],
-    icon: Subtitles,
-  },
-  {
-    id: "normalization",
-    label: "Text Cleanup",
-    description: "Control how numbers, currency, titles, and contractions are spoken aloud.",
-    categories: ["normalization", "substitutions"],
-    icon: Wand2,
-  },
-  {
-    id: "llm",
-    label: "AI Cleanup (LLM)",
-    description: "Optional OpenAI-compatible LLM endpoint for smart apostrophe and acronym disambiguation.",
-    categories: ["llm"],
-    icon: Sparkles,
-  },
-  {
-    id: "integrations",
-    label: "Connected Libraries",
-    description: "Connect Audiobookshelf auto-uploads and Calibre OPDS book browsing.",
+    id: "folders",
+    label: "Book Folders",
+    description: "Link local book folders to your Library and connect Audiobookshelf or Calibre.",
     categories: ["integrations"],
-    icon: Library,
+    icon: FolderOpen,
+  },
+  {
+    id: "providers",
+    label: "Providers & APIs",
+    description: "Local voice engines, connected OpenAI-compatible APIs, and offline weight caches.",
+    categories: [],
+    icon: Globe,
+  },
+  {
+    id: "pronunciations",
+    label: "Pronunciations",
+    description: "Teach Abogen how to speak tricky names, acronyms, and word substitutions.",
+    categories: ["substitutions"],
+    icon: Volume2,
   },
   {
     id: "system",
-    label: "System & Speed",
-    description: "Appearance theme, GPU acceleration, offline air-gapped mode, and maintenance tools.",
-    categories: ["performance", "ui", "system"],
+    label: "System & Developer",
+    description: "Hardware acceleration, fixed WebUI port, custom Python plugins, and maintenance.",
+    categories: ["performance", "system"],
     icon: Cpu,
   },
-] as const;
+];
 
-export function SettingsPage() {
-  const navigate = useNavigate();
+// Internal state / custom-handled keys excluded from generic SettingField rows
+const HIDDEN_SCHEMA_KEYS = new Set([
+  "default_tts_provider",
+  "default_tts_model",
+  "default_voice",
+  "selected_format",
+  "selected_voice",
+  "selected_profile_name",
+  "queue_override_settings",
+  "book_folders",
+  "favorite_voices",
+  "disabled_voices",
+]);
+
+const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
+
+/**
+ * Flat, scannable Settings workspace with zero hidden "advanced options" toggles
+ * and clean visual controls across all categories.
+ */
+export function SettingsPage({
+  modelNotice = null,
+}: {
+  modelNotice?: ModelDownloadNotice | null;
+}) {
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { setTheme } = useTheme();
-  const { playWavBlob } = useAudioDock();
+  const { playingKey, togglePreview } = useVoicePreview();
 
-  const [activeGroupId, setActiveGroupId] = useState<string>("general");
+  const initialSection = (searchParams.get("section") as SettingsSectionId) || "general";
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
+    SETTINGS_SECTIONS.some((s) => s.id === initialSection) ? initialSection : "general"
+  );
   const [searchQuery, setSearchQuery] = useState("");
-  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const [draftValues, setDraftValues] = useState<Record<string, unknown>>({});
   const [savedSnapshot, setSavedSnapshot] = useState<string>("");
@@ -95,17 +141,40 @@ export function SettingsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+
+  // Folders & Integrations state
+  const [newFolderPath, setNewFolderPath] = useState("");
+  const [absFolders, setAbsFolders] = useState<{ id: string; name?: string; fullPath?: string }[]>([]);
+
+  // Providers & Cache state
+  const [apiModalOpen, setApiModalOpen] = useState(false);
+  const [apiModalTab, setApiModalTab] = useState<"visual" | "json">("visual");
+  const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [providerBusy, setProviderBusy] = useState(false);
+
+  // Developer plugin scaffold state
+  const [pluginId, setPluginId] = useState("");
+  const [pluginName, setPluginName] = useState("");
+  const [pluginDesc, setPluginDesc] = useState("");
+
+  // Pronunciations & Testers state
+  const [pronLang, setPronLang] = useState("en");
+  const [pronToken, setPronToken] = useState("");
+  const [pronSpoken, setPronSpoken] = useState("");
+  const [pronVoice, setPronVoice] = useState("");
+  const [normSample, setNormSample] = useState(
+    "Dr. Evans paid $240 in 1998 for St. Jude's 2nd volume."
+  );
+  const [normOut, setNormOut] = useState<string | null>(null);
+
+  // LLM state
   const [llmModels, setLlmModels] = useState<{ id: string; label?: string }[]>([]);
   const [llmSample, setLlmSample] = useState(
     "I'll read the 1st edition at 3:30 p.m., Dr. Smith's favorite."
   );
-  const [llmPreviewOut, setLlmPreviewOut] = useState<string | null>(null);
-
-  const [normSample, setNormSample] = useState(
-    "Dr. Evans paid $240 in 1998 for St. Jude's 2nd volume."
-  );
-  const [normPreviewOut, setNormPreviewOut] = useState<string | null>(null);
-  const [absFolders, setAbsFolders] = useState<{ id: string; name?: string; fullPath?: string }[]>([]);
+  const [llmOut, setLlmOut] = useState<string | null>(null);
 
   const { data: settingsData } = useQuery({
     queryKey: ["settings"],
@@ -120,6 +189,26 @@ export function SettingsPage() {
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
+  });
+
+  const { data: foldersData } = useQuery({
+    queryKey: ["book-folders"],
+    queryFn: api.listBookFolders,
+  });
+
+  const { data: speakerConfigsData } = useQuery({
+    queryKey: ["speaker-configs"],
+    queryFn: api.getSpeakerConfigs,
+  });
+
+  const { data: cacheData, isLoading: cacheLoading } = useQuery({
+    queryKey: ["models-status"],
+    queryFn: api.getModelsStatus,
+  });
+
+  const { data: pronunciationsData } = useQuery({
+    queryKey: ["pronunciations", pronLang],
+    queryFn: () => api.listPronunciations(pronLang),
   });
 
   const { data: caps } = useQuery({
@@ -141,17 +230,10 @@ export function SettingsPage() {
     [draftValues, savedSnapshot]
   );
 
-  const schemaItems = schemaData?.schema ?? [];
-
-  const categoryToGroupLabel = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const grp of SETTING_GROUPS) {
-      for (const cat of grp.categories) {
-        map.set(cat, grp.label);
-      }
-    }
-    return map;
-  }, []);
+  const schemaItems = useMemo(
+    () => (schemaData?.schema ?? []).filter((item) => !HIDDEN_SCHEMA_KEYS.has(item.key)),
+    [schemaData]
+  );
 
   const byCategory = useMemo(() => {
     const map = new Map<string, SettingSchemaItem[]>();
@@ -163,20 +245,18 @@ export function SettingsPage() {
     return map;
   }, [schemaItems]);
 
-  const activeGroup = SETTING_GROUPS.find((g) => g.id === activeGroupId) ?? SETTING_GROUPS[0];
+  const activeGroup =
+    SETTINGS_SECTIONS.find((s) => s.id === activeSection) ?? SETTINGS_SECTIONS[0];
 
-  const groupItems = useMemo(() => {
-    const collected: SettingSchemaItem[] = [];
+  const sectionItems = useMemo(() => {
+    const out: SettingSchemaItem[] = [];
     for (const cat of activeGroup.categories) {
       for (const item of byCategory.get(cat) ?? []) {
-        collected.push(item);
+        out.push(item);
       }
     }
-    return collected;
+    return out;
   }, [activeGroup, byCategory]);
-
-  const basicItems = useMemo(() => groupItems.filter((i) => !i.advanced), [groupItems]);
-  const advancedItems = useMemo(() => groupItems.filter((i) => i.advanced), [groupItems]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -195,16 +275,6 @@ export function SettingsPage() {
       return hay.includes(q);
     });
   }, [schemaItems, searchQuery]);
-
-  const matchesIntegrationsSearch = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return false;
-    return (
-      "audiobookshelf calibre opds library upload url token".includes(q) ||
-      q.includes("audiobook") ||
-      q.includes("calibre")
-    );
-  }, [searchQuery]);
 
   const setField = (key: string, val: unknown) => {
     setDraftValues((prev) => ({ ...prev, [key]: val }));
@@ -256,218 +326,36 @@ export function SettingsPage() {
     }
   };
 
+  const providers = providersData?.providers ?? [];
+  const localProviders = providers.filter((p) => p.source !== "api");
+  const apiProviders = providers.filter((p) => p.source === "api");
+  const presets = providersData?.presets ?? [];
+  const defaultProviderId = String(draftValues.default_tts_provider || "kokoro");
+  const defaultVoiceId = String(draftValues.default_voice || "af_heart");
+  const activeProviderMeta = providers.find((p) => p.id === defaultProviderId);
+  const activeVoiceMeta = activeProviderMeta?.voices.find((v) => v.id === defaultVoiceId);
+
+  const folders = foldersData?.folders ?? [];
+  const speakerPresetNames = Object.keys(speakerConfigsData?.configs ?? {});
+  const voicesInstalled = (cacheData?.kokoro_voices ?? []).filter((v) => v.installed).length;
+  const voicesTotal = cacheData?.kokoro_voices.length ?? 0;
+
   const abs = ((draftValues.integrations as Record<string, Record<string, unknown>> | undefined)
     ?.audiobookshelf ?? {}) as Record<string, unknown>;
   const calibre = ((draftValues.integrations as Record<string, Record<string, unknown>> | undefined)
     ?.calibre_opds ?? {}) as Record<string, unknown>;
 
-  const providers = providersData?.providers ?? [];
-
-  const renderIntegrationsBlock = () => (
-    <div className="space-y-6">
-      {/* Audiobookshelf */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-semibold">Audiobookshelf</h3>
-            <p className="text-xs text-[var(--c-ink-2)]">
-              Automatically push finished audiobooks, covers, and chapters to your Audiobookshelf server.
-            </p>
-          </div>
-          <Switch
-            checked={Boolean(abs.enabled)}
-            onChange={(v) => setIntegrationField("audiobookshelf", "enabled", v)}
-          />
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--c-ink-2)]">Server URL</span>
-            <Input
-              value={String(abs.base_url ?? "")}
-              onChange={(e) => setIntegrationField("audiobookshelf", "base_url", e.target.value)}
-              placeholder="https://abs.example.com"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--c-ink-2)]">API Token</span>
-            <Input
-              type="password"
-              value={String(abs.api_token ?? "")}
-              onChange={(e) => setIntegrationField("audiobookshelf", "api_token", e.target.value)}
-              placeholder="Leave blank to keep saved token"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--c-ink-2)]">Library ID</span>
-            <Input
-              value={String(abs.library_id ?? "")}
-              onChange={(e) => setIntegrationField("audiobookshelf", "library_id", e.target.value)}
-              placeholder="lib_..."
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--c-ink-2)]">Folder ID or Path</span>
-            <Input
-              value={String(abs.folder_id ?? "")}
-              onChange={(e) => setIntegrationField("audiobookshelf", "folder_id", e.target.value)}
-              placeholder="fol_..."
-            />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
-            <input
-              type="checkbox"
-              checked={Boolean(abs.auto_upload)}
-              onChange={(e) =>
-                setIntegrationField("audiobookshelf", "auto_upload", e.target.checked)
-              }
-            />
-            <span>Automatically upload finished jobs</span>
-          </label>
-
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              onClick={async () => {
-                setError(null);
-                setNotice(null);
-                try {
-                  const res = await api.testAudiobookshelf({
-                    ...abs,
-                    use_saved_token: true,
-                  });
-                  setNotice(res.message);
-                } catch (err) {
-                  setError(err instanceof Error ? err.message : "Connection test failed");
-                }
-              }}
-            >
-              Test Connection
-            </Button>
-            <Button
-              size="sm"
-              onClick={async () => {
-                setError(null);
-                try {
-                  const res = await api.getAudiobookshelfFolders({
-                    ...abs,
-                    use_saved_token: true,
-                  });
-                  setAbsFolders(res.folders);
-                  setNotice(`Found ${res.folders.length} library folders.`);
-                } catch (err) {
-                  setError(err instanceof Error ? err.message : "Failed to load folders");
-                }
-              }}
-            >
-              <FolderSearch className="h-3.5 w-3.5" />
-              Browse Folders
-            </Button>
-          </div>
-        </div>
-
-        {absFolders.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {absFolders.map((f) => (
-              <Button
-                key={f.id}
-                size="sm"
-                variant="ghost"
-                onClick={() => setIntegrationField("audiobookshelf", "folder_id", f.id)}
-              >
-                {f.name || f.fullPath || f.id}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Calibre OPDS */}
-      <div className="border-t border-[var(--c-border)] pt-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-semibold">Calibre OPDS</h3>
-            <p className="text-xs text-[var(--c-ink-2)]">
-              Browse your Calibre library and import ebooks directly into Studio.
-            </p>
-          </div>
-          <Switch
-            checked={Boolean(calibre.enabled)}
-            onChange={(v) => setIntegrationField("calibre_opds", "enabled", v)}
-          />
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--c-ink-2)]">OPDS URL</span>
-            <Input
-              value={String(calibre.base_url ?? "")}
-              onChange={(e) => setIntegrationField("calibre_opds", "base_url", e.target.value)}
-              placeholder="http://localhost:8080/opds"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--c-ink-2)]">Username</span>
-            <Input
-              value={String(calibre.username ?? "")}
-              onChange={(e) => setIntegrationField("calibre_opds", "username", e.target.value)}
-              placeholder="Optional"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--c-ink-2)]">Password</span>
-            <Input
-              type="password"
-              value={String(calibre.password ?? "")}
-              onChange={(e) => setIntegrationField("calibre_opds", "password", e.target.value)}
-              placeholder="Blank keeps saved"
-            />
-          </label>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
-            <input
-              type="checkbox"
-              checked={Boolean(calibre.verify_ssl ?? true)}
-              onChange={(e) =>
-                setIntegrationField("calibre_opds", "verify_ssl", e.target.checked)
-              }
-            />
-            <span>Verify TLS/SSL certificates</span>
-          </label>
-          <Button
-            size="sm"
-            onClick={async () => {
-              setError(null);
-              setNotice(null);
-              try {
-                const res = await api.testCalibre({ ...calibre, use_saved_password: true });
-                setNotice(res.message);
-              } catch (err) {
-                setError(err instanceof Error ? err.message : "Test failed");
-              }
-            }}
-          >
-            Test Calibre OPDS
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-
   const isSearching = searchQuery.trim().length > 0;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 animate-fade-up">
-      {/* Header + Search Bar */}
+    <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
+      {/* Header + Save / Reset */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-          <p className="text-sm text-[var(--c-ink-2)]">
-            Every option explained in plain language. Search below or browse by category.
-          </p>
+          <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
+            {STRINGS.settings.title}
+          </h1>
+          <p className="text-sm text-[var(--c-ink-2)]">{STRINGS.settings.subtitle}</p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -485,7 +373,7 @@ export function SettingsPage() {
             }}
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Reset Defaults
+            {STRINGS.settings.resetDefaults}
           </Button>
           <Button
             variant={isDirty ? "accent" : "primary"}
@@ -494,7 +382,11 @@ export function SettingsPage() {
             onClick={() => void handleSave()}
           >
             <Save className="h-3.5 w-3.5" />
-            {saving ? "Saving..." : isDirty ? "Save Changes" : "Saved"}
+            {saving
+              ? STRINGS.settings.saving
+              : isDirty
+                ? STRINGS.settings.saveChanges
+                : STRINGS.settings.saved}
           </Button>
         </div>
       </div>
@@ -505,7 +397,7 @@ export function SettingsPage() {
         <Input
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder='Search any setting - e.g. "speed", "dark mode", "subtitles", "GPU", "OpenAI", "numbers"...'
+          placeholder={STRINGS.settings.searchPlaceholder}
           aria-label="Search settings"
           className="h-10 rounded-2xl pl-10 pr-10 text-sm"
         />
@@ -537,63 +429,51 @@ export function SettingsPage() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-base font-semibold">
-                Search results for &ldquo;{searchQuery.trim()}&rdquo;
+                Results for &ldquo;{searchQuery.trim()}&rdquo;
               </h2>
               <p className="text-xs text-[var(--c-ink-2)]">
-                Found {searchResults.length} matching{" "}
+                {searchResults.length} matching{" "}
                 {searchResults.length === 1 ? "setting" : "settings"}
-                {matchesIntegrationsSearch ? " plus Connected Libraries" : ""}.
               </p>
             </div>
             <Button size="sm" variant="ghost" onClick={() => setSearchQuery("")}>
-              Back to categories
+              Clear search
             </Button>
           </div>
-
-          {searchResults.length === 0 && !matchesIntegrationsSearch ? (
+          {searchResults.length === 0 ? (
             <div className="py-10 text-center text-sm text-[var(--c-ink-3)]">
-              No settings matched &ldquo;{searchQuery}&rdquo;. Try words like{" "}
-              <span className="font-medium text-[var(--c-ink-2)]">format</span>,{" "}
-              <span className="font-medium text-[var(--c-ink-2)]">voice</span>,{" "}
-              <span className="font-medium text-[var(--c-ink-2)]">gpu</span>, or{" "}
-              <span className="font-medium text-[var(--c-ink-2)]">subtitles</span>.
+              No settings matched &ldquo;{searchQuery}&rdquo;.
             </div>
           ) : (
             <div>
               {searchResults.map((item) => (
-                <SettingRow
+                <SettingsField
                   key={item.key}
                   item={item}
                   value={draftValues[item.key]}
                   onChange={(val) => setField(item.key, val)}
-                  categoryLabel={categoryToGroupLabel.get(item.category) ?? item.category}
+                  categoryLabel={item.category}
+                  speakerPresetNames={speakerPresetNames}
+                  llmModelChoices={llmModels}
                 />
               ))}
-              {matchesIntegrationsSearch && (
-                <div className="mt-4 border-t border-[var(--c-border)] pt-5">
-                  {renderIntegrationsBlock()}
-                </div>
-              )}
             </div>
           )}
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-4">
-          {/* Category Rail */}
-          <div className="space-y-1">
-            {SETTING_GROUPS.map((grp) => {
-              const Icon = grp.icon;
-              const active = activeGroupId === grp.id;
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
+          {/* Left Settings Navigation Rail */}
+          <nav className="md:col-span-3 space-y-1" aria-label="Settings categories">
+            {SETTINGS_SECTIONS.map((sec) => {
+              const Icon = sec.icon;
+              const active = activeSection === sec.id;
               return (
                 <button
-                  key={grp.id}
+                  key={sec.id}
                   type="button"
-                  onClick={() => {
-                    setActiveGroupId(grp.id);
-                    setShowAdvanced(false);
-                  }}
+                  onClick={() => setActiveSection(sec.id)}
                   className={cn(
-                    "flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer",
+                    "flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer",
                     active
                       ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                       : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
@@ -605,289 +485,903 @@ export function SettingsPage() {
                       active ? "text-[var(--c-accent)]" : "text-[var(--c-ink-3)]"
                     )}
                   />
-                  <span>{grp.label}</span>
+                  <span>{sec.label}</span>
                 </button>
               );
             })}
-          </div>
+          </nav>
 
-          {/* Active Category Panel */}
-          <Card className="p-5 md:col-span-3 space-y-5">
-            <div className="border-b border-[var(--c-border)] pb-3.5">
-              <h2 className="text-base font-semibold">{activeGroup.label}</h2>
-              <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">{activeGroup.description}</p>
-            </div>
+          {/* Active Section Body (Flat, Visible, Zero Hidden Advanced Walls) */}
+          <div className="md:col-span-9 space-y-5">
+            <Card className="p-5 space-y-5">
+              <div className="border-b border-[var(--c-border)] pb-3.5">
+                <h2 className="text-base font-semibold text-[var(--c-ink)]">
+                  {activeGroup.label}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">{activeGroup.description}</p>
+              </div>
 
-            {activeGroupId === "voice" && providers.length > 0 && (
-              <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold">Quick Default Model Picker</div>
-                    <div className="text-[11px] text-[var(--c-ink-2)]">
-                      Pick from all local engines and connected OpenAI-compatible APIs in one menu.
+              {/* Audio & Defaults: Unified Voice Picker Card */}
+              {activeSection === "audio" && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--c-border)] bg-[var(--c-elevated)]/45 p-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--c-accent-soft)] text-[var(--c-accent)]">
+                      <Mic2 className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--c-ink-2)]">
+                        Default Narrator Voice &amp; Provider
+                      </div>
+                      <div className="truncate text-sm font-semibold text-[var(--c-ink)]">
+                        {activeVoiceMeta?.display_name || defaultVoiceId} ·{" "}
+                        {activeProviderMeta ? formatProviderName(activeProviderMeta) : defaultProviderId}
+                      </div>
                     </div>
                   </div>
-                  <Button size="sm" variant="ghost" onClick={() => navigate("/models")}>
-                    Manage APIs
+                  <Button size="sm" variant="secondary" onClick={() => setVoicePickerOpen(true)}>
+                    Change Voice
                   </Button>
                 </div>
-                <ModelPicker
-                  fullWidth
-                  providers={providers}
-                  providerId={String(draftValues.default_tts_provider || "kokoro")}
-                  modelId={String(draftValues.default_tts_model || "")}
-                  onChange={(pid, mid) => {
-                    setField("default_tts_provider", pid);
-                    setField("default_tts_model", mid);
-                    const meta = providers.find((p) => p.id === pid);
-                    if (meta?.default_voice) setField("default_voice", meta.default_voice);
-                  }}
-                  onManageModels={() => navigate("/models")}
-                />
-              </div>
-            )}
+              )}
 
-            {activeGroupId === "integrations" ? (
-              renderIntegrationsBlock()
-            ) : (
-              <div>
-                {basicItems.map((item) => (
-                  <SettingRow
-                    key={item.key}
-                    item={item}
-                    value={draftValues[item.key]}
-                    onChange={(val) => setField(item.key, val)}
-                  />
-                ))}
+              {/* Generic Schema Fields for Sections with Categories */}
+              {sectionItems.length > 0 && (
+                <div>
+                  {sectionItems.map((item) => (
+                    <SettingsField
+                      key={item.key}
+                      item={item}
+                      value={draftValues[item.key]}
+                      onChange={(val) => setField(item.key, val)}
+                      speakerPresetNames={speakerPresetNames}
+                      llmModelChoices={llmModels}
+                    />
+                  ))}
+                </div>
+              )}
 
-                {advancedItems.length > 0 && (
-                  <div className="mt-3 pt-3 border-t border-[var(--c-border)]">
-                    <button
-                      type="button"
-                      onClick={() => setShowAdvanced((v) => !v)}
-                      className="flex items-center gap-2 text-xs font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
+              {/* Audio & Defaults: LLM Model Fetch & Test */}
+              {activeSection === "audio" && (
+                <div className="border-t border-[var(--c-border)] pt-4 space-y-3">
+                  <div className="text-xs font-semibold text-[var(--c-ink)]">
+                    AI Cleanup Connection &amp; Test
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const res = await api.listLLMModels({
+                            base_url: draftValues.llm_base_url,
+                            api_key: draftValues.llm_api_key,
+                            timeout: draftValues.llm_timeout,
+                          });
+                          const list = (res.models ?? []).map((m) =>
+                            typeof m === "string" ? { id: m, label: m } : m
+                          );
+                          setLlmModels(list);
+                          setNotice(`Loaded ${list.length} models from LLM endpoint.`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Failed to fetch LLM models");
+                        }
+                      }}
                     >
-                      <Sliders className="h-3.5 w-3.5" />
-                      <span>
-                        {showAdvanced ? "Hide" : "Show"} {advancedItems.length} advanced{" "}
-                        {advancedItems.length === 1 ? "option" : "options"}
-                      </span>
-                      {showAdvanced ? (
-                        <ChevronUp className="h-3.5 w-3.5" />
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Fetch Available Models
+                    </Button>
+                  </div>
+                  <Textarea
+                    rows={2}
+                    value={llmSample}
+                    onChange={(e) => setLlmSample(e.target.value)}
+                  />
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      setError(null);
+                      try {
+                        const res = await api.previewLLM({
+                          text: llmSample,
+                          base_url: draftValues.llm_base_url,
+                          api_key: draftValues.llm_api_key,
+                          model: draftValues.llm_model,
+                          prompt: draftValues.llm_prompt,
+                          timeout: draftValues.llm_timeout,
+                        });
+                        setLlmOut(res.normalized_text);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : "LLM test failed");
+                      }
+                    }}
+                  >
+                    Test AI Cleanup
+                  </Button>
+                  {llmOut !== null && (
+                    <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
+                      {llmOut}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Book Folders & Connected Libraries */}
+              {activeSection === "folders" && (
+                <div className="space-y-6">
+                  <div className="space-y-3">
+                    <div>
+                      <h3 className="text-sm font-semibold">Main Book Folders</h3>
+                      <p className="text-xs text-[var(--c-ink-2)]">
+                        Folders scanned for EPUB/PDF books and existing audiobooks in your Library.
+                      </p>
+                    </div>
+                    <FolderPicker
+                      value={newFolderPath}
+                      onChange={async (path) => {
+                        setNewFolderPath(path);
+                        if (!path) return;
+                        try {
+                          await api.addBookFolder(path);
+                          setNewFolderPath("");
+                          await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
+                          await queryClient.invalidateQueries({ queryKey: ["folder-books"] });
+                          setNotice("Book folder linked to Library.");
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Failed to add folder");
+                        }
+                      }}
+                      placeholder="Link a folder on disk..."
+                      buttonLabel={STRINGS.library.addFolder}
+                    />
+                    <div className="divide-y divide-[var(--c-border)] rounded-2xl border border-[var(--c-border)]">
+                      {folders.length === 0 ? (
+                        <div className="p-5 text-center text-xs text-[var(--c-ink-3)]">
+                          No main book folders configured yet.
+                        </div>
                       ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
+                        folders.map((folder) => (
+                          <div
+                            key={folder.path}
+                            className="flex items-center justify-between gap-3 p-3 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[var(--c-ink)]">{folder.name}</div>
+                              <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
+                                {folder.path}
+                              </div>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={async () => {
+                                await api.removeBookFolder(folder.path);
+                                await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        ))
                       )}
-                    </button>
-                    {showAdvanced && (
-                      <div className="mt-2">
-                        {advancedItems.map((item) => (
-                          <SettingRow
-                            key={item.key}
-                            item={item}
-                            value={draftValues[item.key]}
-                            onChange={(val) => setField(item.key, val)}
-                          />
+                    </div>
+                  </div>
+
+                  {/* Audiobookshelf */}
+                  <div className="border-t border-[var(--c-border)] pt-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-sm font-semibold">Audiobookshelf</h3>
+                        <p className="text-xs text-[var(--c-ink-2)]">
+                          Push finished audiobooks, covers, and chapters to your Audiobookshelf server.
+                        </p>
+                      </div>
+                      <Switch
+                        checked={Boolean(abs.enabled)}
+                        onChange={(v) => setIntegrationField("audiobookshelf", "enabled", v)}
+                        label="Enable Audiobookshelf"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="space-y-1">
+                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Server URL</span>
+                        <Input
+                          value={String(abs.base_url ?? "")}
+                          onChange={(e) => setIntegrationField("audiobookshelf", "base_url", e.target.value)}
+                          placeholder="https://abs.example.com"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-xs font-medium text-[var(--c-ink-2)]">API Token</span>
+                        <Input
+                          type="password"
+                          value={String(abs.api_token ?? "")}
+                          onChange={(e) => setIntegrationField("audiobookshelf", "api_token", e.target.value)}
+                          placeholder="Leave blank to keep saved token"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Library ID</span>
+                        <Input
+                          value={String(abs.library_id ?? "")}
+                          onChange={(e) => setIntegrationField("audiobookshelf", "library_id", e.target.value)}
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Folder</span>
+                        <Input
+                          value={String(abs.folder_id ?? "")}
+                          onChange={(e) => setIntegrationField("audiobookshelf", "folder_id", e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
+                        <Switch
+                          checked={Boolean(abs.auto_upload)}
+                          onChange={(v) => setIntegrationField("audiobookshelf", "auto_upload", v)}
+                          label="Automatically upload finished jobs"
+                        />
+                        <span>Automatically upload finished books</span>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          onClick={async () => {
+                            try {
+                              const res = await api.testAudiobookshelf({
+                                ...abs,
+                                use_saved_token: true,
+                              });
+                              setNotice(res.message);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Test failed");
+                            }
+                          }}
+                        >
+                          Test Connection
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={async () => {
+                            try {
+                              const res = await api.getAudiobookshelfFolders({
+                                ...abs,
+                                use_saved_token: true,
+                              });
+                              setAbsFolders(res.folders);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Failed to load folders");
+                            }
+                          }}
+                        >
+                          Load Folders
+                        </Button>
+                      </div>
+                    </div>
+                    {absFolders.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {absFolders.map((f) => (
+                          <Button
+                            key={f.id}
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setIntegrationField("audiobookshelf", "folder_id", f.id)}
+                          >
+                            {f.name || f.fullPath || f.id}
+                          </Button>
                         ))}
                       </div>
                     )}
                   </div>
-                )}
 
-                {activeGroupId === "normalization" && (
-                  <div className="mt-4 border-t border-[var(--c-border)] pt-4 space-y-2.5">
+                  {/* Calibre OPDS */}
+                  <div className="border-t border-[var(--c-border)] pt-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="text-sm font-semibold">Calibre OPDS</h3>
+                        <p className="text-xs text-[var(--c-ink-2)]">
+                          Browse your Calibre catalog inside New Audiobook.
+                        </p>
+                      </div>
+                      <Switch
+                        checked={Boolean(calibre.enabled)}
+                        onChange={(v) => setIntegrationField("calibre_opds", "enabled", v)}
+                        label="Enable Calibre OPDS"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label className="space-y-1">
+                        <span className="text-xs font-medium text-[var(--c-ink-2)]">OPDS URL</span>
+                        <Input
+                          value={String(calibre.base_url ?? "")}
+                          onChange={(e) => setIntegrationField("calibre_opds", "base_url", e.target.value)}
+                          placeholder="http://localhost:8080/opds"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Username</span>
+                        <Input
+                          value={String(calibre.username ?? "")}
+                          onChange={(e) => setIntegrationField("calibre_opds", "username", e.target.value)}
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Password</span>
+                        <Input
+                          type="password"
+                          value={String(calibre.password ?? "")}
+                          onChange={(e) => setIntegrationField("calibre_opds", "password", e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
+                        <Switch
+                          checked={Boolean(calibre.verify_ssl ?? true)}
+                          onChange={(v) => setIntegrationField("calibre_opds", "verify_ssl", v)}
+                          label="Verify SSL certificates"
+                        />
+                        <span>Verify SSL certificates</span>
+                      </div>
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            const res = await api.testCalibre({
+                              ...calibre,
+                              use_saved_password: true,
+                            });
+                            setNotice(res.message);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "Test failed");
+                          }
+                        }}
+                      >
+                        Test Calibre OPDS
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Providers & APIs */}
+              {activeSection === "providers" && (
+                <div className="space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-[var(--c-ink-2)]">
+                      Connect OpenAI-compatible voice APIs or manage local offline voice models.
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={providerBusy}
+                        onClick={async () => {
+                          setProviderBusy(true);
+                          try {
+                            await api.reloadProviders();
+                            await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                            setNotice("Reloaded providers.");
+                          } finally {
+                            setProviderBusy(false);
+                          }
+                        }}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Reload
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setEditingProvider(null);
+                          setApiModalTab("json");
+                          setApiModalOpen(true);
+                        }}
+                      >
+                        <Code2 className="h-3.5 w-3.5" />
+                        Edit JSON
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="accent"
+                        onClick={() => {
+                          setEditingProvider(null);
+                          setApiModalTab("visual");
+                          setApiModalOpen(true);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add API Provider
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Connected APIs */}
+                  <div className="space-y-2.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                      API Providers ({apiProviders.length})
+                    </h3>
+                    {apiProviders.length === 0 ? (
+                      <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-5 text-xs text-[var(--c-ink-2)]">
+                        No API providers connected yet. Click &ldquo;Add API Provider&rdquo; to connect OpenAI or any compatible endpoint.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {apiProviders.map((p) => (
+                          <div
+                            key={p.id}
+                            className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-3.5 space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Globe className="h-4 w-4 shrink-0 text-[var(--c-accent)]" />
+                                <span className="truncate text-sm font-semibold">{p.name}</span>
+                              </div>
+                              {p.id === defaultProviderId ? (
+                                <Badge tone="success">
+                                  <Check className="h-3 w-3" /> Default
+                                </Badge>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  onClick={async () => {
+                                    await api.setDefaultProvider(
+                                      p.id,
+                                      p.default_voice || undefined,
+                                      p.default_model || undefined
+                                    );
+                                    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                                  }}
+                                >
+                                  Set Default
+                                </Button>
+                              )}
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
+                              {p.base_url}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <Badge>{p.voices.length} voices</Badge>
+                              {p.has_api_key && (
+                                <Badge>
+                                  <KeyRound className="h-2.5 w-2.5" />
+                                  {p.api_key_masked}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="flex justify-end gap-1 border-t border-[var(--c-border)] pt-2">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={testingId === p.id}
+                                onClick={async () => {
+                                  setTestingId(p.id);
+                                  try {
+                                    const res = await api.testApiProvider({
+                                      provider_id: p.id,
+                                      base_url: p.base_url || "",
+                                      use_saved_key: true,
+                                    });
+                                    if (res.ok) setNotice(`${p.name}: ${res.message}`);
+                                    else setError(`${p.name}: ${res.message}`);
+                                  } finally {
+                                    setTestingId(null);
+                                  }
+                                }}
+                              >
+                                <PlugZap className="h-3.5 w-3.5" />
+                                {testingId === p.id ? "Testing..." : "Test"}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setEditingProvider(p);
+                                  setApiModalTab("visual");
+                                  setApiModalOpen(true);
+                                }}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={async () => {
+                                  await api.deleteApiProvider(p.id);
+                                  await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Local Voice Engines */}
+                  <div className="space-y-2.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                      Local Voice Engines ({localProviders.length})
+                    </h3>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {localProviders.map((p) => (
+                        <div
+                          key={p.id}
+                          className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Cpu className="h-4 w-4 text-emerald-500" />
+                              <span className="text-sm font-semibold">{formatProviderName(p)}</span>
+                            </div>
+                            <Badge>{p.voices.length} voices</Badge>
+                          </div>
+                          <p className="text-xs text-[var(--c-ink-2)]">{p.description}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Offline Model & Language Cache */}
+                  <div className="border-t border-[var(--c-border)] pt-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold">Offline Model &amp; Voice Cache</h3>
+                        <p className="text-xs text-[var(--c-ink-2)]">
+                          Pre-download Kokoro weights, voices, and spaCy models for offline use.
+                        </p>
+                      </div>
+                      {cacheData?.downloading ? (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={async () => {
+                            await api.cancelModelDownload();
+                            await queryClient.invalidateQueries({ queryKey: ["models-status"] });
+                          }}
+                        >
+                          <Square className="h-3.5 w-3.5" />
+                          Cancel
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={async () => {
+                            await api.startModelDownload();
+                            await queryClient.invalidateQueries({ queryKey: ["models-status"] });
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download All Missing
+                        </Button>
+                      )}
+                    </div>
+
+                    {modelNotice && (
+                      <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 space-y-1.5">
+                        <div className="flex justify-between text-xs">
+                          <span>{modelNotice.message}</span>
+                          <Badge>{modelNotice.status}</Badge>
+                        </div>
+                        {modelNotice.progress !== null && (
+                          <ProgressBar value={modelNotice.progress} accent />
+                        )}
+                      </div>
+                    )}
+
+                    {!cacheLoading && cacheData && (
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
+                        <div className="space-y-2">
+                          <div className="font-medium">Kokoro Core Files</div>
+                          <div className="divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
+                            {cacheData.kokoro_model.map((item) => (
+                              <div key={item.id} className="flex items-center justify-between px-3 py-2">
+                                <span className="font-mono">{item.label}</span>
+                                {item.installed ? (
+                                  <Badge tone="success">
+                                    <CheckCircle2 className="h-3 w-3" /> Cached
+                                  </Badge>
+                                ) : (
+                                  <Badge>
+                                    <CircleDashed className="h-3 w-3" /> Missing
+                                  </Badge>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                          <div className="space-y-1 pt-1">
+                            <div className="flex justify-between">
+                              <span>
+                                Voices ({voicesInstalled}/{voicesTotal})
+                              </span>
+                            </div>
+                            <ProgressBar
+                              value={voicesTotal > 0 ? voicesInstalled / voicesTotal : 0}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="font-medium">spaCy Language Models</div>
+                          <div className="max-h-48 overflow-y-auto space-y-1">
+                            {cacheData.spacy_models.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex items-center justify-between rounded-xl border border-[var(--c-border)] px-3 py-1.5"
+                              >
+                                <span className="font-mono">{item.label}</span>
+                                {item.installed ? (
+                                  <Badge tone="success">Installed</Badge>
+                                ) : (
+                                  <Badge>Missing</Badge>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Pronunciations */}
+              {activeSection === "pronunciations" && (
+                <div className="space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold">Global Pronunciation Dictionary</div>
+                    <Select
+                      value={pronLang}
+                      onChange={(e) => setPronLang(e.target.value)}
+                      className="h-8 w-28 text-xs"
+                    >
+                      {PRONUNCIATION_LANGS.map((l) => (
+                        <option key={l} value={l}>
+                          {l.toUpperCase()}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <Input
+                      value={pronToken}
+                      onChange={(e) => setPronToken(e.target.value)}
+                      placeholder="Word (e.g. Acheron)"
+                    />
+                    <Input
+                      value={pronSpoken}
+                      onChange={(e) => setPronSpoken(e.target.value)}
+                      placeholder="Speak as (e.g. Ack-uh-ron)"
+                    />
+                    <Input
+                      value={pronVoice}
+                      onChange={(e) => setPronVoice(e.target.value)}
+                      placeholder="Voice filter (optional)"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!pronToken.trim()}
+                    onClick={async () => {
+                      await api.savePronunciation({
+                        language: pronLang,
+                        token: pronToken.trim(),
+                        pronunciation: pronSpoken.trim(),
+                        voice: pronVoice.trim() || null,
+                      });
+                      setPronToken("");
+                      setPronSpoken("");
+                      setPronVoice("");
+                      await queryClient.invalidateQueries({ queryKey: ["pronunciations", pronLang] });
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Pronunciation Rule
+                  </Button>
+
+                  <div className="max-h-64 divide-y divide-[var(--c-border)] overflow-y-auto rounded-xl border border-[var(--c-border)]">
+                    {(pronunciationsData?.overrides ?? []).length === 0 ? (
+                      <div className="p-5 text-center text-xs text-[var(--c-ink-3)]">
+                        No pronunciation rules saved for {pronLang.toUpperCase()}.
+                      </div>
+                    ) : (
+                      (pronunciationsData?.overrides ?? []).map((item, idx) => {
+                        const tok = String(item.token ?? "");
+                        return (
+                          <div
+                            key={`${tok}-${idx}`}
+                            className="flex items-center justify-between p-2.5 text-xs"
+                          >
+                            <div>
+                              <span className="font-medium">{tok}</span>
+                              <span className="mx-2 text-[var(--c-ink-3)]">-&gt;</span>
+                              <span className="font-mono">{String(item.pronunciation ?? "")}</span>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={async () => {
+                                await api.deletePronunciation(tok, pronLang);
+                                await queryClient.invalidateQueries({
+                                  queryKey: ["pronunciations", pronLang],
+                                });
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Live Cleanup Tester */}
+                  <div className="border-t border-[var(--c-border)] pt-4 space-y-2.5">
                     <div className="text-xs font-semibold">Live Text Cleanup Tester</div>
                     <Textarea
-                      rows={3}
+                      rows={2}
                       value={normSample}
                       onChange={(e) => setNormSample(e.target.value)}
                     />
                     <div className="flex flex-wrap gap-2">
                       <Button
                         size="sm"
+                        variant="secondary"
                         onClick={async () => {
-                          setError(null);
-                          try {
-                            const res = await api.previewNormalization(normSample);
-                            setNormPreviewOut(res.normalized_text);
-                          } catch (err) {
-                            setError(
-                              err instanceof Error ? err.message : "Normalization test failed"
-                            );
-                          }
+                          const res = await api.previewNormalization(normSample);
+                          setNormOut(res.normalized_text);
                         }}
                       >
                         <Sparkles className="h-3.5 w-3.5" />
                         Preview Cleaned Text
                       </Button>
-                      {normPreviewOut && (
+                      {normOut && (
                         <Button
                           size="sm"
-                          onClick={async () => {
-                            const blob = await api.previewVoice({
-                              text: normPreviewOut,
-                              voice: String(draftValues.default_voice || "af_heart"),
-                              tts_provider: String(draftValues.default_tts_provider || "kokoro"),
-                              tts_model: String(draftValues.default_tts_model || ""),
-                            });
-                            playWavBlob(blob, "Normalization Audio Preview");
-                          }}
+                          onClick={() =>
+                            void togglePreview("settings:norm", {
+                              text: normOut,
+                              voice: defaultVoiceId,
+                              tts_provider: defaultProviderId,
+                            })
+                          }
                         >
                           <Volume2 className="h-3.5 w-3.5" />
-                          Listen
+                          {playingKey === "settings:norm" ? "Stop" : "Listen"}
                         </Button>
                       )}
                     </div>
-                    {normPreviewOut !== null && (
+                    {normOut !== null && (
                       <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
-                        {normPreviewOut}
+                        {normOut}
                       </div>
                     )}
                   </div>
-                )}
+                </div>
+              )}
 
-                {activeGroupId === "llm" && (
-                  <div className="mt-4 border-t border-[var(--c-border)] pt-4 space-y-3">
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        onClick={async () => {
-                          setError(null);
-                          try {
-                            const res = await api.listLLMModels({
-                              base_url: draftValues.llm_base_url,
-                              api_key: draftValues.llm_api_key,
-                              timeout: draftValues.llm_timeout,
-                            });
-                            const list = (res.models ?? []).map((m) =>
-                              typeof m === "string" ? { id: m, label: m } : m
-                            );
-                            setLlmModels(list);
-                            setNotice(`Loaded ${list.length} models from endpoint.`);
-                          } catch (err) {
-                            setError(
-                              err instanceof Error ? err.message : "Failed to fetch models"
-                            );
-                          }
-                        }}
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        Fetch Available Models
-                      </Button>
-                      {llmModels.length > 0 && (
-                        <Select
-                          value={String(draftValues.llm_model ?? "")}
-                          onChange={(e) => setField("llm_model", e.target.value)}
-                          className="h-8 w-64 text-xs"
-                        >
-                          {llmModels.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.label || m.id}
-                            </option>
-                          ))}
-                        </Select>
-                      )}
+              {/* System & Developer */}
+              {activeSection === "system" && (
+                <div className="space-y-5 border-t border-[var(--c-border)] pt-4">
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-2">
+                      <FolderPlus className="h-4 w-4 text-[var(--c-ink-2)]" />
+                      <div>
+                        <h3 className="text-sm font-semibold">Custom Local Python Plugins</h3>
+                        <p className="text-xs text-[var(--c-ink-3)]">
+                          Scaffold a starter plugin inside{" "}
+                          <code className="font-mono">
+                            {providersData?.user_plugins_dir ?? "~/.abogen/plugins"}
+                          </code>
+                        </p>
+                      </div>
                     </div>
-
-                    <div className="space-y-2">
-                      <div className="text-xs font-semibold">Test AI Cleanup Prompt</div>
-                      <Textarea
-                        rows={2}
-                        value={llmSample}
-                        onChange={(e) => setLlmSample(e.target.value)}
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      <Input
+                        value={pluginId}
+                        onChange={(e) => setPluginId(e.target.value)}
+                        placeholder="Plugin ID (e.g. piper_local)"
                       />
+                      <Input
+                        value={pluginName}
+                        onChange={(e) => setPluginName(e.target.value)}
+                        placeholder="Display Name"
+                      />
+                      <Input
+                        value={pluginDesc}
+                        onChange={(e) => setPluginDesc(e.target.value)}
+                        placeholder="Short description..."
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!pluginId.trim() || !pluginName.trim()}
+                      onClick={async () => {
+                        try {
+                          const res = await api.scaffoldProvider({
+                            id: pluginId.trim(),
+                            name: pluginName.trim(),
+                            description: pluginDesc.trim() || "Custom TTS plugin",
+                          });
+                          setPluginId("");
+                          setPluginName("");
+                          setPluginDesc("");
+                          await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                          setNotice(`Created starter plugin at ${res.created_dir}`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Failed to scaffold plugin");
+                        }
+                      }}
+                    >
+                      Create Plugin Template
+                    </Button>
+                  </div>
+
+                  {caps?.local_machine && (
+                    <div className="flex flex-wrap gap-2 border-t border-[var(--c-border)] pt-4">
                       <Button
                         size="sm"
+                        variant="secondary"
                         onClick={async () => {
-                          setError(null);
-                          try {
-                            const res = await api.previewLLM({
-                              text: llmSample,
-                              base_url: draftValues.llm_base_url,
-                              api_key: draftValues.llm_api_key,
-                              model: draftValues.llm_model,
-                              prompt: draftValues.llm_prompt,
-                              context_mode: draftValues.llm_context_mode,
-                              timeout: draftValues.llm_timeout,
-                            });
-                            setLlmPreviewOut(res.normalized_text);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : "LLM preview failed");
-                          }
+                          const res = await api.clearCache();
+                          setNotice(`Cleared ${res.cleared_entries} cached items.`);
                         }}
                       >
-                        Run Prompt Test
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Clear Temporary Cache
                       </Button>
-                      {llmPreviewOut !== null && (
-                        <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
-                          {llmPreviewOut}
-                        </div>
-                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={async () => {
+                          const res = await api.createShortcut();
+                          setNotice(`Shortcut created at ${res.path}`);
+                        }}
+                      >
+                        Create Desktop Shortcut
+                      </Button>
                     </div>
-                  </div>
-                )}
-
-                {activeGroupId === "system" && caps?.local_machine && (
-                  <div className="mt-4 flex flex-wrap gap-2 border-t border-[var(--c-border)] pt-4">
-                    <Button
-                      size="sm"
-                      onClick={async () => {
-                        const res = await api.clearCache();
-                        setNotice(`Cleared ${res.cleared_entries} temporary cache entries.`);
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Clear Temporary Cache
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={async () => {
-                        const res = await api.createShortcut();
-                        setNotice(`Desktop shortcut created: ${res.path}`);
-                      }}
-                    >
-                      Create Desktop Shortcut
-                    </Button>
-                  </div>
-                )}
-              </div>
-            )}
-          </Card>
-        </div>
-      )}
-
-      {/* Floating Unsaved Changes Bar */}
-      {isDirty && (
-        <div className="sticky bottom-4 z-30 flex items-center justify-between gap-3 rounded-2xl border border-[var(--c-accent)]/40 bg-[var(--c-surface)] px-4 py-3 shadow-xl">
-          <div className="flex items-center gap-2 text-xs">
-            <Badge tone="accent">Unsaved changes</Badge>
-            <span className="text-[var(--c-ink-2)]">
-              Save your changes to apply them to future audiobooks.
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                if (settingsData?.settings) {
-                  setDraftValues(structuredClone(settingsData.settings));
-                }
-              }}
-            >
-              Discard
-            </Button>
-            <Button
-              size="sm"
-              variant="accent"
-              disabled={saving}
-              onClick={() => void handleSave()}
-            >
-              <Save className="h-3.5 w-3.5" />
-              {saving ? "Saving..." : "Save Changes"}
-            </Button>
+                  )}
+                </div>
+              )}
+            </Card>
           </div>
         </div>
       )}
+
+      <VoicePickerModal
+        open={voicePickerOpen}
+        onClose={() => setVoicePickerOpen(false)}
+        providers={providers}
+        selectedProviderId={defaultProviderId}
+        selectedVoiceId={defaultVoiceId}
+        favoriteVoices={providersData?.favorite_voices ?? []}
+        disabledVoices={providersData?.disabled_voices ?? []}
+        onSelect={({ providerId, modelId, voiceId }) => {
+          setField("default_tts_provider", providerId);
+          setField("default_tts_model", modelId);
+          setField("default_voice", voiceId);
+        }}
+      />
+
+      <ApiProviderModal
+        open={apiModalOpen}
+        onClose={() => setApiModalOpen(false)}
+        presets={presets}
+        editingProvider={editingProvider}
+        initialTab={apiModalTab}
+        onSaved={() => {
+          setNotice("API provider configuration saved.");
+        }}
+      />
     </div>
   );
 }

@@ -49,6 +49,17 @@ export interface JobResultDTO {
   artifacts: Record<string, string>;
 }
 
+export interface JobBookMeta {
+  title?: string;
+  author?: string;
+  chapter_count?: number;
+  duration_seconds?: number | null;
+  has_cover?: boolean;
+  voice_label?: string;
+  provider_id?: string;
+  folder_path?: string | null;
+}
+
 export interface JobDTO {
   id: string;
   created_at: number;
@@ -57,6 +68,50 @@ export interface JobDTO {
   request: Record<string, unknown>;
   state: JobStateDTO;
   result: JobResultDTO;
+  book_meta?: JobBookMeta;
+}
+
+export interface JobChapterDTO {
+  index: number;
+  title: string;
+  status: "pending" | "generating" | "ready" | "failed" | string;
+  start: number;
+  end: number;
+  duration: number;
+  voice: string;
+  characters: number;
+}
+
+export interface BookFolderInfo {
+  path: string;
+  name: string;
+  exists: boolean;
+  book_count: number;
+  audiobook_count: number;
+}
+
+export interface FolderBookItem {
+  path: string;
+  folder: string;
+  name: string;
+  title: string;
+  author: string;
+  kind: "source" | "audiobook";
+  extension: string;
+  size_bytes: number;
+  modified_at: number;
+  duration_seconds: number | null;
+  chapter_count: number | null;
+  has_cover: boolean;
+}
+
+export interface ProcessedChapterPreview {
+  id: string;
+  index: number;
+  raw_text: string;
+  processed_text: string;
+  word_count: number;
+  estimated_seconds: number;
 }
 
 export interface JobEventDTO {
@@ -185,6 +240,9 @@ export interface ProviderDescriptor {
 export interface ProvidersResponse {
   default_provider: string;
   default_model?: string;
+  default_voice?: string;
+  favorite_voices?: string[];
+  disabled_voices?: string[];
   plugin_dirs: string[];
   user_plugins_dir: string;
   api_providers_file?: string;
@@ -210,7 +268,7 @@ export interface SettingSchemaItem {
   valid_values: string[] | null;
   scope: string;
   category: string;
-  widget: "toggle" | "select" | "slider" | "number" | "text" | "secret" | "textarea" | "list";
+  widget: "toggle" | "select" | "slider" | "number" | "text" | "secret" | "textarea" | "list" | "folder";
   description: string;
   label?: string;
   help_text?: string;

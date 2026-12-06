@@ -1,12 +1,16 @@
 import { apiBlob, apiFetch } from "./http";
 import type {
   ApiProviderTestResponse,
+  BookFolderInfo,
   Capabilities,
   DraftDTO,
+  FolderBookItem,
   FsListResponse,
+  JobChapterDTO,
   JobDTO,
   JobEventDTO,
   ModelsStatusResponse,
+  ProcessedChapterPreview,
   ProvidersResponse,
   ReaderManifest,
   SettingSchemaItem,
@@ -78,6 +82,47 @@ export const api = {
     }),
   getReaderManifest: (jobId: string) =>
     apiFetch<ReaderManifest>(`/api/jobs/${encodeURIComponent(jobId)}/reader/manifest`),
+  getJobChapters: (jobId: string) =>
+    apiFetch<{ chapters: JobChapterDTO[] }>(`/api/jobs/${encodeURIComponent(jobId)}/chapters`),
+  reorderJob: (jobId: string, direction: "up" | "down") =>
+    apiFetch<{ status: string }>(`/api/jobs/${encodeURIComponent(jobId)}/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ direction }),
+    }),
+  regenerateJobChapter: (
+    jobId: string,
+    chapterIndex: number,
+    payload: { voice?: string; tts_provider?: string; tts_model?: string; text?: string }
+  ) =>
+    apiFetch<JobDTO>(
+      `/api/jobs/${encodeURIComponent(jobId)}/chapters/${chapterIndex}/regenerate`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Library Book Folders
+  listBookFolders: () => apiFetch<{ folders: BookFolderInfo[] }>("/api/library/folders"),
+  addBookFolder: (path: string) =>
+    apiFetch<{ folders: BookFolderInfo[] }>("/api/library/folders", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  removeBookFolder: (path: string) =>
+    apiFetch<{ folders: BookFolderInfo[] }>(
+      `/api/library/folders?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" }
+    ),
+  listFolderBooks: (params: { folder?: string; kind?: "source" | "audiobook" } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.folder) qs.set("folder", params.folder);
+    if (params.kind) qs.set("kind", params.kind);
+    const query = qs.toString();
+    return apiFetch<{ books: FolderBookItem[] }>(
+      query ? `/api/library/folders/books?${query}` : "/api/library/folders/books"
+    );
+  },
 
   // Drafts
   listDrafts: () => apiFetch<{ drafts: DraftDTO[] }>("/api/drafts"),
@@ -127,6 +172,17 @@ export const api = {
       body: form,
     });
   },
+  previewProcessedChapters: (
+    draftId: string,
+    payload: { chapter_index?: number; text?: string } = {}
+  ) =>
+    apiFetch<{ chapters: ProcessedChapterPreview[] }>(
+      `/api/drafts/${encodeURIComponent(draftId)}/chapters/preview-processed`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
 
   // AI Models, Local Plugins & API Providers
   getProviders: () => apiFetch<ProvidersResponse>("/api/providers"),

@@ -1,40 +1,50 @@
 import React, { useEffect, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
-  BookOpen,
+  Activity,
   Command,
   Cpu,
-  Headphones,
-  ListOrdered,
+  Library,
   Menu,
   Mic2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
+  PlusCircle,
   Settings,
-  Sliders,
-  Sparkles,
   Sun,
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { STRINGS } from "../../i18n/strings";
 import { useTheme } from "../../lib/theme";
-import { AudioDock } from "../AudioDock";
-import { ApiProviderModal } from "../models/ApiProviderModal";
-import { ModelPicker } from "../models/ModelPicker";
-import { Button, StatusDot, cn } from "../ui";
+import { BookPlayerBar } from "../player/BookPlayerBar";
+import { Button, cn } from "../ui";
+import { ActivityDrawer } from "./ActivityDrawer";
 import { CommandPalette } from "./CommandPalette";
 
 const NAV_ITEMS = [
-  { to: "/queue", label: "Library & Queue", icon: ListOrdered },
-  { to: "/voices", label: "Voices", icon: Mic2 },
-  { to: "/models", label: "Models & APIs", icon: Sparkles },
-  { to: "/overrides", label: "Pronunciations", icon: Sliders },
-  { to: "/books", label: "Calibre Books", icon: BookOpen },
+  { to: "/", label: STRINGS.nav.library, icon: Library, end: true },
+  { to: "/new", label: STRINGS.nav.newAudiobook, icon: PlusCircle, end: false },
+  { to: "/voices", label: STRINGS.nav.voices, icon: Mic2, end: false },
+  { to: "/settings", label: STRINGS.nav.settings, icon: Settings, end: false },
 ];
 
+function getHeaderTitle(pathname: string): string {
+  if (pathname === "/") return STRINGS.nav.library;
+  if (pathname.startsWith("/new")) return STRINGS.nav.newAudiobook;
+  if (pathname.startsWith("/voices")) return STRINGS.nav.voices;
+  if (pathname.startsWith("/settings")) return STRINGS.nav.settings;
+  if (pathname.includes("/reader")) return "Reader";
+  if (pathname.startsWith("/books/")) return "Audiobook";
+  return STRINGS.appName;
+}
+
+/**
+ * Calm global navigation shell: workflow-first 4-item sidebar, clean header
+ * with no model selector, global Activity drawer, and persistent BookPlayerBar.
+ */
 export function AppShell({
   sseConnected,
   children,
@@ -43,22 +53,16 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const location = useLocation();
   const { resolvedTheme, setTheme } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [addApiOpen, setAddApiOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
 
   const { data: caps } = useQuery({
     queryKey: ["capabilities"],
     queryFn: api.getCapabilities,
-    staleTime: 60_000,
-  });
-
-  const { data: providersData } = useQuery({
-    queryKey: ["providers"],
-    queryFn: api.getProviders,
     staleTime: 60_000,
   });
 
@@ -73,12 +77,9 @@ export function AppShell({
     ["pending", "running", "paused"].includes(j.state.status)
   );
   const runningJob = activeJobs.find((j) => j.state.status === "running") ?? activeJobs[0];
-  const recentJobs = jobs.slice(0, 6);
-
-  const providers = providersData?.providers ?? [];
-  const activeProvider = providersData?.default_provider || providers[0]?.id || "kokoro";
-  const activeModel = providersData?.default_model || undefined;
-  const presets = providersData?.presets ?? [];
+  const failedCount = jobs.filter((j) => j.state.status === "failed").length;
+  const ringProgress = runningJob ? Math.max(0.05, Math.min(1, runningJob.state.progress)) : 0;
+  const ringCircumference = 2 * Math.PI * 6;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -96,27 +97,26 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [navigate]);
 
-  const handleSelectDefaultModel = async (providerId: string, modelId: string) => {
-    const target = providers.find((p) => p.id === providerId);
-    await api.setDefaultProvider(
-      providerId,
-      target?.default_voice || undefined,
-      modelId || undefined
-    );
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
-    await queryClient.invalidateQueries({ queryKey: ["settings"] });
-  };
+  useEffect(() => {
+    const handler = () => setActivityOpen(true);
+    window.addEventListener("abogen:open-activity", handler);
+    return () => window.removeEventListener("abogen:open-activity", handler);
+  }, []);
+
+  const sectionTitle = getHeaderTitle(location.pathname);
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
-      {/* Brand & Sidebar Collapse */}
+      {/* Brand & Collapse */}
       <div className="flex h-13 items-center justify-between px-3">
         {!collapsed && (
           <Link to="/" className="flex items-center gap-2.5 text-sm font-semibold tracking-tight">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--c-accent)] text-xs font-bold text-white shadow-sm">
               a
             </span>
-            <span className="text-[15px] font-semibold text-[var(--c-ink)]">abogen</span>
+            <span className="text-[15px] font-semibold text-[var(--c-ink)]">
+              {STRINGS.appName}
+            </span>
           </Link>
         )}
         <Button
@@ -125,6 +125,7 @@ export function AppShell({
           onClick={() => setCollapsed((c) => !c)}
           className="hidden md:inline-flex rounded-lg px-2"
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
         >
           {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </Button>
@@ -133,131 +134,43 @@ export function AppShell({
           variant="ghost"
           onClick={() => setMobileOpen(false)}
           className="md:hidden rounded-lg px-2"
+          aria-label="Close menu"
         >
           <X className="h-4 w-4" />
         </Button>
       </div>
 
-      {/* Primary New Audiobook CTA */}
-      <div className="px-2.5 pb-2.5">
-        <Link to="/" onClick={() => setMobileOpen(false)}>
-          <button
-            type="button"
-            className={cn(
-              "flex w-full items-center gap-2 rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/70 px-3 py-2 text-[13px] font-medium text-[var(--c-ink)] hover:bg-[var(--c-active)] transition-colors cursor-pointer",
-              collapsed && "justify-center px-0"
-            )}
-            title="New audiobook"
-          >
-            <Plus className="h-4 w-4 shrink-0 text-[var(--c-accent)]" />
-            {!collapsed && <span>New Audiobook</span>}
-          </button>
-        </Link>
-      </div>
-
-      {/* Main Nav + Recent Books */}
-      <nav className="flex-1 overflow-y-auto px-2 py-1 space-y-5">
-        <div className="space-y-0.5">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={() => setMobileOpen(false)}
-                className={({ isActive }) =>
-                  cn(
-                    "flex items-center justify-between rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors",
-                    isActive
-                      ? "bg-[var(--c-active)] text-[var(--c-ink)]"
-                      : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
-                  )
-                }
-                title={collapsed ? item.label : undefined}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {!collapsed && <span className="truncate">{item.label}</span>}
-                </span>
-                {!collapsed && item.to === "/queue" && activeJobs.length > 0 && (
-                  <span className="rounded-full bg-[var(--c-accent)] px-1.5 py-0.2 text-[10px] font-semibold text-white">
-                    {activeJobs.length}
-                  </span>
-                )}
-              </NavLink>
-            );
-          })}
-        </div>
-
-        {!collapsed && recentJobs.length > 0 && (
-          <div className="space-y-1">
-            <div className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-              Recent Books
-            </div>
-            <div className="space-y-0.5">
-              {recentJobs.map((job) => {
-                const isLive = ["running", "paused", "completed"].includes(job.state.status);
-                const target = isLive
-                  ? `/jobs/${encodeURIComponent(job.id)}/reader`
-                  : `/jobs/${encodeURIComponent(job.id)}`;
-                return (
-                  <NavLink
-                    key={job.id}
-                    to={target}
-                    onClick={() => setMobileOpen(false)}
-                    className={({ isActive }) =>
-                      cn(
-                        "flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs transition-colors",
-                        isActive
-                          ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
-                          : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
-                      )
-                    }
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <StatusDot status={job.state.status} />
-                      <span className="truncate">{job.original_filename || "Untitled"}</span>
-                    </span>
-                    {job.state.status === "running" && (
-                      <span className="shrink-0 font-mono text-[10px] text-[var(--c-accent)]">
-                        {Math.round(job.state.progress * 100)}%
-                      </span>
-                    )}
-                  </NavLink>
-                );
-              })}
-            </div>
-          </div>
-        )}
+      {/* Primary Workflow Destinations */}
+      <nav className="flex-1 overflow-y-auto px-2 py-2 space-y-1" aria-label="Main navigation">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              onClick={() => setMobileOpen(false)}
+              className={({ isActive }) =>
+                cn(
+                  "flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] font-medium transition-colors",
+                  isActive
+                    ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                    : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+                  collapsed && "justify-center px-0"
+                )
+              }
+              title={collapsed ? item.label : undefined}
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              {!collapsed && <span className="truncate">{item.label}</span>}
+            </NavLink>
+          );
+        })}
       </nav>
 
-      {/* Footer */}
+      {/* Footer Status & Utilities */}
       <div className="border-t border-[var(--c-border)] p-2 space-y-1">
-        <NavLink
-          to="/settings"
-          onClick={() => setMobileOpen(false)}
-          className={({ isActive }) =>
-            cn(
-              "flex items-center justify-between rounded-xl px-2.5 py-2 text-[13px] font-medium transition-colors",
-              isActive
-                ? "bg-[var(--c-active)] text-[var(--c-ink)]"
-                : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
-            )
-          }
-          title={collapsed ? "Settings (Ctrl+,)" : undefined}
-        >
-          <span className="flex items-center gap-2.5">
-            <Settings className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>Settings</span>}
-          </span>
-          {!collapsed && (
-            <kbd className="rounded border border-[var(--c-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--c-ink-3)]">
-              Ctrl+,
-            </kbd>
-          )}
-        </NavLink>
-
-        <div className={cn("flex items-center gap-1 pt-0.5", collapsed && "flex-col")}>
+        <div className={cn("flex items-center gap-1", collapsed && "flex-col")}>
           {!collapsed && (
             <div className="flex flex-1 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] text-[var(--c-ink-3)]">
               <span
@@ -268,14 +181,17 @@ export function AppShell({
                 title={sseConnected ? "Live updates connected" : "Reconnecting..."}
               />
               <Cpu className="h-3 w-3" />
-              <span className="truncate">{caps?.gpu_available ? "GPU Ready" : "CPU Mode"}</span>
+              <span className="truncate">
+                {caps?.gpu_available ? STRINGS.nav.gpuReady : STRINGS.nav.cpuMode}
+              </span>
             </div>
           )}
           <Button
             size="sm"
             variant="ghost"
             onClick={() => setPaletteOpen(true)}
-            title="Quick Command Search (Ctrl+K)"
+            title={STRINGS.nav.commandSearch}
+            aria-label={STRINGS.nav.commandSearch}
             className="rounded-lg px-2"
           >
             <Command className="h-3.5 w-3.5" />
@@ -284,7 +200,8 @@ export function AppShell({
             size="sm"
             variant="ghost"
             onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-            title="Switch light/dark theme"
+            title={STRINGS.nav.switchTheme}
+            aria-label={STRINGS.nav.switchTheme}
             className="rounded-lg px-2"
           >
             {resolvedTheme === "dark" ? (
@@ -300,11 +217,11 @@ export function AppShell({
 
   return (
     <div className="flex h-full overflow-hidden bg-[var(--c-canvas)] text-[var(--c-ink)]">
-      {/* Desktop Sidebar (Lighter panel than content canvas) */}
+      {/* Desktop Sidebar */}
       <aside
         className={cn(
           "hidden md:flex shrink-0 flex-col border-r border-[var(--c-border)] bg-[var(--c-sidebar)] transition-all duration-150",
-          collapsed ? "w-14" : "w-62"
+          collapsed ? "w-14" : "w-58"
         )}
       >
         {sidebarContent}
@@ -325,8 +242,9 @@ export function AppShell({
         </div>
       )}
 
-      {/* Main Content (Darker area in dark mode) */}
+      {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--c-canvas)]">
+        {/* Clean Minimal Global Header (Zero Model Selector) */}
         <header className="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-[var(--c-border)]/70 px-4 md:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <Button
@@ -334,68 +252,104 @@ export function AppShell({
               variant="ghost"
               onClick={() => setMobileOpen(true)}
               className="md:hidden rounded-lg px-2"
+              aria-label="Open navigation menu"
             >
               <Menu className="h-4 w-4" />
             </Button>
-            {providers.length > 0 && (
-              <ModelPicker
-                compact
-                providers={providers}
-                providerId={activeProvider}
-                modelId={activeModel}
-                onChange={(pid, mid) => void handleSelectDefaultModel(pid, mid)}
-                onAddProvider={() => setAddApiOpen(true)}
-                onManageModels={() => navigate("/models")}
-                onReloadProviders={async () => {
-                  await api.reloadProviders();
-                  await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                }}
-              />
-            )}
+            <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--c-ink)]">
+              {sectionTitle}
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
-            {runningJob && (
-              <Link
-                to={`/jobs/${encodeURIComponent(runningJob.id)}/reader`}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--c-accent)]/40 bg-[var(--c-accent-soft)] px-3 py-1 text-xs font-medium text-[var(--c-accent)] hover:brightness-110 transition-all"
-                title="Open Live Reader & Listen while processing"
-              >
-                <Headphones className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Listen Live</span>
-                <span className="font-mono text-[11px]">
-                  {Math.round(runningJob.state.progress * 100)}%
-                </span>
-              </Link>
-            )}
-            <Link
-              to="/settings"
-              title="Settings (Ctrl+,)"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] transition-colors"
+          <div className="flex items-center gap-2">
+            {/* Compact Activity Indicator */}
+            <button
+              type="button"
+              onClick={() => setActivityOpen(true)}
+              aria-label="Open activity queue"
+              className={cn(
+                "inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors cursor-pointer",
+                activeJobs.length > 0
+                  ? "border-[var(--c-accent)]/45 bg-[var(--c-accent-soft)] text-[var(--c-accent)] hover:brightness-105"
+                  : failedCount > 0
+                    ? "border-red-500/35 bg-red-500/10 text-red-500"
+                    : "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+              )}
             >
-              <Settings className="h-3.5 w-3.5" />
-            </Link>
-            <span className="hidden md:inline text-[11px] text-[var(--c-ink-3)]">
-              v{caps?.version ?? "-"}
-            </span>
+              {activeJobs.length > 0 ? (
+                <svg className="h-4 w-4 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity="0.22"
+                    strokeWidth="2"
+                  />
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringCircumference * (1 - ringProgress)}
+                    strokeLinecap="round"
+                  />
+                </svg>
+              ) : (
+                <Activity className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {activeJobs.length > 0
+                  ? `${activeJobs.length} active`
+                  : failedCount > 0
+                    ? `${failedCount} failed`
+                    : STRINGS.nav.activity}
+              </span>
+            </button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-4 pb-10 pt-4 md:px-8">{children}</main>
-        <AudioDock />
+        <main className="flex-1 overflow-y-auto px-4 pb-8 pt-5 md:px-8">{children}</main>
+
+        {/* Mobile Bottom Nav */}
+        <nav
+          className="flex md:hidden shrink-0 items-center justify-around border-t border-[var(--c-border)] bg-[var(--c-sidebar)] px-2 py-1.5"
+          aria-label="Mobile navigation"
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  cn(
+                    "flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[11px] font-medium transition-colors",
+                    isActive ? "text-[var(--c-accent)]" : "text-[var(--c-ink-2)]"
+                  )
+                }
+              >
+                <Icon className="h-4 w-4" />
+                <span>{item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        {/* Persistent Spotify-like Audiobook Player Bar */}
+        <BookPlayerBar />
       </div>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-
-      <ApiProviderModal
-        open={addApiOpen}
-        onClose={() => setAddApiOpen(false)}
-        presets={presets}
-        onSaved={(pid, mid) => {
-          if (pid) {
-            void handleSelectDefaultModel(pid, mid || "");
-          }
-        }}
+      <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onOpenActivity={() => setActivityOpen(true)}
       />
     </div>
   );
