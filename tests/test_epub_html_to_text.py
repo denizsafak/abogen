@@ -171,7 +171,7 @@ PUNCT_CASES = [
     ("ellipsis+quote", "Wait…", '"What?"'),
     ("colon+quote", "He said:", '"Hello."'),
     ("semicolon+word", "One; two.", "Three."),
-    ("em-dash+word", "Word \u2014 more.", "Next."),
+    ("em-dash+word", "Word — more.", "Next."),
     ("close-paren+word", "(aside).", "Next."),
     ("cjk-period+quote", "テスト。", '"引用。"'),
     ("arabic-qmark+word", "اختبار؟", "كلام."),

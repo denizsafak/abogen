@@ -616,7 +616,7 @@ def test_calibre_opds_browse_letter_collects_paginated_navigation(monkeypatch) -
     )
     letter_feed = OPDSFeed(
         id="authors-r",
-        title="Authors - R",
+        title="Authors — R",
         entries=[
             OPDSEntry(id="author-1", title="Ryan, Alice"),
         ],
@@ -628,7 +628,7 @@ def test_calibre_opds_browse_letter_collects_paginated_navigation(monkeypatch) -
     )
     letter_page_two = OPDSFeed(
         id="authors-r",
-        title="Authors - R",
+        title="Authors — R",
         entries=[OPDSEntry(id="author-2", title="Ryan, Bob")],
         links={},
     )

@@ -5,7 +5,7 @@ Follow all project contracts in [AGENTS.md](AGENTS.md) as well as the strict sty
 ## Code & Writing Style Rules
 
 - **Never mention "opencode", "chatgpt", or "gemini" anywhere** in code, comments, UI text, docs, tests, or commit messages.
-- **Never use em dashes (Unicode U+2014) anywhere** in code, comments, UI text, docs, tests, or commit messages. Use ASCII `-`, `:`, or `,` instead. When matching em-dash characters in text-processing regexes or unit tests, use `\u2014` escape sequences instead of literal em dashes.
+- **Never use em dashes (Unicode U+2014) in user-facing text, UI copy, documentation, comments, or commit messages.** Use ASCII `-`, `:`, or `,` instead. Book-parsing, text-extraction, and TTS text-normalization logic that processes punctuation inside user books is exempt.
 
 ## Git & Commit Policy
 

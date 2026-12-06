@@ -805,7 +805,7 @@ class CalibreOPDSClient:
                 start, end = book_match.span()
                 working = (working[:start] + working[end:]).strip()
 
-        name = working.strip(" -–\u2014,:")
+        name = working.strip(" -–—,:")
         name = re.sub(r"\s+", " ", name).strip()
         if not name:
             name = None

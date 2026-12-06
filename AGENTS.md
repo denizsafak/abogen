@@ -7,7 +7,7 @@
 
 ## Code & Writing Style Policy
 
-- **Never use em dashes (U+2014) anywhere** in code, UI copy, comments, documentation, tests, or commit messages. Use ASCII hyphens (`-`), colons (`:`), or commas instead. When matching Unicode em-dash characters in text-processing regexes or unit tests, write the escape `\u2014` rather than a literal character.
+- **Never use em dashes (U+2014) in user-facing text, UI copy, documentation, comments, or commit messages.** Use ASCII hyphens (`-`), colons (`:`), or commas instead. Book-parsing, text-extraction, and TTS text-normalization logic that processes punctuation inside user books is exempt.
 - **Never mention third-party AI chat/CLI product names** (`opencode`, `chatgpt`, `gemini`) anywhere in code, UI copy, comments, documentation, or commit messages.
 
 This document is the source of truth for how text is split for **voice
