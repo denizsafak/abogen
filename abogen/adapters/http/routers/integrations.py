@@ -1,0 +1,209 @@
+"""Integrations endpoints (Calibre OPDS, Audiobookshelf, LLM)."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from abogen.adapters.http.runtime import AppRuntime
+from abogen.adapters.http.schemas import (
+    AudiobookshelfTestRequest,
+    CalibreImportRequest,
+    CalibreTestRequest,
+    DraftResponse,
+    LLMModelsRequest,
+    LLMPreviewRequest,
+)
+from abogen.domain.metadata_overrides import normalize_opds_metadata
+from abogen.integrations.audiobookshelf import AudiobookshelfClient, AudiobookshelfConfig
+from abogen.integrations.calibre_opds import CalibreOPDSClient, CalibreOPDSError
+from abogen.kokoro_text_normalization import normalize_for_pipeline
+from abogen.llm_client import LLMClientError, list_models
+from abogen.normalization_settings import apply_overrides, build_apostrophe_config, build_llm_configuration
+
+router = APIRouter(prefix="/api/integrations", tags=["integrations"])
+
+
+def _get_runtime(request: Request) -> AppRuntime:
+    return request.app.state.runtime
+
+
+@router.get("/calibre/feed")
+def calibre_feed(
+    request: Request,
+    href: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None),
+    letter: Optional[str] = Query(default=None),
+) -> dict:
+    runtime = _get_runtime(request)
+    calibre_cfg = runtime.settings_service.get_all().get("integrations", {}).get("calibre_opds", {})
+    base_url = str(calibre_cfg.get("base_url") or "").strip()
+    if not base_url:
+        raise HTTPException(status_code=400, detail="Calibre OPDS base URL is not configured")
+
+    try:
+        client = CalibreOPDSClient(
+            base_url=base_url,
+            username=calibre_cfg.get("username"),
+            password=calibre_cfg.get("password"),
+            verify=bool(calibre_cfg.get("verify_ssl", True)),
+        )
+        if letter:
+            feed = client.browse_letter(letter, start_href=href)
+        elif q:
+            feed = client.search(q, start_href=href)
+        else:
+            feed = client.fetch_feed(href)
+    except CalibreOPDSError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {"feed": feed.to_dict(), "href": href or "", "query": q or ""}
+
+
+@router.post("/calibre/test")
+def calibre_test(payload: CalibreTestRequest, request: Request) -> dict:
+    runtime = _get_runtime(request)
+    saved = runtime.settings_service.get_all().get("integrations", {}).get("calibre_opds", {})
+    base_url = (payload.base_url or saved.get("base_url") or "").strip()
+    if not base_url:
+        raise HTTPException(status_code=400, detail="Base URL is required")
+    password = payload.password
+    if (not password) and payload.use_saved_password:
+        password = saved.get("password")
+
+    try:
+        client = CalibreOPDSClient(
+            base_url=base_url,
+            username=payload.username if payload.username is not None else saved.get("username"),
+            password=password,
+            verify=payload.verify_ssl,
+            timeout=10.0,
+        )
+        client.fetch_feed()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"success": True, "message": "Connection successful."}
+
+
+@router.post("/calibre/import", response_model=DraftResponse, status_code=201)
+def calibre_import(payload: CalibreImportRequest, request: Request) -> DraftResponse:
+    runtime = _get_runtime(request)
+    href = payload.href.strip()
+    if not href:
+        raise HTTPException(status_code=400, detail="Download href is required")
+    calibre_cfg = runtime.settings_service.get_all().get("integrations", {}).get("calibre_opds", {})
+    base_url = str(calibre_cfg.get("base_url") or "").strip()
+    if not base_url:
+        raise HTTPException(status_code=400, detail="Calibre OPDS base URL is not configured")
+
+    try:
+        client = CalibreOPDSClient(
+            base_url=base_url,
+            username=calibre_cfg.get("username"),
+            password=calibre_cfg.get("password"),
+            verify=bool(calibre_cfg.get("verify_ssl", True)),
+        )
+        resource = client.download(href)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    filename = Path(resource.filename or f"{uuid.uuid4().hex}.epub").name
+    dest = runtime.uploads_dir / f"{uuid.uuid4().hex}_{filename}"
+    dest.write_bytes(resource.content)
+    draft = runtime.draft_service.create_from_path(dest, original_filename=filename)
+    if payload.metadata:
+        overrides = normalize_opds_metadata(payload.metadata)
+        if overrides:
+            draft = runtime.draft_service.update(draft.id, {"metadata_tags": overrides}) or draft
+    return DraftResponse(**draft.to_dict())
+
+
+@router.post("/audiobookshelf/test")
+def audiobookshelf_test(payload: AudiobookshelfTestRequest, request: Request) -> dict:
+    runtime = _get_runtime(request)
+    saved = runtime.settings_service.get_all().get("integrations", {}).get("audiobookshelf", {})
+    base_url = (payload.base_url or saved.get("base_url") or "").strip()
+    api_token = (payload.api_token or "").strip()
+    if not api_token and payload.use_saved_token:
+        api_token = str(saved.get("api_token") or "").strip()
+    if not base_url or not api_token:
+        raise HTTPException(status_code=400, detail="Base URL and API token are required")
+    try:
+        client = AudiobookshelfClient(AudiobookshelfConfig(base_url=base_url, api_token=api_token))
+        client.get_libraries()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"success": True, "message": "Connection successful."}
+
+
+@router.post("/audiobookshelf/folders")
+def audiobookshelf_folders(payload: AudiobookshelfTestRequest, request: Request) -> dict:
+    runtime = _get_runtime(request)
+    saved = runtime.settings_service.get_all().get("integrations", {}).get("audiobookshelf", {})
+    base_url = (payload.base_url or saved.get("base_url") or "").strip()
+    api_token = (payload.api_token or "").strip()
+    if not api_token and payload.use_saved_token:
+        api_token = str(saved.get("api_token") or "").strip()
+    library_id = (payload.library_id or saved.get("library_id") or "").strip()
+    if not base_url or not api_token or not library_id:
+        raise HTTPException(status_code=400, detail="Base URL, API token, and library ID are required")
+    try:
+        client = AudiobookshelfClient(
+            AudiobookshelfConfig(base_url=base_url, api_token=api_token, library_id=library_id)
+        )
+        folders = client.list_folders()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"folders": folders}
+
+
+@router.post("/llm/models")
+def llm_models(payload: LLMModelsRequest, request: Request) -> dict:
+    settings = _get_runtime(request).settings_service.get_all()
+    base_url = (payload.base_url or settings.get("llm_base_url") or "").strip()
+    if not base_url:
+        raise HTTPException(status_code=400, detail="LLM base URL is required")
+    api_key = payload.api_key or payload.api_token or settings.get("llm_api_key") or ""
+    timeout = payload.timeout or float(settings.get("llm_timeout") or 30.0)
+    merged = apply_overrides(
+        settings,
+        {"llm_base_url": base_url, "llm_api_key": api_key, "llm_timeout": timeout},
+    )
+    try:
+        models = list_models(build_llm_configuration(merged))
+    except LLMClientError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"models": models}
+
+
+@router.post("/llm/preview")
+def llm_preview(payload: LLMPreviewRequest, request: Request) -> dict:
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Text is required")
+    settings = _get_runtime(request).settings_service.get_all()
+    overrides: Dict[str, Any] = {
+        "llm_base_url": (payload.base_url or settings.get("llm_base_url") or "").strip(),
+        "llm_api_key": payload.api_key if payload.api_key is not None else settings.get("llm_api_key", ""),
+        "llm_model": (payload.model or settings.get("llm_model") or "").strip(),
+        "llm_prompt": payload.prompt or settings.get("llm_prompt"),
+        "llm_context_mode": payload.context_mode or settings.get("llm_context_mode"),
+        "llm_timeout": payload.timeout or float(settings.get("llm_timeout") or 30.0),
+        "normalization_apostrophe_mode": "llm",
+    }
+    merged = apply_overrides(settings, overrides)
+    if not merged.get("llm_base_url") or not merged.get("llm_model"):
+        raise HTTPException(status_code=400, detail="LLM base URL and model are required")
+    try:
+        normalized_text = normalize_for_pipeline(
+            payload.text,
+            config=build_apostrophe_config(settings=merged),
+            settings=merged,
+        )
+    except LLMClientError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"text": payload.text, "normalized_text": normalized_text}

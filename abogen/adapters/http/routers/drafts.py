@@ -1,0 +1,181 @@
+"""Draft preparation endpoints (upload, path, text, studio edits, analysis, commit)."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Dict
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+
+from abogen.adapters.http.runtime import AppRuntime
+from abogen.adapters.http.schemas import (
+    CommitDraftRequest,
+    CreatePathDraftRequest,
+    CreateTextDraftRequest,
+    DraftResponse,
+    JobResponse,
+    UpdateDraftRequest,
+)
+from abogen.adapters.http.security import resolve_allowed_path
+
+router = APIRouter(prefix="/api/drafts", tags=["drafts"])
+
+
+def _get_runtime(request: Request) -> AppRuntime:
+    return request.app.state.runtime
+
+
+@router.get("")
+def list_drafts(request: Request) -> dict:
+    drafts = _get_runtime(request).draft_service.list_drafts()
+    return {"drafts": [DraftResponse(**d.to_dict()) for d in drafts]}
+
+
+@router.post("/upload", response_model=DraftResponse, status_code=201)
+async def create_draft_from_upload(
+    request: Request,
+    file: UploadFile = File(...),
+) -> DraftResponse:
+    runtime = _get_runtime(request)
+    raw_name = Path(file.filename or "upload.txt").name
+    dest = runtime.uploads_dir / f"{uuid.uuid4().hex}_{raw_name}"
+    content = await file.read()
+    dest.write_bytes(content)
+    try:
+        draft = runtime.draft_service.create_from_path(dest, original_filename=raw_name)
+    except ValueError as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DraftResponse(**draft.to_dict())
+
+
+@router.post("/path", response_model=DraftResponse, status_code=201)
+def create_draft_from_path(payload: CreatePathDraftRequest, request: Request) -> DraftResponse:
+    runtime = _get_runtime(request)
+    path = resolve_allowed_path(payload.path, runtime)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Source file not found")
+    try:
+        draft = runtime.draft_service.create_from_path(
+            path,
+            original_filename=payload.original_filename,
+            options=payload.options,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return DraftResponse(**draft.to_dict())
+
+
+@router.post("/text", response_model=DraftResponse, status_code=201)
+def create_draft_from_text(payload: CreateTextDraftRequest, request: Request) -> DraftResponse:
+    runtime = _get_runtime(request)
+    if not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Text must not be empty")
+    draft = runtime.draft_service.create_from_text(
+        payload.text,
+        title=payload.title,
+        options=payload.options,
+    )
+    return DraftResponse(**draft.to_dict())
+
+
+@router.get("/{draft_id}", response_model=DraftResponse)
+def get_draft(draft_id: str, request: Request) -> DraftResponse:
+    draft = _get_runtime(request).draft_service.get(draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return DraftResponse(**draft.to_dict())
+
+
+@router.patch("/{draft_id}", response_model=DraftResponse)
+def update_draft(draft_id: str, payload: UpdateDraftRequest, request: Request) -> DraftResponse:
+    patch: Dict[str, Any] = payload.model_dump(exclude_none=True)
+    updated = _get_runtime(request).draft_service.update(draft_id, patch)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return DraftResponse(**updated.to_dict())
+
+
+@router.delete("/{draft_id}")
+def delete_draft(draft_id: str, request: Request) -> dict:
+    if not _get_runtime(request).draft_service.delete(draft_id):
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return {"deleted": True}
+
+
+@router.post("/{draft_id}/analyze-speakers", response_model=DraftResponse)
+def analyze_draft_speakers(draft_id: str, request: Request) -> DraftResponse:
+    runtime = _get_runtime(request)
+    draft = runtime.draft_service.get(draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+
+    from abogen.chunking import build_chunks_for_chapters
+    from abogen.speaker_analysis import analyze_speakers
+
+    chunks = draft.chunks
+    if not chunks:
+        level = "sentence" if draft.chunk_level == "sentence" else "paragraph"
+        chunks = build_chunks_for_chapters(draft.chapters, level=level)
+
+    threshold = int(runtime.settings_service.get_all().get("speaker_analysis_threshold", 3))
+    analysis = analyze_speakers(draft.chapters, chunks, threshold=threshold)
+    analysis_dict = {
+        "speakers": {k: asdict(v) for k, v in analysis.speakers.items()},
+        "assignments": dict(analysis.assignments),
+        "explicit_assignments": analysis.explicit_assignments,
+        "unique_speaker_count": analysis.unique_speaker_count,
+        "suppressed": list(analysis.suppressed),
+        "suggest_multi": analysis.suggest_multi,
+    }
+    updated = runtime.draft_service.update(
+        draft_id,
+        {
+            "chunks": chunks,
+            "speaker_analysis": analysis_dict,
+        },
+    )
+    return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
+
+
+@router.post("/{draft_id}/analyze-entities", response_model=DraftResponse)
+def analyze_draft_entities(draft_id: str, request: Request) -> DraftResponse:
+    runtime = _get_runtime(request)
+    draft = runtime.draft_service.get(draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+
+    from abogen.entity_analysis import extract_entities
+
+    lang = str(draft.options.get("language") or "en")
+    result = extract_entities(draft.chapters, language=lang)
+    summary = {
+        "cache_key": result.cache_key,
+        "model": result.model_name,
+        "error": result.error,
+        "people": [asdict(e) for e in result.people],
+        "entities": [asdict(e) for e in result.entities],
+        "stats": asdict(result.stats),
+    }
+    updated = runtime.draft_service.update(draft_id, {"entity_summary": summary})
+    return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
+
+
+@router.post("/{draft_id}/commit", response_model=JobResponse, status_code=201)
+def commit_draft(
+    draft_id: str,
+    request: Request,
+    payload: CommitDraftRequest = CommitDraftRequest(),
+) -> JobResponse:
+    runtime = _get_runtime(request)
+    try:
+        job = runtime.draft_service.commit(
+            draft_id,
+            runtime.job_manager,
+            request_overrides=payload.overrides,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return JobResponse(**job.to_dict())

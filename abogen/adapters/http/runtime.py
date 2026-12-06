@@ -1,0 +1,166 @@
+"""Runtime container wiring core application services for HTTP/Desktop adapters."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, List, Optional, Set
+
+from abogen.application.conversion_ports import ConversionEvents
+from abogen.application.conversion_request import ConversionRequest
+from abogen.application.conversion_result import ConversionResult
+from abogen.application.conversion_service import run_conversion
+from abogen.application.draft_service import DraftService
+from abogen.application.events import EventBus
+from abogen.application.job_manager import JobManager
+from abogen.application.model_manager import ModelManager
+from abogen.application.settings_service import SettingsService
+from abogen.application.storage import SQLiteStore, migrate_legacy_json_state
+from abogen.utils import (
+    get_internal_cache_path,
+    get_user_cache_path,
+    get_user_output_path,
+    get_user_settings_dir,
+)
+
+
+def _default_settings_dir() -> Path:
+    override = os.environ.get("ABOGEN_SETTINGS_DIR")
+    if override:
+        path = Path(override).expanduser()
+    else:
+        try:
+            path = Path(get_user_settings_dir())
+        except Exception:
+            path = Path(get_internal_cache_path("settings"))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _default_uploads_and_outputs() -> tuple[Path, Path]:
+    uploads_override = os.environ.get("ABOGEN_UPLOAD_ROOT")
+    outputs_override = os.environ.get("ABOGEN_OUTPUT_ROOT")
+    uploads = (
+        Path(uploads_override).expanduser().resolve()
+        if uploads_override
+        else Path(get_user_cache_path("web/uploads")).resolve()
+    )
+    outputs = (
+        Path(outputs_override).expanduser().resolve()
+        if outputs_override
+        else Path(get_user_output_path("web")).resolve()
+    )
+    uploads.mkdir(parents=True, exist_ok=True)
+    outputs.mkdir(parents=True, exist_ok=True)
+    return uploads, outputs
+
+
+def _legacy_queue_state_path(settings_dir: Path) -> Path:
+    override_file = os.environ.get("ABOGEN_QUEUE_STATE_PATH")
+    if override_file:
+        return Path(override_file).expanduser()
+    override_dir = os.environ.get("ABOGEN_QUEUE_STATE_DIR")
+    if override_dir:
+        return Path(override_dir).expanduser() / "queue_state.json"
+    return settings_dir / "queue" / "queue_state.json"
+
+
+@dataclass
+class AppRuntime:
+    """Shared container of core services exposed by the HTTP/Desktop adapter."""
+
+    store: SQLiteStore
+    event_bus: EventBus
+    job_manager: JobManager
+    draft_service: DraftService
+    model_manager: ModelManager
+    settings_service: SettingsService
+    uploads_dir: Path
+    outputs_dir: Path
+    fs_roots: List[Path] = field(default_factory=list)
+    local_machine: bool = True
+    host_mode: str = "web"
+    auth_token: Optional[str] = None
+    allowed_hosts: Set[str] = field(default_factory=lambda: {"127.0.0.1", "localhost", "testserver"})
+    shutdown_callback: Optional[Callable[[], None]] = None
+
+    def close(self) -> None:
+        try:
+            self.job_manager.shutdown()
+        finally:
+            self.store.close()
+
+
+def create_default_runtime(
+    *,
+    db_path: Optional[Path] = None,
+    uploads_dir: Optional[Path] = None,
+    outputs_dir: Optional[Path] = None,
+    fs_roots: Optional[List[Path]] = None,
+    local_machine: bool = True,
+    host_mode: str = "web",
+    auth_token: Optional[str] = None,
+    allowed_hosts: Optional[Set[str]] = None,
+    runner: Callable[[ConversionRequest, ConversionEvents], ConversionResult] = run_conversion,
+    auto_start_worker: bool = True,
+    register_shutdown: bool = True,
+    shutdown_callback: Optional[Callable[[], None]] = None,
+) -> AppRuntime:
+    """Build a wired :class:`AppRuntime` with SQLite persistence and legacy migration."""
+    settings_dir = _default_settings_dir()
+    resolved_db = Path(db_path) if db_path is not None else (settings_dir / "abogen.db")
+
+    default_uploads, default_outputs = _default_uploads_and_outputs()
+    resolved_uploads = Path(uploads_dir).resolve() if uploads_dir else default_uploads
+    resolved_outputs = Path(outputs_dir).resolve() if outputs_dir else default_outputs
+    resolved_uploads.mkdir(parents=True, exist_ok=True)
+    resolved_outputs.mkdir(parents=True, exist_ok=True)
+
+    resolved_roots = [Path(r).resolve() for r in (fs_roots or [resolved_uploads, resolved_outputs])]
+    extra_roots = os.environ.get("ABOGEN_MEDIA_ROOTS", "")
+    if fs_roots is None and extra_roots:
+        for item in extra_roots.split(os.pathsep):
+            item = item.strip()
+            if item:
+                resolved_roots.append(Path(item).expanduser().resolve())
+
+    store = SQLiteStore(resolved_db)
+    migrate_legacy_json_state(store, _legacy_queue_state_path(settings_dir))
+
+    event_bus = EventBus()
+    job_manager = JobManager(
+        store,
+        event_bus,
+        runner=runner,
+        auto_start=auto_start_worker,
+        register_shutdown=register_shutdown,
+    )
+    draft_service = DraftService(store, cover_dir=resolved_uploads / "covers")
+    model_manager = ModelManager(event_bus)
+    settings_service = SettingsService()
+
+    return AppRuntime(
+        store=store,
+        event_bus=event_bus,
+        job_manager=job_manager,
+        draft_service=draft_service,
+        model_manager=model_manager,
+        settings_service=settings_service,
+        uploads_dir=resolved_uploads,
+        outputs_dir=resolved_outputs,
+        fs_roots=resolved_roots,
+        local_machine=local_machine,
+        host_mode=host_mode,
+        auth_token=auth_token,
+        allowed_hosts=set(allowed_hosts)
+        if allowed_hosts is not None
+        else {"127.0.0.1", "localhost", "testserver"},
+        shutdown_callback=shutdown_callback,
+    )
+
+
+__all__ = [
+    "AppRuntime",
+    "create_default_runtime",
+]
