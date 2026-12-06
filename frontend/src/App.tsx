@@ -1,7 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAbogenEvents } from "./api/sse";
-import { AppShell } from "./components/AppShell";
+import { AppShell } from "./components/layout/AppShell";
 import { AudioDockProvider } from "./lib/audio";
 import { ThemeProvider } from "./lib/theme";
 import { FindBooksPage } from "./pages/FindBooksPage";

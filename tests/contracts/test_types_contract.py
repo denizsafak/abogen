@@ -230,7 +230,7 @@ class TestEngineConfigContract:
         assert config.device == "cuda:0"
         assert config.language == Language.JA
         # A plugin that only needs device simply reads config.device
-        # and ignores config.language — this must not raise.
+        # and ignores config.language - this must not raise.
 
     def test_engine_config_contains_engine_instance_configuration(self) -> None:
         """Architecture Amendment #1: EngineConfig definition.

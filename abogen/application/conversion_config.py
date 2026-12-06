@@ -7,7 +7,7 @@ This keeps ConversionRequest clean: no boolean flags for feature toggles,
 no scattered parameters across unrelated fields.
 
 Domain config types (PronunciationConfig, SubtitleConfig) live in
-domain/config_types.py — domain defines the contract, app fills them.
+domain/config_types.py - domain defines the contract, app fills them.
 """
 
 from __future__ import annotations

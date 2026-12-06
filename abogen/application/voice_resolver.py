@@ -1,4 +1,4 @@
-"""AppVoiceResolver — voice resolution inside the application layer.
+"""AppVoiceResolver - voice resolution inside the application layer.
 
 Resolves voice specs into loaded voices using profiles, pipeline pool,
 and voice cache. Replaces UI-specific resolvers (WebUIVoiceResolver,
@@ -21,7 +21,7 @@ class AppVoiceResolver:
     """App-layer implementation of VoiceResolver protocol.
 
     Uses ConversionRequest instead of Job. Loads profiles, creates
-    resolver internally — UIs don't need to manage this.
+    resolver internally - UIs don't need to manage this.
     """
 
     def __init__(

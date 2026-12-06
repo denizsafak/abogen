@@ -1,4 +1,4 @@
-"""ConversionService — main orchestrator for the conversion flow.
+"""ConversionService - main orchestrator for the conversion flow.
 
 Ties together planner, executor, and finalizers into a single entry point.
 Both UIs (PyQt, WebUI) call ConversionService.run() to execute a conversion.

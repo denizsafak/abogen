@@ -50,7 +50,7 @@ from abogen.utils import setup_console_logging
 setup_console_logging()
 
 _HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
-_LEADING_DASH_PATTERN = re.compile(r"^\s*[-–—]\s*")
+_LEADING_DASH_PATTERN = re.compile(r"^\s*[-–" "\u2014" r"]\s*")
 _LEADING_SIMPLE_DASH_PATTERN = re.compile(r"^\s*-\s*")
 
 

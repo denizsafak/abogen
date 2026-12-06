@@ -27,12 +27,12 @@ export function OverridesPage() {
   const overrides = data?.overrides ?? [];
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5 animate-fade-up">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Pronunciation Dictionary</h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Customize word pronunciations globally and test text normalization rules.
+          <p className="text-sm text-[var(--c-ink-2)]">
+            Teach Abogen how to pronounce tricky names or terms globally and preview text cleanup.
           </p>
         </div>
         <Select
@@ -89,9 +89,9 @@ export function OverridesPage() {
             Save Override
           </Button>
 
-          <div className="max-h-96 divide-y divide-[var(--border)] overflow-y-auto rounded-xl border border-[var(--border)]">
+          <div className="max-h-96 divide-y divide-[var(--c-border)] overflow-y-auto rounded-xl border border-[var(--c-border)]">
             {overrides.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+              <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">
                 No overrides saved for &ldquo;{language}&rdquo;.
               </div>
             ) : (
@@ -101,7 +101,7 @@ export function OverridesPage() {
                   <div key={`${tok}-${idx}`} className="flex items-center justify-between p-2.5 text-sm">
                     <div className="min-w-0">
                       <span className="font-medium">{tok}</span>
-                      <span className="mx-2 text-[var(--text-muted)]">&rarr;</span>
+                      <span className="mx-2 text-[var(--c-ink-3)]">&rarr;</span>
                       <span className="font-mono text-xs">{String(item.pronunciation ?? "")}</span>
                       {item.voice ? <Badge className="ml-2">{String(item.voice)}</Badge> : null}
                     </div>
@@ -149,7 +149,7 @@ export function OverridesPage() {
           </Button>
           {normError && <div className="text-xs text-red-500">{normError}</div>}
           {normalizedOut !== null && (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--sidebar-bg)] p-3 font-mono text-xs whitespace-pre-wrap">
+            <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs whitespace-pre-wrap">
               {normalizedOut}
             </div>
           )}

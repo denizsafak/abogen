@@ -452,6 +452,7 @@ class DraftService:
             original_filename=draft.original_filename,
             language=_parse_language(opts.get("language", "en-US")),
             tts_provider=str(opts.get("tts_provider", "kokoro") or "kokoro"),
+            tts_model=str(opts.get("tts_model", "") or ""),
             voice=str(opts.get("voice", "M1") or "M1"),
             voice_profile=opts.get("voice_profile"),
             speed=float(opts.get("speed", 1.0)),

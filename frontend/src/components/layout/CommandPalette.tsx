@@ -12,9 +12,9 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { api } from "../api/client";
-import { useTheme } from "../lib/theme";
-import { Input, Modal } from "./ui";
+import { api } from "../../api/client";
+import { useTheme } from "../../lib/theme";
+import { Input, Modal } from "../ui";
 
 export function CommandPalette({
   open,
@@ -33,13 +33,13 @@ export function CommandPalette({
 
   const actions = useMemo(
     () => [
-      { id: "new", label: "New Conversion", icon: Plus, run: () => navigate("/") },
-      { id: "queue", label: "Queue & History", icon: ListOrdered, run: () => navigate("/queue") },
-      { id: "models", label: "AI Models & Plugins", icon: Sparkles, run: () => navigate("/models") },
+      { id: "new", label: "New Audiobook", icon: Plus, run: () => navigate("/") },
+      { id: "queue", label: "Library & Queue", icon: ListOrdered, run: () => navigate("/queue") },
+      { id: "models", label: "AI Models & API Providers", icon: Sparkles, run: () => navigate("/models") },
       { id: "voices", label: "Voices & Formula Mixer", icon: Mic2, run: () => navigate("/voices") },
-      { id: "overrides", label: "Pronunciation Overrides", icon: Sliders, run: () => navigate("/overrides") },
-      { id: "books", label: "Find Books (Calibre OPDS)", icon: BookOpen, run: () => navigate("/books") },
-      { id: "settings", label: "Settings & Integrations", icon: Settings, run: () => navigate("/settings") },
+      { id: "overrides", label: "Pronunciation Dictionary", icon: Sliders, run: () => navigate("/overrides") },
+      { id: "books", label: "Calibre Books (OPDS)", icon: BookOpen, run: () => navigate("/books") },
+      { id: "settings", label: "Settings & Search", icon: Settings, run: () => navigate("/settings") },
       {
         id: "theme",
         label: `Switch to ${resolvedTheme === "dark" ? "Light" : "Dark"} Theme`,
@@ -61,15 +61,15 @@ export function CommandPalette({
   );
 
   return (
-    <Modal open={open} onClose={onClose} title="Command Palette" maxWidth="max-w-lg">
+    <Modal open={open} onClose={onClose} title="Quick Command" maxWidth="max-w-lg">
       <div className="space-y-3">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--c-ink-3)]" />
           <Input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command or page..."
+            placeholder="Jump to a page or run an action..."
             className="pl-9"
             onKeyDown={(e) => {
               if (e.key === "Enter" && filtered[0]) {
@@ -79,7 +79,7 @@ export function CommandPalette({
             }}
           />
         </div>
-        <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+        <div className="max-h-72 overflow-y-auto divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
           {filtered.map((item) => {
             const Icon = item.icon;
             return (
@@ -90,15 +90,15 @@ export function CommandPalette({
                   item.run();
                   onClose();
                 }}
-                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-sm hover:bg-[var(--surface-elevated)] cursor-pointer"
+                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-sm hover:bg-[var(--c-hover)] cursor-pointer"
               >
-                <Icon className="h-4 w-4 text-[var(--text-muted)]" />
+                <Icon className="h-4 w-4 text-[var(--c-ink-2)]" />
                 <span>{item.label}</span>
               </button>
             );
           })}
           {filtered.length === 0 && (
-            <div className="p-4 text-center text-xs text-[var(--text-muted)]">No matches</div>
+            <div className="p-4 text-center text-xs text-[var(--c-ink-3)]">No matches</div>
           )}
         </div>
       </div>

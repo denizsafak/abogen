@@ -52,7 +52,12 @@ export function VoicesPage() {
 
   const providers = providersData?.providers ?? [];
   const allVoices = providers.flatMap((p) =>
-    p.voices.map((v) => ({ ...v, providerId: p.id, providerName: p.name }))
+    p.voices.map((v) => ({
+      ...v,
+      providerId: p.id,
+      providerName: p.name,
+      defaultModel: p.default_model || "",
+    }))
   );
   const filteredVoices = allVoices.filter((v) => {
     if (providerFilter !== "all" && v.providerId !== providerFilter) return false;
@@ -66,7 +71,8 @@ export function VoicesPage() {
     providerId = "kokoro",
     lang = "en-US",
     steps = 5,
-    speed = 1.0
+    speed = 1.0,
+    model = ""
   ) => {
     setError(null);
     setPreviewBusy(label);
@@ -77,6 +83,7 @@ export function VoicesPage() {
         language: lang,
         speed,
         tts_provider: providerId,
+        tts_model: model,
         supertonic_total_steps: steps,
       });
       playWavBlob(blob, label, `${providerId} · ${voiceSpec}`);
@@ -94,12 +101,12 @@ export function VoicesPage() {
   const supertonicVoices = providers.find((p) => p.id === "supertonic")?.voices ?? [];
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
+    <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Voices &amp; Profiles</h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Preview voices from every installed AI model, create blends, and manage speaker casts.
+          <p className="text-sm text-[var(--c-ink-2)]">
+            Audition voices across all local engines and connected APIs, blend formulas, and save cast presets.
           </p>
         </div>
         <Input
@@ -131,8 +138,8 @@ export function VoicesPage() {
             className={cn(
               "rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
               tab === id
-                ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                : "bg-[var(--surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
             )}
           >
             {label}
@@ -150,11 +157,11 @@ export function VoicesPage() {
                 className={cn(
                   "rounded-full border px-3 py-1 text-xs font-medium cursor-pointer",
                   providerFilter === "all"
-                    ? "border-transparent bg-[var(--accent)] text-[var(--accent-ink)]"
-                    : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                    ? "border-transparent bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                    : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                 )}
               >
-                All Models ({allVoices.length})
+                All Providers ({allVoices.length})
               </button>
               {providers.map((p) => (
                 <button
@@ -164,8 +171,8 @@ export function VoicesPage() {
                   className={cn(
                     "rounded-full border px-3 py-1 text-xs font-medium cursor-pointer",
                     providerFilter === p.id
-                      ? "border-transparent bg-[var(--accent)] text-[var(--accent-ink)]"
-                      : "border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                      ? "border-transparent bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                      : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                   )}
                 >
                   {p.name} ({p.voices.length})
@@ -183,12 +190,12 @@ export function VoicesPage() {
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {filteredVoices.map((v) => (
               <Card key={`${v.providerId}:${v.id}`} className="flex items-center justify-between p-3.5">
-                <div className="min-w-0">
+                <div className="min-w-0 pr-2">
                   <div className="flex items-center gap-1.5">
                     <span className="truncate text-sm font-medium">{v.display_name}</span>
                     <Badge>{v.providerName}</Badge>
                   </div>
-                  <div className="text-xs text-[var(--text-muted)]">
+                  <div className="text-xs text-[var(--c-ink-2)]">
                     {v.language_label} · {v.gender} · <span className="font-mono">{v.id}</span>
                   </div>
                 </div>
@@ -198,14 +205,17 @@ export function VoicesPage() {
                   onClick={() =>
                     void playPreview(
                       v.id,
-                      v.display_name,
+                      `${v.providerId}:${v.id}`,
                       v.providerId,
-                      v.language || "en-US"
+                      v.language || "en-US",
+                      5,
+                      1.0,
+                      v.defaultModel
                     )
                   }
                 >
                   <Play className="h-3.5 w-3.5" />
-                  {previewBusy === v.display_name ? "..." : "Listen"}
+                  {previewBusy === `${v.providerId}:${v.id}` ? "..." : "Listen"}
                 </Button>
               </Card>
             ))}
@@ -230,7 +240,7 @@ export function VoicesPage() {
 
             {mixerProvider === "kokoro" ? (
               <>
-                <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                <div className="flex items-center justify-between text-xs text-[var(--c-ink-2)]">
                   <span>Blend Formula</span>
                   <Badge>{buildFormulaString() || "Empty"}</Badge>
                 </div>
@@ -266,7 +276,7 @@ export function VoicesPage() {
                             )
                           )
                         }
-                        className="w-28 accent-[var(--accent)]"
+                        className="w-28 accent-[var(--c-accent)]"
                       />
                       <span className="w-10 text-right font-mono text-xs">
                         {entry.weight.toFixed(2)}
@@ -309,7 +319,7 @@ export function VoicesPage() {
             ) : (
               <div className="space-y-3">
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">
+                  <span className="text-xs font-medium text-[var(--c-ink-2)]">
                     SuperTonic Speaker
                   </span>
                   <Select
@@ -327,7 +337,7 @@ export function VoicesPage() {
                   </Select>
                 </label>
                 <label className="block space-y-1">
-                  <div className="flex justify-between text-xs text-[var(--text-muted)]">
+                  <div className="flex justify-between text-xs text-[var(--c-ink-2)]">
                     <span>Quality Steps</span>
                     <span className="font-mono">{supertonicSteps}</span>
                   </div>
@@ -338,11 +348,11 @@ export function VoicesPage() {
                     step={1}
                     value={supertonicSteps}
                     onChange={(e) => setSupertonicSteps(Number(e.target.value))}
-                    className="w-full accent-[var(--accent)]"
+                    className="w-full accent-[var(--c-accent)]"
                   />
                 </label>
                 <label className="block space-y-1">
-                  <div className="flex justify-between text-xs text-[var(--text-muted)]">
+                  <div className="flex justify-between text-xs text-[var(--c-ink-2)]">
                     <span>Speed</span>
                     <span className="font-mono">{supertonicSpeed.toFixed(2)}x</span>
                   </div>
@@ -353,7 +363,7 @@ export function VoicesPage() {
                     step={0.05}
                     value={supertonicSpeed}
                     onChange={(e) => setSupertonicSpeed(Number(e.target.value))}
-                    className="w-full accent-[var(--accent)]"
+                    className="w-full accent-[var(--c-accent)]"
                   />
                 </label>
                 <Button
@@ -377,7 +387,7 @@ export function VoicesPage() {
               </div>
             )}
 
-            <div className="flex gap-2 border-t border-[var(--border)] pt-3">
+            <div className="flex gap-2 border-t border-[var(--c-border)] pt-3">
               <Input
                 value={profileName}
                 onChange={(e) => setProfileName(e.target.value)}
@@ -436,7 +446,7 @@ export function VoicesPage() {
                       await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
                     }}
                   />
-                  <span className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium hover:bg-[var(--surface-elevated)]">
+                  <span className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 text-xs font-medium hover:bg-[var(--c-elevated)]">
                     <Upload className="h-3.5 w-3.5" />
                     Import
                   </span>
@@ -444,9 +454,9 @@ export function VoicesPage() {
               </div>
             </div>
 
-            <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+            <div className="divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
               {Object.entries(profilesData?.profiles ?? {}).length === 0 ? (
-                <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+                <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">
                   No saved voice profiles yet.
                 </div>
               ) : (
@@ -530,9 +540,9 @@ export function VoicesPage() {
               Create Preset
             </Button>
           </div>
-          <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+          <div className="divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
             {Object.entries(speakerConfigsData?.configs ?? {}).length === 0 ? (
-              <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+              <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">
                 No speaker presets saved yet.
               </div>
             ) : (
@@ -540,7 +550,7 @@ export function VoicesPage() {
                 <div key={name} className="flex items-center justify-between p-3 text-sm">
                   <div>
                     <div className="font-medium">{name}</div>
-                    <div className="text-xs text-[var(--text-muted)]">
+                    <div className="text-xs text-[var(--c-ink-2)]">
                       Language: {String(cfg.language ?? "en-US")} ·{" "}
                       {Object.keys((cfg.speakers as Record<string, unknown>) ?? {}).length} speakers
                     </div>

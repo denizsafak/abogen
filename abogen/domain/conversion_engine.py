@@ -11,7 +11,7 @@ The core pattern is identical across both UIs:
 After the loop, the caller processes accumulated subtitle tokens.
 
 This module provides ``run_tts_segment_loop`` which encapsulates that
-iteration, and ``synthesize_text`` which adds normalization on top —
+iteration, and ``synthesize_text`` which adds normalization on top -
 the single entry point both UIs should call for text-to-speech.
 """
 
@@ -65,6 +65,7 @@ def run_tts_segment_loop(
     chapter_sink: Optional[AudioSink] = None,
     preview_callback: Optional[Callable[[str], None]] = None,
     on_segment: Optional[Callable[[SegmentInfo], None]] = None,
+    on_segment_emitted: Optional[Callable[[SegmentInfo], None]] = None,
 ) -> tuple[int, list]:
     """Run the core TTS segment iteration loop.
 
@@ -138,6 +139,17 @@ def run_tts_segment_loop(
             chapter_sink.write(seg.audio)
         if params.audio_sink:
             params.audio_sink.write(seg.audio)
+
+        if on_segment_emitted:
+            on_segment_emitted(
+                SegmentInfo(
+                    graphemes=seg.graphemes,
+                    audio=seg.audio,
+                    tokens=list(seg.tokens) if seg.tokens else [],
+                    duration=seg.duration,
+                    chunk_start=getattr(seg, "chunk_start", params.stats.current_time),
+                )
+            )
 
         # Accumulate subtitle tokens (default path; skipped if on_segment handles it)
         if not on_segment and params.subtitle_mode != SubtitleMode.DISABLED and seg.tokens:
@@ -219,9 +231,10 @@ def synthesize_text(
     chapter_sink: Optional[AudioSink] = None,
     preview_callback: Optional[Callable[[str], None]] = None,
     on_segment: Optional[Callable[[SegmentInfo], None]] = None,
+    on_segment_emitted: Optional[Callable[[SegmentInfo], None]] = None,
     split_pattern_override: Optional[str] = None,
 ) -> tuple[int, list]:
-    """Normalize text and run TTS — the single entry point for both UIs.
+    """Normalize text and run TTS - the single entry point for both UIs.
 
     Combines TTSContext.normalize() + run_tts_segment_loop() into one call.
     UI-specific concerns (provider resolution, progress display) stay in the UI.
@@ -238,4 +251,5 @@ def synthesize_text(
         chapter_sink=chapter_sink,
         preview_callback=preview_callback,
         on_segment=on_segment,
+        on_segment_emitted=on_segment_emitted,
     )

@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 _KOKORO_SAMPLE_RATE = 24000
 
 # Engine-internal language mapping: Language enum → kokoro code.
-# ONLY visible inside this module — callers never see kokoro codes.
+# ONLY visible inside this module - callers never see kokoro codes.
 _KOKORO_LANG_MAP: dict[Language, str] = {
     Language.EN_US: "a",
     Language.EN_GB: "b",
@@ -57,7 +57,7 @@ _CODE_TO_LANGUAGE: dict[str, Language] = {v: k for k, v in _KOKORO_LANG_MAP.item
 def supported_languages() -> list[Language]:
     """Return the list of Language enum values this engine supports.
 
-    This is the engine's responsibility — the engine knows which
+    This is the engine's responsibility - the engine knows which
     languages it supports and exposes them as Language enum values.
     UI layers query this to populate language selectors.
     """
@@ -67,7 +67,7 @@ def supported_languages() -> list[Language]:
 def engine_language(lang: Language) -> str:
     """Map a Language enum to the engine's internal code.
 
-    This is the engine's responsibility — the engine owns the mapping
+    This is the engine's responsibility - the engine owns the mapping
     between Language enum and its internal format. Callers pass Language
     enum; the engine converts internally. The returned string is ONLY
     used inside the engine implementation.

@@ -70,7 +70,7 @@ export function FileBrowserModal({
           </div>
         )}
 
-        <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-3 py-1.5 text-xs">
           <Button
             size="sm"
             variant="ghost"
@@ -80,7 +80,7 @@ export function FileBrowserModal({
             <ArrowUp className="h-3.5 w-3.5" />
             Up
           </Button>
-          <span className="truncate font-mono text-[var(--text-muted)]">
+          <span className="truncate font-mono text-[var(--c-ink-2)]">
             {listing?.path ?? "Loading..."}
           </span>
         </div>
@@ -89,11 +89,11 @@ export function FileBrowserModal({
           <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">{error}</div>
         )}
 
-        <div className="max-h-80 overflow-y-auto rounded-xl border border-[var(--border)] divide-y divide-[var(--border)]">
+        <div className="max-h-80 overflow-y-auto rounded-xl border border-[var(--c-border)] divide-y divide-[var(--c-border)]">
           {loading && !listing ? (
-            <div className="p-6 text-center text-xs text-[var(--text-muted)]">Loading...</div>
+            <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">Loading...</div>
           ) : listing && listing.entries.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[var(--text-muted)]">
+            <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">
               Empty directory
             </div>
           ) : (
@@ -112,18 +112,18 @@ export function FileBrowserModal({
                       onClose();
                     }
                   }}
-                  className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-[var(--surface-elevated)] disabled:opacity-40 cursor-pointer"
+                  className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-[var(--c-hover)] disabled:opacity-40 cursor-pointer"
                 >
                   <span className="flex items-center gap-2 truncate">
                     {entry.is_dir ? (
-                      <Folder className="h-4 w-4 shrink-0 text-[var(--text)]" />
+                      <Folder className="h-4 w-4 shrink-0 text-[var(--c-accent)]" />
                     ) : (
-                      <FileText className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                      <FileText className="h-4 w-4 shrink-0 text-[var(--c-ink-2)]" />
                     )}
                     <span className="truncate">{entry.name}</span>
                   </span>
                   {entry.size != null && (
-                    <span className="ml-2 shrink-0 text-xs text-[var(--text-muted)]">
+                    <span className="ml-2 shrink-0 text-xs text-[var(--c-ink-3)]">
                       {(entry.size / 1024).toFixed(0)} KB
                     </span>
                   )}

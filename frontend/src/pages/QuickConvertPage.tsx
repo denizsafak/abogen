@@ -3,10 +3,12 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp,
+  BookOpen,
   ChevronDown,
   ChevronUp,
   FileText,
   FolderOpen,
+  Headphones,
   Layers,
   Paperclip,
   SlidersHorizontal,
@@ -16,7 +18,9 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { FileBrowserModal } from "../components/FileBrowserModal";
-import { Badge, Button, Input, ModelPicker, Select, StatusDot, cn } from "../components/ui";
+import { ApiProviderModal } from "../components/models/ApiProviderModal";
+import { ModelPicker } from "../components/models/ModelPicker";
+import { Badge, Button, Input, Select, StatusDot, cn } from "../components/ui";
 import { useAudioDock } from "../lib/audio";
 import { getPlatformBridge } from "../lib/bridge";
 
@@ -33,13 +37,20 @@ const LANGUAGES = [
   { code: "hi", label: "Hindi" },
 ];
 
-const OUTPUT_FORMATS = ["m4b", "mp3", "wav", "flac", "opus"];
+const OUTPUT_FORMATS = [
+  { value: "m4b", label: "M4B (Book)" },
+  { value: "mp3", label: "MP3" },
+  { value: "wav", label: "WAV" },
+  { value: "flac", label: "FLAC" },
+  { value: "opus", label: "OPUS" },
+];
+
 const SUBTITLE_MODES = [
-  { value: "Disabled", label: "Subtitles: Off" },
-  { value: "Sentence", label: "Subtitles: Sentence" },
-  { value: "Sentence + Comma", label: "Subtitles: Phrase" },
-  { value: "Sentence + Highlighting", label: "Subtitles: Highlight" },
-  { value: "Line", label: "Subtitles: Line" },
+  { value: "Sentence", label: "Sentence Sync (Recommended)" },
+  { value: "Sentence + Comma", label: "Phrase Sync" },
+  { value: "Sentence + Highlighting", label: "Word-by-Word Karaoke" },
+  { value: "Line", label: "Line by Line" },
+  { value: "Disabled", label: "Off (Audio only)" },
 ];
 
 type SelectedSource =
@@ -61,6 +72,7 @@ export function QuickConvertPage() {
   const [directText, setDirectText] = useState("");
 
   const [provider, setProvider] = useState("kokoro");
+  const [modelId, setModelId] = useState("kokoro-82m");
   const [language, setLanguage] = useState("en-US");
   const [voice, setVoice] = useState("af_heart");
   const [speed, setSpeed] = useState(1.0);
@@ -72,9 +84,11 @@ export function QuickConvertPage() {
   const [outputFolder, setOutputFolder] = useState("");
   const [useGpu, setUseGpu] = useState(true);
   const [generateEpub3, setGenerateEpub3] = useState(false);
+  const [listenLiveOnStart, setListenLiveOnStart] = useState(true);
   const [showOptions, setShowOptions] = useState(false);
 
   const [browserOpen, setBrowserOpen] = useState<"file" | "folder" | null>(null);
+  const [addApiOpen, setAddApiOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +136,9 @@ export function QuickConvertPage() {
     if (typeof s.default_tts_provider === "string" && s.default_tts_provider) {
       setProvider(s.default_tts_provider);
     }
+    if (typeof s.default_tts_model === "string" && s.default_tts_model) {
+      setModelId(s.default_tts_model);
+    }
     if (typeof s.default_voice === "string" && s.default_voice) setVoice(s.default_voice);
     if (typeof s.speed === "number") setSpeed(s.speed);
     if (typeof s.supertonic_total_steps === "number") setSupertonicSteps(s.supertonic_total_steps);
@@ -154,9 +171,10 @@ export function QuickConvertPage() {
     return [...profiles, ...baseVoices];
   }, [activeProviderMeta, profilesData, provider]);
 
-  const handleProviderChange = (nextId: string) => {
-    setProvider(nextId);
-    const meta = providers.find((p) => p.id === nextId);
+  const handleModelChange = (nextProviderId: string, nextModelId: string) => {
+    setProvider(nextProviderId);
+    setModelId(nextModelId);
+    const meta = providers.find((p) => p.id === nextProviderId);
     if (meta?.default_voice) {
       setVoice(meta.default_voice);
     } else if (meta?.voices?.[0]) {
@@ -167,6 +185,7 @@ export function QuickConvertPage() {
   const currentOptions = useMemo(
     () => ({
       tts_provider: provider,
+      tts_model: modelId,
       language,
       voice,
       speed,
@@ -182,6 +201,7 @@ export function QuickConvertPage() {
     [
       generateEpub3,
       language,
+      modelId,
       outputFolder,
       outputFormat,
       provider,
@@ -244,16 +264,19 @@ export function QuickConvertPage() {
     setError(null);
     setPreviewBusy(true);
     try {
-      const sample = directText.trim().slice(0, 140) || "This is a quick preview of the selected voice and model.";
+      const sample =
+        directText.trim().slice(0, 140) ||
+        "Hello! This is a quick preview of your selected narrator voice.";
       const blob = await api.previewVoice({
         text: sample,
         voice,
         language,
         speed,
         tts_provider: provider,
+        tts_model: modelId,
         supertonic_total_steps: supertonicSteps,
       });
-      playWavBlob(blob, `${activeProviderMeta?.name ?? provider} · ${voice}`, voice);
+      playWavBlob(blob, `${activeProviderMeta?.name ?? provider} · ${voice}`, modelId || voice);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Voice preview failed");
     } finally {
@@ -263,19 +286,27 @@ export function QuickConvertPage() {
 
   const hasContent = sources.length > 0 || directText.trim().length > 0;
 
+  const navigateAfterJobCreated = (jobId: string) => {
+    if (listenLiveOnStart) {
+      navigate(`/jobs/${encodeURIComponent(jobId)}/reader`);
+    } else {
+      navigate(`/jobs/${encodeURIComponent(jobId)}`);
+    }
+  };
+
   const handleConvertNow = async () => {
     setError(null);
     setSubmitting(true);
     try {
       if (sources.length === 0) {
-        if (!directText.trim()) throw new Error("Attach a file or paste text first.");
+        if (!directText.trim()) throw new Error("Attach a book file or paste text first.");
         const job = await api.createJob({
           direct_text: directText,
           original_filename: directTitle.trim() ? `${directTitle.trim()}.txt` : "direct_text.txt",
           ...currentOptions,
         });
         await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-        navigate(`/jobs/${encodeURIComponent(job.id)}`);
+        navigateAfterJobCreated(job.id);
         return;
       }
 
@@ -289,7 +320,7 @@ export function QuickConvertPage() {
         if (payloads.length === 1) {
           const job = await api.createJob(payloads[0]);
           await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-          navigate(`/jobs/${encodeURIComponent(job.id)}`);
+          navigateAfterJobCreated(job.id);
         } else {
           await api.createBatchJobs(payloads);
           await queryClient.invalidateQueries({ queryKey: ["jobs"] });
@@ -309,7 +340,7 @@ export function QuickConvertPage() {
       }
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
       if (createdIds.length === 1) {
-        navigate(`/jobs/${encodeURIComponent(createdIds[0])}`);
+        navigateAfterJobCreated(createdIds[0]);
       } else {
         navigate("/queue");
       }
@@ -351,14 +382,14 @@ export function QuickConvertPage() {
   const recentJobs = (jobsData?.jobs ?? []).slice(0, 3);
 
   return (
-    <div className="mx-auto flex min-h-[calc(100vh-8rem)] max-w-3xl flex-col justify-center py-6 space-y-6">
-      {/* Centered Hero Prompt Header */}
+    <div className="mx-auto flex min-h-[calc(100vh-8rem)] max-w-3xl flex-col justify-center py-6 space-y-6 animate-fade-up">
+      {/* Centered Hero Prompt */}
       <div className="text-center space-y-2">
-        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">
-          What would you like to listen to?
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--c-ink)]">
+          Turn any book into natural audio
         </h1>
-        <p className="text-sm text-[var(--text-muted)]">
-          Drop a book, document, or subtitle file—or start typing below.
+        <p className="text-sm text-[var(--c-ink-2)]">
+          Drop an EPUB, PDF, or text file below - or paste text and start listening live right away.
         </p>
       </div>
 
@@ -382,10 +413,10 @@ export function QuickConvertPage() {
         }}
         style={{ boxShadow: "var(--composer-shadow)" }}
         className={cn(
-          "rounded-3xl border bg-[var(--surface)] transition-all",
+          "rounded-3xl border bg-[var(--c-surface)] transition-all",
           dragOver
-            ? "border-[var(--accent)] ring-2 ring-[var(--accent)]/20"
-            : "border-[var(--border-strong)]"
+            ? "border-[var(--c-accent)] ring-2 ring-[var(--c-accent)]/25"
+            : "border-[var(--c-border-strong)]"
         )}
       >
         <input
@@ -402,18 +433,18 @@ export function QuickConvertPage() {
 
         {/* Attached Files Strip */}
         {sources.length > 0 && (
-          <div className="flex flex-wrap gap-2 border-b border-[var(--border)] px-4 pt-3.5 pb-3">
+          <div className="flex flex-wrap gap-2 border-b border-[var(--c-border)] px-4 pt-3.5 pb-3">
             {sources.map((item, idx) => (
               <div
                 key={`${item.name}-${idx}`}
-                className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1 text-xs"
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-elevated)] px-3 py-1 text-xs"
               >
-                <FileText className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <FileText className="h-3.5 w-3.5 text-[var(--c-accent)]" />
                 <span className="max-w-48 truncate font-medium">{item.name}</span>
                 <button
                   type="button"
                   onClick={() => setSources((prev) => prev.filter((_, i) => i !== idx))}
-                  className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                  className="text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
                   aria-label="Remove file"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -424,29 +455,29 @@ export function QuickConvertPage() {
         )}
 
         {/* Text Input Area */}
-        <div className="px-4 pt-3.5 pb-2">
+        <div className="px-4 pt-4 pb-2">
           {directText.length > 0 && sources.length === 0 && (
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <Input
                 value={directTitle}
                 onChange={(e) => setDirectTitle(e.target.value)}
-                placeholder="Optional audiobook title..."
-                className="h-8 max-w-xs border-transparent bg-[var(--surface-elevated)] text-xs"
+                placeholder="Book or article title (optional)..."
+                className="h-8 max-w-xs border-transparent bg-[var(--c-elevated)] text-xs"
               />
               <div className="flex gap-1.5">
                 <button
                   type="button"
                   onClick={() => insertMarker(`<<VOICE:${voice}>>`)}
-                  className="rounded-full bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                  className="rounded-full bg-[var(--c-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
                 >
-                  + Voice Marker
+                  + Voice Tag
                 </button>
                 <button
                   type="button"
                   onClick={() => insertMarker("<<CHAPTER_MARKER:New Chapter>>")}
-                  className="rounded-full bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                  className="rounded-full bg-[var(--c-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
                 >
-                  + Chapter
+                  + Chapter Break
                 </button>
               </div>
             </div>
@@ -458,26 +489,26 @@ export function QuickConvertPage() {
             onChange={(e) => setDirectText(e.target.value)}
             placeholder={
               sources.length > 0
-                ? "Files attached above. Click Studio to customize chapters & speakers, or press Start."
+                ? "Ready! Click Start & Listen Live, or open Studio to pick chapters & character voices."
                 : "Paste text, Markdown, or drag and drop EPUB, PDF, TXT, or SRT files here..."
             }
             disabled={sources.length > 0}
-            className="w-full resize-none bg-transparent text-sm leading-relaxed text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+            className="w-full resize-none bg-transparent text-sm leading-relaxed text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:outline-none disabled:opacity-60"
           />
         </div>
 
         {/* Inline Pill Controls Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pb-3 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pb-3.5 pt-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
               size="sm"
-              variant="ghost"
+              variant="secondary"
               onClick={() => void handleNativeOrBrowserPick()}
-              className="border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text)]"
-              title="Upload or pick files"
+              className="rounded-full"
+              title="Pick an EPUB, PDF, TXT, or SRT file"
             >
               <Paperclip className="h-3.5 w-3.5" />
-              Attach
+              Attach Book
             </Button>
 
             {(caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0) && (
@@ -485,8 +516,8 @@ export function QuickConvertPage() {
                 size="sm"
                 variant="ghost"
                 onClick={() => setBrowserOpen("file")}
-                className="border border-[var(--border)]"
-                title="Browse server/local folder path"
+                className="rounded-full border border-[var(--c-border)]"
+                title="Browse server/local folders"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 Browse
@@ -496,26 +527,25 @@ export function QuickConvertPage() {
             {providers.length > 0 && (
               <ModelPicker
                 compact
-                providers={providers.map((p) => ({
-                  id: p.id,
-                  name: p.name,
-                  description: p.description,
-                  version: p.version,
-                  source: p.source,
-                  voiceCount: p.voices.length,
-                }))}
-                value={provider}
-                onChange={handleProviderChange}
+                providers={providers}
+                providerId={provider}
+                modelId={modelId}
+                onChange={handleModelChange}
+                onAddProvider={() => setAddApiOpen(true)}
                 onManageModels={() => navigate("/models")}
+                onReloadProviders={async () => {
+                  await api.reloadProviders();
+                  await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                }}
               />
             )}
 
-            <div className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] pl-2.5 pr-1 h-8">
+            <div className="inline-flex h-8 items-center rounded-full border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/80 pl-2.5 pr-1">
               <select
                 value={voice}
                 onChange={(e) => setVoice(e.target.value)}
-                aria-label="Voice"
-                className="max-w-44 bg-transparent text-xs font-medium text-[var(--text)] focus:outline-none cursor-pointer"
+                aria-label="Narrator Voice"
+                className="max-w-44 bg-transparent text-xs font-medium text-[var(--c-ink)] focus:outline-none cursor-pointer"
               >
                 {voiceOptions.length === 0 ? (
                   <option value={voice}>{voice}</option>
@@ -531,8 +561,8 @@ export function QuickConvertPage() {
                 type="button"
                 disabled={previewBusy}
                 onClick={() => void handlePreviewVoice()}
-                title="Preview selected voice"
-                className="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-40"
+                title="Listen to voice sample"
+                className="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--c-active)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer disabled:opacity-40"
               >
                 <Volume2 className={cn("h-3.5 w-3.5", previewBusy && "animate-pulse")} />
               </button>
@@ -542,11 +572,11 @@ export function QuickConvertPage() {
               value={outputFormat}
               onChange={(e) => setOutputFormat(e.target.value)}
               aria-label="Output format"
-              className="h-8 rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 text-xs font-medium text-[var(--text)] focus:outline-none cursor-pointer"
+              className="h-8 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/80 px-2.5 text-xs font-medium text-[var(--c-ink)] focus:outline-none cursor-pointer"
             >
               {OUTPUT_FORMATS.map((fmt) => (
-                <option key={fmt} value={fmt}>
-                  {fmt.toUpperCase()}
+                <option key={fmt.value} value={fmt.value}>
+                  {fmt.label}
                 </option>
               ))}
             </select>
@@ -555,10 +585,10 @@ export function QuickConvertPage() {
               type="button"
               onClick={() => setShowOptions((v) => !v)}
               className={cn(
-                "inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border)] px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                "inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors cursor-pointer",
                 showOptions
-                  ? "bg-[var(--accent-soft)] text-[var(--text)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
+                  ? "border-[var(--c-accent)]/50 bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
+                  : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)]"
               )}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -574,7 +604,8 @@ export function QuickConvertPage() {
                 variant="secondary"
                 disabled={submitting}
                 onClick={() => void handleOpenInStudio()}
-                title="Edit chapters, assign speakers, and fine-tune pronunciations"
+                className="rounded-full"
+                title="Pick chapters, assign character voices, and fix pronunciations"
               >
                 <Layers className="h-3.5 w-3.5" />
                 Studio
@@ -584,16 +615,22 @@ export function QuickConvertPage() {
               type="button"
               disabled={submitting || !hasContent}
               onClick={() => void handleConvertNow()}
-              title="Start conversion"
-              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+              title="Start converting and open live reader"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--c-accent)] px-4 text-xs font-medium text-white shadow-sm hover:bg-[var(--c-accent-hover)] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
             >
               {submitting ? (
                 <Sparkles className="h-3.5 w-3.5 animate-spin" />
+              ) : listenLiveOnStart ? (
+                <Headphones className="h-3.5 w-3.5" />
               ) : (
                 <ArrowUp className="h-3.5 w-3.5" />
               )}
               <span>
-                {sources.length > 1 ? `Convert ${sources.length}` : "Convert"}
+                {sources.length > 1
+                  ? `Convert ${sources.length} Books`
+                  : listenLiveOnStart
+                    ? "Start & Listen Live"
+                    : "Convert"}
               </span>
             </button>
           </div>
@@ -601,10 +638,10 @@ export function QuickConvertPage() {
 
         {/* Collapsible Clear Options Drawer */}
         {showOptions && (
-          <div className="border-t border-[var(--border)] bg-[var(--sidebar-bg)] rounded-b-3xl p-4 space-y-3">
+          <div className="border-t border-[var(--c-border)] bg-[var(--c-elevated)]/40 rounded-b-3xl p-4 space-y-3.5">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">Language</span>
+                <span className="text-xs font-medium text-[var(--c-ink-2)]">Book Language</span>
                 <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
                   {LANGUAGES.map((l) => (
                     <option key={l.code} value={l.code}>
@@ -615,7 +652,7 @@ export function QuickConvertPage() {
               </label>
 
               <label className="space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">Subtitles</span>
+                <span className="text-xs font-medium text-[var(--c-ink-2)]">Reader &amp; Subtitles</span>
                 <Select value={subtitleMode} onChange={(e) => setSubtitleMode(e.target.value)}>
                   {SUBTITLE_MODES.map((m) => (
                     <option key={m.value} value={m.value}>
@@ -626,20 +663,20 @@ export function QuickConvertPage() {
               </label>
 
               <label className="space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">Subtitle Format</span>
+                <span className="text-xs font-medium text-[var(--c-ink-2)]">Subtitle File Format</span>
                 <Select value={subtitleFormat} onChange={(e) => setSubtitleFormat(e.target.value)}>
                   <option value="srt">SRT (Standard)</option>
                   <option value="vtt">WebVTT</option>
-                  <option value="ass">ASS (Styled / Karaoke)</option>
+                  <option value="ass">ASS (Karaoke)</option>
                 </Select>
               </label>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
-                  <span>Speech Speed</span>
-                  <span className="font-mono text-[var(--text)]">{speed.toFixed(2)}x</span>
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--c-ink-2)]">
+                  <span>Reading Speed</span>
+                  <span className="font-mono text-[var(--c-ink)]">{speed.toFixed(2)}x</span>
                 </div>
                 <input
                   type="range"
@@ -648,12 +685,12 @@ export function QuickConvertPage() {
                   step={0.05}
                   value={speed}
                   onChange={(e) => setSpeed(Number(e.target.value))}
-                  className="w-full accent-[var(--accent)]"
+                  className="w-full accent-[var(--c-accent)]"
                 />
               </label>
 
               <div className="space-y-1">
-                <span className="text-xs font-medium text-[var(--text-muted)]">Where to Save Output</span>
+                <span className="text-xs font-medium text-[var(--c-ink-2)]">Where to Save Output</span>
                 <div className="flex gap-2">
                   <Select value={saveMode} onChange={(e) => setSaveMode(e.target.value)}>
                     <option value="save_next_to_input">Same folder as input file</option>
@@ -668,7 +705,7 @@ export function QuickConvertPage() {
                   )}
                 </div>
                 {saveMode === "choose_output_folder" && outputFolder && (
-                  <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                  <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
                     {outputFolder}
                   </div>
                 )}
@@ -677,9 +714,9 @@ export function QuickConvertPage() {
 
             {provider === "supertonic" && (
               <label className="block space-y-1">
-                <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--c-ink-2)]">
                   <span>SuperTonic Quality Steps (higher = richer, slower)</span>
-                  <span className="font-mono text-[var(--text)]">{supertonicSteps}</span>
+                  <span className="font-mono text-[var(--c-ink)]">{supertonicSteps}</span>
                 </div>
                 <input
                   type="range"
@@ -688,19 +725,27 @@ export function QuickConvertPage() {
                   step={1}
                   value={supertonicSteps}
                   onChange={(e) => setSupertonicSteps(Number(e.target.value))}
-                  className="w-full accent-[var(--accent)]"
+                  className="w-full accent-[var(--c-accent)]"
                 />
               </label>
             )}
 
-            <div className="flex flex-wrap gap-5 pt-1 text-xs">
+            <div className="flex flex-wrap gap-5 pt-1 text-xs text-[var(--c-ink-2)]">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={listenLiveOnStart}
+                  onChange={(e) => setListenLiveOnStart(e.target.checked)}
+                />
+                <span>Open Live Book Reader immediately when starting</span>
+              </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={useGpu}
                   onChange={(e) => setUseGpu(e.target.checked)}
                 />
-                <span>Use GPU acceleration when available</span>
+                <span>Use GPU acceleration</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
@@ -708,71 +753,82 @@ export function QuickConvertPage() {
                   checked={generateEpub3}
                   onChange={(e) => setGenerateEpub3(e.target.checked)}
                 />
-                <span>Include synchronized EPUB 3 audiobook</span>
+                <span>Export EPUB 3 package</span>
               </label>
             </div>
           </div>
         )}
       </div>
 
-      {/* Subtle Quick-Action Suggestions & Recent Conversions */}
+      {/* Quick Starter Chips */}
       {!hasContent && (
         <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
           <button
             type="button"
             onClick={() => void handleNativeOrBrowserPick()}
-            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            className="rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-1.5 text-[var(--c-ink-2)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] transition-colors cursor-pointer"
           >
             Convert an EPUB or PDF
           </button>
           <button
             type="button"
+            onClick={() => setAddApiOpen(true)}
+            className="rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-1.5 text-[var(--c-ink-2)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] transition-colors cursor-pointer"
+          >
+            Connect OpenAI / API TTS
+          </button>
+          <button
+            type="button"
             onClick={() => navigate("/voices")}
-            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            className="rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-1.5 text-[var(--c-ink-2)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] transition-colors cursor-pointer"
           >
-            Blend custom voices
+            Explore &amp; Blend Voices
           </button>
           <button
             type="button"
-            onClick={() => navigate("/models")}
-            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            onClick={() => navigate("/settings")}
+            className="rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-1.5 text-[var(--c-ink-2)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] transition-colors cursor-pointer"
           >
-            Configure AI models
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate("/books")}
-            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
-          >
-            Browse Calibre library
+            Search Settings
           </button>
         </div>
       )}
 
+      {/* Recent Books Strip */}
       {recentJobs.length > 0 && (
-        <div className="space-y-2 pt-2">
-          <div className="flex items-center justify-between text-xs text-[var(--text-muted)] px-1">
-            <span>Recent activity</span>
-            <Link to="/queue" className="hover:text-[var(--text)]">
-              View all &rarr;
+        <div className="space-y-2.5 pt-2">
+          <div className="flex items-center justify-between text-xs text-[var(--c-ink-2)] px-1">
+            <span>Recent books</span>
+            <Link to="/queue" className="hover:text-[var(--c-ink)]">
+              View library &rarr;
             </Link>
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {recentJobs.map((job) => (
-              <Link
-                key={job.id}
-                to={`/jobs/${encodeURIComponent(job.id)}`}
-                className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs hover:bg-[var(--surface-elevated)] transition-colors"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <StatusDot status={job.state.status} />
-                  <span className="truncate font-medium">
-                    {job.original_filename || "Untitled"}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {recentJobs.map((job) => {
+              const canRead = ["running", "paused", "completed"].includes(job.state.status);
+              return (
+                <Link
+                  key={job.id}
+                  to={
+                    canRead
+                      ? `/jobs/${encodeURIComponent(job.id)}/reader`
+                      : `/jobs/${encodeURIComponent(job.id)}`
+                  }
+                  className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-2.5 text-xs hover:border-[var(--c-border-strong)] hover:bg-[var(--c-elevated)]/60 transition-colors"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <StatusDot status={job.state.status} />
+                    <span className="truncate font-medium">
+                      {job.original_filename || "Untitled"}
+                    </span>
                   </span>
-                </span>
-                <Badge>{String(job.request.output_format ?? "wav").toUpperCase()}</Badge>
-              </Link>
-            ))}
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {canRead && <BookOpen className="h-3.5 w-3.5 text-[var(--c-accent)]" />}
+                    <Badge>{String(job.request.output_format ?? "wav").toUpperCase()}</Badge>
+                  </span>
+                </Link>
+              );
+            })}
           </div>
         </div>
       )}
@@ -790,6 +846,17 @@ export function QuickConvertPage() {
               ...prev,
               { kind: "path", path: picked, name: picked.split(/[\\/]/).pop() || picked },
             ]);
+          }
+        }}
+      />
+
+      <ApiProviderModal
+        open={addApiOpen}
+        onClose={() => setAddApiOpen(false)}
+        presets={providersData?.presets ?? []}
+        onSaved={(pid, mid) => {
+          if (pid) {
+            handleModelChange(pid, mid || "");
           }
         }}
       />

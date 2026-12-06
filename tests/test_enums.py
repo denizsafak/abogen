@@ -1,4 +1,4 @@
-"""Tests for domain enums — validation, properties, from_str methods."""
+"""Tests for domain enums - validation, properties, from_str methods."""
 
 import pytest
 from pathlib import Path

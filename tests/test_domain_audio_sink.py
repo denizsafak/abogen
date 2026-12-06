@@ -16,7 +16,7 @@ class TestAudioSinkDataclass:
         try:
             sink.write = lambda d: None  # type: ignore
         except AttributeError:
-            pass  # Expected — frozen=True
+            pass  # Expected - frozen=True
         assert hasattr(sink, "write")
         assert hasattr(sink, "close")
 

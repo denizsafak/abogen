@@ -1,4 +1,14 @@
-# AGENTS.md — Segmentation & Subtitle System Contract
+# AGENTS.md - Segmentation & Subtitle System Contract
+
+## Git & Commit Policy
+
+- **Never commit automatically.** Always ask the user for explicit confirmation before running `git commit`.
+- **Always inspect the full `git diff` and `git status` before writing a commit message.** When the user instructs you to commit, determine the commit message from the actual repository diff being committed (staged and unstaged changes), never solely from the latest task or conversation turn.
+
+## Code & Writing Style Policy
+
+- **Never use em dashes (U+2014) anywhere** in code, UI copy, comments, documentation, tests, or commit messages. Use ASCII hyphens (`-`), colons (`:`), or commas instead. When matching Unicode em-dash characters in text-processing regexes or unit tests, write the escape `\u2014` rather than a literal character.
+- **Never mention third-party AI chat/CLI product names** (`opencode`, `chatgpt`, `gemini`) anywhere in code, UI copy, comments, documentation, or commit messages.
 
 This document is the source of truth for how text is split for **voice
 processing** (TTS engine segmentation) and **subtitle processing**, across
@@ -7,7 +17,7 @@ sentence modes "processed all text as a whole" (one merged engine segment →
 one giant subtitle). **Do not change this behavior without updating this
 table.**
 
-## Voice processing — split pattern passed to the TTS engine
+## Voice processing - split pattern passed to the TTS engine
 
 `get_split_pattern(language, mode)` in `abogen/domain/split_pattern.py` is the
 default; the spaCy pre-TTS path overrides it. The unified core pipeline uses
@@ -31,11 +41,11 @@ Rules baked into this table:
   produced ONLY at subtitle time (spaCy post-TTS / regex fallback). Never add
   punctuation to the English engine pattern.
 - **Non-English + spaCy ON**: spaCy pre-segments the text (pre-TTS); the
-  engine pattern is `\n` for Sentence AND Sentence + Comma — **never commas**.
+  engine pattern is `\n` for Sentence AND Sentence + Comma - **never commas**.
   spaCy is skipped when the toggle is off, mode is Disabled/Line, or input is
   a subtitle file.
 - **Non-English + spaCy OFF** (toggle off, spaCy failure, subtitle input): the
-  default pattern is used — Sentence + Comma KEEPS its commas here. This is
+  default pattern is used - Sentence + Comma KEEPS its commas here. This is
   the intentional fallback, not a bug.
 - CJK: punctuation-based patterns for Disabled/Line (historical); spacing is
   `\s*` (no spaces needed between CJK chars).
@@ -43,14 +53,14 @@ Rules baked into this table:
   re-chunks at ~510 phonemes; kokoro non-English at ~400 chars; supertonic
   caps each part at 300 chars.
 
-## Subtitle processing — post-TTS, from tokens
+## Subtitle processing - post-TTS, from tokens
 
 | Mode | Behavior |
 |---|---|
 | Disabled | no subtitles |
 | Line | one entry per TTS segment (line) |
 | Sentence | sentence boundaries: English → spaCy; others → regex on `[.!?…]` |
-| Sentence + Comma | sentence + comma boundaries at subtitle time (both languages) — commas never affect voice |
+| Sentence + Comma | sentence + comma boundaries at subtitle time (both languages) - commas never affect voice |
 | Sentence + Highlighting | karaoke `{\kf…}` per word, grouped by sentence |
 | N words | groups of N words by whitespace counting |
 
@@ -62,7 +72,7 @@ when it contains multiple sentences.
 ## Hard invariants (breaking these reintroduces the original bug)
 
 1. `Pipeline.__call__` (`abogen/tts_plugin/utils.py`) must yield ONE `Segment`
-   per engine segment (with tokens) — never merge segments back into the
+   per engine segment (with tokens) - never merge segments back into the
    whole text. `SynthesizedAudio.segments` carries the per-segment data;
    engines expose it in `plugins/kokoro/engine.py` and
    `plugins/supertonic/engine.py`.
@@ -72,7 +82,7 @@ when it contains multiple sentences.
 3. `_to_language_enum` must return `lang_code` as-is when it is already a
    `Language` enum (`str(Language.ES)` is `"Language.ES"`, which silently
    resolved to EN_US and disabled spaCy pre-TTS for every language in WebUI).
-4. English must never use spaCy for PRE-TTS segmentation — only for subtitles.
+4. English must never use spaCy for PRE-TTS segmentation - only for subtitles.
 
 ## GPU batching
 
@@ -95,15 +105,21 @@ share a GPU pass. It must never change segment boundaries, order or tokens.
 
 ## Guarded by tests
 
-- `tests/test_split_pattern.py` — English newline-only; non-English sentence
+- `tests/test_split_pattern.py` - English newline-only; non-English sentence
   patterns; CJK behavior.
-- `tests/test_domain_conversion_pipeline.py` — `tts_segments` / spaCy
+- `tests/test_domain_conversion_pipeline.py` - `tts_segments` / spaCy
   segmentation helpers.
-- `tests/test_kokoro_batching.py` — batched output equals the stock model;
+- `tests/test_kokoro_batching.py` - batched output equals the stock model;
   order, batch budget and out-of-memory handling.
-- `tests/test_speech_queue.py` — read-ahead order, background audio writer.
-- `tests/test_pyqt_progress.py` — bursts of progress updates don't nest.
-- `tests/test_architecture_layers.py` — single-core domain/application/infrastructure boundary checks.
-- `tests/test_http_api_contract.py` — FastAPI HTTP/SSE endpoints, security middleware, and SPA serving.
-- `tests/test_desktop_and_cli.py` — DesktopHost launcher, CLI subcommands, and PyPI packaging guards.
+- `tests/test_speech_queue.py` - read-ahead order, background audio writer.
+- `tests/test_pyqt_progress.py` - bursts of progress updates don't nest.
+- `tests/test_architecture_layers.py` - single-core domain/application/infrastructure boundary checks.
+- `tests/test_http_api_contract.py` - FastAPI HTTP/SSE endpoints, security middleware, and SPA serving.
+- `tests/test_desktop_and_cli.py` - DesktopHost launcher, CLI subcommands, and PyPI packaging guards.
+- `tests/test_api_providers.py` - API provider store, synthesis engine, and HTTP endpoints.
+- `tests/test_live_reader.py` - Subtitle parser, live WAV chunk streaming, and reader manifest endpoints.
 - Full suite: `.venv/bin/pytest tests/ -q` (expect 1765+ passing).
+
+## Project Architecture Map
+
+See [docs/project-structure.md](docs/project-structure.md) for the full layout of the single-core Python backend (`domain/`, `application/`, `infrastructure/`, `tts_plugin/`, `adapters/`) and the modular React frontend (`api/`, `hooks/`, `components/{ui,layout,models,reader,settings}/`, `pages/`).

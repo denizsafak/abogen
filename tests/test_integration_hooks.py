@@ -1,5 +1,5 @@
-"""Tests for application/integration_hooks.py — PostConversionHooks
-and domain/settings_core.py — build_audiobookshelf_config."""
+"""Tests for application/integration_hooks.py - PostConversionHooks
+and domain/settings_core.py - build_audiobookshelf_config."""
 
 from __future__ import annotations
 

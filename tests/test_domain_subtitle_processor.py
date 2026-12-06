@@ -1,4 +1,4 @@
-"""Tests for domain/subtitle_processor.py — parse_subtitle_file, format_time_range, process_subtitle_entries."""
+"""Tests for domain/subtitle_processor.py - parse_subtitle_file, format_time_range, process_subtitle_entries."""
 
 import os
 import tempfile

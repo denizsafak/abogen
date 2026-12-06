@@ -1,4 +1,4 @@
-"""Tests for domain/normalization.py — prepare_text_for_tts, build_tts_context."""
+"""Tests for domain/normalization.py - prepare_text_for_tts, build_tts_context."""
 
 import pytest
 from unittest.mock import patch, MagicMock

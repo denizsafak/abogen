@@ -1,4 +1,4 @@
-"""SuperTonic Pipeline — self-contained TTS pipeline for the plugin.
+"""SuperTonic Pipeline - self-contained TTS pipeline for the plugin.
 
 This module provides the SuperTonicPipeline class and supporting utilities
 used by the SuperTonic plugin. It is independent of the legacy

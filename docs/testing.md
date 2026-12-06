@@ -48,7 +48,7 @@ pytest tests/plugins/ --collect-only
 **Adding a New Plugin**:
 1. Create plugin directory: `plugins/my_plugin/`
 2. Add `__init__.py` with `PLUGIN_MANIFEST`, `MODEL_REQUIREMENTS`, `create_engine`
-3. Run `pytest tests/plugins/` — tests automatically discover and test your plugin!
+3. Run `pytest tests/plugins/` - tests automatically discover and test your plugin!
 
 **When to Add Plugin-Specific Tests**:
 Auto-discovery tests cover generic contract validation. Create plugin-specific tests in `tests/test_<plugin>_plugin.py` for:
@@ -78,7 +78,7 @@ Auto-discovery tests cover generic contract validation. Create plugin-specific t
 
 **Why They Exist**:
 - Provide **compile-time-like guarantees** for a dynamic plugin system
-- Enable **safe plugin ecosystem** — host can trust any loaded plugin
+- Enable **safe plugin ecosystem** - host can trust any loaded plugin
 - Catch **architectural violations** early (missing dispose, wrong return types, etc.)
 - Document the **contract** in executable form
 
@@ -141,10 +141,10 @@ pytest tests/test_behavioral_regression.py -v -k "kokoro"
 **Purpose**: Test individual modules in isolation.
 
 **Examples**:
-- `test_book_parser.py` — EPUB/PDF/text parsing
-- `test_text_normalization.py` — Text preprocessing
-- `test_chunk_helpers.py` — Text chunking logic
-- `test_voice_cache.py` — Voice caching
+- `test_book_parser.py` - EPUB/PDF/text parsing
+- `test_text_normalization.py` - Text preprocessing
+- `test_chunk_helpers.py` - Text chunking logic
+- `test_voice_cache.py` - Voice caching
 
 ---
 
@@ -153,9 +153,9 @@ pytest tests/test_behavioral_regression.py -v -k "kokoro"
 **Purpose**: Test cross-component interactions.
 
 **Examples**:
-- `test_kokoro_plugin.py` — Full Kokoro plugin integration
-- `test_supertonic_plugin.py` — Full SuperTonic plugin integration
-- `test_conversion_series.py` — End-to-end conversion pipeline
+- `test_kokoro_plugin.py` - Full Kokoro plugin integration
+- `test_supertonic_plugin.py` - Full SuperTonic plugin integration
+- `test_conversion_series.py` - End-to-end conversion pipeline
 
 ---
 
@@ -197,7 +197,7 @@ tests/
    MODEL_REQUIREMENTS = [...]
    def create_engine(...): ...
    ```
-3. Run `pytest tests/plugins/` — auto-discovery tests automatically find and test your plugin!
+3. Run `pytest tests/plugins/` - auto-discovery tests automatically find and test your plugin!
 
 **What's Tested Automatically**:
 - Manifest structure and required fields

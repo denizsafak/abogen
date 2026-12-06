@@ -12,6 +12,12 @@ from pydantic import BaseModel, Field
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.domain.voice_catalog import build_voice_catalog
+from abogen.tts_plugin.api_providers import (
+    API_PROVIDER_PRESETS,
+    ApiProviderConfig,
+    ApiProviderStore,
+    test_api_provider,
+)
 from abogen.tts_plugin.plugin_manager import (
     get_plugin_manager,
     get_plugin_search_dirs,
@@ -27,6 +33,7 @@ _VALID_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
 class SetDefaultProviderRequest(BaseModel):
     provider_id: str
     default_voice: Optional[str] = None
+    default_model: Optional[str] = None
 
 
 class ScaffoldProviderRequest(BaseModel):
@@ -34,6 +41,36 @@ class ScaffoldProviderRequest(BaseModel):
     name: str = Field(..., description="Human-readable display name")
     description: str = Field(default="Custom text-to-speech plugin for Abogen")
     author: str = Field(default="User")
+
+
+class ApiProviderUpsertRequest(BaseModel):
+    id: str
+    name: str
+    base_url: str
+    api_key: str = ""
+    description: str = ""
+    default_model: str = ""
+    default_voice: str = "alloy"
+    models: List[Any] = Field(default_factory=list)
+    voices: List[str] = Field(default_factory=list)
+    headers: Dict[str, str] = Field(default_factory=dict)
+    timeout: float = 60.0
+    enabled: bool = True
+    preset: str = ""
+
+
+class ApiProviderTestRequest(BaseModel):
+    provider_id: Optional[str] = None
+    base_url: str
+    api_key: str = ""
+    headers: Dict[str, str] = Field(default_factory=dict)
+    timeout: float = 15.0
+    use_saved_key: bool = True
+
+
+class ApiProviderImportRequest(BaseModel):
+    config: Dict[str, Any]
+    replace: bool = False
 
 
 def _get_runtime(request: Request) -> AppRuntime:
@@ -85,46 +122,174 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
     ]
 
 
+_BUILTIN_MODELS: Dict[str, List[Dict[str, Any]]] = {
+    "kokoro": [
+        {
+            "id": "kokoro-82m",
+            "name": "Kokoro 82M",
+            "description": "Fast local neural TTS (82M, offline)",
+            "free": True,
+        }
+    ],
+    "supertonic": [
+        {
+            "id": "supertonic-v1",
+            "name": "SuperTonic v1",
+            "description": "Expressive local diffusion TTS (offline)",
+            "free": True,
+        }
+    ],
+}
+
+
 def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
-    """Assemble full metadata, parameters, and voices for all discovered TTS plugins."""
+    """Assemble full metadata, parameters, models, and voices for all discovered TTS providers."""
     manager = get_plugin_manager()
     settings = runtime.settings_service.get_all()
     default_provider = str(settings.get("default_tts_provider") or "kokoro")
+    default_model = str(settings.get("default_tts_model") or "")
     try:
         kokoro_catalog = build_voice_catalog()
     except Exception:
         kokoro_catalog = []
 
+    api_store = ApiProviderStore()
+    api_configs_by_id = {cfg.id: cfg for cfg in api_store.list_providers()}
+
     providers: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for manifest in manager.list_plugins():
+        seen_ids.add(manifest.id)
         voices = _serialize_provider_voices(manifest.id, manifest, kokoro_catalog)
         params = [asdict(p) for p in manifest.engine.parameters]
         requires = asdict(manifest.requires) if manifest.requires is not None else {}
+        source = manager.get_plugin_source(manifest.id)
+        api_cfg = api_configs_by_id.get(manifest.id) if source == "api" else None
+
+        if api_cfg is not None:
+            models = [
+                {
+                    "id": m.id,
+                    "name": m.name or m.id,
+                    "description": m.description,
+                    "free": False,
+                }
+                for m in api_cfg.resolved_models()
+            ]
+            provider_default_model = api_cfg.default_model or (models[0]["id"] if models else "")
+            provider_default_voice = api_cfg.default_voice or (voices[0]["id"] if voices else "")
+        else:
+            models = _BUILTIN_MODELS.get(
+                manifest.id,
+                [
+                    {
+                        "id": manifest.id,
+                        "name": manifest.name,
+                        "description": manifest.description,
+                        "free": True,
+                    }
+                ],
+            )
+            provider_default_model = models[0]["id"] if models else manifest.id
+            provider_default_voice = voices[0]["id"] if voices else ""
+
+        entry: Dict[str, Any] = {
+            "id": manifest.id,
+            "name": manifest.name,
+            "version": manifest.version,
+            "description": manifest.description,
+            "author": manifest.author,
+            "source": source,
+            "kind": "openai-compatible" if source == "api" else "local",
+            "path": manager.get_plugin_path(manifest.id),
+            "capabilities": list(manifest.capabilities),
+            "requires": requires,
+            "parameters": params,
+            "models": models,
+            "default_model": provider_default_model,
+            "voices": voices,
+            "default_voice": provider_default_voice,
+        }
+        if api_cfg is not None:
+            pub = api_cfg.to_public_dict()
+            entry.update(
+                {
+                    "base_url": pub["base_url"],
+                    "has_api_key": pub["has_api_key"],
+                    "api_key_masked": pub["api_key_masked"],
+                    "headers": pub["headers"],
+                    "timeout": pub["timeout"],
+                    "enabled": pub["enabled"],
+                    "preset": pub["preset"],
+                }
+            )
+        providers.append(entry)
+
+    # Include disabled API providers in the management list as well
+    for pid, api_cfg in api_configs_by_id.items():
+        if pid in seen_ids:
+            continue
+        pub = api_cfg.to_public_dict()
         providers.append(
             {
-                "id": manifest.id,
-                "name": manifest.name,
-                "version": manifest.version,
-                "description": manifest.description,
-                "author": manifest.author,
-                "source": manager.get_plugin_source(manifest.id),
-                "path": manager.get_plugin_path(manifest.id),
-                "capabilities": list(manifest.capabilities),
-                "requires": requires,
-                "parameters": params,
-                "voices": voices,
-                "default_voice": voices[0]["id"] if voices else "",
+                "id": api_cfg.id,
+                "name": api_cfg.name,
+                "version": "1.0.0",
+                "description": api_cfg.description or f"OpenAI-compatible API ({api_cfg.base_url})",
+                "author": "API Provider",
+                "source": "api",
+                "kind": "openai-compatible",
+                "path": str(api_store.path),
+                "capabilities": ["voice_list"],
+                "requires": {"internet": True},
+                "parameters": [],
+                "models": [
+                    {
+                        "id": m["id"],
+                        "name": m["name"],
+                        "description": m.get("description", ""),
+                        "free": False,
+                    }
+                    for m in pub["models"]
+                ],
+                "default_model": pub["default_model"],
+                "voices": [
+                    {
+                        "id": v,
+                        "display_name": v,
+                        "language": "en",
+                        "language_label": "API",
+                        "gender": "Neutral",
+                        "tags": ["api"],
+                    }
+                    for v in pub["voices"]
+                ],
+                "default_voice": pub["default_voice"],
+                "base_url": pub["base_url"],
+                "has_api_key": pub["has_api_key"],
+                "api_key_masked": pub["api_key_masked"],
+                "headers": pub["headers"],
+                "timeout": pub["timeout"],
+                "enabled": pub["enabled"],
+                "preset": pub["preset"],
             }
         )
 
     if not any(p["id"] == default_provider for p in providers) and providers:
         default_provider = providers[0]["id"]
 
+    active_meta = next((p for p in providers if p["id"] == default_provider), None)
+    if not default_model and active_meta:
+        default_model = str(active_meta.get("default_model") or "")
+
     return {
         "default_provider": default_provider,
+        "default_model": default_model,
         "plugin_dirs": [str(p) for p, _ in get_plugin_search_dirs()],
         "user_plugins_dir": str(get_user_plugins_dir()),
+        "api_providers_file": str(api_store.path),
         "load_errors": manager.list_load_errors(),
+        "presets": list(API_PROVIDER_PRESETS.values()),
         "providers": providers,
     }
 
@@ -151,8 +316,86 @@ def set_default_provider(payload: SetDefaultProviderRequest, request: Request) -
     patch: Dict[str, Any] = {"default_tts_provider": provider_id}
     if payload.default_voice and payload.default_voice.strip():
         patch["default_voice"] = payload.default_voice.strip()
+    if payload.default_model is not None:
+        patch["default_tts_model"] = payload.default_model.strip()
     runtime.settings_service.update(patch)
     return build_providers_payload(runtime)
+
+
+@router.post("/api")
+def upsert_api_provider(payload: ApiProviderUpsertRequest, request: Request) -> Dict[str, Any]:
+    try:
+        cfg = ApiProviderConfig.from_dict(
+            payload.id,
+            {
+                "name": payload.name,
+                "base_url": payload.base_url,
+                "api_key": payload.api_key,
+                "description": payload.description,
+                "default_model": payload.default_model,
+                "default_voice": payload.default_voice,
+                "models": payload.models,
+                "voices": payload.voices,
+                "headers": payload.headers,
+                "timeout": payload.timeout,
+                "enabled": payload.enabled,
+                "preset": payload.preset,
+            },
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not cfg.base_url:
+        raise HTTPException(status_code=400, detail="Base URL is required")
+
+    store = ApiProviderStore()
+    store.upsert_provider(cfg, preserve_existing_key=True)
+    get_plugin_manager().reload()
+    return build_providers_payload(_get_runtime(request))
+
+
+@router.delete("/api/{provider_id}")
+def delete_api_provider(provider_id: str, request: Request) -> Dict[str, Any]:
+    store = ApiProviderStore()
+    if not store.delete_provider(provider_id):
+        raise HTTPException(status_code=404, detail=f"API provider '{provider_id}' not found")
+    get_plugin_manager().reload()
+    return build_providers_payload(_get_runtime(request))
+
+
+@router.post("/api/test")
+def test_api_provider_endpoint(payload: ApiProviderTestRequest) -> Dict[str, Any]:
+    api_key = payload.api_key
+    if not api_key.strip() and payload.use_saved_key and payload.provider_id:
+        saved = ApiProviderStore().get_provider(payload.provider_id)
+        if saved is not None:
+            api_key = saved.api_key
+    return test_api_provider(
+        payload.base_url,
+        api_key,
+        headers=payload.headers,
+        timeout=payload.timeout,
+    )
+
+
+@router.get("/api/config")
+def export_api_providers_config() -> Dict[str, Any]:
+    store = ApiProviderStore()
+    return {
+        "path": str(store.path),
+        "config": store.export_providers_json(include_masked_only=True),
+    }
+
+
+@router.post("/api/config")
+def import_api_providers_config(payload: ApiProviderImportRequest, request: Request) -> Dict[str, Any]:
+    store = ApiProviderStore()
+    try:
+        store.import_providers_json(payload.config, replace=payload.replace)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    get_plugin_manager().reload()
+    return build_providers_payload(_get_runtime(request))
 
 
 _INIT_TEMPLATE = '''"""Custom Abogen TTS plugin: {name}."""

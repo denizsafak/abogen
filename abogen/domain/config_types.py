@@ -1,4 +1,4 @@
-"""Domain config types — shared contracts for domain functions.
+"""Domain config types - shared contracts for domain functions.
 
 These dataclasses group parameters that domain functions receive.
 Domain defines them, app layer fills them.

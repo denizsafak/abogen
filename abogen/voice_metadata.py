@@ -10,7 +10,7 @@ class VoiceMetadata:
     Backends populate these objects; the application consumes them.
 
     The ``backend_id`` field is set by the backend itself (via
-    ``self.metadata.id``) — the application never hardcodes it.
+    ``self.metadata.id``) - the application never hardcodes it.
     This ensures renaming a backend does not require touching voice definitions.
     """
 
@@ -21,7 +21,7 @@ class VoiceMetadata:
     """Human-readable display name (e.g. ``"Alloy"``, ``"Male 1"``)."""
 
     language: str
-    """Language code — backend-specific format is acceptable (e.g. ``"a"``, ``"en"``)."""
+    """Language code - backend-specific format is acceptable (e.g. ``"a"``, ``"en"``)."""
 
     gender: str
     """Gender category: ``"female"``, ``"male"``, or ``"unknown"``."""
@@ -29,5 +29,5 @@ class VoiceMetadata:
     backend_id: str
     """Identifier of the backend that owns this voice (e.g. ``"kokoro"``).
 
-    Set automatically by the backend — never hardcoded in voice definitions.
+    Set automatically by the backend - never hardcoded in voice definitions.
     """

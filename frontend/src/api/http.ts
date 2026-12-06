@@ -1,0 +1,66 @@
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: unknown;
+
+  constructor(status: number, message: string, detail?: unknown) {
+    super(message);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Abogen-Client", "1");
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body !== undefined) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    credentials: "same-origin",
+  });
+
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    let detail: unknown = null;
+    try {
+      const data = await res.json();
+      detail = data?.detail ?? data;
+      if (typeof data?.detail === "string") message = data.detail;
+      else if (typeof data?.error === "string") message = data.error;
+      else if (data?.detail && typeof data.detail === "object") {
+        message = Object.entries(data.detail as Record<string, string>)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join("; ");
+      }
+    } catch {
+      // ignore json parse errors
+    }
+    throw new ApiError(res.status, message, detail);
+  }
+
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export async function apiBlob(path: string, init: RequestInit = {}): Promise<Blob> {
+  const headers = new Headers(init.headers);
+  headers.set("X-Abogen-Client", "1");
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body !== undefined) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      if (typeof err?.detail === "string") msg = err.detail;
+    } catch {
+      // ignore
+    }
+    throw new ApiError(res.status, msg);
+  }
+  return await res.blob();
+}

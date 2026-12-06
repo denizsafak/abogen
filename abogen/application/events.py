@@ -77,6 +77,20 @@ class ModelDownloadEvent:
     EVENT_TYPE = "model.progress"
 
 
+@dataclass(frozen=True)
+class LiveChunkEvent:
+    job_id: str
+    chunk_index: int
+    chapter_index: int
+    chapter_title: str
+    start: float
+    end: float
+    duration: float
+    cues: List[Dict[str, Any]]
+
+    EVENT_TYPE = "job.live_chunk"
+
+
 CoreEvent = Union[
     LogEvent,
     ProgressEvent,
@@ -84,6 +98,7 @@ CoreEvent = Union[
     StatusEvent,
     ArtifactEvent,
     ModelDownloadEvent,
+    LiveChunkEvent,
 ]
 
 
@@ -250,6 +265,7 @@ __all__ = [
     "CoreEvent",
     "EventBus",
     "EventEnvelope",
+    "LiveChunkEvent",
     "LogEvent",
     "ModelDownloadEvent",
     "ProgressEvent",

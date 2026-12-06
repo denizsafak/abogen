@@ -1,4 +1,4 @@
-"""Voice catalog — shared voice metadata for all UIs.
+"""Voice catalog - shared voice metadata for all UIs.
 
 Builds a unified catalog of available voices with metadata (language,
 gender, display name). Used by both WebUI and PyQt for voice selection UIs.

@@ -272,7 +272,9 @@ def _clean_pdf_text(text: str) -> str:
     cleaned = re.sub(r"\[\s*\d+\s*\]", "", cleaned)
     cleaned = re.sub(r"^\s*\d+\s*$", "", cleaned, flags=re.MULTILINE)
     cleaned = re.sub(r"\s+\d+\s*$", "", cleaned, flags=re.MULTILINE)
-    cleaned = re.sub(r"\s+[-–—]\s*\d+\s*[-–—]?\s*$", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(
+        r"\s+[-–" "\u2014" r"]\s*\d+\s*[-–" "\u2014" r"]?\s*$", "", cleaned, flags=re.MULTILINE
+    )
     return cleaned.strip()
 
 

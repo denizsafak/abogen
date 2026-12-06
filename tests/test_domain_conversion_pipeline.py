@@ -1,4 +1,4 @@
-"""Tests for domain/conversion_pipeline.py — tts_segments, emit_text_segments."""
+"""Tests for domain/conversion_pipeline.py - tts_segments, emit_text_segments."""
 
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
@@ -152,7 +152,7 @@ class TestTtsSegments:
         assert results[0].graphemes == "Hello"
 
     def test_no_normalization_performed(self):
-        """tts_segments should NOT normalize — it passes text directly to backend."""
+        """tts_segments should NOT normalize - it passes text directly to backend."""
         received_texts = []
 
         def capture_backend(text, voice=None, speed=1.0, split_pattern=None):

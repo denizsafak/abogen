@@ -98,6 +98,7 @@ def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) ->
         original_filename=original_filename,
         language=_parse_language(payload.language),
         tts_provider=payload.tts_provider,
+        tts_model=payload.tts_model,
         voice=payload.voice,
         voice_profile=payload.voice_profile,
         speed=payload.speed,
@@ -275,7 +276,8 @@ def download_artifact(job_id: str, kind: str, request: Request) -> FileResponse:
 
 @router.get("/{job_id}/reader/manifest")
 def reader_manifest(job_id: str, request: Request) -> dict:
-    job = _get_runtime(request).job_manager.get_job(job_id)
+    runtime = _get_runtime(request)
+    job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -287,9 +289,43 @@ def reader_manifest(job_id: str, request: Request) -> dict:
         except Exception:
             metadata_payload = {}
 
+    live_data = runtime.job_manager.get_live_manifest(job_id)
+    live_chunks = list(live_data.get("chunks") or [])
+    chapters = list(metadata_payload.get("chapters") or live_data.get("chapters") or [])
+    cues = list(live_data.get("cues") or [])
+
+    if not cues and job.result.subtitle_paths:
+        sub_path = Path(job.result.subtitle_paths[0])
+        if sub_path.is_file():
+            from abogen.domain.subtitle_parser import parse_subtitle_file
+
+            parsed_cues = parse_subtitle_file(sub_path)
+            if chapters:
+                for cue in parsed_cues:
+                    t = float(cue.get("start", 0.0))
+                    ch_match = next(
+                        (
+                            ch
+                            for ch in chapters
+                            if float(ch.get("start", 0.0)) <= t <= float(ch.get("end", 1e12))
+                        ),
+                        chapters[0],
+                    )
+                    cue["chapter_index"] = max(
+                        0, int(ch_match.get("chapter_index", int(ch_match.get("index", 1)) - 1))
+                    )
+            else:
+                for cue in parsed_cues:
+                    cue["chapter_index"] = 0
+            cues = parsed_cues
+
+    is_live = job.state.status in {JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED}
     return {
         "job_id": job.id,
-        "title": job.request.metadata_tags.get("title") or job.request.original_filename,
+        "title": job.request.metadata_tags.get("title") or job.request.original_filename or "Untitled Book",
+        "status": job.state.status.value,
+        "progress": job.state.progress,
+        "is_live": is_live,
         "audio_url": f"/api/jobs/{job.id}/artifacts/audio" if job.result.audio_path else None,
         "epub_url": (
             f"/api/jobs/{job.id}/artifacts/epub3"
@@ -300,8 +336,34 @@ def reader_manifest(job_id: str, request: Request) -> dict:
             f"/api/jobs/{job.id}/artifacts/subtitle"
             for _ in job.result.subtitle_paths[:1]
         ],
+        "chapters": chapters,
+        "live_chunks": [
+            {
+                **chunk,
+                "url": f"/api/jobs/{job.id}/reader/chunks/{chunk['index']}",
+            }
+            for chunk in live_chunks
+        ],
+        "cues": cues,
         "metadata": metadata_payload,
     }
+
+
+@router.get("/{job_id}/reader/chunks/{chunk_index}")
+def reader_live_chunk(job_id: str, chunk_index: int, request: Request) -> FileResponse:
+    runtime = _get_runtime(request)
+    job = runtime.job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    chunk_path = runtime.job_manager.get_live_chunk_path(job_id, chunk_index)
+    if chunk_path is None or not chunk_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Live chunk {chunk_index} not found")
+    return FileResponse(
+        path=chunk_path,
+        filename=chunk_path.name,
+        media_type="audio/wav",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 @router.post("/{job_id}/audiobookshelf")

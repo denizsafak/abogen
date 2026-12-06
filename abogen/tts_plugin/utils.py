@@ -1,4 +1,4 @@
-"""TTS Plugin Architecture — direct utility functions.
+"""TTS Plugin Architecture - direct utility functions.
 
 Provides helpers that replace the former compatibility adapter by
 calling the Plugin Manager directly.
@@ -257,6 +257,7 @@ def create_pipeline(
     *,
     language: Language = Language.EN_US,
     device: str = "cpu",
+    model: str | None = None,
 ) -> Pipeline:
     """Create a callable TTS pipeline via the Plugin Architecture.
 
@@ -268,6 +269,7 @@ def create_pipeline(
         plugin_id: Plugin identifier (e.g., "kokoro", "supertonic").
         language: Language enum value (app-layer type, not engine-specific).
         device: Device to use (e.g., "cpu", "cuda:0").
+        model: Optional model identifier for multi-model providers.
 
     Returns:
         A callable Pipeline instance.
@@ -290,7 +292,7 @@ def create_pipeline(
         })(),
     )
 
-    config = EngineConfig(device=device, language=language)
+    config = EngineConfig(device=device, language=language, model=model)
 
     engine = manager.create_engine(plugin_id, context=ctx, model_path=None, config=config)
     return Pipeline(engine)

@@ -1,4 +1,4 @@
-"""Tests for domain/metadata_extraction.py — format_metadata_tags, extract_book_metadata_*."""
+"""Tests for domain/metadata_extraction.py - format_metadata_tags, extract_book_metadata_*."""
 
 import os
 

@@ -1,4 +1,4 @@
-"""Tests for abogen.domain.pronunciation — compile/apply pronunciation rules."""
+"""Tests for abogen.domain.pronunciation - compile/apply pronunciation rules."""
 
 from __future__ import annotations
 

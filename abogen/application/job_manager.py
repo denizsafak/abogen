@@ -8,6 +8,7 @@ typed events to :class:`EventBus`.
 from __future__ import annotations
 
 import logging
+import tempfile
 import threading
 import time
 import uuid
@@ -23,9 +24,15 @@ from abogen.application.conversion_service import run_conversion
 from abogen.application.events import (
     ArtifactEvent,
     EventBus,
+    LiveChunkEvent,
     LogEvent,
     ProgressEvent,
     StatusEvent,
+)
+from abogen.application.live_stream import (
+    LiveStreamRecorder,
+    cleanup_live_dir,
+    load_live_manifest_from_disk,
 )
 from abogen.application.storage import (
     SQLiteStore,
@@ -169,12 +176,48 @@ class ManagedJob:
 class _ManagedJobEvents:
     """Bridges ConversionService callbacks into JobManager, SQLiteStore, and EventBus."""
 
-    def __init__(self, manager: "JobManager", job: ManagedJob) -> None:
+    def __init__(
+        self,
+        manager: "JobManager",
+        job: ManagedJob,
+        live_recorder: Optional[LiveStreamRecorder] = None,
+    ) -> None:
         self._manager = manager
         self._job = job
+        self._live_recorder = live_recorder
 
     def log(self, message: str, level: str = "info") -> None:
         self._manager._record_log(self._job.id, message, level=level)
+
+    def on_live_chapter(
+        self,
+        chapter_index: int,
+        title: str,
+        start_time: float,
+        total_chapters: int = 1,
+    ) -> None:
+        if self._live_recorder is not None:
+            self._live_recorder.start_chapter(
+                chapter_index, title, start_time, total_chapters=total_chapters
+            )
+
+    def on_live_segment(
+        self,
+        chapter_index: int,
+        text: str,
+        audio: Any,
+        tokens: List[Any],
+        start_time: float,
+        duration: float,
+    ) -> None:
+        if self._live_recorder is not None:
+            self._live_recorder.add_segment(
+                chapter_index, text, audio, tokens, start_time, duration
+            )
+
+    def on_live_flush(self, mark_complete: bool = False) -> None:
+        if self._live_recorder is not None:
+            self._live_recorder.flush(mark_complete=mark_complete)
 
     def progress(self, pct: int, etr: str) -> None:
         pct_clamped = max(0, min(100, int(pct)))
@@ -236,6 +279,7 @@ class JobManager:
         poll_interval: float = 0.25,
         auto_start: bool = True,
         register_shutdown: bool = True,
+        live_dir: Optional[Path] = None,
     ) -> None:
         self._store = store
         self._bus = event_bus
@@ -244,6 +288,13 @@ class JobManager:
         self._lock = threading.RLock()
         self._jobs: Dict[str, ManagedJob] = {}
         self._queue: List[str] = []
+        self._live_recorders: Dict[str, LiveStreamRecorder] = {}
+        if live_dir is not None:
+            self._live_root = Path(live_dir)
+        elif str(store.db_path) != ":memory:":
+            self._live_root = store.db_path.parent / "live_reader"
+        else:
+            self._live_root = Path(tempfile.gettempdir()) / "abogen_live_reader"
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
@@ -512,7 +563,9 @@ class JobManager:
                 self._queue.remove(job_id)
                 self._update_queue_positions_locked()
             self._jobs.pop(job_id, None)
+            self._live_recorders.pop(job_id, None)
             self._store.delete_job(job_id)
+            cleanup_live_dir(self._live_root / job_id)
             return True
 
     def clear_finished(self) -> int:
@@ -523,9 +576,30 @@ class JobManager:
             ]
             for jid in finished_ids:
                 self._jobs.pop(jid, None)
+                self._live_recorders.pop(jid, None)
                 self._store.delete_job(jid)
+                cleanup_live_dir(self._live_root / jid)
                 removed += 1
         return removed
+
+    def get_live_manifest(self, job_id: str) -> Dict[str, Any]:
+        with self._lock:
+            rec = self._live_recorders.get(job_id)
+        if rec is not None:
+            return rec.get_manifest()
+        return load_live_manifest_from_disk(self._live_root / job_id)
+
+    def get_live_chunk_path(self, job_id: str, chunk_index: int) -> Optional[Path]:
+        with self._lock:
+            rec = self._live_recorders.get(job_id)
+        if rec is not None:
+            return rec.get_chunk_path(chunk_index)
+        manifest = load_live_manifest_from_disk(self._live_root / job_id)
+        chunks = manifest.get("chunks") or []
+        if 0 <= chunk_index < len(chunks):
+            p = self._live_root / job_id / str(chunks[chunk_index].get("filename") or "")
+            return p if p.is_file() else None
+        return None
 
     def has_active_jobs(self) -> bool:
         with self._lock:
@@ -577,10 +651,33 @@ class JobManager:
         self._publish_status(job.id, JobStatus.RUNNING)
         self._record_log(job.id, "Job started", level="info")
 
-        events = _ManagedJobEvents(self, job)
+        def _publish_live_chunk(payload: Dict[str, Any]) -> None:
+            self._bus.publish(
+                LiveChunkEvent(
+                    job_id=str(payload["job_id"]),
+                    chunk_index=int(payload["chunk_index"]),
+                    chapter_index=int(payload["chapter_index"]),
+                    chapter_title=str(payload["chapter_title"]),
+                    start=float(payload["start"]),
+                    end=float(payload["end"]),
+                    duration=float(payload["duration"]),
+                    cues=list(payload.get("cues") or []),
+                )
+            )
+
+        recorder = LiveStreamRecorder(
+            job.id,
+            self._live_root / job.id,
+            on_chunk_flushed=_publish_live_chunk,
+        )
+        with self._lock:
+            self._live_recorders[job.id] = recorder
+
+        events = _ManagedJobEvents(self, job, live_recorder=recorder)
         try:
             res = self._runner(job.request, events)
         except ConversionCancelled:
+            recorder.flush(mark_complete=False)
             with self._lock:
                 job.state.status = JobStatus.CANCELLED
                 job.state.finished_at = time.time()
@@ -627,6 +724,10 @@ class JobManager:
                 self._publish_status(job.id, JobStatus.CANCELLED)
                 self._record_log(job.id, "Job cancelled", level="warning")
         finally:
+            try:
+                recorder.flush(mark_complete=(job.state.status == JobStatus.COMPLETED))
+            except Exception:
+                pass
             job.pause_event.set()
 
     # ── Internal Helpers ─────────────────────────────────────────────

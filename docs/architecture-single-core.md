@@ -87,7 +87,7 @@ The single conversion entry point, extended to achieve 100% feature parity with 
 Replaces `webui/service.py`'s `ConversionService` and PyQt's `QueueManager`:
 - **Clean Data Model:** A `Job` composes:
   - `id: str`, `created_at`, `queue_position`
-  - `request: ConversionRequest` (single canonical specification—eliminating `_build_request` field copying)
+  - `request: ConversionRequest` (single canonical specification-eliminating `_build_request` field copying)
   - `state: JobState` (`status`, `progress`, `processed_chars`, `total_chars`, `etr_str`, `current_chapter`, `started_at`, `finished_at`, `error`)
   - `result: JobResult` (`audio_path`, `subtitle_paths`, `epub_path`, `chapter_paths`, `artifacts`)
 - **Single Worker Thread:** Dedicated background thread executes one conversion at a time (protecting GPU VRAM and CUDA context).
@@ -246,7 +246,7 @@ export interface PlatformBridge {
   - `Find Books` (shown when Calibre OPDS is enabled, or accessible from New Conversion)
   - `Models` (offline Kokoro/Supertonic/spaCy cache manager)
   - `Settings` (pinned to bottom, plus system GPU/CPU status indicator)
-- **Quick Convert (Default View — Centered ~800px):**
+- **Quick Convert (Default View - Centered ~800px):**
   - Clean drop zone supporting **single file, batch multi-file drop, folder path pick, or "Paste Text" editor** (with `<<VOICE:...>>` helper).
   - Compact inline option bar: Voice / Profile, Speed, Output Format, Subtitles, Output Location.
   - Primary **Convert** button + secondary **Open in Studio** button (to inspect chapters, multi-speaker dialogue, entities, cover art, or subtitle timing before converting).
@@ -296,7 +296,7 @@ frontend/                  # React + Vite + TS (not included in wheel)
    - Stage 1 (`node:22-slim`): builds `frontend/dist`.
    - Stage 2 (`nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04` or CPU variant): installs Python deps, copies `abogen/` and `plugins/`, and copies only the built static files from Stage 1. Runtime image has **zero Node.js**.
 3. **`WINDOWS_INSTALL.bat`:**
-   - Stable mode (`PyPI`) works out of the box—the wheel already contains the built frontend.
+   - Stable mode (`PyPI`) works out of the box-the wheel already contains the built frontend.
    - Dev mode downloads the latest prebuilt `frontend-dist.tar.gz` artifact from GitHub Releases (or detects Node if present) so Windows users without Node never see a broken UI.
 
 ---
@@ -305,29 +305,29 @@ frontend/                  # React + Vite + TS (not included in wheel)
 
 Phases 0–3 are **100% Python core improvements** that immediately eliminate PyQt/WebUI divergence and pay off regardless of shell choice. Every phase ends with the full pytest suite green.
 
-### Phase 0 — Spike & Foundation
+### Phase 0 - Spike & Foundation
 - Validate `BrowserAppHost` and `PyWebViewHost` on Windows (including embedded Python + PyTorch `c10.dll`), macOS, and Linux (Wayland + X11): window open, `<audio>` playback of `.wav`/`.mp3`/`.opus`/`.m4b`, SSE streaming, cookie auth, and file picking. Decide whether Windows/macOS default to `PyWebViewHost` or `BrowserAppHost`.
 - Create `abogen/bootstrap.py`, add UI-agnostic download observer to `abogen/hf_tracker.py`, delete stale `abogen/frontend/` and duplicate `abogen/predownload_gui.py`, and include `plugins/` in wheel and Docker packaging.
 
-### Phase 1 — Unify Conversion Core & Parity
+### Phase 1 - Unify Conversion Core & Parity
 - Move `_process_subtitle_file` into `application/subtitle_executor.py`; extend `SubtitleInputConfig` (`use_silent_gaps`, `subtitle_speed_method`).
 - Wire `WordSubstitutionConfig` into `conversion_planner.py`.
 - Add `application/events.py` (`EventBus` + typed events) and cooperative `check_conversion_control` (pause + cancel checked outside TTS generators).
 - Fix `pyqt/conversion_adapter.py` and route subtitle/core conversions cleanly through `run_conversion()`.
 - **Gate:** Golden parity and unit tests verifying subtitle executor, pause/resume/cancel, and layer boundaries; full `pytest` green.
 
-### Phase 2 — Extract `JobManager`, `DraftService`, `ModelManager` & `SettingsService`
+### Phase 2 - Extract `JobManager`, `DraftService`, `ModelManager` & `SettingsService`
 - Build SQLite WAL store + one-time `state.json` (v8) migrator in `application/storage.py`.
 - Extract `JobManager` (`Job = ConversionRequest + JobState + JobResult`) and `DraftService` from `webui/service.py`; delete `_build_request` mapper.
 - Extract `ModelManager` from `pyqt/predownload_gui.py`.
 - Add `scope`/`category`/`ui_widget` to `SETTINGS_REGISTRY` and create unified `SettingsService`.
 - **Gate:** Unit + integration tests for SQLite persistence, v8 migration, pause/resume/cancel, draft lifecycle, and layer-import enforcement test.
 
-### Phase 3 — FastAPI HTTP Adapter & OpenAPI Contract
+### Phase 3 - FastAPI HTTP Adapter & OpenAPI Contract
 - Implement `abogen/adapters/http/` alongside Flask (zero disruption to existing users): all REST endpoints, single multiplexed `/api/events` SSE with `Last-Event-ID` replay and 4 Hz progress coalescing, `Range`-enabled audio serving, security middleware, and OpenAPI TS client generation in CI.
 - **Gate:** FastAPI contract test suite covering auth/CSRF/Host checks, SSE replay, batch jobs, drafts, and capabilities.
 
-### Phase 4 — React Frontend (Screen by Screen)
+### Phase 4 - React Frontend (Screen by Screen)
 Build `frontend/` in vertical slices while legacy UI remains untouched:
 1. App shell, theme tokens, SSE client, Quick Convert + Batch Drop, Queue & History, Job Detail + live logs, persistent Audio Dock.
 2. Preparation Studio (chapters, metadata/cover, multi-speaker assignment, entity overrides, word substitutions).
@@ -336,12 +336,12 @@ Build `frontend/` in vertical slices while legacy UI remains untouched:
 5. Offline Synchronized EPUB3 Reader (`epubjs` + `jszip` bundled).
 - **Gate:** Full feature parity checklist verified against every PyQt menu item and every WebUI route; offline test with network disconnected.
 
-### Phase 5 — Desktop Launcher & Packaging
+### Phase 5 - Desktop Launcher & Packaging
 - Implement `abogen/adapters/desktop/` (`BrowserAppHost` + optional `PyWebViewHost` + CLI file-arg handling + `PlatformBridge`).
 - Wire `abogen` to the new desktop launcher; keep PyQt available as `abogen-pyqt` for one transition release.
 - Update multi-stage `Dockerfile`, `build_pypi.py`, Hatchling wheel config, and `WINDOWS_INSTALL.bat`.
 
-### Phase 6 — Retirement & Cleanup
+### Phase 6 - Retirement & Cleanup
 - Remove `abogen/pyqt/`, legacy root shims, `abogen/webui/`, and `PyQt6`, `pygame`, `Flask` from `pyproject.toml`.
 - Update `README.md`, `AGENTS.md`, and `docker-compose.yml`.
 

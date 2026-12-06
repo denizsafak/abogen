@@ -1,0 +1,291 @@
+export interface Capabilities {
+  local_machine: boolean;
+  host_mode: "web" | "desktop" | string;
+  version: string;
+  fs_roots: string[];
+  plugins: {
+    id: string;
+    name: string;
+    version: string;
+    description: string;
+    capabilities: string[];
+  }[];
+  gpu_available: boolean;
+  auth_required: boolean;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size?: number | null;
+}
+
+export interface FsListResponse {
+  path: string;
+  parent: string | null;
+  entries: FsEntry[];
+}
+
+export interface JobStateDTO {
+  status: "pending" | "running" | "paused" | "completed" | "failed" | "cancelled";
+  progress: number;
+  processed_chars: number;
+  total_chars: number;
+  etr_str: string;
+  current_chapter: string;
+  started_at: number | null;
+  finished_at: number | null;
+  error: string | null;
+  cancel_requested: boolean;
+  pause_requested: boolean;
+}
+
+export interface JobResultDTO {
+  audio_path: string | null;
+  subtitle_paths: string[];
+  chapter_paths: string[];
+  epub_path: string | null;
+  artifacts: Record<string, string>;
+}
+
+export interface JobDTO {
+  id: string;
+  created_at: number;
+  queue_position: number | null;
+  original_filename: string;
+  request: Record<string, unknown>;
+  state: JobStateDTO;
+  result: JobResultDTO;
+}
+
+export interface JobEventDTO {
+  seq: number;
+  job_id?: string | null;
+  type: string;
+  timestamp: number;
+  data: Record<string, unknown>;
+}
+
+export interface ChapterEntry {
+  id: string;
+  index: number;
+  order: number;
+  title: string;
+  text: string;
+  characters: number;
+  enabled: boolean;
+  voice?: string | null;
+  voice_profile?: string | null;
+  voice_formula?: string | null;
+}
+
+export interface DraftDTO {
+  id: string;
+  created_at: number;
+  updated_at: number;
+  expires_at: number | null;
+  source_type: string;
+  is_subtitle: boolean;
+  is_timestamp_text: boolean;
+  source_path: string | null;
+  direct_text: string | null;
+  original_filename: string;
+  metadata_tags: Record<string, unknown>;
+  chapters: ChapterEntry[];
+  subtitle_count: number;
+  total_characters: number;
+  cover_image_path: string | null;
+  cover_image_mime: string | null;
+  chunk_level: string;
+  chunks: Record<string, unknown>[];
+  speaker_mode: string;
+  speakers: Record<string, Record<string, unknown>>;
+  speaker_analysis: Record<string, unknown>;
+  entity_summary: Record<string, unknown>;
+  pronunciation_overrides: Record<string, unknown>[];
+  manual_overrides: Record<string, unknown>[];
+  heteronym_overrides: Record<string, unknown>[];
+  normalization_overrides: Record<string, unknown> | null;
+  options: Record<string, unknown>;
+}
+
+export interface VoiceCatalogItem {
+  id: string;
+  language: string;
+  language_label: string;
+  gender: string;
+  gender_code?: string;
+  display_name: string;
+  tags?: string[];
+}
+
+export interface ProviderParameterSchema {
+  id: string;
+  name: string;
+  description: string;
+  type: "float" | "int" | "string" | "boolean" | "enum" | string;
+  default: unknown;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  options?: { value: string; label: string }[];
+  unit?: string | null;
+  group?: string | null;
+}
+
+export interface ProviderModelItem {
+  id: string;
+  name: string;
+  description?: string;
+  free?: boolean;
+}
+
+export interface ApiProviderPreset {
+  id: string;
+  name: string;
+  description: string;
+  base_url: string;
+  env_hint: string;
+  default_model: string;
+  default_voice: string;
+  models: ProviderModelItem[];
+  voices: string[];
+}
+
+export interface ProviderDescriptor {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  source: "builtin" | "user" | "api" | string;
+  kind?: "local" | "openai-compatible" | string;
+  path?: string | null;
+  capabilities: string[];
+  requires?: {
+    gpu?: { required?: boolean; type?: string | null; memory?: number | null } | null;
+    memory?: number | null;
+    internet?: boolean | null;
+  };
+  parameters: ProviderParameterSchema[];
+  models?: ProviderModelItem[];
+  default_model?: string;
+  voices: VoiceCatalogItem[];
+  default_voice: string;
+  base_url?: string;
+  has_api_key?: boolean;
+  api_key_masked?: string;
+  headers?: Record<string, string>;
+  timeout?: number;
+  enabled?: boolean;
+  preset?: string;
+}
+
+export interface ProvidersResponse {
+  default_provider: string;
+  default_model?: string;
+  plugin_dirs: string[];
+  user_plugins_dir: string;
+  api_providers_file?: string;
+  load_errors: { dir: string; name: string; source: string; error: string }[];
+  presets?: ApiProviderPreset[];
+  providers: ProviderDescriptor[];
+  created_dir?: string;
+}
+
+export interface ApiProviderTestResponse {
+  ok: boolean;
+  message: string;
+  models: ProviderModelItem[];
+  voices: string[];
+}
+
+export interface SettingSchemaItem {
+  key: string;
+  type: "bool" | "int" | "float" | "str" | "list";
+  default: unknown;
+  min_value: number | null;
+  max_value: number | null;
+  valid_values: string[] | null;
+  scope: string;
+  category: string;
+  widget: "toggle" | "select" | "slider" | "number" | "text" | "secret" | "textarea" | "list";
+  description: string;
+  label?: string;
+  help_text?: string;
+  option_labels?: Record<string, string> | null;
+  keywords?: string[];
+  advanced?: boolean;
+}
+
+export interface ModelItemStatus {
+  id: string;
+  category: string;
+  label: string;
+  installed: boolean;
+}
+
+export interface ModelsStatusResponse {
+  all_installed: boolean;
+  downloading: boolean;
+  kokoro_model: ModelItemStatus[];
+  kokoro_voices: ModelItemStatus[];
+  spacy_models: ModelItemStatus[];
+}
+
+export interface ReaderWordTiming {
+  text: string;
+  start: number;
+  end: number;
+}
+
+export interface ReaderCue {
+  id: number;
+  chapter_index: number;
+  chunk_index?: number;
+  start: number;
+  end: number;
+  chunk_start?: number;
+  chunk_end?: number;
+  text: string;
+  words?: ReaderWordTiming[] | null;
+}
+
+export interface ReaderLiveChunk {
+  index: number;
+  chapter_index: number;
+  start: number;
+  end: number;
+  duration: number;
+  filename: string;
+  url: string;
+}
+
+export interface ReaderChapter {
+  index: number;
+  chapter_index?: number;
+  title: string;
+  start: number;
+  end: number;
+  ready?: boolean;
+}
+
+export interface ReaderManifest {
+  job_id: string;
+  title: string;
+  status: string;
+  progress: number;
+  is_live: boolean;
+  audio_url: string | null;
+  epub_url: string | null;
+  subtitle_urls: string[];
+  chapters: ReaderChapter[];
+  live_chunks: ReaderLiveChunk[];
+  cues: ReaderCue[];
+  metadata: {
+    chapters?: ReaderChapter[];
+    chunks?: { id: string; chapter_index: number; start: number; end: number }[];
+    [key: string]: unknown;
+  };
+}

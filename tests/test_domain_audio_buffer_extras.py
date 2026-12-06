@@ -1,4 +1,4 @@
-"""Tests for domain/audio_buffer.py — fit_audio_to_duration, ffmpeg_time_stretch."""
+"""Tests for domain/audio_buffer.py - fit_audio_to_duration, ffmpeg_time_stretch."""
 
 import numpy as np
 import pytest

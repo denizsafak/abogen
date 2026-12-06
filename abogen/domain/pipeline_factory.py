@@ -32,13 +32,16 @@ def create_pipeline_for_job(
     provider: str,
     language: Language,
     use_gpu: bool,
+    *,
+    model: str | None = None,
 ) -> Any:
     """Create a TTS pipeline with proper device selection.
 
     Args:
-        provider: TTS provider name ("kokoro" or "supertonic").
+        provider: TTS provider name (e.g., "kokoro", "supertonic", or an API/user plugin).
         language: Language enum (app-layer type, not engine-specific).
         use_gpu: Whether GPU acceleration is requested.
+        model: Optional model ID for multi-model providers.
     """
     provider = str(provider or "kokoro").strip().lower() or "kokoro"
     if not is_plugin_registered(provider):
@@ -48,7 +51,10 @@ def create_pipeline_for_job(
         return create_pipeline("supertonic", language=language)
 
     device = resolve_device(use_gpu)
-    return create_pipeline("kokoro", language=language, device=device)
+    if provider == "kokoro":
+        return create_pipeline("kokoro", language=language, device=device)
+
+    return create_pipeline(provider, language=language, device=device, model=model)
 
 
 def dispose_pipelines(pipelines: Dict[str, Any]) -> None:
@@ -82,15 +88,17 @@ class PipelinePool:
         language: Language,
         use_gpu: bool,
         *,
+        model: str | None = None,
         request: Any = None,
         events: Any = None,
     ) -> Any:
         """Get or create a cached pipeline for the given provider.
 
         Args:
-            provider: TTS provider name ("kokoro" or "supertonic").
+            provider: TTS provider name (e.g., "kokoro", "supertonic", or API/user plugin).
             language: Language enum (app-layer type).
             use_gpu: Whether GPU acceleration is requested.
+            model: Optional model ID for multi-model providers.
             request: ConversionRequest for voice cache initialization.
             events: ConversionEvents for logging during cache init.
         """
@@ -98,12 +106,16 @@ class PipelinePool:
         if not is_plugin_registered(provider):
             provider = "kokoro"
 
-        existing = self._pipelines.get(provider)
+        cache_key = f"{provider}::{model}" if model else provider
+        existing = self._pipelines.get(cache_key)
         if existing is not None:
             return existing
 
-        pipeline = create_pipeline_for_job(provider, language, use_gpu)
-        self._pipelines[provider] = pipeline
+        if model:
+            pipeline = create_pipeline_for_job(provider, language, use_gpu, model=model)
+        else:
+            pipeline = create_pipeline_for_job(provider, language, use_gpu)
+        self._pipelines[cache_key] = pipeline
 
         if provider == "kokoro" and not self._voice_cache_initialized and request is not None:
             initialize_voice_cache(request, events=events)

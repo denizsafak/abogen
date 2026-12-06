@@ -1,4 +1,4 @@
-"""Application-layer cleanup — global resource disposal.
+"""Application-layer cleanup - global resource disposal.
 
 Handles:
 - GPU/CUDA memory flush
@@ -20,7 +20,7 @@ _UI_CLEANUPS: list[Callable[[], None]] = []
 def flush_cuda() -> None:
     """Run GC and release CUDA cache. Safe to call multiple times."""
     gc.collect()
-    # Skip entirely if torch was never imported — importing it here just to
+    # Skip entirely if torch was never imported - importing it here just to
     # check would add several seconds to shutdown with nothing to flush.
     if "torch" not in sys.modules:
         return

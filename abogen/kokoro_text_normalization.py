@@ -129,10 +129,10 @@ SUFFIX_CONTRACTION_BASES: Dict[str, Tuple[str, ...]] = {
 
 # For ambiguous 'd and 's we handle separately
 _NUMBER_WITH_GROUP_RE = re.compile(r"(?<![\w\d])(-?\d{1,3}(?:,\d{3})+)(?![\w\d])")
-_NUMBER_RANGE_SEPARATORS = "-‐‑–—−"
+_NUMBER_RANGE_SEPARATORS = "-‐‑–\u2014−"
 _NUMBER_RANGE_CLASS = re.escape(_NUMBER_RANGE_SEPARATORS)
 _NUMBER_CORE_PATTERN = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)"
-_WIDE_RANGE_SEPARATORS = {"–", "—"}
+_WIDE_RANGE_SEPARATORS = {"–", "\u2014"}
 _NUMBER_RANGE_RE = re.compile(
     rf"(?<!\w)(?P<left>{_NUMBER_CORE_PATTERN})(?P<sep>\s*[{_NUMBER_RANGE_CLASS}]\s*)(?P<right>{_NUMBER_CORE_PATTERN})(?![\w{_NUMBER_RANGE_CLASS}/])"
 )
@@ -739,7 +739,7 @@ def _cleanup_spacing(text: str) -> str:
     text = re.sub(rf"([{_STANDARD_PUNCT_CLASS}{_CLOSING_PUNCT_CLASS}]\')([A-Za-z0-9{_OPENING_PUNCT_CLASS}])", r"\1 \2", text)
 
     # Tighten hyphen/em dash spacing between word characters.
-    text = re.sub(r"(?<=\w)\s*([-–—])\s*(?=\w)", r"\1", text)
+    text = re.sub(r"(?<=\w)\s*([-–" "\u2014" r"])\s*(?=\w)", r"\1", text)
 
     # Normalize multiple spaces, preserving paragraph breaks (double
     # newlines must survive so the TTS engine can split on them).
@@ -775,7 +775,7 @@ _ROMAN_COMPOSE_ORDER = [
 ]
 
 _ROMAN_PREFIX_RE = re.compile(
-    r"^(?P<roman>[IVXLCDM]+)(?P<sep>[\s\.:,;\-–—]*)", re.IGNORECASE
+    r"^(?P<roman>[IVXLCDM]+)(?P<sep>[\s\.:,;\-–" "\u2014" r"]*)", re.IGNORECASE
 )
 
 _ROMAN_TOKEN_RE = re.compile(r"^[IVXLCDM]+$")
@@ -871,16 +871,16 @@ _ROMAN_BREAK_TOKENS = {
     "]",
     "{",
     "}",
-    "—",
+    "\u2014",
     "–",
     "-",
     "'",
     '"',
 }
 
-_ROMAN_CONTEXT_PASSTHROUGH = {"-", "–", "—", ":"}
+_ROMAN_CONTEXT_PASSTHROUGH = {"-", "–", "\u2014", ":"}
 _ROMAN_CONTEXT_COMPOUND_RE = re.compile(
-    r"^(?P<context>[A-Za-z]+)(?P<sep>[-–—:])(?P<roman>[IVXLCDM]+)$",
+    r"^(?P<context>[A-Za-z]+)(?P<sep>[-–" "\u2014" r":])(?P<roman>[IVXLCDM]+)$",
     re.IGNORECASE,
 )
 
@@ -1280,7 +1280,7 @@ def normalize_roman_numeral_titles(
         new_title = f"{leading_ws}{value}"
         if separator:
             new_title += separator
-        elif rest and not rest[0].isspace() and rest[0] not in ".-–—:;,":
+        elif rest and not rest[0].isspace() and rest[0] not in ".-–\u2014:;,":
             new_title += " "
         new_title += rest
         output[idx] = new_title

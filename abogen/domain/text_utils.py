@@ -26,7 +26,7 @@ def calculate_text_length(text: str) -> int:
 # Block-level HTML tags that must be separated by a paragraph break when
 # converting EPUB/XHTML to plain text. The original list only covered
 # p/div/h1-h6/li/blockquote, so boundaries marked up with <section>,
-# <article>, table cells, etc. — and crucially <br> — were concatenated
+# <article>, table cells, etc. - and crucially <br> - were concatenated
 # with ZERO characters (e.g. 'it."Test'), which also broke subtitles.
 HTML_BLOCK_TAGS = (
     "p",

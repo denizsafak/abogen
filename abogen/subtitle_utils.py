@@ -392,10 +392,10 @@ def get_sample_voice_text(language):
     return SAMPLE_VOICE_TEXTS.get(language, SAMPLE_VOICE_TEXTS[Language.EN_US])
 
 
-# Backward-compatible re-exports — canonical location is domain/output_paths.py
+# Backward-compatible re-exports - canonical location is domain/output_paths.py
 from abogen.domain.output_paths import sanitize_name_for_os  # noqa: E402, F401
 
-# Backward-compatible re-exports — canonical location is domain/voice_markers.py
+# Backward-compatible re-exports - canonical location is domain/voice_markers.py
 from abogen.domain.voice_markers import (  # noqa: E402, F401
     validate_voice_name,
     split_text_by_voice_markers,

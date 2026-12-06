@@ -31,7 +31,7 @@ Elevate Abogen to produce rich EPUB 3 packages with synchronized narration, con
 ### Proposed Components
 1. **`abogen/epub3/exporter.py`** (new module)
    - Responsibilities: build XHTML spine with IDs, generate overlay SMIL files, write OPF manifest/spine, assemble zip package.
-   - Status: **Implemented** — `build_epub3_package` emits EPUB 3 archives with media overlays driven by chunk metadata.
+   - Status: **Implemented** - `build_epub3_package` emits EPUB 3 archives with media overlays driven by chunk metadata.
    - Dependencies: reuse `ebooklib` for reading source metadata; use `zipfile` for packaging; optional `lxml` for DOM manipulation.
 2. **`EPUB3PackageBuilder` class**
    - Inputs: extraction payload, chunk collection (with IDs, speaker mapping, timing metadata), audio asset paths, source metadata.

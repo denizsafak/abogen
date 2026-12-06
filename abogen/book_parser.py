@@ -21,7 +21,7 @@ _BRACKETED_NUMBERS_PATTERN = re.compile(r"\[\s*\d+\s*\]")
 _STANDALONE_PAGE_NUMBERS_PATTERN = re.compile(r"^\s*\d+\s*$", re.MULTILINE)
 _PAGE_NUMBERS_AT_END_PATTERN = re.compile(r"\s+\d+\s*$", re.MULTILINE)
 _PAGE_NUMBERS_WITH_DASH_PATTERN = re.compile(
-    r"\s+[-–—]\s*\d+\s*[-–—]?\s*$", re.MULTILINE
+    r"\s+[-–" "\u2014" r"]\s*\d+\s*[-–" "\u2014" r"]?\s*$", re.MULTILINE
 )
 
 
@@ -932,7 +932,7 @@ class EpubParser(BaseBookParser):
 
                 # Preserve block boundaries so adjacent paragraphs never merge
                 # with zero characters (e.g. 'it."Test'). Covers <br>,
-                # <section>, tables, etc. — not just p/div.
+                # <section>, tables, etc. - not just p/div.
                 prepare_soup_block_breaks(slice_soup)
 
                 for ol in slice_soup.find_all("ol"):

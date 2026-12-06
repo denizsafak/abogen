@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { QueryClient } from "@tanstack/react-query";
-import type { JobDTO, JobEventDTO } from "./client";
+import type { JobDTO, JobEventDTO, ReaderCue, ReaderLiveChunk, ReaderManifest } from "./types";
 
 export interface ModelDownloadNotice {
   category: string;
@@ -33,13 +33,15 @@ export function useAbogenEvents(queryClient: QueryClient) {
         if (!env.job_id) return;
         const pct = Number(env.data.percent ?? 0);
         const etr = String(env.data.etr ?? "");
+        const progress = pct >= 100 ? 1 : Math.min(pct / 100, 0.999);
+
         const patchJob = (job: JobDTO): JobDTO =>
           job.id === env.job_id
             ? {
                 ...job,
                 state: {
                   ...job.state,
-                  progress: pct >= 100 ? 1 : Math.min(pct / 100, 0.999),
+                  progress,
                   etr_str: etr,
                 },
               }
@@ -50,6 +52,9 @@ export function useAbogenEvents(queryClient: QueryClient) {
         );
         queryClient.setQueryData<JobDTO>(["job", env.job_id], (prev) =>
           prev ? patchJob(prev) : prev
+        );
+        queryClient.setQueryData<ReaderManifest>(["reader-manifest", env.job_id], (prev) =>
+          prev ? { ...prev, progress } : prev
         );
       } catch {
         // ignore parse error
@@ -63,6 +68,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
         if (env.job_id) {
           queryClient.invalidateQueries({ queryKey: ["job", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["job-events", env.job_id] });
+          queryClient.invalidateQueries({ queryKey: ["reader-manifest", env.job_id] });
         }
       } catch {
         // ignore
@@ -99,9 +105,78 @@ export function useAbogenEvents(queryClient: QueryClient) {
         if (env.job_id) {
           queryClient.invalidateQueries({ queryKey: ["job", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["jobs"] });
+          queryClient.invalidateQueries({ queryKey: ["reader-manifest", env.job_id] });
         }
       } catch {
         // ignore
+      }
+    };
+
+    const handleLiveChunk = (raw: MessageEvent) => {
+      try {
+        const env = JSON.parse(raw.data) as SseEnvelope;
+        if (!env.job_id) return;
+        const jobId = env.job_id;
+        const chunkIndex = Number(env.data.chunk_index ?? 0);
+        const chapterIndex = Number(env.data.chapter_index ?? 0);
+        const chapterTitle = String(env.data.chapter_title ?? `Chapter ${chapterIndex + 1}`);
+        const start = Number(env.data.start ?? 0);
+        const end = Number(env.data.end ?? 0);
+        const duration = Number(env.data.duration ?? Math.max(0, end - start));
+        const incomingCues = Array.isArray(env.data.cues) ? (env.data.cues as ReaderCue[]) : [];
+
+        const nextChunk: ReaderLiveChunk = {
+          index: chunkIndex,
+          chapter_index: chapterIndex,
+          start,
+          end,
+          duration,
+          filename: `chunk_${String(chunkIndex).padStart(6, "0")}.wav`,
+          url: `/api/jobs/${encodeURIComponent(jobId)}/reader/chunks/${chunkIndex}`,
+        };
+
+        queryClient.setQueryData<ReaderManifest>(["reader-manifest", jobId], (prev) => {
+          if (!prev) return prev;
+          const existingChunks = prev.live_chunks ?? [];
+          const hasChunk = existingChunks.some((c) => c.index === chunkIndex);
+          const live_chunks = hasChunk ? existingChunks : [...existingChunks, nextChunk];
+
+          const existingCueIds = new Set((prev.cues ?? []).map((c) => c.id));
+          const mergedCues = [...(prev.cues ?? [])];
+          for (const cue of incomingCues) {
+            if (!existingCueIds.has(cue.id)) {
+              existingCueIds.add(cue.id);
+              mergedCues.push(cue);
+            }
+          }
+
+          const chapters = [...(prev.chapters ?? [])];
+          const chIdx = chapters.findIndex((c) => c.index === chapterIndex);
+          if (chIdx === -1) {
+            chapters.push({
+              index: chapterIndex,
+              title: chapterTitle,
+              start,
+              end,
+              ready: true,
+            });
+          } else {
+            chapters[chIdx] = {
+              ...chapters[chIdx],
+              end: Math.max(chapters[chIdx].end, end),
+              ready: true,
+            };
+          }
+
+          return {
+            ...prev,
+            live_chunks,
+            cues: mergedCues,
+            chapters,
+          };
+        });
+      } catch {
+        // ignore parse error
       }
     };
 
@@ -115,7 +190,11 @@ export function useAbogenEvents(queryClient: QueryClient) {
           progress: typeof env.data.progress === "number" ? env.data.progress : null,
         };
         setModelNotice(notice);
-        if (notice.status === "completed" || notice.status === "cancelled" || notice.status === "downloaded") {
+        if (
+          notice.status === "completed" ||
+          notice.status === "cancelled" ||
+          notice.status === "downloaded"
+        ) {
           queryClient.invalidateQueries({ queryKey: ["models-status"] });
         }
       } catch {
@@ -127,6 +206,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
     es.addEventListener("job.status", handleStatus);
     es.addEventListener("job.log", handleLog);
     es.addEventListener("job.artifact", handleArtifact);
+    es.addEventListener("job.live_chunk", handleLiveChunk);
     es.addEventListener("model.progress", handleModelProgress);
 
     return () => {

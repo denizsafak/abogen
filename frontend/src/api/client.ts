@@ -1,274 +1,20 @@
-export class ApiError extends Error {
-  readonly status: number;
-  readonly detail: unknown;
+import { apiBlob, apiFetch } from "./http";
+import type {
+  ApiProviderTestResponse,
+  Capabilities,
+  DraftDTO,
+  FsListResponse,
+  JobDTO,
+  JobEventDTO,
+  ModelsStatusResponse,
+  ProvidersResponse,
+  ReaderManifest,
+  SettingSchemaItem,
+  VoiceCatalogItem,
+} from "./types";
 
-  constructor(status: number, message: string, detail?: unknown) {
-    super(message);
-    this.status = status;
-    this.detail = detail;
-  }
-}
-
-export interface Capabilities {
-  local_machine: boolean;
-  host_mode: "web" | "desktop" | string;
-  version: string;
-  fs_roots: string[];
-  plugins: {
-    id: string;
-    name: string;
-    version: string;
-    description: string;
-    capabilities: string[];
-  }[];
-  gpu_available: boolean;
-  auth_required: boolean;
-}
-
-export interface FsEntry {
-  name: string;
-  path: string;
-  is_dir: boolean;
-  size?: number | null;
-}
-
-export interface FsListResponse {
-  path: string;
-  parent: string | null;
-  entries: FsEntry[];
-}
-
-export interface JobStateDTO {
-  status: "pending" | "running" | "paused" | "completed" | "failed" | "cancelled";
-  progress: number;
-  processed_chars: number;
-  total_chars: number;
-  etr_str: string;
-  current_chapter: string;
-  started_at: number | null;
-  finished_at: number | null;
-  error: string | null;
-  cancel_requested: boolean;
-  pause_requested: boolean;
-}
-
-export interface JobResultDTO {
-  audio_path: string | null;
-  subtitle_paths: string[];
-  chapter_paths: string[];
-  epub_path: string | null;
-  artifacts: Record<string, string>;
-}
-
-export interface JobDTO {
-  id: string;
-  created_at: number;
-  queue_position: number | null;
-  original_filename: string;
-  request: Record<string, unknown>;
-  state: JobStateDTO;
-  result: JobResultDTO;
-}
-
-export interface JobEventDTO {
-  seq: number;
-  job_id?: string | null;
-  type: string;
-  timestamp: number;
-  data: Record<string, unknown>;
-}
-
-export interface ChapterEntry {
-  id: string;
-  index: number;
-  order: number;
-  title: string;
-  text: string;
-  characters: number;
-  enabled: boolean;
-  voice?: string | null;
-  voice_profile?: string | null;
-  voice_formula?: string | null;
-}
-
-export interface DraftDTO {
-  id: string;
-  created_at: number;
-  updated_at: number;
-  expires_at: number | null;
-  source_type: string;
-  is_subtitle: boolean;
-  is_timestamp_text: boolean;
-  source_path: string | null;
-  direct_text: string | null;
-  original_filename: string;
-  metadata_tags: Record<string, unknown>;
-  chapters: ChapterEntry[];
-  subtitle_count: number;
-  total_characters: number;
-  cover_image_path: string | null;
-  cover_image_mime: string | null;
-  chunk_level: string;
-  chunks: Record<string, unknown>[];
-  speaker_mode: string;
-  speakers: Record<string, Record<string, unknown>>;
-  speaker_analysis: Record<string, unknown>;
-  entity_summary: Record<string, unknown>;
-  pronunciation_overrides: Record<string, unknown>[];
-  manual_overrides: Record<string, unknown>[];
-  heteronym_overrides: Record<string, unknown>[];
-  normalization_overrides: Record<string, unknown> | null;
-  options: Record<string, unknown>;
-}
-
-export interface VoiceCatalogItem {
-  id: string;
-  language: string;
-  language_label: string;
-  gender: string;
-  gender_code?: string;
-  display_name: string;
-  tags?: string[];
-}
-
-export interface ProviderParameterSchema {
-  id: string;
-  name: string;
-  description: string;
-  type: "float" | "int" | "string" | "boolean" | "enum" | string;
-  default: unknown;
-  min?: number | null;
-  max?: number | null;
-  step?: number | null;
-  options?: { value: string; label: string }[];
-  unit?: string | null;
-  group?: string | null;
-}
-
-export interface ProviderDescriptor {
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  author: string;
-  source: "builtin" | "user" | string;
-  path?: string | null;
-  capabilities: string[];
-  requires?: {
-    gpu?: { required?: boolean; type?: string | null; memory?: number | null } | null;
-    memory?: number | null;
-    internet?: boolean | null;
-  };
-  parameters: ProviderParameterSchema[];
-  voices: VoiceCatalogItem[];
-  default_voice: string;
-}
-
-export interface ProvidersResponse {
-  default_provider: string;
-  plugin_dirs: string[];
-  user_plugins_dir: string;
-  load_errors: { dir: string; name: string; source: string; error: string }[];
-  providers: ProviderDescriptor[];
-  created_dir?: string;
-}
-
-export interface SettingSchemaItem {
-  key: string;
-  type: "bool" | "int" | "float" | "str" | "list";
-  default: unknown;
-  min_value: number | null;
-  max_value: number | null;
-  valid_values: string[] | null;
-  scope: string;
-  category: string;
-  widget: "toggle" | "select" | "slider" | "number" | "text" | "secret" | "textarea" | "list";
-  description: string;
-}
-
-export interface ModelItemStatus {
-  id: string;
-  category: string;
-  label: string;
-  installed: boolean;
-}
-
-export interface ModelsStatusResponse {
-  all_installed: boolean;
-  downloading: boolean;
-  kokoro_model: ModelItemStatus[];
-  kokoro_voices: ModelItemStatus[];
-  spacy_models: ModelItemStatus[];
-}
-
-export interface ReaderManifest {
-  job_id: string;
-  title: string;
-  audio_url: string | null;
-  epub_url: string | null;
-  subtitle_urls: string[];
-  metadata: {
-    chapters?: { index: number; title: string; start: number; end: number }[];
-    chunks?: { id: string; chapter_index: number; start: number; end: number }[];
-    [key: string]: unknown;
-  };
-}
-
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  headers.set("X-Abogen-Client", "1");
-  if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body !== undefined) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  const res = await fetch(path, {
-    ...init,
-    headers,
-    credentials: "same-origin",
-  });
-
-  if (!res.ok) {
-    let message = `HTTP ${res.status}`;
-    let detail: unknown = null;
-    try {
-      const data = await res.json();
-      detail = data?.detail ?? data;
-      if (typeof data?.detail === "string") message = data.detail;
-      else if (typeof data?.error === "string") message = data.error;
-      else if (data?.detail && typeof data.detail === "object") {
-        message = Object.entries(data.detail as Record<string, string>)
-          .map(([k, v]) => `${k}: ${v}`)
-          .join("; ");
-      }
-    } catch {
-      // ignore json parse errors
-    }
-    throw new ApiError(res.status, message, detail);
-  }
-
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
-}
-
-async function apiBlob(path: string, init: RequestInit = {}): Promise<Blob> {
-  const headers = new Headers(init.headers);
-  headers.set("X-Abogen-Client", "1");
-  if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body !== undefined) {
-    headers.set("Content-Type", "application/json");
-  }
-  const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const err = await res.json();
-      if (typeof err?.detail === "string") msg = err.detail;
-    } catch {
-      // ignore
-    }
-    throw new ApiError(res.status, msg);
-  }
-  return await res.blob();
-}
+export { ApiError, apiFetch } from "./http";
+export * from "./types";
 
 export const api = {
   getCapabilities: () => apiFetch<Capabilities>("/api/capabilities"),
@@ -382,14 +128,18 @@ export const api = {
     });
   },
 
-  // AI Models / TTS Providers
+  // AI Models, Local Plugins & API Providers
   getProviders: () => apiFetch<ProvidersResponse>("/api/providers"),
   reloadProviders: () =>
     apiFetch<ProvidersResponse>("/api/providers/reload", { method: "POST" }),
-  setDefaultProvider: (providerId: string, defaultVoice?: string) =>
+  setDefaultProvider: (providerId: string, defaultVoice?: string, defaultModel?: string) =>
     apiFetch<ProvidersResponse>("/api/providers/default", {
       method: "POST",
-      body: JSON.stringify({ provider_id: providerId, default_voice: defaultVoice ?? null }),
+      body: JSON.stringify({
+        provider_id: providerId,
+        default_voice: defaultVoice ?? null,
+        default_model: defaultModel ?? null,
+      }),
     }),
   scaffoldProvider: (payload: {
     id: string;
@@ -400,6 +150,48 @@ export const api = {
     apiFetch<ProvidersResponse>("/api/providers/scaffold", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  saveApiProvider: (payload: {
+    id: string;
+    name: string;
+    base_url: string;
+    api_key?: string;
+    description?: string;
+    default_model?: string;
+    default_voice?: string;
+    models?: { id: string; name?: string; description?: string }[];
+    voices?: string[];
+    headers?: Record<string, string>;
+    timeout?: number;
+    enabled?: boolean;
+    preset?: string;
+  }) =>
+    apiFetch<ProvidersResponse>("/api/providers/api", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteApiProvider: (providerId: string) =>
+    apiFetch<ProvidersResponse>(`/api/providers/api/${encodeURIComponent(providerId)}`, {
+      method: "DELETE",
+    }),
+  testApiProvider: (payload: {
+    provider_id?: string;
+    base_url: string;
+    api_key?: string;
+    headers?: Record<string, string>;
+    timeout?: number;
+    use_saved_key?: boolean;
+  }) =>
+    apiFetch<ApiProviderTestResponse>("/api/providers/api/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  exportApiProvidersConfig: () =>
+    apiFetch<{ path: string; config: Record<string, unknown> }>("/api/providers/api/config"),
+  importApiProvidersConfig: (config: Record<string, unknown>, replace = false) =>
+    apiFetch<ProvidersResponse>("/api/providers/api/config", {
+      method: "POST",
+      body: JSON.stringify({ config, replace }),
     }),
 
   // Voices & Speakers
@@ -435,6 +227,7 @@ export const api = {
     language?: string;
     speed?: number;
     tts_provider?: string;
+    tts_model?: string;
     supertonic_total_steps?: number;
     max_seconds?: number;
   }) =>
@@ -517,10 +310,13 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) }
     ),
   listLLMModels: (payload: Record<string, unknown>) =>
-    apiFetch<{ models: string[] }>("/api/integrations/llm/models", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    apiFetch<{ models: { id: string; label?: string }[] | string[] }>(
+      "/api/integrations/llm/models",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
   previewLLM: (payload: Record<string, unknown>) =>
     apiFetch<{ text: string; normalized_text: string }>("/api/integrations/llm/preview", {
       method: "POST",

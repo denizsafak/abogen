@@ -1,4 +1,4 @@
-"""Tests for domain/settings_core.py — SETTINGS_REGISTRY contract."""
+"""Tests for domain/settings_core.py - SETTINGS_REGISTRY contract."""
 
 from abogen.domain.settings_core import (
     SETTINGS_REGISTRY,
@@ -11,6 +11,7 @@ from abogen.domain.settings_core import (
     get_setting,
     validate_setting,
     settings_defaults,
+    settings_schema,
     all_settings_defaults,
     coerce_bool,
     coerce_int,
@@ -117,3 +118,31 @@ class TestValidation:
         ok, msg = validate_setting("nonexistent_key", "value")
         assert not ok
         assert "Unknown" in msg
+
+
+class TestEnrichedSchema:
+    def test_default_tts_model_registered(self):
+        s = get_setting("default_tts_model")
+        assert s is not None
+        assert s.type_ is str
+        assert s.category == "voice"
+
+    def test_schema_exposes_beginner_metadata(self):
+        schema = settings_schema()
+        by_key = {entry["key"]: entry for entry in schema}
+        for key in ("default_tts_provider", "default_tts_model", "save_mode", "max_subtitle_words"):
+            assert key in by_key
+            entry = by_key[key]
+            assert entry["label"]
+            assert entry["help_text"]
+            assert isinstance(entry["keywords"], list)
+            assert isinstance(entry["advanced"], bool)
+            assert entry["option_labels"] is None or isinstance(entry["option_labels"], dict)
+
+        assert isinstance(by_key["save_mode"]["option_labels"], dict)
+        assert isinstance(by_key["output_format"]["option_labels"], dict)
+
+        for entry in schema:
+            assert entry["label"], f"{entry['key']} missing label"
+            if entry["key"] in SHARED_KEYS and not entry["advanced"]:
+                assert entry["help_text"], f"{entry['key']} missing help_text"

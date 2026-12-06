@@ -22,10 +22,10 @@ from abogen.domain.audio_buffer import SAMPLE_RATE
 logger = logging.getLogger(__name__)
 
 # Languages where spaCy is used for pre-TTS segmentation
-# English ("a", "b") is excluded — spaCy only used for post-TTS subtitles
+# English ("a", "b") is excluded - spaCy only used for post-TTS subtitles
 _SPACY_EXCLUDED_LANGS = {Language.EN_US, Language.EN_GB}
 
-# CJK languages — different spacing pattern
+# CJK languages - different spacing pattern
 _CJK_LANGS = {Language.ZH, Language.JA}
 
 

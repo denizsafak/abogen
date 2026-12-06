@@ -1,4 +1,4 @@
-# TTS Plugin Architecture — Final Specification
+# TTS Plugin Architecture - Final Specification
 
 ## 1. Core Domain
 

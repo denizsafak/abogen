@@ -59,6 +59,7 @@ class CreateJobRequest(BaseModel):
     original_filename: str = ""
     language: str = "en-US"
     tts_provider: str = "kokoro"
+    tts_model: str = ""
     voice: str = "af_heart"
     voice_profile: Optional[str] = None
     speed: float = 1.0
@@ -254,6 +255,7 @@ class VoicePreviewRequest(BaseModel):
     speed: float = 1.0
     use_gpu: Optional[bool] = None
     tts_provider: str = "kokoro"
+    tts_model: str = ""
     supertonic_total_steps: int = 5
     max_seconds: float = 8.0
 

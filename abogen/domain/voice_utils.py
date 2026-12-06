@@ -107,7 +107,7 @@ def resolve_voice_target(
 ) -> Tuple[str, str, Optional[float], Optional[int]]:
     """Resolve a raw voice spec into (provider, voice_spec, speed_override, steps_override).
 
-    Pure function — all dependencies are passed as parameters.
+    Pure function - all dependencies are passed as parameters.
     """
     spec = str(raw_spec or "").strip()
     speaker_name, _ = split_speaker_reference(spec)
@@ -123,6 +123,8 @@ def resolve_voice_target(
         return "kokoro", formula or spec, None, None
 
     fallback_provider = str(job_tts_provider or "kokoro").strip().lower() or "kokoro"
+    if fallback_provider not in {"kokoro", "supertonic"}:
+        return fallback_provider, spec or (job_voice or "default"), None, None
     inferred = infer_provider_from_spec(spec, fallback=fallback_provider)
     if inferred == "supertonic":
         return "supertonic", supertonic_voice_from_spec(spec, job_voice), None, None

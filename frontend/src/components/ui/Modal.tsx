@@ -1,0 +1,79 @@
+import React, { useEffect } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
+import { usePresence } from "../../hooks/usePresence";
+import { cn } from "./primitives";
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  maxWidth = "max-w-2xl",
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  subtitle?: string;
+  maxWidth?: string;
+  children: React.ReactNode;
+}) {
+  const { mounted, visible } = usePresence(open, 170);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!mounted || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      className={cn(
+        "fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] transition-opacity duration-150 sm:p-5",
+        visible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
+      )}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className={cn(
+          "flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] shadow-2xl transition-all duration-150",
+          visible ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-[0.98] opacity-0",
+          maxWidth
+        )}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--c-border)] px-5 py-3.5">
+          <div className="min-w-0">
+            <h3 className="text-[15px] font-semibold text-[var(--c-ink)]">{title}</h3>
+            {subtitle && (
+              <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">{subtitle}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
+      </div>
+    </div>,
+    document.body
+  );
+}

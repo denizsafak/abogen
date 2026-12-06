@@ -391,7 +391,7 @@ class TestEmbedM4bCoverRealFfmpeg:
         self._assert_cover(audio, tmp_path)
 
     RICH_METADATA = {
-        "title": "Café — 東京 Story",
+        "title": "Café - 東京 Story",
         "artist": "Zoë Author",
         "album": "Ålbum Name",
         "genre": "Audiobook",
@@ -430,7 +430,7 @@ class TestEmbedM4bCoverRealFfmpeg:
     def test_cover_export_preserves_custom_metadata(self, tmp_path, monkeypatch):
         audio = self._mux_rich(tmp_path, monkeypatch, with_cover=True)
         text = self._assert_audio_and_chapters(audio, tmp_path)
-        for line in ("title=Café — 東京 Story", "artist=Zoë Author", "album=Ålbum Name",
+        for line in ("title=Café - 東京 Story", "artist=Zoë Author", "album=Ålbum Name",
                      "genre=Audiobook", "date=2026", "narrator=Narrátor 声", "series=Série Name",
                      "series_part=3", "year=2026"):
             assert line in text, (line, text)
@@ -439,7 +439,7 @@ class TestEmbedM4bCoverRealFfmpeg:
         from mutagen.mp4 import MP4
         tags = MP4(str(audio)).tags
         # Standard atoms.
-        assert tags["\xa9nam"] == ["Café — 東京 Story"]
+        assert tags["\xa9nam"] == ["Café - 東京 Story"]
         assert tags["\xa9ART"] == ["Zoë Author"]
         assert tags["\xa9alb"] == ["Ålbum Name"]
         assert tags["\xa9gen"] == ["Audiobook"]
@@ -458,7 +458,7 @@ class TestEmbedM4bCoverRealFfmpeg:
         text = self._assert_audio_and_chapters(audio, tmp_path)
         # Unchanged path: use_metadata_tags stores every key as an mdta tag.
         for line in ("narrator=Narrátor 声", "series=Série Name", "series_part=3", "year=2026",
-                     "title=Café — 東京 Story", "artist=Zoë Author", "album=Ålbum Name", "genre=Audiobook"):
+                     "title=Café - 東京 Story", "artist=Zoë Author", "album=Ålbum Name", "genre=Audiobook"):
             assert line in text, (line, text)
         from mutagen.mp4 import MP4
         assert not any(k.startswith("----:") for k in (MP4(str(audio)).tags or {}))

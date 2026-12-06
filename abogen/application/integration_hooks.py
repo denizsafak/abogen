@@ -1,7 +1,7 @@
 """Post-conversion integration hooks.
 
 Called by ConversionService after finalization.
-Each integration is a method on PostConversionHooks — isolated, testable,
+Each integration is a method on PostConversionHooks - isolated, testable,
 and easy to extend with new hooks (Plex, Navidrome, etc.).
 
 The service NEVER imports from PyQt or WebUI.

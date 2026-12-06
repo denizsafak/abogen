@@ -1,4 +1,4 @@
-# TTS Plugin Architecture — Architectural Reference
+# TTS Plugin Architecture - Architectural Reference
 
 This document describes the **stable architectural contracts** of the TTS Plugin Architecture. It documents invariants that only change when the architecture itself changes.
 
@@ -70,7 +70,7 @@ Engine.createSession() → EngineSession
 - **Engine** creates session
 - **Ownership transfers to caller** immediately
 - **Caller** is responsible for `session.dispose()`
-- **Engine does NOT track sessions** — no registry, no callbacks
+- **Engine does NOT track sessions** - no registry, no callbacks
 - After `session.dispose()`: all methods except `dispose()` raise `EngineError`
 
 ### Disposal Order (Invariant)
@@ -84,7 +84,7 @@ finally:
     session.dispose()      # 1. Sessions FIRST
 engine.dispose()           # 2. Then engine
 
-# INCORRECT — violates contract (undefined behavior)
+# INCORRECT - violates contract (undefined behavior)
 engine.dispose()
 session.synthesize(request)  # EngineError
 ```
@@ -214,10 +214,10 @@ EngineError (base)
 
 | Capability | Interface | Enables |
 |------------|-----------|---------|
-| `voice_list` | `VoiceLister` | `listVoices(source_id)` — enumerate available voices |
-| `preview` | `PreviewGenerator` | `generatePreview(voice, text)` — preview without session |
-| `streaming` | `StreamingSynthesizer` | `synthesizeStream(request)` — chunked audio output |
-| `cancel` | `CancelableSession` | `cancel()` — interrupt in-flight synthesis |
+| `voice_list` | `VoiceLister` | `listVoices(source_id)` - enumerate available voices |
+| `preview` | `PreviewGenerator` | `generatePreview(voice, text)` - preview without session |
+| `streaming` | `StreamingSynthesizer` | `synthesizeStream(request)` - chunked audio output |
+| `cancel` | `CancelableSession` | `cancel()` - interrupt in-flight synthesis |
 
 Plugins declare capabilities in `PluginManifest.capabilities`. Host validates at load time.
 

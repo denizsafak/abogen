@@ -1,4 +1,4 @@
-"""Graceful shutdown — process-level hooks and orchestration.
+"""Graceful shutdown - process-level hooks and orchestration.
 
 Responsibilities:
 - Install atexit/signal/Qt hooks

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -15,7 +15,8 @@ import {
   Wand2,
 } from "lucide-react";
 import { api, type ChapterEntry } from "../api/client";
-import { Badge, Button, Card, Input, ModelPicker, Select, Switch, Textarea, cn } from "../components/ui";
+import { ModelPicker } from "../components/models/ModelPicker";
+import { Badge, Button, Card, Input, Select, Switch, Textarea, cn } from "../components/ui";
 import { useAudioDock } from "../lib/audio";
 
 type StudioTab = "chapters" | "speakers" | "overrides" | "output";
@@ -90,6 +91,7 @@ export function StudioPage() {
   const activeProviderId = String(
     options.tts_provider || providersData?.default_provider || "kokoro"
   );
+  const activeModelId = String(options.tts_model || "");
   const activeProviderMeta =
     providers.find((p) => p.id === activeProviderId) ?? providers[0];
 
@@ -111,7 +113,7 @@ export function StudioPage() {
 
   if (isLoading || !draft) {
     return (
-      <div className="mx-auto max-w-6xl py-16 text-center text-sm text-[var(--text-muted)]">
+      <div className="mx-auto max-w-6xl py-16 text-center text-sm text-[var(--c-ink-2)]">
         Loading workspace draft...
       </div>
     );
@@ -195,7 +197,7 @@ export function StudioPage() {
       await saveDraftState();
       const job = await api.commitDraft(draft.id, options);
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      navigate(`/jobs/${encodeURIComponent(job.id)}`);
+      navigate(`/jobs/${encodeURIComponent(job.id)}/reader`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start conversion");
       setBusy(null);
@@ -213,16 +215,26 @@ export function StudioPage() {
     setNotice(`Added "${clean}" to manual pronunciation rules.`);
   };
 
+  const handleModelPick = (pid: string, mid: string) => {
+    const meta = providers.find((p) => p.id === pid);
+    setOptions((o) => ({
+      ...o,
+      tts_provider: pid,
+      tts_model: mid,
+      voice: meta?.default_voice || o.voice,
+    }));
+  };
+
   const entityPeople = ((draft.entity_summary?.people as Record<string, unknown>[]) ?? []).slice(0, 40);
   const entityTerms = ((draft.entity_summary?.entities as Record<string, unknown>[]) ?? []).slice(0, 40);
   const speakerConfigs = speakerConfigsData?.configs ?? {};
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
+    <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
       {/* Studio Sticky Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border)] pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--c-border)] pb-4">
         <div className="flex items-center gap-3.5 min-w-0">
-          <div className="relative h-14 w-11 shrink-0 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] flex items-center justify-center">
+          <div className="relative h-14 w-11 shrink-0 overflow-hidden rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)] flex items-center justify-center">
             {draft.cover_image_path ? (
               <img
                 src={`/api/drafts/${encodeURIComponent(draft.id)}/cover?v=${coverStamp}`}
@@ -230,7 +242,7 @@ export function StudioPage() {
                 className="h-full w-full object-cover"
               />
             ) : (
-              <ImagePlus className="h-4 w-4 text-[var(--text-muted)]" />
+              <ImagePlus className="h-4 w-4 text-[var(--c-ink-3)]" />
             )}
             <button
               type="button"
@@ -265,7 +277,7 @@ export function StudioPage() {
               </h1>
               <Badge>{draft.source_type.toUpperCase()}</Badge>
             </div>
-            <p className="text-xs text-[var(--text-muted)]">
+            <p className="text-xs text-[var(--c-ink-2)]">
               {draft.is_subtitle || draft.is_timestamp_text
                 ? `${draft.subtitle_count} timed cues`
                 : `${chapters.filter((c) => c.enabled).length}/${chapters.length} chapters · ${totalSelectedChars.toLocaleString()} characters`}
@@ -277,23 +289,10 @@ export function StudioPage() {
           {providers.length > 0 && (
             <ModelPicker
               compact
-              providers={providers.map((p) => ({
-                id: p.id,
-                name: p.name,
-                description: p.description,
-                version: p.version,
-                source: p.source,
-                voiceCount: p.voices.length,
-              }))}
-              value={activeProviderId}
-              onChange={(id) => {
-                const meta = providers.find((p) => p.id === id);
-                setOptions((o) => ({
-                  ...o,
-                  tts_provider: id,
-                  voice: meta?.default_voice || o.voice,
-                }));
-              }}
+              providers={providers}
+              providerId={activeProviderId}
+              modelId={activeModelId}
+              onChange={handleModelPick}
               onManageModels={() => navigate("/models")}
             />
           )}
@@ -309,9 +308,9 @@ export function StudioPage() {
           >
             {busy === "save" ? "Saving..." : "Save Draft"}
           </Button>
-          <Button variant="primary" disabled={busy !== null} onClick={() => void handleCommit()}>
+          <Button variant="accent" disabled={busy !== null} onClick={() => void handleCommit()}>
             <Play className="h-4 w-4" />
-            {busy === "commit" ? "Starting..." : "Start Conversion"}
+            {busy === "commit" ? "Starting..." : "Start & Listen Live"}
           </Button>
         </div>
       </div>
@@ -346,8 +345,8 @@ export function StudioPage() {
               className={cn(
                 "inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
                 tab === item.id
-                  ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                  : "bg-[var(--surface-elevated)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                  ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                  : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
               )}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -393,13 +392,13 @@ export function StudioPage() {
             </div>
 
             {filteredChapters.length === 0 ? (
-              <p className="py-10 text-center text-sm text-[var(--text-muted)]">
+              <p className="py-10 text-center text-sm text-[var(--c-ink-2)]">
                 {draft.subtitle_count > 0
                   ? `Timed subtitle/script source (${draft.subtitle_count} cues). Adjust options under Model & Output.`
                   : "No matching chapters."}
               </p>
             ) : (
-              <div className="max-h-[560px] divide-y divide-[var(--border)] overflow-y-auto rounded-xl border border-[var(--border)]">
+              <div className="max-h-[560px] divide-y divide-[var(--c-border)] overflow-y-auto rounded-xl border border-[var(--c-border)]">
                 {filteredChapters.map((ch) => {
                   const idx = chapters.findIndex((item) => item.id === ch.id);
                   const isOpen = expandedChapterId === ch.id;
@@ -420,7 +419,7 @@ export function StudioPage() {
                         <button
                           type="button"
                           onClick={() => setExpandedChapterId(isOpen ? null : ch.id)}
-                          className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                          className="text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
                           title="Edit chapter text"
                         >
                           {isOpen ? (
@@ -458,7 +457,7 @@ export function StudioPage() {
                             </option>
                           ))}
                         </Select>
-                        <span className="w-16 text-right font-mono text-[11px] text-[var(--text-muted)]">
+                        <span className="w-16 text-right font-mono text-[11px] text-[var(--c-ink-3)]">
                           {ch.characters.toLocaleString()}
                         </span>
                       </div>
@@ -494,7 +493,7 @@ export function StudioPage() {
             <h2 className="text-sm font-semibold">Audiobook Metadata</h2>
             {["title", "artist", "album", "series", "series_index", "year", "genre"].map((field) => (
               <label key={field} className="block space-y-1">
-                <span className="text-xs font-medium capitalize text-[var(--text-muted)]">
+                <span className="text-xs font-medium capitalize text-[var(--c-ink-2)]">
                   {field.replace("_", " ")}
                 </span>
                 <Input
@@ -504,7 +503,7 @@ export function StudioPage() {
               </label>
             ))}
             <label className="block space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">Description</span>
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">Description</span>
               <Textarea
                 rows={3}
                 value={metadata.description ?? ""}
@@ -562,19 +561,19 @@ export function StudioPage() {
             </div>
 
             {Object.keys(speakers).length === 0 ? (
-              <p className="py-6 text-center text-sm text-[var(--text-muted)]">
+              <p className="py-6 text-center text-sm text-[var(--c-ink-2)]">
                 Click &ldquo;Detect Speakers&rdquo; to scan dialogue and assign distinct voices to each character.
               </p>
             ) : (
               <>
-                <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+                <div className="divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
                   {Object.entries(speakers).map(([sid, info]) => {
                     const currentVoice = String(info.voice ?? "");
                     return (
                       <div key={sid} className="flex flex-wrap items-center justify-between gap-3 p-3">
                         <div>
                           <div className="text-sm font-medium">{String(info.label ?? sid)}</div>
-                          <div className="text-xs text-[var(--text-muted)]">
+                          <div className="text-xs text-[var(--c-ink-2)]">
                             Gender: {String(info.gender ?? "unknown")} · Lines:{" "}
                             {String(info.count ?? 0)}
                           </div>
@@ -605,6 +604,7 @@ export function StudioPage() {
                                   text: `Hello, I am speaking as ${String(info.label ?? sid)}.`,
                                   voice: currentVoice,
                                   tts_provider: activeProviderId,
+                                  tts_model: activeModelId,
                                 });
                                 playWavBlob(blob, String(info.label ?? sid), currentVoice);
                               }}
@@ -618,7 +618,7 @@ export function StudioPage() {
                   })}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3">
+                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--c-border)] pt-3">
                   <Input
                     value={presetName}
                     onChange={(e) => setPresetName(e.target.value)}
@@ -652,10 +652,10 @@ export function StudioPage() {
               <h2 className="text-sm font-semibold">
                 Dialogue Segments ({chunks.length})
               </h2>
-              <div className="max-h-72 divide-y divide-[var(--border)] overflow-y-auto rounded-xl border border-[var(--border)]">
+              <div className="max-h-72 divide-y divide-[var(--c-border)] overflow-y-auto rounded-xl border border-[var(--c-border)]">
                 {chunks.slice(0, 80).map((chunk, idx) => (
                   <div key={idx} className="flex items-center justify-between gap-3 p-2.5 text-xs">
-                    <p className="flex-1 line-clamp-2 text-[var(--text)]">
+                    <p className="flex-1 line-clamp-2 text-[var(--c-ink)]">
                       {String(chunk.text ?? "")}
                     </p>
                     <Select
@@ -686,7 +686,7 @@ export function StudioPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Card className="p-4 space-y-3">
             <h2 className="text-sm font-semibold">Manual Pronunciations &amp; Word Substitutions</h2>
-            <p className="text-xs text-[var(--text-muted)]">
+            <p className="text-xs text-[var(--c-ink-2)]">
               Add one rule per line in <code className="font-mono">word=pronunciation</code> format.
             </p>
             <Textarea
@@ -695,7 +695,7 @@ export function StudioPage() {
               onChange={(e) => setManualOverridesText(e.target.value)}
               placeholder="Acheron=Ack-uh-ron"
             />
-            <div className="border-t border-[var(--border)] pt-3 space-y-3">
+            <div className="border-t border-[var(--c-border)] pt-3 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-sm font-medium">Enable Word Substitutions</span>
                 <Switch
@@ -748,7 +748,7 @@ export function StudioPage() {
               </Button>
             </div>
             {entityPeople.length === 0 && entityTerms.length === 0 ? (
-              <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+              <p className="py-8 text-center text-xs text-[var(--c-ink-2)]">
                 Scan the book to discover character names and technical terms, then click + Override.
               </p>
             ) : (
@@ -758,7 +758,7 @@ export function StudioPage() {
                   return (
                     <div
                       key={i}
-                      className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-1.5"
+                      className="flex items-center justify-between rounded-xl border border-[var(--c-border)] px-3 py-1.5"
                     >
                       <div className="min-w-0 flex items-center gap-2">
                         <span className="truncate font-medium">{label}</span>
@@ -780,29 +780,20 @@ export function StudioPage() {
       {tab === "output" && (
         <Card className="p-5 space-y-5">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <label className="space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">AI Voice Model</span>
-              <Select
-                value={activeProviderId}
-                onChange={(e) => {
-                  const meta = providers.find((p) => p.id === e.target.value);
-                  setOptions((o) => ({
-                    ...o,
-                    tts_provider: e.target.value,
-                    voice: meta?.default_voice || o.voice,
-                  }));
-                }}
-              >
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </Select>
-            </label>
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">AI Voice Model</span>
+              <ModelPicker
+                fullWidth
+                providers={providers}
+                providerId={activeProviderId}
+                modelId={activeModelId}
+                onChange={handleModelPick}
+                onManageModels={() => navigate("/models")}
+              />
+            </div>
 
             <label className="space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">Default Voice</span>
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">Default Voice</span>
               <Select
                 value={String(options.voice ?? activeProviderMeta?.default_voice ?? "")}
                 onChange={(e) => setOptions((o) => ({ ...o, voice: e.target.value }))}
@@ -816,7 +807,7 @@ export function StudioPage() {
             </label>
 
             <label className="space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">Output Format</span>
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">Output Format</span>
               <Select
                 value={String(options.output_format ?? "m4b")}
                 onChange={(e) => setOptions((o) => ({ ...o, output_format: e.target.value }))}
@@ -830,7 +821,7 @@ export function StudioPage() {
             </label>
 
             <label className="space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">
                 Silence Between Chapters (s)
               </span>
               <Input
@@ -845,7 +836,7 @@ export function StudioPage() {
             </label>
 
             <label className="space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">
                 Chapter Intro Delay (s)
               </span>
               <Input
@@ -860,7 +851,7 @@ export function StudioPage() {
             </label>
 
             <label className="space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">
                 Subtitle Speed Adjustment
               </span>
               <Select
@@ -888,7 +879,7 @@ export function StudioPage() {
             ].map(([key, label]) => (
               <div
                 key={key}
-                className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2.5"
+                className="flex items-center justify-between rounded-xl border border-[var(--c-border)] px-3 py-2.5"
               >
                 <span className="text-xs font-medium">{label}</span>
                 <Switch

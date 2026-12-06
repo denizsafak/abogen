@@ -1,7 +1,7 @@
 """Unified conversion planner.
 
 Pure functions that take a ConversionRequest and produce a ConversionPlan.
-No side effects, no I/O — all complexity from both UIs in one place.
+No side effects, no I/O - all complexity from both UIs in one place.
 
 This is Stage 2 of the conversion flow unification plan.
 """
@@ -308,7 +308,7 @@ def _build_segments(
             )
         return segments
 
-    # No voice markers — single segment for entire body
+    # No voice markers - single segment for entire body
     if body_text and body_text.strip():
         segments.append(
             SegmentPlan(

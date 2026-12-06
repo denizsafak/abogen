@@ -148,8 +148,10 @@ class EngineConfig:
     Attributes:
         device: Device to use (e.g., "cpu", "cuda:0").
         language: Language enum value. The engine converts to its internal
-            format internally — callers never see engine-specific codes.
+            format internally - callers never see engine-specific codes.
+        model: Optional model identifier for multi-model providers (e.g. OpenAI API).
     """
 
     device: str = "cpu"
     language: Language = Language.EN_US
+    model: str | None = None

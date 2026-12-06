@@ -5,7 +5,7 @@ run_tts_segment_loop, process_and_write_subtitles) works correctly
 with fake backends and sinks. They serve as a regression net for the
 upcoming conversion flow unification refactor.
 
-All tests use mock/fake implementations — no real TTS, no real audio I/O.
+All tests use mock/fake implementations - no real TTS, no real audio I/O.
 """
 
 import pytest
@@ -314,7 +314,7 @@ class TestProcessAndWriteSubtitles:
             use_spacy_segmentation=False,
             fallback_end_time=2.0,
         )
-        # process_subtitle_tokens doesn't filter by mode — caller must check
+        # process_subtitle_tokens doesn't filter by mode - caller must check
         # So entries may be written even in "Disabled" mode
         assert isinstance(writer.entries, list)
 

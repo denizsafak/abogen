@@ -159,6 +159,7 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
             speed=payload.speed,
             use_gpu=use_gpu,
             tts_provider=payload.tts_provider,
+            tts_model=payload.tts_model,
             supertonic_total_steps=payload.supertonic_total_steps,
             max_seconds=payload.max_seconds,
         )

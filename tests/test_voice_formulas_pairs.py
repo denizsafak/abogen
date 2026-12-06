@@ -1,4 +1,4 @@
-"""Tests for voice_formulas.py — pairs_to_formula."""
+"""Tests for voice_formulas.py - pairs_to_formula."""
 
 from abogen.voice_formulas import pairs_to_formula
 

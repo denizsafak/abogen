@@ -78,7 +78,7 @@ def build_conversion_request_from_thread(thread: Any) -> ConversionRequest:
     """Convert a PyQt ConversionThread into a ConversionRequest.
 
     This is the primary function that maps thread fields to ConversionRequest.
-    All fields are copied — the request is independent of the thread.
+    All fields are copied - the request is independent of the thread.
 
     Args:
         thread: PyQt ConversionThread instance

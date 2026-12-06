@@ -1,34 +1,60 @@
-import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import ePub, { type Book, type NavItem, type Rendition } from "epubjs";
 import JSZip from "jszip";
-import { ArrowLeft, ChevronLeft, ChevronRight, List } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api } from "../api/client";
+import { ReaderPlayerBar } from "../components/reader/ReaderPlayerBar";
+import { ReaderToc } from "../components/reader/ReaderToc";
+import {
+  ReaderToolbar,
+  type ReaderPaperTheme,
+  type ReaderViewMode,
+  type ReaderWidth,
+} from "../components/reader/ReaderToolbar";
+import { ReaderTranscript } from "../components/reader/ReaderTranscript";
+import { useLiveAudioPlayer } from "../components/reader/useLiveAudioPlayer";
 import { Button, Card } from "../components/ui";
 
 export function ReaderPage() {
   const { jobId } = useParams<{ jobId: string }>();
-  const viewerRef = useRef<HTMLDivElement | null>(null);
+  const epubViewerRef = useRef<HTMLDivElement | null>(null);
   const renditionRef = useRef<Rendition | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const [toc, setToc] = useState<NavItem[]>([]);
   const [tocOpen, setTocOpen] = useState(true);
-  const [fontSize, setFontSize] = useState(105);
+  const [epubToc, setEpubToc] = useState<NavItem[]>([]);
+  const [viewMode, setViewMode] = useState<ReaderViewMode>("synced");
+  const [paperTheme, setPaperTheme] = useState<ReaderPaperTheme>("app");
+  const [fontFamily, setFontFamily] = useState<"serif" | "sans">("serif");
+  const [fontSizePx, setFontSizePx] = useState(19);
+  const [widthMode, setWidthMode] = useState<ReaderWidth>("comfortable");
+  const [followAlong, setFollowAlong] = useState(true);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [matchIdx, setMatchIdx] = useState(0);
 
   const { data: manifest, isLoading } = useQuery({
     queryKey: ["reader-manifest", jobId],
     queryFn: () => api.getReaderManifest(jobId!),
     enabled: Boolean(jobId),
+    refetchInterval: (query) => (query.state.data?.is_live ? 4000 : false),
   });
 
+  const player = useLiveAudioPlayer({
+    audioUrl: manifest?.audio_url ?? null,
+    liveChunks: manifest?.live_chunks ?? [],
+    isLive: Boolean(manifest?.is_live),
+  });
+
+  // Render optional EPUB view when user toggles to EPUB mode
   useEffect(() => {
-    if (!manifest?.epub_url || !viewerRef.current) return;
+    if (viewMode !== "epub" || !manifest?.epub_url || !epubViewerRef.current) return;
     (window as unknown as Record<string, unknown>).JSZip = JSZip;
 
     const book: Book = ePub(manifest.epub_url);
-    const rendition = book.renderTo(viewerRef.current, {
+    const rendition = book.renderTo(epubViewerRef.current, {
       width: "100%",
       height: "100%",
       spread: "none",
@@ -36,127 +62,178 @@ export function ReaderPage() {
     renditionRef.current = rendition;
     void rendition.display();
     book.loaded.navigation
-      .then((nav) => setToc(nav.toc ?? []))
-      .catch(() => setToc([]));
+      .then((nav) => setEpubToc(nav.toc ?? []))
+      .catch(() => setEpubToc([]));
 
     return () => {
       renditionRef.current = null;
       try {
         book.destroy();
       } catch {
-        // ignore destroy errors
+        // ignore
       }
     };
-  }, [manifest?.epub_url]);
+  }, [viewMode, manifest?.epub_url]);
 
   useEffect(() => {
     if (renditionRef.current) {
-      renditionRef.current.themes.fontSize(`${fontSize}%`);
+      renditionRef.current.themes.fontSize(`${Math.round((fontSizePx / 18) * 100)}%`);
     }
-  }, [fontSize]);
+  }, [fontSizePx]);
+
+  // Keyboard shortcuts for comfortable reading/listening
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        player.togglePlay();
+      } else if (e.code === "ArrowLeft") {
+        e.preventDefault();
+        player.skipBy(-15);
+      } else if (e.code === "ArrowRight") {
+        e.preventDefault();
+        player.skipBy(15);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [player]);
+
+  const cues = manifest?.cues ?? [];
+  const chapters = manifest?.chapters ?? manifest?.metadata?.chapters ?? [];
+
+  const matchingCueIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return cues.filter((c) => c.text.toLowerCase().includes(q)).map((c) => c.id);
+  }, [cues, searchQuery]);
+
+  useEffect(() => {
+    setMatchIdx(0);
+  }, [searchQuery]);
+
+  const activeMatchCueId =
+    matchingCueIds.length > 0 ? matchingCueIds[matchIdx % matchingCueIds.length] : null;
 
   if (isLoading || !manifest) {
     return (
-      <div className="mx-auto max-w-5xl py-16 text-center text-sm text-[var(--text-muted)]">
-        Loading reader...
+      <div className="mx-auto max-w-5xl py-16 text-center text-sm text-[var(--c-ink-2)]">
+        Loading book reader...
       </div>
     );
   }
 
-  const chapters = manifest.metadata?.chapters ?? [];
-
   return (
-    <div className="flex h-[calc(100vh-7rem)] flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Link to={`/jobs/${encodeURIComponent(manifest.job_id)}`}>
-            <Button size="sm" variant="ghost">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
-          <Button size="sm" variant="ghost" onClick={() => setTocOpen((o) => !o)}>
-            <List className="h-4 w-4" />
-          </Button>
-          <h1 className="truncate text-sm font-semibold">{manifest.title}</h1>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {manifest.epub_url && (
-            <>
-              <Button size="sm" onClick={() => setFontSize((s) => Math.max(80, s - 10))}>
-                A-
-              </Button>
-              <Button size="sm" onClick={() => setFontSize((s) => Math.min(180, s + 10))}>
-                A+
-              </Button>
-              <Button size="sm" onClick={() => void renditionRef.current?.prev()}>
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
-              <Button size="sm" onClick={() => void renditionRef.current?.next()}>
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
+    <div className="flex h-[calc(100vh-6.2rem)] flex-col gap-3">
+      <ReaderToolbar
+        jobId={manifest.job_id}
+        title={manifest.title}
+        isLive={manifest.is_live}
+        progress={manifest.progress}
+        hasEpub={Boolean(manifest.epub_url)}
+        hasAudioUrl={Boolean(manifest.audio_url)}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        tocOpen={tocOpen}
+        onToggleToc={() => setTocOpen((o) => !o)}
+        paperTheme={paperTheme}
+        onPaperThemeChange={setPaperTheme}
+        fontFamily={fontFamily}
+        onFontFamilyChange={setFontFamily}
+        fontSizePx={fontSizePx}
+        onFontSizeChange={setFontSizePx}
+        widthMode={widthMode}
+        onWidthModeChange={setWidthMode}
+        searchOpen={searchOpen}
+        onToggleSearch={() => setSearchOpen((o) => !o)}
+        searchQuery={searchQuery}
+        onSearchQueryChange={setSearchQuery}
+        matchCount={matchingCueIds.length}
+        activeMatchIdx={matchIdx % Math.max(1, matchingCueIds.length)}
+        onNextMatch={() => {
+          if (matchingCueIds.length > 0) {
+            setMatchIdx((i) => (i + 1) % matchingCueIds.length);
+          }
+        }}
+      />
 
       <div className="flex min-h-0 flex-1 gap-3">
         {tocOpen && (
-          <Card className="w-64 shrink-0 overflow-y-auto p-2 space-y-1">
-            <div className="px-2 py-1 text-xs font-semibold text-[var(--text-muted)]">
-              Chapters
-            </div>
-            {manifest.epub_url && toc.length > 0
-              ? toc.map((item, i) => (
-                  <button
-                    key={`${item.href}-${i}`}
-                    type="button"
-                    onClick={() => void renditionRef.current?.display(item.href)}
-                    className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-elevated)] cursor-pointer"
-                  >
-                    {item.label}
-                  </button>
-                ))
-              : chapters.map((ch) => (
-                  <button
-                    key={ch.index}
-                    type="button"
-                    onClick={() => {
-                      if (audioRef.current) {
-                        audioRef.current.currentTime = ch.start;
-                        void audioRef.current.play();
-                      }
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-elevated)] cursor-pointer"
-                  >
-                    <span className="truncate">{ch.title}</span>
-                    <span className="ml-2 font-mono text-[10px] text-[var(--text-muted)]">
-                      {Math.floor(ch.start / 60)}:{String(Math.floor(ch.start % 60)).padStart(2, "0")}
-                    </span>
-                  </button>
-                ))}
-          </Card>
+          <ReaderToc
+            chapters={chapters}
+            epubToc={epubToc}
+            useEpubToc={viewMode === "epub" && Boolean(manifest.epub_url)}
+            currentTime={player.currentTime}
+            isLive={manifest.is_live}
+            onSelectChapterTime={(start) => player.seek(start, true)}
+            onSelectEpubHref={(href) => void renditionRef.current?.display(href)}
+          />
         )}
 
-        <Card className="flex-1 overflow-hidden bg-white dark:bg-[#1b1b1b]">
-          {manifest.epub_url ? (
-            <div ref={viewerRef} className="h-full w-full" />
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-              <h2 className="text-base font-semibold">{manifest.title}</h2>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Audio-only playback mode (enable EPUB 3 export in Options/Studio for synchronized text).
-              </p>
+        {viewMode === "epub" && manifest.epub_url ? (
+          <Card className="relative flex-1 overflow-hidden bg-white dark:bg-[#171819]">
+            <div ref={epubViewerRef} className="h-full w-full" />
+            <div className="absolute bottom-3 right-3 flex gap-1.5">
+              <Button size="sm" variant="secondary" onClick={() => void renditionRef.current?.prev()}>
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => void renditionRef.current?.next()}>
+                <ChevronRight className="h-4 w-4" />
+              </Button>
             </div>
-          )}
-        </Card>
+          </Card>
+        ) : (
+          <ReaderTranscript
+            title={manifest.title}
+            chapters={chapters}
+            cues={cues}
+            currentTime={player.currentTime}
+            playing={player.playing}
+            isLive={manifest.is_live}
+            followAlong={followAlong}
+            paperTheme={paperTheme}
+            fontFamily={fontFamily}
+            fontSizePx={fontSizePx}
+            widthMode={widthMode}
+            searchQuery={searchQuery}
+            activeMatchCueId={activeMatchCueId}
+            onSeekToTime={(sec) => player.seek(sec, true)}
+          />
+        )}
       </div>
 
-      {manifest.audio_url && (
-        <Card className="p-2.5">
-          <audio ref={audioRef} controls src={manifest.audio_url} className="h-9 w-full" />
-        </Card>
+      {/* Hidden managed audio element driving either full audio or live chunks */}
+      {player.activeSrc && (
+        <audio
+          ref={player.audioRef}
+          src={player.activeSrc}
+          preload="auto"
+          className="hidden"
+          {...player.audioHandlers}
+        />
       )}
+
+      <ReaderPlayerBar
+        playing={player.playing}
+        waitingForChunk={player.waitingForChunk}
+        isLive={manifest.is_live}
+        currentTime={player.currentTime}
+        duration={player.loadedDuration}
+        playbackRate={player.playbackRate}
+        volume={player.volume}
+        followAlong={followAlong}
+        onTogglePlay={player.togglePlay}
+        onSeek={(sec) => player.seek(sec, player.playing)}
+        onSkipBy={player.skipBy}
+        onPlaybackRateChange={player.setPlaybackRate}
+        onVolumeChange={player.setVolume}
+        onToggleFollowAlong={() => setFollowAlong((f) => !f)}
+      />
     </div>
   );
 }

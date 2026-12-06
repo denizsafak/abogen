@@ -6,6 +6,7 @@ import {
   BookOpen,
   Download,
   FolderOpen,
+  Headphones,
   Pause,
   Play,
   RotateCcw,
@@ -45,7 +46,7 @@ export function JobDetailPage() {
 
   if (isLoading || !job) {
     return (
-      <div className="mx-auto max-w-5xl py-16 text-center text-sm text-[var(--text-muted)]">
+      <div className="mx-auto max-w-5xl py-16 text-center text-sm text-[var(--c-ink-2)]">
         Loading conversion job...
       </div>
     );
@@ -69,7 +70,7 @@ export function JobDetailPage() {
   const isActive = st === "pending" || st === "running" || st === "paused";
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5 animate-fade-up">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <Link to="/queue">
@@ -86,6 +87,14 @@ export function JobDetailPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {(st === "running" || st === "paused") && (
+            <Link to={`/jobs/${encodeURIComponent(job.id)}/reader`}>
+              <Button size="sm" variant="accent">
+                <Headphones className="h-3.5 w-3.5" />
+                Listen Live
+              </Button>
+            </Link>
+          )}
           {(st === "running" || st === "pending") && (
             <Button
               size="sm"
@@ -139,14 +148,14 @@ export function JobDetailPage() {
       </div>
 
       {notice && (
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] px-4 py-2.5 text-xs">
+        <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-2.5 text-xs">
           {notice}
         </div>
       )}
 
       <Card className="p-4 space-y-3">
-        <ProgressBar value={job.state.progress} />
-        <div className="flex flex-wrap justify-between gap-2 text-xs text-[var(--text-muted)]">
+        <ProgressBar value={job.state.progress} accent={isActive} />
+        <div className="flex flex-wrap justify-between gap-2 text-xs text-[var(--c-ink-2)]">
           <span>Progress: {(job.state.progress * 100).toFixed(1)}%</span>
           <span>{job.state.etr_str ? `ETR: ${job.state.etr_str}` : "Ready"}</span>
         </div>
@@ -159,8 +168,14 @@ export function JobDetailPage() {
 
       {st === "completed" && (
         <Card className="p-4 space-y-3">
-          <h2 className="text-sm font-semibold">Output Files</h2>
+          <h2 className="text-sm font-semibold">Output &amp; Reader</h2>
           <div className="flex flex-wrap gap-2">
+            <Link to={`/jobs/${encodeURIComponent(job.id)}/reader`}>
+              <Button size="sm" variant="accent">
+                <BookOpen className="h-3.5 w-3.5" />
+                Open Book Reader
+              </Button>
+            </Link>
             {job.result.audio_path && (
               <>
                 <Button
@@ -209,12 +224,6 @@ export function JobDetailPage() {
                 </Button>
               </a>
             )}
-            <Link to={`/jobs/${encodeURIComponent(job.id)}/reader`}>
-              <Button size="sm" variant="secondary">
-                <BookOpen className="h-3.5 w-3.5" />
-                Open Reader
-              </Button>
-            </Link>
             {caps?.local_machine && job.result.audio_path && (
               <Button
                 size="sm"
@@ -260,9 +269,9 @@ export function JobDetailPage() {
             className="h-8 max-w-xs text-xs"
           />
         </div>
-        <div className="max-h-96 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--sidebar-bg)] p-3 font-mono text-xs space-y-1">
+        <div className="max-h-96 overflow-y-auto rounded-xl border border-[var(--c-border)] bg-[var(--c-canvas)] p-3 font-mono text-xs space-y-1">
           {logs.length === 0 ? (
-            <div className="text-[var(--text-muted)]">Waiting for log output...</div>
+            <div className="text-[var(--c-ink-3)]">Waiting for log output...</div>
           ) : (
             logs.map((entry) => {
               const level = String(entry.data.level ?? "info");
@@ -273,10 +282,10 @@ export function JobDetailPage() {
                   ? "text-amber-500"
                   : level === "success"
                   ? "text-emerald-500"
-                  : "text-[var(--text)]";
+                  : "text-[var(--c-ink)]";
               return (
                 <div key={entry.seq} className={color}>
-                  <span className="mr-2 text-[var(--text-muted)]">
+                  <span className="mr-2 text-[var(--c-ink-3)]">
                     [{new Date(entry.timestamp * 1000).toLocaleTimeString()}]
                   </span>
                   {String(entry.data.message ?? "")}

@@ -49,11 +49,11 @@ export function FindBooksPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5 animate-fade-up">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Books (Calibre OPDS)</h1>
-          <p className="text-sm text-[var(--text-muted)]">
+          <h1 className="text-xl font-semibold tracking-tight">Calibre Books (OPDS)</h1>
+          <p className="text-sm text-[var(--c-ink-2)]">
             Browse your Calibre library and import ebooks straight into Studio.
           </p>
         </div>
@@ -96,17 +96,17 @@ export function FindBooksPage() {
           }
           action={
             <Link to="/settings">
-              <Button variant="primary">Open Settings</Button>
+              <Button variant="accent">Open Settings</Button>
             </Link>
           }
         />
       ) : isLoading ? (
-        <Card className="p-10 text-center text-sm text-[var(--text-muted)]">Loading library...</Card>
+        <Card className="p-10 text-center text-sm text-[var(--c-ink-2)]">Loading library...</Card>
       ) : (
         <div className="space-y-3">
           {feed.title && (
             <div className="flex items-center justify-between">
-              <span className="text-sm font-medium text-[var(--text-muted)]">{feed.title}</span>
+              <span className="text-sm font-medium text-[var(--c-ink-2)]">{feed.title}</span>
               {href && (
                 <Button size="sm" variant="ghost" onClick={() => setHref(undefined)}>
                   Root Catalog
@@ -127,12 +127,12 @@ export function FindBooksPage() {
                       {dl?.type && <Badge>{dl.type.split("/").pop()}</Badge>}
                     </div>
                     {entry.authors && entry.authors.length > 0 && (
-                      <div className="mt-0.5 text-xs text-[var(--text-muted)]">
+                      <div className="mt-0.5 text-xs text-[var(--c-ink-2)]">
                         {entry.authors.join(", ")}
                       </div>
                     )}
                     {entry.summary && (
-                      <p className="mt-2 line-clamp-3 text-xs text-[var(--text-muted)]">
+                      <p className="mt-2 line-clamp-3 text-xs text-[var(--c-ink-2)]">
                         {entry.summary}
                       </p>
                     )}

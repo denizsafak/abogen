@@ -1,4 +1,4 @@
-"""Tests for infrastructure/subtitle_writer.py — SrtWriter, AssWriter, VttWriter."""
+"""Tests for infrastructure/subtitle_writer.py - SrtWriter, AssWriter, VttWriter."""
 from __future__ import annotations
 
 import pytest

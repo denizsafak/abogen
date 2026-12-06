@@ -1,4 +1,4 @@
-"""Tests for domain/output_paths.py — resolve_unique_path."""
+"""Tests for domain/output_paths.py - resolve_unique_path."""
 
 import os
 import tempfile

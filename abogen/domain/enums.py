@@ -1,4 +1,4 @@
-"""Domain enums — typed constants for values tied to business logic.
+"""Domain enums - typed constants for values tied to business logic.
 
 Using Enum instead of bare strings ensures:
 - Invalid values are caught at construction time

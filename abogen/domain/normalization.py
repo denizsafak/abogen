@@ -6,7 +6,7 @@ stages used during conversion: heteronym rules → pronunciation rules → pipel
 normalization.  The latter is the single entry point that both the Web UI and
 PyQt Desktop GUI should use.
 
-Also provides ``TTSContext`` — a dataclass bundling all pre-compiled normalization
+Also provides ``TTSContext`` - a dataclass bundling all pre-compiled normalization
 resources so they can be created once and passed as a single object.
 """
 

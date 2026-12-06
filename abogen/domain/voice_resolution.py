@@ -281,7 +281,7 @@ def resolve_voice_setting(
         profiles: Pre-loaded profiles dict. If None, loads from disk.
 
     Returns:
-        (resolved_spec, profile_name, language) — profile_name and language
+        (resolved_spec, profile_name, language) - profile_name and language
         are None when the input is a plain voice spec.
     """
     from abogen.domain.settings_core import split_profile_spec

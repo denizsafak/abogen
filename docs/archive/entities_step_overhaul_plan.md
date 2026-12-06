@@ -57,7 +57,7 @@
 
 4. **Manual Overrides Workflow**
    - Backend:
-     - Maintain `pending.manual_overrides` list containing `token`, `normalised_label`, `pronunciation`, `voice`, `notes`, `context`, while syncing to a persistent overrides table (e.g., SQLite) keyed by normalised token + language so history is reused across projects. Manual entries do not require spaCy detection—users can add arbitrary tokens.
+     - Maintain `pending.manual_overrides` list containing `token`, `normalised_label`, `pronunciation`, `voice`, `notes`, `context`, while syncing to a persistent overrides table (e.g., SQLite) keyed by normalised token + language so history is reused across projects. Manual entries do not require spaCy detection-users can add arbitrary tokens.
   - On load, hydrate the pending list with any matching historical overrides before rendering Step 3.
   - Provide API endpoints:
        1. `GET` suggestions for a search query (scan processed tokens + raw text indexes).

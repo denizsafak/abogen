@@ -1,4 +1,4 @@
-"""ConversionResult — output of a successful conversion.
+"""ConversionResult - output of a successful conversion.
 
 Returned by ConversionService.run() after all synthesis and finalization.
 UI adapters consume this to update their respective state (Job, signals, etc.).

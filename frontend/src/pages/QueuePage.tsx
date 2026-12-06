@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
+  Headphones,
   ListOrdered,
   Pause,
   Play,
@@ -45,17 +46,17 @@ export function QueuePage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
+    <div className="mx-auto max-w-5xl space-y-5 animate-fade-up">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Queue &amp; History</h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Track live conversions and revisit finished audiobooks.
+          <h1 className="text-xl font-semibold tracking-tight">Library &amp; Queue</h1>
+          <p className="text-sm text-[var(--c-ink-2)]">
+            Listen live while books generate or revisit your finished audiobooks.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5">
+          <div className="inline-flex rounded-full border border-[var(--c-border)] bg-[var(--c-elevated)]/70 p-0.5">
             {(["all", "active", "completed", "failed"] as const).map((tab) => (
               <button
                 key={tab}
@@ -64,8 +65,8 @@ export function QueuePage() {
                 className={cn(
                   "rounded-full px-3 py-1 text-xs font-medium capitalize transition-colors cursor-pointer",
                   filter === tab
-                    ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                    : "text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                 )}
               >
                 {tab}
@@ -87,15 +88,15 @@ export function QueuePage() {
       </div>
 
       {isLoading ? (
-        <Card className="p-10 text-center text-sm text-[var(--text-muted)]">Loading jobs...</Card>
+        <Card className="p-10 text-center text-sm text-[var(--c-ink-2)]">Loading library...</Card>
       ) : jobs.length === 0 ? (
         <EmptyState
           icon={<ListOrdered className="h-6 w-6" />}
-          title="No jobs matching this view"
-          description="Start a new conversion from the home workspace to track progress here."
+          title="No books matching this view"
+          description="Start a new audiobook from the home workspace to track progress and listen live here."
           action={
             <Link to="/">
-              <Button variant="primary">New Conversion</Button>
+              <Button variant="accent">New Audiobook</Button>
             </Link>
           }
         />
@@ -113,7 +114,7 @@ export function QueuePage() {
                       to={`/jobs/${encodeURIComponent(job.id)}`}
                       className="truncate text-sm font-semibold hover:underline"
                     >
-                      {job.original_filename || "Untitled Conversion"}
+                      {job.original_filename || "Untitled Book"}
                     </Link>
                     <Badge tone={renderTone(st)}>{st}</Badge>
                     <Badge>{String(job.request.tts_provider ?? "kokoro")}</Badge>
@@ -121,6 +122,14 @@ export function QueuePage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {(st === "running" || st === "paused") && (
+                      <Link to={`/jobs/${encodeURIComponent(job.id)}/reader`}>
+                        <Button size="sm" variant="accent">
+                          <Headphones className="h-3.5 w-3.5" />
+                          Listen Live
+                        </Button>
+                      </Link>
+                    )}
                     {(st === "running" || st === "pending") && (
                       <Button
                         size="sm"
@@ -186,9 +195,9 @@ export function QueuePage() {
                     )}
                     {st === "completed" && (
                       <Link to={`/jobs/${encodeURIComponent(job.id)}/reader`}>
-                        <Button size="sm">
+                        <Button size="sm" variant="primary">
                           <BookOpen className="h-3.5 w-3.5" />
-                          Reader
+                          Read &amp; Listen
                         </Button>
                       </Link>
                     )}
@@ -209,8 +218,8 @@ export function QueuePage() {
 
                 {isActive && (
                   <div className="space-y-1">
-                    <ProgressBar value={job.state.progress} />
-                    <div className="flex justify-between text-xs text-[var(--text-muted)]">
+                    <ProgressBar value={job.state.progress} accent />
+                    <div className="flex justify-between text-xs text-[var(--c-ink-2)]">
                       <span>{(job.state.progress * 100).toFixed(0)}%</span>
                       <span>{job.state.etr_str ? `ETR ${job.state.etr_str}` : ""}</span>
                     </div>

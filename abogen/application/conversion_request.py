@@ -1,4 +1,4 @@
-"""ConversionRequest — normalized input for a conversion job.
+"""ConversionRequest - normalized input for a conversion job.
 
 This is NOT a WebUI Job and NOT a PyQt ConversionThread state.
 It describes the TASK, not the UI.
@@ -65,6 +65,7 @@ class ConversionRequest:
     # --- TTS Settings ---
     language: Language = Language.EN_US
     tts_provider: str = "kokoro"
+    tts_model: str = ""
     voice: str = "M1"
     voice_profile: Optional[str] = None
     speed: float = 1.0

@@ -78,6 +78,7 @@ def generate_preview_wav(
     use_gpu: bool = True,
     *,
     tts_provider: str = "kokoro",
+    tts_model: str = "",
     supertonic_total_steps: int = 5,
     max_seconds: float = 8.0,
     pronunciation_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
@@ -108,7 +109,7 @@ def generate_preview_wav(
             source_text = text
 
     normalized_text = source_text
-    if provider != "supertonic":
+    if provider == "kokoro":
         try:
             from abogen.kokoro_text_normalization import normalize_for_pipeline
 
@@ -130,7 +131,7 @@ def generate_preview_wav(
             split_pattern=preview_split,
             total_steps=supertonic_total_steps,
         )
-    else:
+    elif provider == "kokoro":
         pipeline, pipeline_uses_gpu = _resolve_pipeline(language, use_gpu)
         if pipeline is None:
             raise RuntimeError("Preview pipeline is unavailable")
@@ -144,6 +145,21 @@ def generate_preview_wav(
         segments = pipeline(
             normalized_text,
             voice=voice_choice,
+            speed=speed,
+            split_pattern=preview_split,
+        )
+    else:
+        from abogen.tts_plugin.utils import create_pipeline
+
+        pipeline = create_pipeline(
+            provider,
+            language=language,
+            device="cpu",
+            model=tts_model.strip() or None,
+        )
+        segments = pipeline(
+            normalized_text,
+            voice=voice_spec,
             speed=speed,
             split_pattern=preview_split,
         )

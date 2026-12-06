@@ -197,7 +197,13 @@ def _prepare_chapter(
             voice_resolver, voice_spec, request,
             log_callback=lambda msg: events.log(msg, level="warning"),
         )
-        backend = pipeline_provider.get(provider, request.language, request.use_gpu)
+        backend = _get_pipeline(
+            pipeline_provider,
+            provider,
+            request.language,
+            request.use_gpu,
+            getattr(request, "tts_model", "") or None,
+        )
         return provider, backend, voice, speed or request.speed, steps
 
     chapter_voice = resolve(chapter.voice_spec)
@@ -417,7 +423,13 @@ def execute_conversion(
                 voice_resolver, plan.intro.voice_spec, request,
                 log_callback=lambda msg: events.log(msg, level="warning"),
             )
-            intro_backend = pipeline_provider.get(intro_provider, request.language, request.use_gpu)
+            intro_backend = _get_pipeline(
+                pipeline_provider,
+                intro_provider,
+                request.language,
+                request.use_gpu,
+                getattr(request, "tts_model", "") or None,
+            )
             synthesize_text(
                 text=plan.intro.text,
                 params=synth,
@@ -445,7 +457,28 @@ def execute_conversion(
         chapter_works, upcoming = tee(prepare_chapters())
         speech = SpeechQueue(job for work in upcoming for job in work.jobs())
 
-        def speak(job: SpeechJob, prefix: str, chapter_sink: Optional[AudioSink]) -> List[Dict[str, Any]]:
+        on_live_chapter = getattr(events, "on_live_chapter", None)
+        on_live_segment = getattr(events, "on_live_segment", None)
+        on_live_flush = getattr(events, "on_live_flush", None)
+
+        def speak(
+            job: SpeechJob,
+            prefix: str,
+            chapter_sink: Optional[AudioSink],
+            live_chapter_idx: int = 0,
+        ) -> List[Dict[str, Any]]:
+            emitted_cb = (
+                (lambda info: on_live_segment(
+                    live_chapter_idx,
+                    info.graphemes,
+                    info.audio,
+                    info.tokens,
+                    info.chunk_start,
+                    info.duration,
+                ))
+                if callable(on_live_segment)
+                else None
+            )
             _, tokens = run_tts_segment_loop(
                 text=job.text,
                 params=synth,
@@ -456,6 +489,7 @@ def execute_conversion(
                 total_steps=job.total_steps,
                 chapter_sink=chapter_sink,
                 preview_callback=lambda text: events.log(f"  {prefix}{text[:80]}"),
+                on_segment_emitted=emitted_cb,
             )
             return tokens
 
@@ -470,6 +504,8 @@ def execute_conversion(
 
             # Record chapter start for markers
             collector.on_chapter_start(chapter_idx - 1, chapter.title, stats.current_time)
+            if callable(on_live_chapter):
+                on_live_chapter(chapter_idx - 1, chapter.title, stats.current_time, len(plan.chapters))
 
             # Per-chapter sink
             chapter_sink: Optional[AudioSink] = None
@@ -511,7 +547,13 @@ def execute_conversion(
                     voice_resolver, plan.intro.voice_spec, request,
                     log_callback=lambda msg: events.log(msg, level="warning"),
                 )
-                intro_backend = pipeline_provider.get(intro_provider, request.language, request.use_gpu)
+                intro_backend = _get_pipeline(
+                    pipeline_provider,
+                    intro_provider,
+                    request.language,
+                    request.use_gpu,
+                    getattr(request, "tts_model", "") or None,
+                )
                 synthesize_text(
                     text=plan.intro.text,
                     params=synth,
@@ -533,7 +575,7 @@ def execute_conversion(
 
             # Process heading
             if work.heading:
-                speak(work.heading, "Title: ", chapter_sink)
+                speak(work.heading, "Title: ", chapter_sink, live_chapter_idx=chapter_idx - 1)
                 if request.chapter_intro_delay > 0:
                     _append_silence(
                         request.chapter_intro_delay,
@@ -553,7 +595,9 @@ def execute_conversion(
                 seg_start_time = stats.current_time
                 accumulated_tokens: List[Dict[str, Any]] = []
                 for job in seg_work.jobs:
-                    accumulated_tokens.extend(speak(job, "", chapter_sink))
+                    accumulated_tokens.extend(
+                        speak(job, "", chapter_sink, live_chapter_idx=chapter_idx - 1)
+                    )
 
                 # Process subtitles
                 if audio_sink and accumulated_tokens:
@@ -610,8 +654,12 @@ def execute_conversion(
 
             # Record chapter end for markers
             collector.on_chapter_end(stats.current_time)
+            if callable(on_live_flush):
+                on_live_flush(False)
             logging.info("[executor] Chapter %d/%d done: time=%.1fs", chapter_idx, len(plan.chapters), stats.current_time)
 
+        if callable(on_live_flush):
+            on_live_flush(True)
         logging.info("[executor] All chapters done: total=%.1fs", stats.current_time)
 
         # Process outro
@@ -621,7 +669,13 @@ def execute_conversion(
                 voice_resolver, plan.outro.voice_spec, request,
                 log_callback=lambda msg: events.log(msg, level="warning"),
             )
-            outro_backend = pipeline_provider.get(outro_provider, request.language, request.use_gpu)
+            outro_backend = _get_pipeline(
+                pipeline_provider,
+                outro_provider,
+                request.language,
+                request.use_gpu,
+                getattr(request, "tts_model", "") or None,
+            )
 
             # Silence before outro
             if request.silence_between_chapters > 0:
@@ -661,6 +715,22 @@ def execute_conversion(
 
 
 # ─── Helpers ────────────────────────────────────────────────────────
+
+
+def _get_pipeline(
+    pipeline_provider: PipelineProvider,
+    provider: str,
+    language: Any,
+    use_gpu: bool,
+    model: Optional[str] = None,
+) -> Any:
+    """Call pipeline_provider.get with optional model kwarg, preserving mock compatibility."""
+    if model:
+        try:
+            return pipeline_provider.get(provider, language, use_gpu, model=model)
+        except TypeError:
+            pass
+    return pipeline_provider.get(provider, language, use_gpu)
 
 
 def _resolve_voice(

@@ -130,7 +130,36 @@ class PluginManager:
                         }
                     )
 
+        if plugins_dir is None:
+            self._discover_api_providers()
+
         self._loaded = True
+
+    def _discover_api_providers(self) -> None:
+        """Register enabled API TTS providers from api_providers.json."""
+        try:
+            from abogen.tts_plugin.api_providers import (
+                ApiProviderStore,
+                build_api_provider_factory,
+                build_api_provider_manifest,
+            )
+
+            store = ApiProviderStore()
+            for cfg in store.list_providers(enabled_only=True):
+                if not cfg.base_url:
+                    continue
+                if cfg.id in self._plugins and self._plugins[cfg.id].get("source") == "builtin":
+                    continue
+                self._plugins[cfg.id] = {
+                    "manifest": build_api_provider_manifest(cfg),
+                    "create_engine": build_api_provider_factory(cfg),
+                    "module": None,
+                    "source": "api",
+                    "path": str(store.path),
+                    "api_config": cfg,
+                }
+        except Exception as exc:
+            _log.warning("Failed to load API providers: %s", exc)
 
     def reload(self, plugins_dir: Optional[str] = None) -> None:
         """Dispose cached engines and re-scan plugin directories."""
