@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import re
 import threading
-from typing import Optional, Set
+from typing import Optional, Sequence, Set
 
 import uvicorn
 
@@ -23,7 +24,7 @@ class ScrubTokenAccessFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            if isinstance(record.msg, str) and "?t=" in record.msg:
+            if isinstance(record.msg, str) and "t=" in record.msg:
                 record.msg = _TOKEN_QUERY_RE.sub(r"\1<redacted>", record.msg)
             if record.args:
                 if isinstance(record.args, tuple):
@@ -98,10 +99,30 @@ def start_background_server(
     return server, thread
 
 
-def main() -> None:
-    host = os.environ.get("ABOGEN_HOST", "0.0.0.0")
-    port = int(os.environ.get("ABOGEN_PORT", "8808"))
-    run_http_server(host=host, port=port)
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = argparse.ArgumentParser(prog="abogen-web", description="Run the Abogen HTTP server.")
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("ABOGEN_HOST", "0.0.0.0"),
+        help="Bind host address (default: $ABOGEN_HOST or 0.0.0.0)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("ABOGEN_PORT", "8808")),
+        help="Listen port (default: $ABOGEN_PORT or 8808)",
+    )
+    parser.add_argument(
+        "--no-host-check",
+        action="store_true",
+        help="Disable HTTP Host header validation",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    run_http_server(
+        host=args.host,
+        port=args.port,
+        enforce_host=not args.no_host_check,
+    )
 
 
 __all__ = [

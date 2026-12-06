@@ -1,3 +1,13 @@
+# Multi-stage build for Abogen (kept in sync with root Dockerfile)
+
+FROM node:22-slim AS frontend-build
+
+WORKDIR /build/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu22.04
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -38,9 +48,8 @@ RUN pip install uv \
 
 COPY abogen ./abogen
 COPY plugins ./plugins
+COPY --from=frontend-build /build/abogen/adapters/http/static /app/abogen/adapters/http/static
 
-# Install onnxruntime-gpu for CUDA acceleration (supertonic uses ONNX Runtime)
-# Set USE_GPU=false to skip this for CPU-only deployments
 RUN if [ "$USE_GPU" = "true" ]; then \
       uv pip install --system onnxruntime-gpu; \
     fi
@@ -59,11 +68,9 @@ ENV ABOGEN_UPLOAD_ROOT=/data/uploads \
   HF_HOME=/data/huggingface \
   HUGGINGFACE_HUB_CACHE=/data/huggingface/hub
 
-# Copy and setup entrypoint script
 COPY abogen/webui/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# Create non-root user and setup permissions
 RUN useradd -m -u 1000 abogen \
     && mkdir -p /data/uploads /data/outputs /data/cache /data/voice-cache /data/huggingface \
     && chown -R abogen:abogen /data /app

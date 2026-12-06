@@ -18,6 +18,20 @@ from abogen.adapters.http.runtime import AppRuntime
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+def _safe_next_redirect(raw_next: Optional[str]) -> str:
+    """Validate an optional post-login relative redirect target (prevents open redirects)."""
+    if not raw_next:
+        return "/"
+    if "\r" in raw_next or "\n" in raw_next:
+        return "/"
+    if not raw_next.startswith("/") or raw_next.startswith("//") or raw_next.startswith("/\\"):
+        return "/"
+    parsed = urlparse(raw_next)
+    if parsed.scheme or parsed.netloc:
+        return "/"
+    return raw_next
+
+
 @dataclass
 class SecurityConfig:
     local_machine: bool = True
@@ -60,7 +74,8 @@ class AbogenSecurityMiddleware(BaseHTTPMiddleware):
         ):
             if not hmac.compare_digest(token_param, self._config.auth_token):
                 return JSONResponse({"detail": "Invalid launch token"}, status_code=401)
-            redirect = RedirectResponse(url="/", status_code=303)
+            target = _safe_next_redirect(request.query_params.get("next"))
+            redirect = RedirectResponse(url=target, status_code=303)
             redirect.set_cookie(
                 key=self._config.cookie_name,
                 value=self._config.auth_token,

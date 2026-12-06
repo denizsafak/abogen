@@ -1,6 +1,6 @@
 # Docker Compose for Abogen
 #
-# This configuration runs the Flask-based Web UI for Abogen.
+# This configuration runs the unified FastAPI + React Web UI for Abogen.
 # The Web UI provides a browser-based interface for audiobook generation.
 #
 # Usage:
@@ -17,7 +17,7 @@ services:
   abogen:
     build:
       context: .
-      dockerfile: abogen/webui/Dockerfile
+      dockerfile: Dockerfile
       args:
         TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu126}
         TORCH_VERSION: ${TORCH_VERSION:-}

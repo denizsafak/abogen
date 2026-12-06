@@ -6,11 +6,11 @@ from abogen.bootstrap import bootstrap_process
 
 bootstrap_process()
 
-from abogen.webui.app import main as _run_web_ui
+from abogen.adapters.http.server import main as _run_web_ui
 
 
 def main() -> None:
-    """Launch the Flask-based web UI."""
+    """Launch the FastAPI-based web UI."""
 
     _run_web_ui()
 

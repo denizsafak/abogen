@@ -278,6 +278,21 @@ if "%INSTALL_SOURCE%"=="pypi" (
 ) else (
     echo Checking and installing project dependencies...
     if exist %PYPROJECT_FILE% (
+        if not exist "%PROJECTFOLDER%\adapters\http\static\index.html" (
+            if exist "frontend\package.json" (
+                where npm >nul 2>&1
+                if not errorlevel 1 (
+                    echo Building offline frontend assets...
+                    pushd frontend
+                    if not exist "node_modules" call npm ci
+                    call npm run build
+                    popd
+                ) else (
+                    echo Warning: Pre-built frontend assets were not found and npm is not installed.
+                    echo Dev mode requires Node.js to build frontend assets, or select Stable [1] ^(PyPI^) instead.
+                )
+            )
+        )
         echo Installing project from pyproject.toml using uv...
         :: Using uv pip install --system --editable
         %PYTHON_CONSOLE_PATH% -m uv pip install --system --editable .

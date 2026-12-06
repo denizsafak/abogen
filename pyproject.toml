@@ -81,11 +81,11 @@ allow-direct-references = true
 
 
 [project.gui-scripts]
-abogen = "abogen.pyqt.main:main"
+abogen = "abogen.adapters.desktop.launcher:main"
 
 [project.scripts]
-abogen-cli = "abogen.webui.app:main"
-abogen-web = "abogen.webui.app:main"
+abogen-cli = "abogen.adapters.cli.main:main"
+abogen-web = "abogen.adapters.http.server:main"
 abogen-pyqt = "abogen.pyqt.main:main"
 
 [tool.hatch.build.targets.sdist]
@@ -94,6 +94,8 @@ exclude = [
   "/demo",
   "/abogen/resources",
   "/abogen/assets/create_shortcuts.bat",
+  "/frontend/node_modules",
+  "/frontend/dist",
   "WINDOWS_INSTALL.bat",
 ]
 
@@ -123,6 +125,8 @@ cuda = ["torch"]
 cuda130 = ["torch"]
 # AMD GPU (Linux) (ROCm 6.4)             # uv tool install abogen[rocm]
 rocm = ["torch", "pytorch-triton-rocm"]
+# Optional native WebView desktop shell # uv tool install abogen[desktop]
+desktop = ["pywebview>=5.3"]
 # Development dependencies               # uv tool install abogen[dev]
 dev = ["build", "pytest"]
 

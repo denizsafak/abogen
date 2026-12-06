@@ -1,7 +1,6 @@
-# Docker Compose for Abogen Web UI (Flask-based interface)
+# Docker Compose for Abogen Web UI (FastAPI + React SPA)
 # 
-# This configuration runs the web-based Flask UI for Abogen.
-# For the Qt desktop UI, see the upstream project's docker configuration.
+# This configuration runs the unified browser-based Web UI for Abogen.
 #
 # Usage:
 #   docker compose -f docker-compose.webui.yml up --build
@@ -13,7 +12,7 @@ services:
   abogen-webui:
     build:
       context: .
-      dockerfile: abogen/webui/Dockerfile
+      dockerfile: Dockerfile
       args:
         TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu124}
         TORCH_VERSION: ${TORCH_VERSION:-}
