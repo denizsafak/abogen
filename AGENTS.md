@@ -10,9 +10,10 @@ table.**
 ## Voice processing — split pattern passed to the TTS engine
 
 `get_split_pattern(language, mode)` in `abogen/domain/split_pattern.py` is the
-default; the spaCy pre-TTS path overrides it. Both UIs must stay in sync:
-`spacy_pre_tts_segmentation` (`abogen/domain/conversion_pipeline.py`, WebUI)
-and the inline branch in `abogen/pyqt/conversion.py` (~line 860, PyQt).
+default; the spaCy pre-TTS path overrides it. The unified core pipeline uses
+`spacy_pre_tts_segmentation` (`abogen/domain/conversion_pipeline.py` via
+`abogen/application/conversion_executor.py`), and legacy `abogen-pyqt`
+(`abogen/pyqt/conversion.py`, ~line 860) must stay in sync.
 
 | Subtitle mode | English (en-US/en-GB) | Non-English, spaCy ON | Non-English, spaCy OFF | CJK (ja/zh) |
 |---|---|---|---|---|
@@ -102,4 +103,7 @@ share a GPU pass. It must never change segment boundaries, order or tokens.
   order, batch budget and out-of-memory handling.
 - `tests/test_speech_queue.py` — read-ahead order, background audio writer.
 - `tests/test_pyqt_progress.py` — bursts of progress updates don't nest.
-- Full suite: `python -m pytest tests/ -q` (expect 1755+ passing).
+- `tests/test_architecture_layers.py` — single-core domain/application/infrastructure boundary checks.
+- `tests/test_http_api_contract.py` — FastAPI HTTP/SSE endpoints, security middleware, and SPA serving.
+- `tests/test_desktop_and_cli.py` — DesktopHost launcher, CLI subcommands, and PyPI packaging guards.
+- Full suite: `.venv/bin/pytest tests/ -q` (expect 1765+ passing).

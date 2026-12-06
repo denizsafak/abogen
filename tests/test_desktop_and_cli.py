@@ -376,3 +376,27 @@ def test_build_pypi_frontend_bundle_and_wheel_guards(tmp_path: Path) -> None:
         zf.writestr("abogen/adapters/http/static/index.html", "<html></html>")
         zf.writestr("plugins/kokoro/engine.py", "# ok")
     build_pypi.verify_wheel_contents(good_whl)
+
+
+def test_pyproject_entrypoints_and_optional_extras() -> None:
+    import tomllib
+
+    pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+
+    gui_scripts = data["project"]["gui-scripts"]
+    scripts = data["project"]["scripts"]
+    deps = data["project"]["dependencies"]
+    extras = data["project"]["optional-dependencies"]
+
+    assert gui_scripts["abogen"] == "abogen.adapters.desktop.launcher:main"
+    assert scripts["abogen-cli"] == "abogen.adapters.cli.main:main"
+    assert scripts["abogen-web"] == "abogen.adapters.http.server:main"
+    assert scripts["abogen-pyqt"] == "abogen.pyqt.main:main"
+
+    assert all(not dep.lower().startswith(("flask", "pyqt6", "pygame")) for dep in deps)
+    assert "pyqt" in extras
+    assert any("PyQt6" in item for item in extras["pyqt"])
+    assert "desktop" in extras
+    assert any("pywebview" in item for item in extras["desktop"])
+

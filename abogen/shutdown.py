@@ -2,7 +2,6 @@
 
 Responsibilities:
 - Install atexit/signal/Qt hooks
-- Stop WebUI ConversionService (worker thread)
 - Restore sleep prevention
 - Terminate child processes (ffmpeg, etc.)
 - Delegate GPU/engine/UI cleanup to application.cleanup
@@ -52,17 +51,6 @@ def _run_cleanups() -> None:
 # ---- Process-level cleanup functions ----
 
 
-def _stop_conversion_service() -> None:
-    """Stop WebUI ConversionService worker thread."""
-    try:
-        from abogen.webui.service import get_service
-        svc = get_service()
-        if svc is not None:
-            svc.shutdown()
-    except Exception:
-        pass
-
-
 def _restore_sleep() -> None:
     """Restore system sleep prevention (caffeinate/systemd-inhibit/Windows)."""
     try:
@@ -106,7 +94,6 @@ def _app_cleanup() -> None:
 
 
 # Register in execution order
-register_cleanup(_stop_conversion_service)
 register_cleanup(_app_cleanup)
 register_cleanup(_restore_sleep)
 register_cleanup(_terminate_subprocesses)

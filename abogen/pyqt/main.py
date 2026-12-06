@@ -72,21 +72,35 @@ if platform.system() == "Windows":
         except Exception as e:
             _log.warning("Failed to set AppUserModelID: %s", e)
 
-with timed_log("PyQt6 imports", logger=_log):
-    from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtGui import QIcon
-    from PyQt6.QtCore import (
-        QLibraryInfo,
-        qInstallMessageHandler,
-        QtMsgType,
-    )
+_PYQT_IMPORT_ERROR: ImportError | None = None
+QApplication = None
+QIcon = None
+abogen = None
 
-# Add the directory to Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+def _noop_message_handler(*_args, **_kwargs):
+    return None
 
-with timed_log("GUI module import (abogen.pyqt.gui)", logger=_log):
-    from abogen.pyqt.gui import abogen
-    from abogen.constants import PROGRAM_NAME, VERSION
+qInstallMessageHandler = _noop_message_handler
+QtMsgType = None
+
+try:
+    with timed_log("PyQt6 imports", logger=_log):
+        from PyQt6.QtWidgets import QApplication
+        from PyQt6.QtGui import QIcon
+        from PyQt6.QtCore import (
+            QLibraryInfo,
+            qInstallMessageHandler,
+            QtMsgType,
+        )
+
+    # Add the directory to Python path
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+    with timed_log("GUI module import (abogen.pyqt.gui)", logger=_log):
+        from abogen.pyqt.gui import abogen
+        from abogen.constants import PROGRAM_NAME, VERSION
+except ImportError as exc:
+    _PYQT_IMPORT_ERROR = exc
 
 
 # Custom message handler to filter out specific Qt warnings
@@ -99,33 +113,42 @@ def qt_message_handler(mode, context, message):
     if "Failed to register with host portal" in message:
         return
 
-    if mode == QtMsgType.QtWarningMsg:
-        print(f"Qt Warning: {message}")
-    elif mode == QtMsgType.QtCriticalMsg:
-        print(f"Qt Critical: {message}")
-    elif mode == QtMsgType.QtFatalMsg:
-        print(f"Qt Fatal: {message}")
-    elif mode == QtMsgType.QtInfoMsg:
-        print(f"Qt Info: {message}")
+    if QtMsgType is not None:
+        if mode == QtMsgType.QtWarningMsg:
+            print(f"Qt Warning: {message}")
+        elif mode == QtMsgType.QtCriticalMsg:
+            print(f"Qt Critical: {message}")
+        elif mode == QtMsgType.QtFatalMsg:
+            print(f"Qt Fatal: {message}")
+        elif mode == QtMsgType.QtInfoMsg:
+            print(f"Qt Info: {message}")
 
 
-# Install the custom message handler
-qInstallMessageHandler(qt_message_handler)
+# Install the custom message handler if Qt is available
+if _PYQT_IMPORT_ERROR is None:
+    qInstallMessageHandler(qt_message_handler)
 
-# Handle Wayland on Linux GNOME
-if platform.system() == "Linux":
-    xdg_session = os.environ.get("XDG_SESSION_TYPE", "").lower()
-    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
-    if (
-        "gnome" in desktop
-        and xdg_session == "wayland"
-        and "QT_QPA_PLATFORM" not in os.environ
-    ):
-        os.environ["QT_QPA_PLATFORM"] = "wayland"
+    # Handle Wayland on Linux GNOME
+    if platform.system() == "Linux":
+        xdg_session = os.environ.get("XDG_SESSION_TYPE", "").lower()
+        desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+        if (
+            "gnome" in desktop
+            and xdg_session == "wayland"
+            and "QT_QPA_PLATFORM" not in os.environ
+        ):
+            os.environ["QT_QPA_PLATFORM"] = "wayland"
 
 
 def main():
-    """Main entry point for console usage."""
+    """Main entry point for legacy PyQt6 GUI (abogen-pyqt)."""
+    if _PYQT_IMPORT_ERROR is not None or QApplication is None or abogen is None:
+        print(
+            "Legacy PyQt6 UI requires optional dependencies. "
+            "Install with: pip install 'abogen[pyqt]'",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     with timed_log("QApplication creation", logger=_log):
         app = QApplication(sys.argv)
 

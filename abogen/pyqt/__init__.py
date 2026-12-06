@@ -1,7 +1,8 @@
-"""PyQt6 Desktop GUI for abogen.
+"""PyQt6 Desktop GUI for abogen (legacy, invoked via ``abogen-pyqt``).
 
-This package contains the traditional PyQt6-based desktop interface.
-For the web-based interface, see abogen.webui.
+This package contains the legacy PyQt6-based desktop interface.
+For the unified FastAPI + React interface, see ``abogen.adapters.http``
+(launched via ``abogen`` or ``abogen-web``).
 """
 
 from __future__ import annotations

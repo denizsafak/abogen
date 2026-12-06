@@ -169,25 +169,29 @@ pip3 install --pre torch torchvision torchaudio --index-url https://download.pyt
 
 ## Interfaces
 
-Abogen offers **two interfaces**, but currently they have different feature sets. The **Web UI** contains newer features that are still being integrated into the desktop application.
+Abogen uses a single unified core (FastAPI backend + offline React frontend) across both desktop and web workflows, alongside a CLI and optional legacy PyQt6 frontend:
 
-| Command | Interface | Features |
-|---------|-----------|----------|
-| `abogen` | PyQt6 Desktop GUI | Stable core features |
-| `abogen-web` | Flask Web UI | Core features + **Supertonic TTS**, **LLM Normalization**, **Audiobookshelf Integration** and more! |
+| Command | Interface | Notes |
+|---------|-----------|-------|
+| `abogen` | Unified Desktop App | Opens the FastAPI + React UI inside a desktop shell (Chromium `--app` / browser fallback, or native WebView via `pip install "abogen[desktop]"`). |
+| `abogen-web` | Standalone Web Server | Starts the FastAPI + React server for browsers, LAN access, or Docker containers. |
+| `abogen-cli` | Unified CLI | Defaults to desktop launcher; also supports headless `abogen-cli convert <file>`, `abogen-cli models`, and `abogen-cli web`. |
+| `abogen-pyqt` | Legacy PyQt6 GUI | Preserved for transition compatibility (`pip install "abogen[pyqt]"`). |
 
-> **Note:** The Web UI is under active development. We are working to integrate these new features into the PyQt desktop app. until then, the Web UI provides the most feature-rich experience.
-
-> Special thanks to [@jeremiahsb](https://github.com/jeremiahsb) for making this possible! I was honestly surprised by his [massive contribution](https://github.com/denizsafak/abogen/pull/120) (>55,000 lines!) that brought the entire Web UI to life.
-
-# 🖥️ Desktop Application (PyQt)
+# 🖥️ Desktop Application
 
 ## `How to run?`
 
-You can simply run this command to start Abogen Desktop GUI:
+Run this command to start the Abogen desktop application:
 
 ```bash
 abogen
+```
+
+To open the legacy PyQt6 desktop GUI (optional `abogen[pyqt]` extra):
+
+```bash
+abogen-pyqt
 ```
 
 > [!TIP]
@@ -320,9 +324,11 @@ Browse to http://localhost:8808. Uploaded source files are stored in `/data/uplo
 ### Container environment variables
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `ABOGEN_HOST` | `0.0.0.0` | Bind address for the Flask server |
+| `ABOGEN_HOST` | `0.0.0.0` | Bind address for the FastAPI/Uvicorn server |
 | `ABOGEN_PORT` | `8808` | HTTP port |
-| `ABOGEN_DEBUG` | `false` | Enable Flask debug mode |
+| `ABOGEN_AUTH_TOKEN` | `""` | Optional bearer/cookie launch token required for API and Web UI access |
+| `ABOGEN_ALLOWED_HOSTS` | `""` | Comma-separated extra allowed `Host` headers when behind a reverse proxy |
+| `ABOGEN_DESKTOP_HOST` | `auto` | Desktop shell preference (`auto`, `webview`, `app`, `browser`) |
 | `ABOGEN_UPLOAD_ROOT` | `/data/uploads` | Directory where uploaded files are stored |
 | `ABOGEN_OUTPUT_ROOT` | `/data/outputs` | Directory for generated audio and subtitles (legacy alias of `ABOGEN_OUTPUT_DIR`) |
 | `ABOGEN_OUTPUT_DIR` | `/data/outputs` | Container path for rendered audio/subtitles |
@@ -374,7 +380,7 @@ Key build/runtime knobs:
 CPU-only deployment: comment out the `deploy.resources.reservations.devices` block (and the optional `runtime: nvidia` line) inside the compose file. Compose will then run without requesting a GPU. If you prefer the classic CLI:
 
 ```bash
-docker build -f abogen/Dockerfile -t abogen-gpu .
+docker build -t abogen-gpu .
 docker run --rm \
   --gpus all \
   -p 8808:8808 \
