@@ -26,6 +26,7 @@ from abogen.application.conversion_ports import (
     PipelineProvider,
     SubtitleWriter,
     VoiceResolver,
+    check_conversion_control,
 )
 from abogen.application.conversion_result import ConversionResult
 from abogen.application.output_layout_service import resolve_merged_path
@@ -460,7 +461,7 @@ def execute_conversion(
 
         # Chapter loop
         for chapter_idx, work in enumerate(chapter_works, 1):
-            check_cancelled()
+            check_conversion_control(events, check_cancelled)
             chapter = work.chapter
 
             chapter_display = f"Chapter {chapter_idx}/{len(plan.chapters)}: {chapter.title}"
@@ -543,7 +544,7 @@ def execute_conversion(
 
             # Process body segments
             for seg_work in work.segments:
-                check_cancelled()
+                check_conversion_control(events, check_cancelled)
                 segment = seg_work.segment
 
                 # Track voice for chapter marker

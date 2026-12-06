@@ -37,6 +37,7 @@ RUN pip install uv \
   && uv pip install --system "mutagen>=1.47.0"
 
 COPY abogen ./abogen
+COPY plugins ./plugins
 
 # Install onnxruntime-gpu for CUDA acceleration (supertonic uses ONNX Runtime)
 # Set USE_GPU=false to skip this for CPU-only deployments

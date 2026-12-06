@@ -9,8 +9,11 @@ implementations (PyQt signals, Flask Job, etc.).
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Callable, Optional, Protocol
+
+from abogen.application.events import EventBus, LogEvent, ProgressEvent
 
 
 class ConversionCancelled(Exception):
@@ -24,13 +27,14 @@ class ConversionEvents(Protocol):
     Implementations:
     - PyQt: emits signals (log_updated, progress_updated, etc.)
     - WebUI: updates Job attributes (job.add_log, job.progress, etc.)
+    - Core EventBus: EventBusConversionEvents
     """
 
     def log(self, message: str, level: str = "info") -> None:
         """Log a message to the UI."""
         ...
 
-    def progress(self, processed: int, total: int, etr: str) -> None:
+    def progress(self, pct: int, etr: str) -> None:
         """Update progress display."""
         ...
 
@@ -41,6 +45,60 @@ class ConversionEvents(Protocol):
         if cancellation is requested. Normal return means "continue".
         """
         ...
+
+
+def check_conversion_control(
+    events: Any,
+    check_cancelled: Optional[Callable[[], None]] = None,
+) -> None:
+    """Check cancellation and cooperatively pause if requested.
+
+    Must ONLY be called between chapters/segments (never inside a TTS
+    engine generator). If ``events`` provides ``wait_if_paused()``, blocks
+    until resumed, then re-checks cancellation so cancelling while paused
+    immediately raises ``ConversionCancelled``.
+    """
+    cancel_fn = check_cancelled if check_cancelled is not None else getattr(events, "check_cancelled", None)
+    if callable(cancel_fn):
+        cancel_fn()
+
+    wait_fn = getattr(events, "wait_if_paused", None)
+    if callable(wait_fn):
+        wait_fn()
+        if callable(cancel_fn):
+            cancel_fn()
+
+
+class EventBusConversionEvents:
+    """ConversionEvents implementation backed by a core EventBus."""
+
+    def __init__(
+        self,
+        bus: EventBus,
+        job_id: str,
+        cancel_event: threading.Event,
+        pause_event: Optional[threading.Event] = None,
+    ) -> None:
+        self._bus = bus
+        self._job_id = job_id
+        self._cancel_event = cancel_event
+        self._pause_event = pause_event
+
+    def log(self, message: str, level: str = "info") -> None:
+        self._bus.publish(LogEvent(job_id=self._job_id, message=message, level=level))
+
+    def progress(self, pct: int, etr: str) -> None:
+        self._bus.publish(ProgressEvent(job_id=self._job_id, percent=int(pct), etr=str(etr)))
+
+    def check_cancelled(self) -> None:
+        if self._cancel_event.is_set():
+            raise ConversionCancelled("Job cancelled")
+
+    def wait_if_paused(self) -> None:
+        if self._pause_event is not None and not self._pause_event.is_set():
+            while not self._pause_event.wait(timeout=0.1):
+                if self._cancel_event.is_set():
+                    break
 
 
 class PipelineProvider(Protocol):

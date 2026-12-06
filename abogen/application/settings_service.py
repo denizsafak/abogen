@@ -1,0 +1,153 @@
+"""Unified SettingsService wrapping SETTINGS_REGISTRY and config storage."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Callable, Dict, List, Optional
+
+from abogen.domain.settings_core import (
+    SETTINGS_REGISTRY,
+    all_settings_defaults,
+    get_setting,
+    integration_defaults,
+    normalize_setting_value,
+    settings_schema,
+    validate_setting,
+)
+
+
+class SettingsValidationError(ValueError):
+    """Raised when one or more settings fail schema validation."""
+
+    def __init__(self, errors: Dict[str, str]) -> None:
+        self.errors = dict(errors)
+        summary = "; ".join(f"{k}: {v}" for k, v in errors.items())
+        super().__init__(summary or "Invalid settings")
+
+
+_INTEGRATION_SECRETS: Dict[str, tuple[str, ...]] = {
+    "audiobookshelf": ("api_token",),
+    "calibre_opds": ("password",),
+}
+
+
+def _default_load() -> Dict[str, Any]:
+    from abogen.utils import load_config
+
+    return dict(load_config() or {})
+
+
+def _default_save(cfg: Dict[str, Any]) -> None:
+    from abogen.utils import save_config
+
+    save_config(cfg)
+
+
+class SettingsService:
+    """Single source of truth for reading, validating, updating, and resetting config."""
+
+    def __init__(
+        self,
+        *,
+        load_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+        save_fn: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> None:
+        self._load_fn = load_fn or _default_load
+        self._save_fn = save_fn or _default_save
+
+    def get_all(self) -> Dict[str, Any]:
+        defaults = all_settings_defaults()
+        raw = self._load_fn() or {}
+        result: Dict[str, Any] = {}
+        for setting in SETTINGS_REGISTRY:
+            val = raw.get(setting.key, defaults[setting.key])
+            result[setting.key] = normalize_setting_value(setting.key, val, defaults)
+
+        int_defaults = integration_defaults()
+        raw_integrations = raw.get("integrations")
+        integrations: Dict[str, Dict[str, Any]] = {}
+        for name, base in int_defaults.items():
+            merged = dict(base)
+            if isinstance(raw_integrations, Mapping):
+                entry = raw_integrations.get(name)
+                if isinstance(entry, Mapping):
+                    merged.update(entry)
+            integrations[name] = merged
+        if isinstance(raw_integrations, Mapping):
+            for name, entry in raw_integrations.items():
+                if name not in integrations and isinstance(entry, Mapping):
+                    integrations[str(name)] = dict(entry)
+        result["integrations"] = integrations
+        return result
+
+    def update(self, patch: Mapping[str, Any]) -> Dict[str, Any]:
+        errors: Dict[str, str] = {}
+        for key, value in patch.items():
+            if key == "integrations":
+                if not isinstance(value, Mapping):
+                    errors["integrations"] = "integrations must be an object"
+                continue
+            if get_setting(key) is None:
+                errors[key] = f"Unknown setting: {key}"
+                continue
+            ok, msg = validate_setting(key, value)
+            if not ok:
+                errors[key] = msg
+
+        if errors:
+            raise SettingsValidationError(errors)
+
+        defaults = all_settings_defaults()
+        raw_cfg = dict(self._load_fn() or {})
+        current_all = self.get_all()
+
+        # Apply validated top-level settings
+        for key, value in patch.items():
+            if key == "integrations":
+                continue
+            raw_cfg[key] = normalize_setting_value(key, value, defaults)
+
+        # Merge integrations safely (preserving secrets unless explicitly cleared)
+        if "integrations" in patch:
+            existing_integrations = dict(current_all.get("integrations") or {})
+            for name, incoming in patch["integrations"].items():
+                if not isinstance(incoming, Mapping):
+                    continue
+                merged = dict(existing_integrations.get(name) or {})
+                secret_fields = _INTEGRATION_SECRETS.get(str(name), ())
+                for sub_k, sub_v in incoming.items():
+                    if sub_k.startswith("clear_"):
+                        continue
+                    if sub_k in secret_fields and (sub_v is None or sub_v == ""):
+                        clear_flag = incoming.get(f"clear_{sub_k}", False)
+                        if clear_flag:
+                            merged[sub_k] = ""
+                        # Otherwise keep existing secret
+                    else:
+                        merged[sub_k] = sub_v
+                for secret_key in secret_fields:
+                    if incoming.get(f"clear_{secret_key}", False):
+                        merged[secret_key] = ""
+                existing_integrations[str(name)] = merged
+            raw_cfg["integrations"] = existing_integrations
+
+        self._save_fn(raw_cfg)
+        return self.get_all()
+
+    def reset(self) -> Dict[str, Any]:
+        raw_cfg = dict(self._load_fn() or {})
+        defaults = all_settings_defaults()
+        for key, val in defaults.items():
+            raw_cfg[key] = val
+        raw_cfg["integrations"] = integration_defaults()
+        self._save_fn(raw_cfg)
+        return self.get_all()
+
+    def get_schema(self, *, scope: Optional[str] = None) -> List[Dict[str, Any]]:
+        return settings_schema(scope=scope)
+
+
+__all__ = [
+    "SettingsService",
+    "SettingsValidationError",
+]

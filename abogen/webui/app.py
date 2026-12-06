@@ -7,8 +7,10 @@ from typing import Any, Optional
 
 from flask import Flask
 
+from abogen.bootstrap import bootstrap_process
 from abogen import shutdown  # noqa: F401
-shutdown.register_shutdown()
+
+bootstrap_process()
 from abogen.utils import (
     get_user_cache_path,
     get_user_output_path,

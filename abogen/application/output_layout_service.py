@@ -39,8 +39,12 @@ def resolve_output_layout(request: ConversionRequest) -> OutputLayout:
         OutputLayout with resolved paths
     """
     # Determine base output directory
-    if request.save.mode == SaveMode.CUSTOM_FOLDER and request.save.output_folder:
+    if request.save.mode in (SaveMode.CUSTOM_FOLDER, SaveMode.CHOOSE_OUTPUT_FOLDER) and request.save.output_folder:
         parent_dir = Path(request.save.output_folder)
+    elif request.save.mode == SaveMode.SAVE_TO_DESKTOP:
+        from platformdirs import user_desktop_dir
+
+        parent_dir = Path(user_desktop_dir())
     elif request.source_path:
         parent_dir = request.source_path.parent
     else:

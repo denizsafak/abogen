@@ -1,0 +1,705 @@
+"""Core JobManager for queueing, executing, pausing, cancelling, and persisting jobs.
+
+UI-agnostic replacement for ``webui/service.py``'s ``ConversionService`` and
+PyQt's ``QueueManager``. Persists state in :class:`SQLiteStore` and publishes
+typed events to :class:`EventBus`.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from abogen.application.conversion_ports import ConversionCancelled, ConversionEvents
+from abogen.application.conversion_request import ConversionRequest
+from abogen.application.conversion_result import ConversionResult
+from abogen.application.conversion_service import run_conversion
+from abogen.application.events import (
+    ArtifactEvent,
+    EventBus,
+    LogEvent,
+    ProgressEvent,
+    StatusEvent,
+)
+from abogen.application.storage import (
+    SQLiteStore,
+    request_from_dict,
+    request_to_dict,
+)
+
+_logger = logging.getLogger("abogen.job_manager")
+
+
+class JobStatus(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    PAUSED = "paused"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+TERMINAL_STATUSES = frozenset({
+    JobStatus.COMPLETED,
+    JobStatus.FAILED,
+    JobStatus.CANCELLED,
+})
+
+
+@dataclass
+class JobState:
+    status: JobStatus = JobStatus.PENDING
+    progress: float = 0.0
+    processed_chars: int = 0
+    total_chars: int = 0
+    etr_str: str = ""
+    current_chapter: str = ""
+    started_at: Optional[float] = None
+    finished_at: Optional[float] = None
+    error: Optional[str] = None
+    cancel_requested: bool = False
+    pause_requested: bool = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "progress": self.progress,
+            "processed_chars": self.processed_chars,
+            "total_chars": self.total_chars,
+            "etr_str": self.etr_str,
+            "current_chapter": self.current_chapter,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "error": self.error,
+            "cancel_requested": self.cancel_requested,
+            "pause_requested": self.pause_requested,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "JobState":
+        raw_status = str(data.get("status", JobStatus.PENDING.value)).lower()
+        try:
+            status = JobStatus(raw_status)
+        except ValueError:
+            status = JobStatus.PENDING
+        return cls(
+            status=status,
+            progress=float(data.get("progress", 0.0)),
+            processed_chars=int(data.get("processed_chars", 0)),
+            total_chars=int(data.get("total_chars", 0)),
+            etr_str=str(data.get("etr_str", "")),
+            current_chapter=str(data.get("current_chapter", "")),
+            started_at=data.get("started_at"),
+            finished_at=data.get("finished_at"),
+            error=data.get("error"),
+            cancel_requested=bool(data.get("cancel_requested", False)),
+            pause_requested=bool(data.get("pause_requested", False)),
+        )
+
+
+@dataclass
+class JobResultRecord:
+    audio_path: Optional[Path] = None
+    subtitle_paths: List[Path] = field(default_factory=list)
+    chapter_paths: List[Path] = field(default_factory=list)
+    epub_path: Optional[Path] = None
+    artifacts: Dict[str, Path] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "audio_path": str(self.audio_path) if self.audio_path else None,
+            "subtitle_paths": [str(p) for p in self.subtitle_paths],
+            "chapter_paths": [str(p) for p in self.chapter_paths],
+            "epub_path": str(self.epub_path) if self.epub_path else None,
+            "artifacts": {k: str(v) for k, v in self.artifacts.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "JobResultRecord":
+        audio_raw = data.get("audio_path")
+        epub_raw = data.get("epub_path")
+        return cls(
+            audio_path=Path(audio_raw) if audio_raw else None,
+            subtitle_paths=[Path(p) for p in data.get("subtitle_paths", []) if p],
+            chapter_paths=[Path(p) for p in data.get("chapter_paths", []) if p],
+            epub_path=Path(epub_raw) if epub_raw else None,
+            artifacts={
+                str(k): Path(v)
+                for k, v in (data.get("artifacts") or {}).items()
+                if v
+            },
+        )
+
+
+@dataclass
+class ManagedJob:
+    id: str
+    created_at: float
+    queue_position: Optional[int]
+    request: ConversionRequest
+    state: JobState = field(default_factory=JobState)
+    result: JobResultRecord = field(default_factory=JobResultRecord)
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
+    pause_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.state.status != JobStatus.PAUSED and not self.state.pause_requested:
+            self.pause_event.set()
+        if self.state.cancel_requested:
+            self.cancel_event.set()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "created_at": self.created_at,
+            "queue_position": self.queue_position,
+            "original_filename": self.request.original_filename,
+            "request": request_to_dict(self.request),
+            "state": self.state.to_dict(),
+            "result": self.result.to_dict(),
+        }
+
+
+class _ManagedJobEvents:
+    """Bridges ConversionService callbacks into JobManager, SQLiteStore, and EventBus."""
+
+    def __init__(self, manager: "JobManager", job: ManagedJob) -> None:
+        self._manager = manager
+        self._job = job
+
+    def log(self, message: str, level: str = "info") -> None:
+        self._manager._record_log(self._job.id, message, level=level)
+
+    def progress(self, pct: int, etr: str) -> None:
+        pct_clamped = max(0, min(100, int(pct)))
+        self._job.state.progress = min(pct_clamped / 100.0, 0.999) if pct_clamped < 100 else 1.0
+        self._job.state.etr_str = str(etr)
+        self._manager._bus.publish(
+            ProgressEvent(
+                job_id=self._job.id,
+                percent=pct_clamped,
+                etr=str(etr),
+                processed_chars=self._job.state.processed_chars,
+                total_chars=self._job.state.total_chars,
+            )
+        )
+
+    def check_cancelled(self) -> None:
+        if self._job.cancel_event.is_set() or self._job.state.cancel_requested:
+            raise ConversionCancelled("Job cancelled")
+
+    def wait_if_paused(self) -> None:
+        job = self._job
+        if not (job.state.pause_requested or job.state.status == JobStatus.PAUSED or not job.pause_event.is_set()):
+            return
+
+        with self._manager._lock:
+            if job.cancel_event.is_set():
+                raise ConversionCancelled("Job cancelled")
+            if job.state.status != JobStatus.PAUSED:
+                job.state.status = JobStatus.PAUSED
+                job.pause_event.clear()
+                self._manager._persist_job_locked(job)
+                self._manager._publish_status(job.id, JobStatus.PAUSED)
+                self._manager._record_log(job.id, "Job paused", level="warning")
+
+        while not job.pause_event.wait(timeout=0.05):
+            if job.cancel_event.is_set() or self._manager._stop_event.is_set():
+                break
+
+        with self._manager._lock:
+            if job.cancel_event.is_set():
+                raise ConversionCancelled("Job cancelled")
+            if job.state.status == JobStatus.PAUSED:
+                job.state.pause_requested = False
+                job.state.status = JobStatus.RUNNING
+                self._manager._persist_job_locked(job)
+                self._manager._publish_status(job.id, JobStatus.RUNNING)
+                self._manager._record_log(job.id, "Job resumed", level="info")
+
+
+class JobManager:
+    """Single-worker conversion queue manager backed by SQLiteStore and EventBus."""
+
+    def __init__(
+        self,
+        store: SQLiteStore,
+        event_bus: EventBus,
+        *,
+        runner: Callable[[ConversionRequest, ConversionEvents], ConversionResult] = run_conversion,
+        poll_interval: float = 0.25,
+        auto_start: bool = True,
+        register_shutdown: bool = True,
+    ) -> None:
+        self._store = store
+        self._bus = event_bus
+        self._runner = runner
+        self._poll_interval = poll_interval
+        self._lock = threading.RLock()
+        self._jobs: Dict[str, ManagedJob] = {}
+        self._queue: List[str] = []
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._worker_thread: Optional[threading.Thread] = None
+
+        self._load_from_store()
+
+        if register_shutdown:
+            try:
+                from abogen.shutdown import register_cleanup
+
+                register_cleanup(self.shutdown)
+            except Exception:
+                pass
+
+        if auto_start:
+            self.start()
+
+    # ── Lifecycle ────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        with self._lock:
+            if self._worker_thread is not None and self._worker_thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._worker_thread = threading.Thread(
+                target=self._worker_loop,
+                name="abogen-job-worker",
+                daemon=True,
+            )
+            self._worker_thread.start()
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        self._stop_event.set()
+        with self._lock:
+            for job in self._jobs.values():
+                if job.state.status in {JobStatus.RUNNING, JobStatus.PAUSED}:
+                    job.cancel_event.set()
+                    job.pause_event.set()
+            worker = self._worker_thread
+        self._wake_event.set()
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=timeout)
+
+    def _load_from_store(self) -> None:
+        rows = self._store.list_jobs(limit=10000, offset=0)
+        pending_jobs: List[ManagedJob] = []
+        with self._lock:
+            for row in rows:
+                req = request_from_dict(row["request"])
+                state = JobState.from_dict(row["state"])
+                result = JobResultRecord.from_dict(row["result"])
+                job = ManagedJob(
+                    id=row["id"],
+                    created_at=float(row["created_at"]),
+                    queue_position=row["queue_position"],
+                    request=req,
+                    state=state,
+                    result=result,
+                )
+                if job.state.status == JobStatus.RUNNING:
+                    job.state.status = JobStatus.FAILED
+                    job.state.error = job.state.error or "Interrupted by restart"
+                    job.state.finished_at = job.state.finished_at or time.time()
+                    job.queue_position = None
+                    self._persist_job_locked(job)
+                elif job.state.status == JobStatus.PAUSED and job.state.started_at is not None:
+                    job.state.status = JobStatus.FAILED
+                    job.state.error = job.state.error or "Interrupted while paused by restart"
+                    job.state.finished_at = job.state.finished_at or time.time()
+                    job.state.pause_requested = False
+                    job.pause_event.set()
+                    job.queue_position = None
+                    self._persist_job_locked(job)
+                elif job.state.status == JobStatus.PENDING:
+                    pending_jobs.append(job)
+
+                self._jobs[job.id] = job
+
+            pending_jobs.sort(
+                key=lambda j: (
+                    j.queue_position if j.queue_position is not None else 10**9,
+                    j.created_at,
+                )
+            )
+            self._queue = [j.id for j in pending_jobs]
+            self._update_queue_positions_locked()
+
+    # ── Queue & CRUD Operations ──────────────────────────────────────
+
+    def enqueue(self, request: ConversionRequest) -> ManagedJob:
+        return self.enqueue_batch([request])[0]
+
+    def enqueue_batch(self, requests: List[ConversionRequest]) -> List[ManagedJob]:
+        if not requests:
+            return []
+        created: List[ManagedJob] = []
+        with self._lock:
+            now = time.time()
+            for idx, req in enumerate(requests):
+                job_id = uuid.uuid4().hex
+                job = ManagedJob(
+                    id=job_id,
+                    created_at=now + idx * 1e-6,
+                    queue_position=len(self._queue) + 1,
+                    request=req,
+                    state=JobState(status=JobStatus.PENDING),
+                )
+                self._jobs[job_id] = job
+                self._queue.append(job_id)
+                self._persist_job_locked(job)
+                created.append(job)
+            self._update_queue_positions_locked()
+            self._wake_event.set()
+
+        for job in created:
+            self._publish_status(job.id, JobStatus.PENDING)
+            self._record_log(job.id, f"Enqueued {job.request.original_filename or 'conversion'}")
+        return created
+
+    def list_jobs(
+        self,
+        *,
+        status: Optional[JobStatus] = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> List[ManagedJob]:
+        with self._lock:
+            jobs = list(self._jobs.values())
+            if status is not None:
+                jobs = [j for j in jobs if j.state.status == status]
+            jobs.sort(key=lambda j: j.created_at, reverse=True)
+            return jobs[offset : offset + limit]
+
+    def get_job(self, job_id: str) -> Optional[ManagedJob]:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def get_job_events(
+        self,
+        job_id: str,
+        *,
+        since_seq: int = 0,
+        limit: int = 500,
+    ) -> List[Dict[str, Any]]:
+        return self._store.get_events(job_id=job_id, since_seq=since_seq, limit=limit)
+
+    def pause(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state.status in TERMINAL_STATUSES:
+                return False
+            if job.state.status == JobStatus.PAUSED or job.state.pause_requested:
+                return True
+
+            job.state.pause_requested = True
+            job.pause_event.clear()
+
+            if job.state.status == JobStatus.PENDING:
+                if job_id in self._queue:
+                    self._queue.remove(job_id)
+                    self._update_queue_positions_locked()
+                job.state.status = JobStatus.PAUSED
+                self._persist_job_locked(job)
+                self._publish_status(job_id, JobStatus.PAUSED)
+                self._record_log(job_id, "Job paused while queued", level="warning")
+            else:
+                self._persist_job_locked(job)
+                self._record_log(
+                    job_id,
+                    "Pause requested; pausing at next segment boundary.",
+                    level="warning",
+                )
+            return True
+
+    def resume(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state.status in TERMINAL_STATUSES:
+                return False
+
+            if job.state.status == JobStatus.PENDING:
+                return True
+
+            job.state.pause_requested = False
+
+            if job.state.status == JobStatus.PAUSED and job.state.started_at is None:
+                job.state.status = JobStatus.PENDING
+                job.pause_event.set()
+                if job_id not in self._queue:
+                    self._queue.insert(0, job_id)
+                self._update_queue_positions_locked()
+                self._persist_job_locked(job)
+                self._wake_event.set()
+                self._publish_status(job_id, JobStatus.PENDING)
+                self._record_log(job_id, "Job resumed; returned to queue", level="info")
+                return True
+
+            job.pause_event.set()
+            if job.state.status == JobStatus.PAUSED:
+                job.state.status = JobStatus.RUNNING
+                self._persist_job_locked(job)
+                self._publish_status(job_id, JobStatus.RUNNING)
+            else:
+                self._persist_job_locked(job)
+            self._record_log(job_id, "Resume requested", level="info")
+            return True
+
+    def cancel(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state.status in TERMINAL_STATUSES:
+                return False
+
+            job.state.cancel_requested = True
+            job.state.pause_requested = False
+            job.cancel_event.set()
+            job.pause_event.set()  # Unblock paused worker immediately
+
+            if job.state.status == JobStatus.PENDING or (
+                job.state.status == JobStatus.PAUSED and job.state.started_at is None
+            ):
+                if job_id in self._queue:
+                    self._queue.remove(job_id)
+                    self._update_queue_positions_locked()
+                job.state.status = JobStatus.CANCELLED
+                job.state.finished_at = time.time()
+                job.queue_position = None
+                self._persist_job_locked(job)
+                self._publish_status(job_id, JobStatus.CANCELLED)
+                self._record_log(job_id, "Job cancelled", level="warning")
+                return True
+
+            self._persist_job_locked(job)
+            self._record_log(job_id, "Cancellation requested", level="warning")
+            return True
+
+    def retry(self, job_id: str) -> Optional[ManagedJob]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state.status not in TERMINAL_STATUSES:
+                return None
+
+            req = job.request
+            if req.source_path is not None and req.direct_text is None:
+                if not Path(req.source_path).exists():
+                    self._record_log(
+                        job_id,
+                        f"Retry failed: source file missing ({req.source_path})",
+                        level="error",
+                    )
+                    return None
+
+            cloned_request = request_from_dict(request_to_dict(req))
+        return self.enqueue(cloned_request)
+
+    def delete(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return False
+            if job.state.status == JobStatus.RUNNING or (
+                job.state.status == JobStatus.PAUSED and job.state.started_at is not None
+            ):
+                return False
+            if job_id in self._queue:
+                self._queue.remove(job_id)
+                self._update_queue_positions_locked()
+            self._jobs.pop(job_id, None)
+            self._store.delete_job(job_id)
+            return True
+
+    def clear_finished(self) -> int:
+        removed = 0
+        with self._lock:
+            finished_ids = [
+                jid for jid, job in self._jobs.items() if job.state.status in TERMINAL_STATUSES
+            ]
+            for jid in finished_ids:
+                self._jobs.pop(jid, None)
+                self._store.delete_job(jid)
+                removed += 1
+        return removed
+
+    def has_active_jobs(self) -> bool:
+        with self._lock:
+            return any(
+                j.state.status in {JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED}
+                for j in self._jobs.values()
+            )
+
+    # ── Worker Execution ─────────────────────────────────────────────
+
+    def _worker_loop(self) -> None:
+        while not self._stop_event.is_set():
+            job: Optional[ManagedJob] = None
+            with self._lock:
+                self._wake_event.clear()
+                while self._queue:
+                    candidate_id = self._queue[0]
+                    candidate = self._jobs.get(candidate_id)
+                    if candidate is None or candidate.state.status != JobStatus.PENDING:
+                        self._queue.pop(0)
+                        continue
+                    job = self._jobs[self._queue.pop(0)]
+                    self._update_queue_positions_locked()
+                    break
+
+            if job is None:
+                self._wake_event.wait(timeout=self._poll_interval)
+                continue
+
+            if job.cancel_event.is_set():
+                with self._lock:
+                    job.state.status = JobStatus.CANCELLED
+                    job.state.finished_at = time.time()
+                    self._persist_job_locked(job)
+                self._publish_status(job.id, JobStatus.CANCELLED)
+                continue
+
+            self._execute_job(job)
+
+    def _execute_job(self, job: ManagedJob) -> None:
+        with self._lock:
+            job.pause_event.set()
+            job.state.pause_requested = False
+            job.state.status = JobStatus.RUNNING
+            job.state.started_at = time.time()
+            job.queue_position = None
+            self._persist_job_locked(job)
+
+        self._publish_status(job.id, JobStatus.RUNNING)
+        self._record_log(job.id, "Job started", level="info")
+
+        events = _ManagedJobEvents(self, job)
+        try:
+            res = self._runner(job.request, events)
+        except ConversionCancelled:
+            with self._lock:
+                job.state.status = JobStatus.CANCELLED
+                job.state.finished_at = time.time()
+                self._persist_job_locked(job)
+            self._publish_status(job.id, JobStatus.CANCELLED)
+            self._record_log(job.id, "Job cancelled", level="warning")
+        except Exception as exc:
+            _logger.exception("[job %s] conversion failed: %s", job.id, exc)
+            with self._lock:
+                job.state.status = JobStatus.FAILED
+                job.state.error = str(exc)
+                job.state.finished_at = time.time()
+                self._persist_job_locked(job)
+            self._publish_status(job.id, JobStatus.FAILED, error=str(exc))
+            self._record_log(job.id, f"Job failed: {exc}", level="error")
+        else:
+            with self._lock:
+                if job.cancel_event.is_set():
+                    job.state.status = JobStatus.CANCELLED
+                    job.state.finished_at = time.time()
+                    self._persist_job_locked(job)
+                    status = JobStatus.CANCELLED
+                else:
+                    job.result = JobResultRecord(
+                        audio_path=res.audio_path,
+                        subtitle_paths=list(res.subtitle_paths),
+                        chapter_paths=list(res.chapter_paths),
+                        epub_path=res.epub_path,
+                        artifacts=dict(res.artifacts),
+                    )
+                    job.state.progress = 1.0
+                    job.state.etr_str = "00:00:00"
+                    job.state.status = JobStatus.COMPLETED
+                    job.state.finished_at = time.time()
+                    self._persist_job_locked(job)
+                    status = JobStatus.COMPLETED
+
+            if status == JobStatus.COMPLETED:
+                self._emit_artifacts(job)
+                self._bus.publish(ProgressEvent(job_id=job.id, percent=100, etr="00:00:00"))
+                self._publish_status(job.id, JobStatus.COMPLETED)
+                self._record_log(job.id, "Job completed", level="success")
+            else:
+                self._publish_status(job.id, JobStatus.CANCELLED)
+                self._record_log(job.id, "Job cancelled", level="warning")
+        finally:
+            job.pause_event.set()
+
+    # ── Internal Helpers ─────────────────────────────────────────────
+
+    def _emit_artifacts(self, job: ManagedJob) -> None:
+        if job.result.audio_path:
+            self._record_artifact(job.id, "audio", str(job.result.audio_path))
+        for sub_path in job.result.subtitle_paths:
+            self._record_artifact(job.id, "subtitle", str(sub_path))
+        if job.result.epub_path:
+            self._record_artifact(job.id, "epub3", str(job.result.epub_path))
+        for kind, path in job.result.artifacts.items():
+            self._record_artifact(job.id, kind, str(path))
+
+    def _record_artifact(self, job_id: str, kind: str, path: str) -> None:
+        self._bus.publish(ArtifactEvent(job_id=job_id, kind=kind, path=path))
+        self._store.append_event(
+            job_id=job_id,
+            event_type=ArtifactEvent.EVENT_TYPE,
+            timestamp=time.time(),
+            data={"kind": kind, "path": path},
+        )
+
+    def _record_log(self, job_id: str, message: str, *, level: str = "info") -> None:
+        self._bus.publish(LogEvent(job_id=job_id, message=message, level=level))
+        self._store.append_event(
+            job_id=job_id,
+            event_type=LogEvent.EVENT_TYPE,
+            timestamp=time.time(),
+            data={"message": message, "level": level},
+        )
+
+    def _publish_status(
+        self,
+        job_id: str,
+        status: JobStatus,
+        *,
+        error: Optional[str] = None,
+    ) -> None:
+        self._bus.publish(StatusEvent(job_id=job_id, status=status.value, error=error))
+        self._store.append_event(
+            job_id=job_id,
+            event_type=StatusEvent.EVENT_TYPE,
+            timestamp=time.time(),
+            data={"status": status.value, "error": error},
+        )
+
+    def _update_queue_positions_locked(self) -> None:
+        for pos, jid in enumerate(self._queue, start=1):
+            job = self._jobs.get(jid)
+            if job is not None and job.queue_position != pos:
+                job.queue_position = pos
+                self._persist_job_locked(job)
+
+    def _persist_job_locked(self, job: ManagedJob) -> None:
+        self._store.upsert_job(
+            job.id,
+            created_at=job.created_at,
+            updated_at=time.time(),
+            status=job.state.status.value,
+            queue_position=job.queue_position,
+            original_filename=job.request.original_filename,
+            request_dict=request_to_dict(job.request),
+            state_dict=job.state.to_dict(),
+            result_dict=job.result.to_dict(),
+        )
+
+
+__all__ = [
+    "JobManager",
+    "JobResultRecord",
+    "JobState",
+    "JobStatus",
+    "ManagedJob",
+    "TERMINAL_STATUSES",
+]

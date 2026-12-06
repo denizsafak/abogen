@@ -1,0 +1,84 @@
+"""AST import-layering tests enforcing single-core dependency boundaries."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from typing import Iterable, List, Tuple
+
+ABOGEN_ROOT = Path(__file__).resolve().parent.parent / "abogen"
+
+CORE_PACKAGES = (
+    "domain",
+    "application",
+    "infrastructure",
+    "tts_plugin",
+    "integrations",
+    "epub3",
+)
+
+FORBIDDEN_IN_CORE = (
+    "PyQt6",
+    "flask",
+    "fastapi",
+    "starlette",
+    "webview",
+    "abogen.pyqt",
+    "abogen.webui",
+    "abogen.adapters",
+)
+
+FORBIDDEN_IN_DOMAIN = (
+    "abogen.application",
+    "abogen.infrastructure",
+)
+
+
+def _iter_py_files(subdir: str) -> Iterable[Path]:
+    target = ABOGEN_ROOT / subdir
+    if not target.exists():
+        return []
+    return sorted(p for p in target.rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def _extract_imports(path: Path) -> List[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    imports: List[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imports.append(node.module)
+    return imports
+
+
+def _matches_forbidden(module_name: str, forbidden: Tuple[str, ...]) -> bool:
+    return any(
+        module_name == prefix or module_name.startswith(f"{prefix}.")
+        for prefix in forbidden
+    )
+
+
+def test_core_layers_never_import_ui_or_adapters() -> None:
+    violations: List[str] = []
+    for pkg in CORE_PACKAGES:
+        for py_file in _iter_py_files(pkg):
+            for imp in _extract_imports(py_file):
+                if _matches_forbidden(imp, FORBIDDEN_IN_CORE):
+                    rel = py_file.relative_to(ABOGEN_ROOT.parent)
+                    violations.append(f"{rel}: imports {imp}")
+
+    assert not violations, "Core layer UI/adapter import violations:\n" + "\n".join(violations)
+
+
+def test_domain_never_imports_application_or_infrastructure() -> None:
+    violations: List[str] = []
+    for py_file in _iter_py_files("domain"):
+        for imp in _extract_imports(py_file):
+            if _matches_forbidden(imp, FORBIDDEN_IN_DOMAIN):
+                rel = py_file.relative_to(ABOGEN_ROOT.parent)
+                violations.append(f"{rel}: imports {imp}")
+
+    assert not violations, "Domain upward import violations:\n" + "\n".join(violations)

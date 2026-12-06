@@ -240,21 +240,11 @@ class ExportService:
         mp4.save()
     
     @staticmethod
+    @staticmethod
     def _metadata_to_ffmpeg_args(metadata: Dict[str, Any]) -> List[str]:
-        args = []
-        for key, value in (metadata or {}).items():
-            if value in (None, ""):
-                continue
-            key_str = str(key).strip()
-            if not key_str:
-                continue
-            normalized_key = key_str.lower()
-            if normalized_key == "year":
-                ffmpeg_key = "date"
-            else:
-                ffmpeg_key = key_str
-            args.extend(["-metadata", f"{ffmpeg_key}={value}"])
-        return args
+        from abogen.domain.audio_helpers import metadata_to_ffmpeg_args
+
+        return metadata_to_ffmpeg_args(metadata)
     
     def _apply_m4b_chapters_mutagen(
         self,

@@ -179,6 +179,22 @@ class WebUIEventsAdapter:
         if self._job.cancel_requested:
             raise ConversionCancelled("Job cancelled")
 
+    def wait_if_paused(self) -> None:
+        if self._job.pause_requested and not self._job.paused:
+            self._job.paused = True
+            self._job.status = JobStatus.PAUSED
+            self._job.pause_event.clear()
+            self._job.add_log("Job paused", level="warning")
+
+        if self._job.paused or not self._job.pause_event.is_set():
+            while not self._job.pause_event.wait(timeout=0.1):
+                if self._job.cancel_requested:
+                    break
+            if not self._job.cancel_requested and self._job.status == JobStatus.PAUSED:
+                self._job.paused = False
+                self._job.status = JobStatus.RUNNING
+                self._job.add_log("Job resumed", level="info")
+
 
 # ---------------------------------------------------------------------------
 # Main entry point

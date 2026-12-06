@@ -19,12 +19,59 @@ from typing import Any, Callable, Dict, List, Optional
 
 from abogen.application.conversion_config import (
     ChapterChunkConfig,
+    CoverConfig,
     Epub3ExportConfig,
     PronunciationConfig,
+    SaveConfig,
+    SubtitleConfig,
+    SubtitleInputConfig,
     WordSubstitutionConfig,
 )
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_ports import ConversionCancelled, ResolvedVoice
+from abogen.domain.enums import OutputFormat, SaveMode, SubtitleFormat, SubtitleMode
+from abogen.domain.settings_core import normalize_save_mode
+
+
+def _parse_subtitle_mode(value: Any) -> SubtitleMode:
+    if isinstance(value, SubtitleMode):
+        return value
+    try:
+        return SubtitleMode.from_str(str(value or "Disabled"))
+    except ValueError:
+        return SubtitleMode.DISABLED
+
+
+def _parse_subtitle_format(value: Any) -> SubtitleFormat:
+    if isinstance(value, SubtitleFormat):
+        return value
+    try:
+        return SubtitleFormat.from_str(str(value or "srt"))
+    except ValueError:
+        return SubtitleFormat.SRT
+
+
+def _parse_output_format(value: Any) -> OutputFormat:
+    if isinstance(value, OutputFormat):
+        return value
+    try:
+        return OutputFormat.from_str(str(value or "wav"))
+    except ValueError:
+        return OutputFormat.WAV
+
+
+def _parse_save_mode(value: Any) -> SaveMode:
+    if isinstance(value, SaveMode):
+        return value
+    candidate = str(value or "").strip()
+    try:
+        return SaveMode(candidate.lower())
+    except ValueError:
+        normalized = normalize_save_mode(candidate, SaveMode.SAVE_NEXT_TO_INPUT.value)
+        try:
+            return SaveMode(normalized)
+        except ValueError:
+            return SaveMode.SAVE_NEXT_TO_INPUT
 
 
 def build_conversion_request_from_thread(thread: Any) -> ConversionRequest:
@@ -61,7 +108,7 @@ def build_conversion_request_from_thread(thread: Any) -> ConversionRequest:
         output_folder = Path(thread.output_folder)
 
     # Build pronunciation config
-    pronunciation = None
+    pronunciation = PronunciationConfig()
     pron_overrides = getattr(thread, "pronunciation_overrides", []) or []
     manual_overrides = getattr(thread, "manual_overrides", []) or []
     heteronym_overrides = getattr(thread, "heteronym_overrides", []) or []
@@ -79,6 +126,33 @@ def build_conversion_request_from_thread(thread: Any) -> ConversionRequest:
     if getattr(thread, "generate_epub3", False):
         epub3_export = Epub3ExportConfig()
 
+    # Build word substitution config
+    word_substitution = None
+    if getattr(thread, "word_substitutions_enabled", False):
+        word_substitution = WordSubstitutionConfig(
+            substitutions_list=getattr(thread, "word_substitutions_list", "") or "",
+            case_sensitive=bool(getattr(thread, "case_sensitive_substitutions", False)),
+            replace_caps=bool(getattr(thread, "replace_all_caps", False)),
+            replace_numerals=bool(getattr(thread, "replace_numerals", False)),
+            fix_punctuation=bool(getattr(thread, "fix_nonstandard_punctuation", False)),
+        )
+
+    # Build subtitle input config if source is a subtitle file or timestamp text
+    subtitle_input = None
+    is_timestamp_text = bool(getattr(thread, "is_timestamp_text", False))
+    is_subtitle_file = bool(
+        source_path and source_path.suffix.lower() in {".srt", ".ass", ".vtt"}
+    )
+    if is_subtitle_file or is_timestamp_text:
+        subtitle_input = SubtitleInputConfig(
+            is_timestamp_text=is_timestamp_text,
+            use_silent_gaps=bool(getattr(thread, "use_silent_gaps", False)),
+            subtitle_speed_method=str(getattr(thread, "subtitle_speed_method", "tts") or "tts"),
+        )
+
+    cover_path_raw = getattr(thread, "cover_image_path", None)
+    cover_path = Path(cover_path_raw) if cover_path_raw else None
+
     return ConversionRequest(
         # Source
         source_path=source_path,
@@ -93,17 +167,7 @@ def build_conversion_request_from_thread(thread: Any) -> ConversionRequest:
         use_gpu=thread.use_gpu,
         supertonic_total_steps=getattr(thread, "supertonic_total_steps", 5),
         # Output Format
-        output_format=thread.output_format,
-        subtitle_mode=thread.subtitle_mode,
-        subtitle_format=getattr(thread, "subtitle_format", "srt"),
-        max_subtitle_words=getattr(thread, "max_subtitle_words", 50),
-        # Save Options
-        save_mode=thread.save_option,
-        output_folder=output_folder,
-        save_chapters_separately=getattr(thread, "save_chapters_separately", False),
-        merge_chapters_at_end=getattr(thread, "merge_chapters_at_end", True),
-        separate_chapters_format=getattr(thread, "separate_chapters_format", "wav"),
-        save_as_project=getattr(thread, "save_as_project", False),
+        output_format=_parse_output_format(thread.output_format),
         # Timing
         silence_between_chapters=getattr(thread, "silence_duration", 2.0),
         chapter_intro_delay=getattr(thread, "chapter_intro_delay", 0.0),
@@ -115,12 +179,31 @@ def build_conversion_request_from_thread(thread: Any) -> ConversionRequest:
         normalize_chapter_opening_caps=thread.normalize_chapter_opening_caps,
         # Metadata
         metadata_tags=getattr(thread, "metadata_tags", {}) or {},
-        # Artifacts
-        cover_image_path=getattr(thread, "cover_image_path", None),
-        cover_image_mime=getattr(thread, "cover_image_mime", None),
-        # Feature configs
+        # Grouped configs
+        subtitle=SubtitleConfig(
+            mode=_parse_subtitle_mode(thread.subtitle_mode),
+            format=_parse_subtitle_format(getattr(thread, "subtitle_format", "srt")),
+            max_words=getattr(thread, "max_subtitle_words", 50),
+        ),
+        save=SaveConfig(
+            mode=_parse_save_mode(thread.save_option),
+            output_folder=output_folder,
+            save_chapters_separately=getattr(thread, "save_chapters_separately", False),
+            merge_chapters_at_end=getattr(thread, "merge_chapters_at_end", True),
+            separate_chapters_format=_parse_output_format(
+                getattr(thread, "separate_chapters_format", "wav")
+            ),
+            save_as_project=getattr(thread, "save_as_project", False),
+        ),
+        cover=CoverConfig(
+            path=cover_path,
+            mime=getattr(thread, "cover_image_mime", None),
+        ),
         pronunciation=pronunciation,
+        # Feature configs
         epub3_export=epub3_export,
+        word_substitution=word_substitution,
+        subtitle_input=subtitle_input,
         chapter_chunk=ChapterChunkConfig(),  # PyQt doesn't use chapter overrides from GUI
     )
 

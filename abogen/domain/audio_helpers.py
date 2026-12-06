@@ -15,8 +15,21 @@ import numpy as np
 SAMPLE_RATE = 24000
 
 
+def metadata_to_ffmpeg_args(metadata: Optional[Dict[str, Any]]) -> List[str]:
+    """Format a metadata dict as ``-metadata key=value`` ffmpeg CLI args."""
+    args: List[str] = []
+    for key, value in (metadata or {}).items():
+        if value in (None, ""):
+            continue
+        key_str = str(key).strip()
+        if not key_str:
+            continue
+        ffmpeg_key = "date" if key_str.lower() == "year" else key_str
+        args.extend(["-metadata", f"{ffmpeg_key}={value}"])
+    return args
+
+
 def build_ffmpeg_command(path: Path, fmt: str, metadata: Optional[Dict[str, str]] = None) -> list[str]:
-    from abogen.infrastructure.exporters import ExportService
 
     base = [
         "ffmpeg",
@@ -41,8 +54,7 @@ def build_ffmpeg_command(path: Path, fmt: str, metadata: Optional[Dict[str, str]
         base += ["-c:a", "copy"]
 
     if metadata:
-        svc = ExportService()
-        base.extend(svc._metadata_to_ffmpeg_args(metadata))
+        base.extend(metadata_to_ffmpeg_args(metadata))
     base.append(str(path))
     return base
 

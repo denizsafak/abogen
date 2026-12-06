@@ -39,6 +39,10 @@ class Setting:
         valid_values: Allowed values for str types (None = any).
         gui_only: True if only used by PyQt Desktop GUI.
         web_only: True if only used by Web UI.
+        scope: Unified target scope ("all", "desktop", "server").
+        category: Logical settings section for UI grouping.
+        ui_widget: Optional UI widget hint ("toggle", "select", "slider",
+            "number", "text", "secret", "textarea", "list").
         normalizer: Optional callable(value, default) -> normalized_value.
         description: Human-readable explanation.
     """
@@ -50,8 +54,25 @@ class Setting:
     valid_values: tuple[Any, ...] | None = None
     gui_only: bool = False
     web_only: bool = False
+    scope: str = "all"
+    category: str = "general"
+    ui_widget: str = ""
     normalizer: Callable | None = None
     description: str = ""
+
+    def resolved_widget(self) -> str:
+        """Return explicit ui_widget or infer a default widget from schema."""
+        if self.ui_widget:
+            return self.ui_widget
+        if self.type_ is bool:
+            return "toggle"
+        if self.type_ is str:
+            return "select" if self.valid_values else "text"
+        if self.type_ in (int, float):
+            return "number"
+        if self.type_ is list:
+            return "list"
+        return "text"
 
     def coerce(self, value: Any, fallback: Any | None = None) -> Any:
         """Coerce value to the declared type, returning fallback on failure."""
@@ -169,200 +190,279 @@ SETTINGS_REGISTRY: list[Setting] = [
     # ── Core output ──────────────────────────────────────────────
     Setting("output_format", str, "wav",
             valid_values=tuple(SUPPORTED_SOUND_FORMATS),
+            category="output",
             description="Audio output format"),
     Setting("subtitle_format", str, "srt",
             valid_values=tuple(item[0] for item in SUBTITLE_FORMATS),
+            category="subtitles",
             description="Subtitle file format"),
     Setting("save_mode", str, _default_save_mode,
             normalizer=_norm_save_mode,
+            category="output",
             description="Where to save output files"),
     Setting("separate_chapters_format", str, "wav",
             valid_values=("wav", "flac", "mp3", "opus"),
+            category="output",
             description="Format for separately saved chapters"),
     Setting("chunk_level", str, "paragraph",
             valid_values=("paragraph", "sentence"),
+            category="text",
             description="Text chunking granularity"),
 
     # ── Voice ────────────────────────────────────────────────────
     Setting("default_speaker", str, "",
             normalizer=_norm_speaker_spec,
+            category="voice",
             description="Default speaker name"),
     Setting("default_voice", str, lambda: get_default_voice("kokoro"),
             normalizer=_norm_voice_spec,
+            category="voice",
             description="Default TTS voice"),
     Setting("speed", float, 1.0, min_value=0.5, max_value=3.0,
             gui_only=True,
+            category="voice",
+            ui_widget="slider",
             description="TTS speed multiplier"),
     Setting("supertonic_total_steps", int, 5, min_value=2, max_value=15,
+            category="voice",
             description="SuperTonic processing steps"),
     Setting("supertonic_speed", float, 1.0, min_value=0.7, max_value=2.0,
+            category="voice",
+            ui_widget="slider",
             description="SuperTonic speed"),
 
     # ── Chapter handling ─────────────────────────────────────────
     Setting("silence_between_chapters", float, 2.0, min_value=0.0,
+            category="chapters",
             description="Silence gap between chapters (seconds)"),
     Setting("chapter_intro_delay", float, 0.5, min_value=0.0,
+            category="chapters",
             description="Delay after chapter heading (seconds)"),
     Setting("read_title_intro", bool, False,
+            category="chapters",
             description="Read chapter title as intro"),
     Setting("read_closing_outro", bool, True,
+            category="chapters",
             description="Read closing/outro text"),
     Setting("normalize_chapter_opening_caps", bool, True,
+            category="chapters",
             description="Normalize chapter opening caps"),
     Setting("auto_prefix_chapter_titles", bool, True,
+            category="chapters",
             description="Auto-prefix chapter titles"),
     Setting("save_chapters_separately", bool, False,
+            category="output",
             description="Save each chapter as separate file"),
     Setting("merge_chapters_at_end", bool, True,
+            category="output",
             description="Merge chapters into single file"),
     Setting("save_as_project", bool, False,
+            category="output",
             description="Save as editable project"),
     Setting("generate_epub3", bool, False,
+            category="output",
             description="Generate EPUB3 output"),
 
     # ── GPU / performance ────────────────────────────────────────
     Setting("use_gpu", bool, True,
+            category="performance",
             description="Use GPU acceleration"),
 
     # ── Text processing ──────────────────────────────────────────
     Setting("replace_single_newlines", bool, False,
+            category="text",
             description="Replace single newlines with spaces"),
     Setting("max_subtitle_words", int, 50, min_value=1, max_value=500,
+            category="subtitles",
             description="Max words per subtitle"),
     Setting("enable_entity_recognition", bool, True,
+            category="text",
             description="Enable entity recognition"),
 
     # ── Speaker analysis ─────────────────────────────────────────
     Setting("speaker_analysis_threshold", int, 3, min_value=1, max_value=25,
+            category="speakers",
             description="Speaker analysis threshold"),
     Setting("speaker_pronunciation_sentence", str, "This is {{name}} speaking.",
+            category="speakers",
             description="Template for pronunciation samples"),
     Setting("speaker_random_languages", list, [],
             normalizer=_norm_language_list,
+            category="speakers",
             description="Languages for random speaker assignment"),
 
     # ── LLM ──────────────────────────────────────────────────────
     Setting("llm_base_url", str, lambda: _default_llm("llm_base_url"),
             normalizer=_norm_stripped_str,
+            category="llm",
             description="LLM API base URL"),
     Setting("llm_api_key", str, lambda: _default_llm("llm_api_key"),
             normalizer=_norm_stripped_str,
+            category="llm",
+            ui_widget="secret",
             description="LLM API key"),
     Setting("llm_model", str, lambda: _default_llm("llm_model"),
             normalizer=_norm_stripped_str,
+            category="llm",
             description="LLM model name"),
     Setting("llm_timeout", float, lambda: _default_llm("llm_timeout") or 30.0,
             min_value=1.0,
+            category="llm",
             description="LLM request timeout"),
     Setting("llm_prompt", str, lambda: _default_llm("llm_prompt") or DEFAULT_LLM_PROMPT,
             normalizer=_norm_prompt,
+            category="llm",
+            ui_widget="textarea",
             description="LLM normalization prompt"),
     Setting("llm_context_mode", str, lambda: _default_llm("llm_context_mode") or "sentence",
             valid_values=("sentence",),
+            category="llm",
             description="LLM context mode"),
 
     # ── Normalization (booleans) ─────────────────────────────────
     Setting("normalization_numbers", bool, True,
+            category="normalization",
             description="Convert grouped numbers to words"),
     Setting("normalization_currency", bool, True,
+            category="normalization",
             description="Convert currency symbols"),
     Setting("normalization_footnotes", bool, True,
+            category="normalization",
             description="Remove footnote indicators"),
     Setting("normalization_titles", bool, True,
+            category="normalization",
             description="Expand titles and suffixes"),
     Setting("normalization_terminal", bool, True,
+            category="normalization",
             description="Ensure terminal punctuation"),
     Setting("normalization_phoneme_hints", bool, True,
+            category="normalization",
             description="Add phoneme hints for possessives"),
     Setting("normalization_caps_quotes", bool, True,
+            category="normalization",
             description="Convert ALL CAPS in quotes"),
     Setting("normalization_internet_slang", bool, False,
+            category="normalization",
             description="Expand internet slang"),
     Setting("normalization_apostrophes_contractions", bool, True,
+            category="normalization",
             description="Expand contractions"),
     Setting("normalization_apostrophes_plural_possessives", bool, True,
+            category="normalization",
             description="Collapse plural possessives"),
     Setting("normalization_apostrophes_sibilant_possessives", bool, False,
+            category="normalization",
             description="Mark sibilant possessives"),
     Setting("normalization_apostrophes_decades", bool, True,
+            category="normalization",
             description="Expand decades"),
     Setting("normalization_apostrophes_leading_elisions", bool, True,
+            category="normalization",
             description="Expand leading elisions"),
     Setting("normalization_contraction_aux_be", bool, True,
+            category="normalization",
             description="Expand auxiliary 'be'"),
     Setting("normalization_contraction_aux_have", bool, True,
+            category="normalization",
             description="Expand auxiliary 'have'"),
     Setting("normalization_contraction_modal_will", bool, True,
+            category="normalization",
             description="Expand modal 'will'"),
     Setting("normalization_contraction_modal_would", bool, True,
+            category="normalization",
             description="Expand modal 'would'"),
     Setting("normalization_contraction_negation_not", bool, True,
+            category="normalization",
             description="Expand negation 'not'"),
     Setting("normalization_contraction_let_us", bool, True,
+            category="normalization",
             description="Expand 'let's'"),
 
     # ── Normalization (strings) ──────────────────────────────────
     Setting("normalization_apostrophe_mode", str, "spacy",
             valid_values=("off", "spacy", "llm"),
+            category="normalization",
             description="Apostrophe handling mode"),
     Setting("normalization_numbers_year_style", str, "american",
             valid_values=("american", "off"),
+            category="normalization",
             description="Year style for number normalization"),
 
-    # ── PyQt GUI-only ────────────────────────────────────────────
+    # ── Legacy gui_only / Unified UI & System ────────────────────
     Setting("theme", str, "system",
             gui_only=True,
+            valid_values=("system", "light", "dark"),
+            category="ui",
             description="UI theme"),
     Setting("check_updates", bool, True,
             gui_only=True,
+            scope="desktop",
+            category="system",
             description="Check for updates on startup"),
     Setting("subtitle_mode", str, "Sentence",
             gui_only=True,
+            category="subtitles",
             description="Subtitle display mode"),
     Setting("selected_format", str, "wav",
             gui_only=True,
+            category="ui",
             description="Last selected audio format"),
     Setting("selected_voice", str, "af_heart",
             gui_only=True,
+            category="ui",
             description="Last selected voice"),
     Setting("selected_profile_name", str, None,
             gui_only=True,
+            category="ui",
             description="Last selected profile name"),
     Setting("log_window_max_lines", int, 2000, min_value=100,
             gui_only=True,
+            category="ui",
             description="Max lines in log window"),
     Setting("use_silent_gaps", bool, True,
             gui_only=True,
+            category="subtitles",
             description="Use silent gaps between chunks"),
     Setting("subtitle_speed_method", str, "tts",
             gui_only=True,
             valid_values=("tts", "ffmpeg"),
+            category="subtitles",
             description="Speed adjustment method for subtitles"),
     Setting("use_spacy_segmentation", bool, True,
             gui_only=True,
+            category="text",
             description="Use spaCy for sentence segmentation"),
     Setting("word_substitutions_enabled", bool, False,
             gui_only=True,
+            category="substitutions",
             description="Enable word substitutions"),
     Setting("word_substitutions_list", str, "",
             gui_only=True,
+            category="substitutions",
+            ui_widget="textarea",
             description="Word substitutions list"),
     Setting("case_sensitive_substitutions", bool, False,
             gui_only=True,
+            category="substitutions",
             description="Case-sensitive substitutions"),
     Setting("replace_all_caps", bool, False,
             gui_only=True,
+            category="substitutions",
             description="Replace ALL CAPS text"),
     Setting("replace_numerals", bool, False,
             gui_only=True,
+            category="substitutions",
             description="Replace numerals with words"),
     Setting("fix_nonstandard_punctuation", bool, False,
             gui_only=True,
+            category="substitutions",
             description="Fix nonstandard punctuation"),
     Setting("queue_override_settings", bool, False,
             gui_only=True,
+            category="ui",
             description="Override settings per queue item"),
     Setting("disable_kokoro_internet", bool, False,
+            category="system",
             description="Disable Kokoro internet access"),
 ]
 
@@ -418,6 +518,30 @@ def all_settings_defaults() -> Dict[str, Any]:
     for s in SETTINGS_REGISTRY:
         result[s.key] = s.default() if callable(s.default) else s.default
     return result
+
+
+def settings_schema(*, scope: Optional[str] = None) -> list[Dict[str, Any]]:
+    """Return JSON-serializable schema metadata for settings matching ``scope``."""
+    entries: list[Dict[str, Any]] = []
+    for s in SETTINGS_REGISTRY:
+        if scope is not None and s.scope != "all" and s.scope != scope:
+            continue
+        default_val = s.default() if callable(s.default) else s.default
+        entries.append(
+            {
+                "key": s.key,
+                "type": s.type_.__name__,
+                "default": default_val,
+                "min_value": s.min_value,
+                "max_value": s.max_value,
+                "valid_values": list(s.valid_values) if s.valid_values is not None else None,
+                "scope": s.scope,
+                "category": s.category,
+                "widget": s.resolved_widget(),
+                "description": s.description,
+            }
+        )
+    return entries
 
 
 def load_settings() -> Dict[str, Any]:

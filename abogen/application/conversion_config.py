@@ -43,6 +43,14 @@ class SubtitleInputConfig:
     subtitle-to-audio pipeline is used instead of normal text conversion.
     """
     is_timestamp_text: bool = False
+    use_silent_gaps: bool = False
+    subtitle_speed_method: str = "tts"
+
+    def __post_init__(self) -> None:
+        if self.subtitle_speed_method not in ("tts", "ffmpeg"):
+            raise ValueError(
+                f"subtitle_speed_method must be 'tts' or 'ffmpeg', got {self.subtitle_speed_method!r}"
+            )
 
 
 @dataclass(frozen=True)

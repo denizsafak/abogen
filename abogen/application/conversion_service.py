@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from abogen.application.conversion_executor import execute_conversion
 from abogen.application.conversion_models import ConversionPlan
@@ -25,6 +25,7 @@ from abogen.application.conversion_planner import build_conversion_plan
 from abogen.application.conversion_ports import ConversionEvents
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_result import ConversionResult
+from abogen.application.subtitle_executor import execute_subtitle_conversion
 from abogen.domain.normalization import build_tts_context
 
 
@@ -68,32 +69,43 @@ def run_conversion(
         )
         resolver = _create_voice_resolver(request, pool, voice_cache)
 
-        # Stage 1: Prepare TTS context
-        usage_counter: Dict[str, int] = defaultdict(int)
-        tts_context = build_tts_context(
-            language=request.language,
-            subtitle=request.subtitle,
-            pronunciation=request.pronunciation,
-            usage_counter=usage_counter,
-            log_callback=lambda level, msg: events.log(msg, level=level),
-        )
+        # Stage 1–3: Subtitle input vs standard book/text conversion
+        if request.subtitle_input is not None:
+            events.log("Starting subtitle conversion")
+            plan: Optional[ConversionPlan] = None
+            result = execute_subtitle_conversion(
+                request=request,
+                events=events,
+                pipeline_provider=pool,
+                voice_resolver=resolver,
+            )
+        else:
+            # Stage 1: Prepare TTS context
+            usage_counter: Dict[str, int] = defaultdict(int)
+            tts_context = build_tts_context(
+                language=request.language,
+                subtitle=request.subtitle,
+                pronunciation=request.pronunciation,
+                usage_counter=usage_counter,
+                log_callback=lambda level, msg: events.log(msg, level=level),
+            )
 
-        # Stage 2: Build conversion plan
-        events.log("Building conversion plan")
-        plan = build_conversion_plan(request)
+            # Stage 2: Build conversion plan
+            events.log("Building conversion plan")
+            plan = build_conversion_plan(request)
 
-        # Stage 3: Execute conversion
-        events.log("Starting conversion")
-        result = execute_conversion(
-            plan=plan,
-            events=events,
-            pipeline_provider=pool,
-            voice_resolver=resolver,
-            tts_context=tts_context,
-        )
+            # Stage 3: Execute conversion
+            events.log("Starting conversion")
+            result = execute_conversion(
+                plan=plan,
+                events=events,
+                pipeline_provider=pool,
+                voice_resolver=resolver,
+                tts_context=tts_context,
+            )
 
-        # Propagate usage counter to result
-        result.usage_counter = dict(usage_counter)
+            # Propagate usage counter to result
+            result.usage_counter = dict(usage_counter)
 
         # Stage 4: Finalize (m4b metadata embedding, EPUB3 generation)
         _finalize(request, result, plan, events)
@@ -143,7 +155,7 @@ def _create_voice_resolver(
 def _finalize(
     request: ConversionRequest,
     result: ConversionResult,
-    plan: ConversionPlan,
+    plan: Optional[ConversionPlan],
     events: ConversionEvents,
 ) -> None:
     """Post-conversion finalization (m4b metadata embedding, EPUB3 generation, etc.)."""
@@ -172,7 +184,7 @@ def _finalize(
             raise RuntimeError(f"Failed to embed m4b metadata: {exc}") from exc
 
     # EPUB3 generation
-    if request.epub3_export and plan.extraction:
+    if plan is not None and request.epub3_export and plan.extraction:
         audio_asset = result.audio_path
         if not audio_asset and result.chapter_paths:
             audio_asset = result.chapter_paths[0]
@@ -208,7 +220,7 @@ def _finalize(
             events.log("Skipped EPUB 3 generation: audio output unavailable.", level="warning")
 
     # Build metadata payload and write metadata.json
-    if plan.output_layout and plan.output_layout.metadata_dir:
+    if plan is not None and plan.output_layout and plan.output_layout.metadata_dir:
         from abogen.domain.metadata_helpers import build_metadata_payload
 
         metadata_payload = build_metadata_payload(

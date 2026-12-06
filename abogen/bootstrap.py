@@ -1,0 +1,84 @@
+"""Unified process-wide startup bootstrap for Abogen.
+
+Consolidates early environment setup (Windows PyTorch DLL preloading,
+Hugging Face Hub defaults / offline flag, AMD ROCm tuning, Apple MPS
+fallback, and shutdown hook registration) so desktop, web, and CLI entry
+points behave identically.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import platform
+
+_logger = logging.getLogger("abogen.startup")
+_BOOTSTRAPPED = False
+
+
+def _preload_windows_torch_dll() -> None:
+    """Preload PyTorch's c10.dll on Windows to avoid [WinError 1114]."""
+    if platform.system() != "Windows":
+        return
+
+    import ctypes
+    from importlib.util import find_spec
+
+    try:
+        spec = find_spec("torch")
+        if spec and spec.origin:
+            dll_path = os.path.join(os.path.dirname(spec.origin), "lib", "c10.dll")
+            if os.path.exists(dll_path):
+                ctypes.CDLL(os.path.normpath(dll_path))
+    except Exception:
+        pass
+
+
+def _configure_huggingface_env() -> None:
+    """Set Hugging Face Hub defaults and honour offline setting."""
+    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "10")
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "10")
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
+    try:
+        from abogen.utils import load_config
+
+        cfg = load_config() or {}
+        if cfg.get("disable_kokoro_internet", False):
+            _logger.info("Kokoro's internet access is disabled (HF_HUB_OFFLINE=1).")
+            os.environ["HF_HUB_OFFLINE"] = "1"
+    except Exception:
+        pass
+
+
+def _configure_accelerator_env() -> None:
+    """Configure default environment variables for ROCm and Apple MPS."""
+    os.environ.setdefault("MIOPEN_FIND_MODE", "FAST")
+    os.environ.setdefault("MIOPEN_CONV_PRECISE_ROCM_TUNING", "0")
+
+    if platform.system() == "Darwin" and platform.processor() == "arm":
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+
+def bootstrap_process(*, register_shutdown: bool = True) -> None:
+    """Run idempotent process-wide bootstrap initialization."""
+    global _BOOTSTRAPPED
+    if _BOOTSTRAPPED:
+        return
+    _BOOTSTRAPPED = True
+
+    if register_shutdown:
+        from abogen import shutdown
+
+        shutdown.register_shutdown()
+
+    _preload_windows_torch_dll()
+    _configure_huggingface_env()
+    _configure_accelerator_env()
+
+
+def _reset_for_tests() -> None:
+    """Reset bootstrap state (intended for unit tests only)."""
+    global _BOOTSTRAPPED
+    _BOOTSTRAPPED = False
