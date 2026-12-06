@@ -210,6 +210,9 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Text chunking granularity"),
 
     # ── Voice ────────────────────────────────────────────────────
+    Setting("default_tts_provider", str, "kokoro",
+            category="voice",
+            description="Default AI voice model provider"),
     Setting("default_speaker", str, "",
             normalizer=_norm_speaker_spec,
             category="voice",

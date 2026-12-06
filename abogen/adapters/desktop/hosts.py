@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
-import json
+import inspect
 import logging
 import os
 import platform
@@ -100,14 +100,53 @@ def find_chromium_binary(system_name: Optional[str] = None) -> Optional[str]:
     return None
 
 
-def is_pywebview_available(platform_name: Optional[str] = None) -> bool:
-    """Return True when ``pywebview`` is installed and a display server is available."""
-    if importlib.util.find_spec("webview") is None:
+def _has_module(module_name: str) -> bool:
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except Exception:
         return False
+
+
+def detect_webview_gui_backend(platform_name: Optional[str] = None) -> Optional[str]:
+    """Select the native WebView GUI toolkit for the current platform."""
+    plat = (platform_name or sys.platform).lower()
+    if not plat.startswith("linux"):
+        return None
+    if _has_module("PyQt6.QtWebEngineWidgets") and _has_module("qtpy"):
+        return "qt"
+    if _has_module("gi"):
+        return "gtk"
+    return None
+
+
+def diagnose_webview_support(platform_name: Optional[str] = None) -> tuple[bool, str]:
+    """Return ``(is_supported, human_reason)`` for PyWebView launch readiness."""
+    if not _has_module("webview"):
+        return (
+            False,
+            "pywebview is not installed. Install native window support with: pip install 'abogen[desktop]'",
+        )
     plat = (platform_name or sys.platform).lower()
     if plat.startswith("linux"):
-        return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    return True
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return (
+                False,
+                "No graphical display detected (DISPLAY and WAYLAND_DISPLAY are unset). Use '--window browser' or 'abogen-web'.",
+            )
+        backend = detect_webview_gui_backend(plat)
+        if backend is None:
+            return (
+                False,
+                "pywebview requires a WebView renderer on Linux (PyQt6-WebEngine + qtpy, or PyGObject/WebKitGTK). Install with: pip install 'abogen[desktop]'",
+            )
+        return True, f"Native WebView ready ({backend})"
+    return True, "Native WebView ready"
+
+
+def is_pywebview_available(platform_name: Optional[str] = None) -> bool:
+    """Return True when ``pywebview`` and its platform renderer are available."""
+    ok, _ = diagnose_webview_support(platform_name)
+    return ok
 
 
 def _terminate_process(proc: Optional[subprocess.Popen[Any]]) -> None:
@@ -158,7 +197,7 @@ class BrowserAppHost:
         shutdown_event: threading.Event,
         on_close: Optional[Callable[[], None]] = None,
     ) -> None:
-        del title, has_active_jobs  # Browser windows manage their own close lifecycle
+        del title, has_active_jobs
         self._shutdown_event = shutdown_event
         try:
             if not self._browser_only and self._chromium_binary:
@@ -172,6 +211,7 @@ class BrowserAppHost:
                     "--no-default-browser-check",
                     "--window-size=1280,860",
                 ]
+                _log.info("Opening standalone app window via %s", self._chromium_binary)
                 start_time = time.monotonic()
                 try:
                     self._proc = subprocess.Popen(cmd)
@@ -190,7 +230,7 @@ class BrowserAppHost:
                         and (time.monotonic() - start_time) < 1.5
                         and not shutdown_event.is_set()
                     ):
-                        # Browser handed URL off to an already-running process; stay alive until shutdown.
+                        _log.info("Browser handed off window to existing session; keeping backend running.")
                         try:
                             while not shutdown_event.wait(timeout=0.5):
                                 pass
@@ -200,7 +240,10 @@ class BrowserAppHost:
                         _terminate_process(self._proc)
                     return
 
+            if not self._browser_only and not self._chromium_binary:
+                _log.info("No Chromium browser found for app mode; opening default system browser instead.")
             if self._open_browser:
+                _log.info("Opening Abogen in your default web browser...")
                 webbrowser.open(url)
             try:
                 while not shutdown_event.wait(timeout=0.5):
@@ -316,6 +359,9 @@ class PyWebViewHost:
     ) -> None:
         import webview  # Strictly lazy: pywebview is an optional desktop extra
 
+        gui_backend = detect_webview_gui_backend()
+        _log.info("Opening native WebView window%s...", f" ({gui_backend})" if gui_backend else "")
+
         self._shutdown_event = shutdown_event
         api = _PyWebViewApi(webview)
         window = webview.create_window(
@@ -370,7 +416,19 @@ class PyWebViewHost:
         watcher.start()
 
         try:
-            webview.start(debug=False)
+            start_kwargs: dict[str, Any] = {"debug": False}
+            if gui_backend is not None:
+                try:
+                    sig = inspect.signature(webview.start)
+                    accepts_gui = "gui" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                    if accepts_gui:
+                        start_kwargs["gui"] = gui_backend
+                except (TypeError, ValueError):
+                    pass
+            webview.start(**start_kwargs)
         finally:
             stop_watcher.set()
             self._window = None
@@ -399,9 +457,13 @@ def select_desktop_host(
 
     if pref == "webview":
         if not is_pywebview_available(plat):
-            raise RuntimeError(
-                "pywebview is not installed or display is unavailable. Install with: pip install 'abogen[desktop]'"
-            )
+            ok, reason = diagnose_webview_support(plat)
+            if ok:
+                reason = (
+                    "pywebview is not installed or display is unavailable. "
+                    "Install with: pip install 'abogen[desktop]'"
+                )
+            raise RuntimeError(reason)
         return PyWebViewHost()
     if pref == "app":
         return BrowserAppHost(browser_only=False, open_browser=open_browser)
@@ -421,6 +483,8 @@ __all__ = [
     "BrowserAppHost",
     "DesktopHost",
     "PyWebViewHost",
+    "detect_webview_gui_backend",
+    "diagnose_webview_support",
     "find_chromium_binary",
     "is_pywebview_available",
     "select_desktop_host",

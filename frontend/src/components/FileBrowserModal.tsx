@@ -70,7 +70,7 @@ export function FileBrowserModal({
           </div>
         )}
 
-        <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs">
           <Button
             size="sm"
             variant="ghost"
@@ -86,10 +86,10 @@ export function FileBrowserModal({
         </div>
 
         {error && (
-          <div className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500">{error}</div>
+          <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">{error}</div>
         )}
 
-        <div className="max-h-80 overflow-y-auto rounded-lg border border-[var(--border)] divide-y divide-[var(--border)]">
+        <div className="max-h-80 overflow-y-auto rounded-xl border border-[var(--border)] divide-y divide-[var(--border)]">
           {loading && !listing ? (
             <div className="p-6 text-center text-xs text-[var(--text-muted)]">Loading...</div>
           ) : listing && listing.entries.length === 0 ? (
@@ -116,7 +116,7 @@ export function FileBrowserModal({
                 >
                   <span className="flex items-center gap-2 truncate">
                     {entry.is_dir ? (
-                      <Folder className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                      <Folder className="h-4 w-4 shrink-0 text-[var(--text)]" />
                     ) : (
                       <FileText className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                     )}

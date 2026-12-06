@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   BookOpen,
-  Download,
   ListOrdered,
   Mic2,
   Moon,
@@ -10,6 +9,7 @@ import {
   Search,
   Settings,
   Sliders,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { api } from "../api/client";
@@ -35,10 +35,10 @@ export function CommandPalette({
     () => [
       { id: "new", label: "New Conversion", icon: Plus, run: () => navigate("/") },
       { id: "queue", label: "Queue & History", icon: ListOrdered, run: () => navigate("/queue") },
+      { id: "models", label: "AI Models & Plugins", icon: Sparkles, run: () => navigate("/models") },
       { id: "voices", label: "Voices & Formula Mixer", icon: Mic2, run: () => navigate("/voices") },
       { id: "overrides", label: "Pronunciation Overrides", icon: Sliders, run: () => navigate("/overrides") },
       { id: "books", label: "Find Books (Calibre OPDS)", icon: BookOpen, run: () => navigate("/books") },
-      { id: "models", label: "Offline Models Manager", icon: Download, run: () => navigate("/models") },
       { id: "settings", label: "Settings & Integrations", icon: Settings, run: () => navigate("/settings") },
       {
         id: "theme",
@@ -69,7 +69,7 @@ export function CommandPalette({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to screen or run action..."
+            placeholder="Type a command or page..."
             className="pl-9"
             onKeyDown={(e) => {
               if (e.key === "Enter" && filtered[0]) {
@@ -79,7 +79,7 @@ export function CommandPalette({
             }}
           />
         </div>
-        <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+        <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
           {filtered.map((item) => {
             const Icon = item.icon;
             return (

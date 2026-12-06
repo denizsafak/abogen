@@ -27,12 +27,12 @@ export function OverridesPage() {
   const overrides = data?.overrides ?? [];
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Pronunciation Overrides</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Pronunciation Dictionary</h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Global dictionary of custom pronunciations and text normalization preview.
+            Customize word pronunciations globally and test text normalization rules.
           </p>
         </div>
         <Select
@@ -50,7 +50,7 @@ export function OverridesPage() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="p-4 space-y-3">
-          <h2 className="text-sm font-semibold">Add Override</h2>
+          <h2 className="text-sm font-semibold">Add Rule</h2>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <Input
               value={token}
@@ -89,7 +89,7 @@ export function OverridesPage() {
             Save Override
           </Button>
 
-          <div className="max-h-96 divide-y divide-[var(--border)] overflow-y-auto rounded-lg border border-[var(--border)]">
+          <div className="max-h-96 divide-y divide-[var(--border)] overflow-y-auto rounded-xl border border-[var(--border)]">
             {overrides.length === 0 ? (
               <div className="p-6 text-center text-xs text-[var(--text-muted)]">
                 No overrides saved for &ldquo;{language}&rdquo;.
@@ -101,10 +101,8 @@ export function OverridesPage() {
                   <div key={`${tok}-${idx}`} className="flex items-center justify-between p-2.5 text-sm">
                     <div className="min-w-0">
                       <span className="font-medium">{tok}</span>
-                      <span className="mx-2 text-[var(--text-muted)]">→</span>
-                      <span className="font-mono text-xs text-[var(--accent)]">
-                        {String(item.pronunciation ?? "")}
-                      </span>
+                      <span className="mx-2 text-[var(--text-muted)]">&rarr;</span>
+                      <span className="font-mono text-xs">{String(item.pronunciation ?? "")}</span>
                       {item.voice ? <Badge className="ml-2">{String(item.voice)}</Badge> : null}
                     </div>
                     <Button
@@ -127,7 +125,7 @@ export function OverridesPage() {
         </Card>
 
         <Card className="p-4 space-y-3">
-          <h2 className="text-sm font-semibold">Normalization Pipeline Preview</h2>
+          <h2 className="text-sm font-semibold">Normalization Preview</h2>
           <Textarea
             rows={5}
             value={sampleInput}
@@ -151,7 +149,7 @@ export function OverridesPage() {
           </Button>
           {normError && <div className="text-xs text-red-500">{normError}</div>}
           {normalizedOut !== null && (
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-xs whitespace-pre-wrap">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--sidebar-bg)] p-3 font-mono text-xs whitespace-pre-wrap">
               {normalizedOut}
             </div>
           )}

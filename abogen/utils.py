@@ -98,19 +98,25 @@ else:  # pragma: no cover - rich unavailable fallback
     RichConsoleHandler = None  # type: ignore[assignment, misc]
 
 
+def get_rich_console():
+    """Return the shared Rich Console instance when available."""
+    return _RICH_CONSOLE
+
+
 def console_handler(show_level=True):
     """Build a colored console handler. Rich's RichHandler when available
-    (no timestamps, colored level tags), plain StreamHandler otherwise."""
+    (colored level tags, compact timestamps), plain StreamHandler otherwise."""
     if _RICH_CONSOLE is not None and RichConsoleHandler is not None:
         return RichConsoleHandler(
             console=_RICH_CONSOLE,
             show_path=False,
-            show_time=False,
+            show_time=True,
+            omit_repeated_times=True,
             rich_tracebacks=True,
         )
     handler = logging.StreamHandler(sys.stderr)
     prefix = "%(levelname)s - " if show_level else ""
-    handler.setFormatter(logging.Formatter(f"{prefix}%(message)s"))
+    handler.setFormatter(logging.Formatter(f"%(asctime)s {prefix}%(message)s", "%H:%M:%S"))
     return handler
 
 

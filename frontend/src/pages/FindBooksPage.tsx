@@ -49,12 +49,12 @@ export function FindBooksPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Find Books (Calibre OPDS)</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Books (Calibre OPDS)</h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Browse your Calibre library and import books straight into Studio.
+            Browse your Calibre library and import ebooks straight into Studio.
           </p>
         </div>
 
@@ -72,15 +72,15 @@ export function FindBooksPage() {
             placeholder="Search books or authors..."
             className="w-64"
           />
-          <Button type="submit" variant="primary">
-            <Search className="h-4 w-4" />
+          <Button type="submit" variant="primary" size="sm">
+            <Search className="h-3.5 w-3.5" />
             Search
           </Button>
         </form>
       </div>
 
       {importError && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-500">
           {importError}
         </div>
       )}
@@ -101,7 +101,7 @@ export function FindBooksPage() {
           }
         />
       ) : isLoading ? (
-        <Card className="p-8 text-center text-sm text-[var(--text-muted)]">Loading feed...</Card>
+        <Card className="p-10 text-center text-sm text-[var(--text-muted)]">Loading library...</Card>
       ) : (
         <div className="space-y-3">
           {feed.title && (

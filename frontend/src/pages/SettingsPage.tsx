@@ -1,35 +1,73 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCcw, Save, Sparkles, Trash2 } from "lucide-react";
+import { FolderSearch, RotateCcw, Save, Sparkles, Trash2, Volume2 } from "lucide-react";
 import { api, type SettingSchemaItem } from "../api/client";
 import { Button, Card, Input, Select, Switch, Textarea, cn } from "../components/ui";
+import { useAudioDock } from "../lib/audio";
 import { useTheme, type ThemeMode } from "../lib/theme";
 
-const CATEGORY_ORDER = [
-  "output",
-  "voice",
-  "chapters",
-  "subtitles",
-  "performance",
-  "text",
-  "speakers",
-  "normalization",
-  "substitutions",
-  "llm",
-  "ui",
-  "system",
-  "integrations",
-];
+const SETTING_GROUPS = [
+  {
+    id: "general",
+    label: "General & Output",
+    description: "Default voice engine, audio format, save folders, and chapter behavior.",
+    categories: ["output", "voice", "chapters"],
+  },
+  {
+    id: "subtitles",
+    label: "Subtitles & Speech",
+    description: "Caption generation, timing alignment, and dialogue chunking.",
+    categories: ["subtitles", "speakers", "text"],
+  },
+  {
+    id: "normalization",
+    label: "Text Normalization",
+    description: "How numbers, abbreviations, apostrophes, and custom substitutions read aloud.",
+    categories: ["normalization", "substitutions"],
+  },
+  {
+    id: "llm",
+    label: "AI Normalization",
+    description: "Connect a local or remote LLM API endpoint for smart disambiguation.",
+    categories: ["llm"],
+  },
+  {
+    id: "integrations",
+    label: "Library Integrations",
+    description: "Connect Audiobookshelf uploads and Calibre OPDS book browsing.",
+    categories: ["integrations"],
+  },
+  {
+    id: "system",
+    label: "Performance & System",
+    description: "Hardware acceleration, theme appearance, offline mode, and local maintenance.",
+    categories: ["performance", "ui", "system"],
+  },
+] as const;
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const { setTheme } = useTheme();
-  const [activeCategory, setActiveCategory] = useState("output");
+  const { playWavBlob } = useAudioDock();
+
+  const [activeGroupId, setActiveGroupId] = useState<string>("general");
   const [draftValues, setDraftValues] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
   const [llmModels, setLlmModels] = useState<string[]>([]);
+  const [llmSample, setLlmSample] = useState(
+    "I'll read the 1st edition at 3:30 p.m., Dr. Smith's favorite."
+  );
+  const [llmPreviewOut, setLlmPreviewOut] = useState<string | null>(null);
+
+  const [normSample, setNormSample] = useState(
+    "Dr. Evans paid $240 in 1998 for St. Jude's 2nd volume."
+  );
+  const [normPreviewOut, setNormPreviewOut] = useState<string | null>(null);
+
+  const [absFolders, setAbsFolders] = useState<{ id: string; name?: string; fullPath?: string }[]>([]);
 
   const { data: settingsData } = useQuery({
     queryKey: ["settings"],
@@ -53,7 +91,7 @@ export function SettingsPage() {
     }
   }, [settingsData]);
 
-  const grouped = useMemo(() => {
+  const byCategory = useMemo(() => {
     const map = new Map<string, SettingSchemaItem[]>();
     for (const item of schemaData?.schema ?? []) {
       const list = map.get(item.category) ?? [];
@@ -63,15 +101,26 @@ export function SettingsPage() {
     return map;
   }, [schemaData]);
 
-  const categories = CATEGORY_ORDER.filter(
-    (c) => c === "integrations" || (grouped.get(c)?.length ?? 0) > 0
-  );
+  const activeGroup = SETTING_GROUPS.find((g) => g.id === activeGroupId) ?? SETTING_GROUPS[0];
+  const groupItems = useMemo(() => {
+    const collected: SettingSchemaItem[] = [];
+    for (const cat of activeGroup.categories) {
+      for (const item of byCategory.get(cat) ?? []) {
+        collected.push(item);
+      }
+    }
+    return collected;
+  }, [activeGroup, byCategory]);
 
   const setField = (key: string, val: unknown) => {
     setDraftValues((prev) => ({ ...prev, [key]: val }));
   };
 
-  const setIntegrationField = (name: "audiobookshelf" | "calibre_opds", key: string, val: unknown) => {
+  const setIntegrationField = (
+    name: "audiobookshelf" | "calibre_opds",
+    key: string,
+    val: unknown
+  ) => {
     setDraftValues((prev) => {
       const ints = (prev.integrations as Record<string, Record<string, unknown>> | undefined) ?? {};
       return {
@@ -102,6 +151,7 @@ export function SettingsPage() {
         setTheme(res.settings.theme as ThemeMode);
       }
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: ["providers"] });
       setNotice("Settings saved.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings");
@@ -116,12 +166,12 @@ export function SettingsPage() {
     ?.calibre_opds ?? {}) as Record<string, unknown>;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Generated directly from the shared core settings registry.
+            Configure defaults, text normalization, and connected libraries.
           </p>
         </div>
 
@@ -146,51 +196,63 @@ export function SettingsPage() {
       </div>
 
       {notice && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-600 dark:text-emerald-400">
+        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-600 dark:text-emerald-400">
           {notice}
         </div>
       )}
       {error && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-500">
           {error}
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-        <Card className="p-2 h-fit space-y-1">
-          {categories.map((cat) => (
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-4">
+        <div className="space-y-1">
+          {SETTING_GROUPS.map((grp) => (
             <button
-              key={cat}
+              key={grp.id}
               type="button"
-              onClick={() => setActiveCategory(cat)}
+              onClick={() => setActiveGroupId(grp.id)}
               className={cn(
-                "w-full rounded-lg px-3 py-2 text-left text-sm font-medium capitalize cursor-pointer",
-                activeCategory === cat
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "text-[var(--text-muted)] hover:bg-[var(--surface-elevated)]"
+                "w-full rounded-xl px-3.5 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer",
+                activeGroupId === grp.id
+                  ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
               )}
             >
-              {cat}
+              {grp.label}
             </button>
           ))}
-        </Card>
+        </div>
 
-        <Card className="p-4 md:col-span-3 space-y-4">
-          {activeCategory === "integrations" ? (
+        <Card className="p-5 md:col-span-3 space-y-5">
+          <div>
+            <h2 className="text-base font-semibold">{activeGroup.label}</h2>
+            <p className="text-xs text-[var(--text-muted)]">{activeGroup.description}</p>
+          </div>
+
+          {activeGroupId === "integrations" ? (
             <div className="space-y-6">
+              {/* Audiobookshelf */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold">Audiobookshelf</h2>
+                  <div>
+                    <h3 className="text-sm font-semibold">Audiobookshelf</h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Upload completed audiobooks directly to your Audiobookshelf server.
+                    </p>
+                  </div>
                   <Switch
                     checked={Boolean(abs.enabled)}
                     onChange={(v) => setIntegrationField("audiobookshelf", "enabled", v)}
                   />
                 </div>
+
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Input
                     value={String(abs.base_url ?? "")}
                     onChange={(e) => setIntegrationField("audiobookshelf", "base_url", e.target.value)}
-                    placeholder="Base URL (https://abs.local)"
+                    placeholder="Server URL (e.g. https://abs.local)"
                   />
                   <Input
                     type="password"
@@ -206,29 +268,88 @@ export function SettingsPage() {
                   <Input
                     value={String(abs.folder_id ?? "")}
                     onChange={(e) => setIntegrationField("audiobookshelf", "folder_id", e.target.value)}
-                    placeholder="Folder ID"
+                    placeholder="Folder ID or Name"
                   />
                 </div>
-                <Button
-                  size="sm"
-                  onClick={async () => {
-                    setError(null);
-                    setNotice(null);
-                    try {
-                      const res = await api.testAudiobookshelf(abs);
-                      setNotice(res.message);
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : "Test failed");
-                    }
-                  }}
-                >
-                  Test Audiobookshelf
-                </Button>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(abs.auto_upload)}
+                      onChange={(e) =>
+                        setIntegrationField("audiobookshelf", "auto_upload", e.target.checked)
+                      }
+                    />
+                    <span>Automatically upload finished jobs</span>
+                  </label>
+
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        setError(null);
+                        setNotice(null);
+                        try {
+                          const res = await api.testAudiobookshelf({
+                            ...abs,
+                            use_saved_token: true,
+                          });
+                          setNotice(res.message);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Test failed");
+                        }
+                      }}
+                    >
+                      Test Connection
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const res = await api.getAudiobookshelfFolders({
+                            ...abs,
+                            use_saved_token: true,
+                          });
+                          setAbsFolders(res.folders);
+                          setNotice(`Found ${res.folders.length} library folders.`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Failed to load folders");
+                        }
+                      }}
+                    >
+                      <FolderSearch className="h-3.5 w-3.5" />
+                      Browse Folders
+                    </Button>
+                  </div>
+                </div>
+
+                {absFolders.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {absFolders.map((f) => (
+                      <Button
+                        key={f.id}
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setIntegrationField("audiobookshelf", "folder_id", f.id)}
+                      >
+                        {f.name || f.fullPath || f.id}
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="border-t border-[var(--border)] pt-4 space-y-3">
+              {/* Calibre OPDS */}
+              <div className="border-t border-[var(--border)] pt-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold">Calibre OPDS</h2>
+                  <div>
+                    <h3 className="text-sm font-semibold">Calibre OPDS</h3>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Browse and import ebooks from your Calibre content server.
+                    </p>
+                  </div>
                   <Switch
                     checked={Boolean(calibre.enabled)}
                     onChange={(v) => setIntegrationField("calibre_opds", "enabled", v)}
@@ -249,34 +370,46 @@ export function SettingsPage() {
                     type="password"
                     value={String(calibre.password ?? "")}
                     onChange={(e) => setIntegrationField("calibre_opds", "password", e.target.value)}
-                    placeholder="Password"
+                    placeholder="Password (blank keeps saved)"
                   />
                 </div>
-                <Button
-                  size="sm"
-                  onClick={async () => {
-                    setError(null);
-                    setNotice(null);
-                    try {
-                      const res = await api.testCalibre(calibre);
-                      setNotice(res.message);
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : "Test failed");
-                    }
-                  }}
-                >
-                  Test Calibre OPDS
-                </Button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(calibre.verify_ssl ?? true)}
+                      onChange={(e) =>
+                        setIntegrationField("calibre_opds", "verify_ssl", e.target.checked)
+                      }
+                    />
+                    <span>Verify TLS/SSL certificates</span>
+                  </label>
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      setError(null);
+                      setNotice(null);
+                      try {
+                        const res = await api.testCalibre({ ...calibre, use_saved_password: true });
+                        setNotice(res.message);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : "Test failed");
+                      }
+                    }}
+                  >
+                    Test Calibre OPDS
+                  </Button>
+                </div>
               </div>
             </div>
           ) : (
             <div className="space-y-4">
-              {(grouped.get(activeCategory) ?? []).map((item) => {
+              {groupItems.map((item) => {
                 const value = draftValues[item.key];
                 return (
                   <div
                     key={item.key}
-                    className="flex flex-col gap-2 border-b border-[var(--border)] pb-3 last:border-b-0 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-2 border-b border-[var(--border)] pb-3.5 last:border-b-0 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0 pr-4">
                       <div className="text-sm font-medium">{item.description || item.key}</div>
@@ -364,55 +497,142 @@ export function SettingsPage() {
                 );
               })}
 
-              {activeCategory === "llm" && (
-                <div className="border-t border-[var(--border)] pt-3 space-y-2">
-                  <Button
-                    size="sm"
-                    onClick={async () => {
-                      try {
-                        const res = await api.listLLMModels({
-                          base_url: draftValues.llm_base_url,
-                          api_key: draftValues.llm_api_key,
-                          timeout: draftValues.llm_timeout,
-                        });
-                        setLlmModels(res.models);
-                        setNotice(`Loaded ${res.models.length} LLM models.`);
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : "Failed to fetch models");
-                      }
-                    }}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Fetch LLM Models
-                  </Button>
-                  {llmModels.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {llmModels.map((m) => (
-                        <Button
-                          key={m}
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setField("llm_model", m)}
-                        >
-                          {m}
-                        </Button>
-                      ))}
+              {activeGroupId === "normalization" && (
+                <div className="border-t border-[var(--border)] pt-4 space-y-2.5">
+                  <div className="text-xs font-semibold">Live Normalization Tester</div>
+                  <Textarea
+                    rows={3}
+                    value={normSample}
+                    onChange={(e) => setNormSample(e.target.value)}
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const res = await api.previewNormalization(normSample);
+                          setNormPreviewOut(res.normalized_text);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Normalization test failed");
+                        }
+                      }}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Preview Normalized Text
+                    </Button>
+                    {normPreviewOut && (
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          const blob = await api.previewVoice({
+                            text: normPreviewOut,
+                            voice: String(draftValues.default_voice || "af_heart"),
+                            tts_provider: String(draftValues.default_tts_provider || "kokoro"),
+                          });
+                          playWavBlob(blob, "Normalization Audio Preview");
+                        }}
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                        Listen
+                      </Button>
+                    )}
+                  </div>
+                  {normPreviewOut !== null && (
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--sidebar-bg)] p-3 font-mono text-xs">
+                      {normPreviewOut}
                     </div>
                   )}
                 </div>
               )}
 
-              {activeCategory === "system" && caps?.local_machine && (
-                <div className="flex flex-wrap gap-2 border-t border-[var(--border)] pt-3">
+              {activeGroupId === "llm" && (
+                <div className="border-t border-[var(--border)] pt-4 space-y-3">
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const res = await api.listLLMModels({
+                            base_url: draftValues.llm_base_url,
+                            api_key: draftValues.llm_api_key,
+                            timeout: draftValues.llm_timeout,
+                          });
+                          setLlmModels(res.models);
+                          setNotice(`Loaded ${res.models.length} models from endpoint.`);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Failed to fetch models");
+                        }
+                      }}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Refresh Endpoint Models
+                    </Button>
+                    {llmModels.length > 0 && (
+                      <Select
+                        value={String(draftValues.llm_model ?? "")}
+                        onChange={(e) => setField("llm_model", e.target.value)}
+                        className="h-8 w-64 text-xs"
+                      >
+                        {llmModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold">Test AI Normalization Prompt</div>
+                    <Textarea
+                      rows={2}
+                      value={llmSample}
+                      onChange={(e) => setLlmSample(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const res = await api.previewLLM({
+                            text: llmSample,
+                            base_url: draftValues.llm_base_url,
+                            api_key: draftValues.llm_api_key,
+                            model: draftValues.llm_model,
+                            prompt: draftValues.llm_prompt,
+                            context_mode: draftValues.llm_context_mode,
+                            timeout: draftValues.llm_timeout,
+                          });
+                          setLlmPreviewOut(res.normalized_text);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "LLM preview failed");
+                        }
+                      }}
+                    >
+                      Run Prompt Test
+                    </Button>
+                    {llmPreviewOut !== null && (
+                      <div className="rounded-xl border border-[var(--border)] bg-[var(--sidebar-bg)] p-3 font-mono text-xs">
+                        {llmPreviewOut}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeGroupId === "system" && caps?.local_machine && (
+                <div className="flex flex-wrap gap-2 border-t border-[var(--border)] pt-4">
                   <Button
                     size="sm"
                     onClick={async () => {
                       const res = await api.clearCache();
-                      setNotice(`Cleared ${res.cleared_entries} cache entries.`);
+                      setNotice(`Cleared ${res.cleared_entries} temporary cache entries.`);
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Clear Cache
+                    Clear Temporary Cache
                   </Button>
                   <Button
                     size="sm"

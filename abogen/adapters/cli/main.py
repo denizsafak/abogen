@@ -192,29 +192,53 @@ def _run_models_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="abogen-cli",
-        description="Abogen CLI for desktop launcher, web server, headless conversion, and model downloads.",
+        description="Unified Abogen command-line tool for desktop, web server, conversion, and models.",
+        epilog=(
+            "Examples:\n"
+            "  abogen-cli                          Open the desktop UI\n"
+            "  abogen-cli book.epub                Open a book directly in Studio\n"
+            "  abogen-cli convert book.epub        Convert headlessly in terminal\n"
+            "  abogen-cli web --host 0.0.0.0       Run standalone server for LAN/Docker\n"
+            "  abogen-cli models status            Inspect cached voices & models"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command")
 
     # desktop
-    p_desktop = sub.add_parser("desktop", help="Launch the Abogen desktop shell (default)")
-    p_desktop.add_argument("--host", choices=("auto", "webview", "app", "browser"), default=None)
-    p_desktop.add_argument("--port", type=int, default=0)
-    p_desktop.add_argument("--no-browser", action="store_true")
-    p_desktop.add_argument("files", nargs="*")
+    p_desktop = sub.add_parser("desktop", help="Open the unified Abogen desktop app (default)")
+    p_desktop.add_argument(
+        "--window",
+        "--host",
+        dest="host",
+        choices=("auto", "webview", "app", "browser"),
+        default=None,
+        help="Window host mode: auto, webview, app, or browser",
+    )
+    p_desktop.add_argument("--port", type=int, default=0, help="Local loopback port (default: auto)")
+    p_desktop.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
+    p_desktop.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")
+    p_desktop.add_argument("files", nargs="*", help="Optional files to open in Studio")
 
     # web / serve
     for name in ("web", "serve"):
         p_web = sub.add_parser(name, help="Start the standalone Abogen HTTP/SPA server")
-        p_web.add_argument("--host", default=os.environ.get("ABOGEN_HOST", "0.0.0.0"))
-        p_web.add_argument("--port", type=int, default=int(os.environ.get("ABOGEN_PORT", "8808")))
-        p_web.add_argument("--no-host-check", action="store_true")
+        p_web.add_argument("--host", default=os.environ.get("ABOGEN_HOST", "0.0.0.0"), help="Bind address")
+        p_web.add_argument("--port", type=int, default=int(os.environ.get("ABOGEN_PORT", "8808")), help="Port number")
+        p_web.add_argument("--no-host-check", action="store_true", help="Disable HTTP Host header check")
+        p_web.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")
 
     # convert
     p_conv = sub.add_parser("convert", help="Convert a book, document, or subtitle file headlessly")
     p_conv.add_argument("input_file", help="Input .epub, .pdf, .txt, .md, .srt, .ass, or .vtt file")
-    p_conv.add_argument("--provider", default="kokoro", help="TTS provider (default: kokoro)")
-    p_conv.add_argument("--voice", default=None, help="Voice name or formula (default: af_heart / M1)")
+    p_conv.add_argument(
+        "--model",
+        "--provider",
+        dest="provider",
+        default="kokoro",
+        help="AI TTS model/provider ID (e.g. kokoro, supertonic; default: kokoro)",
+    )
+    p_conv.add_argument("--voice", default=None, help="Voice ID or formula (default: af_heart / M1)")
     p_conv.add_argument("--language", default="en-US", help="Language code, e.g. en-US, en-GB, es (default: en-US)")
     p_conv.add_argument(
         "--format",
@@ -267,12 +291,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             host_pref=args.host,
             port=args.port,
             open_browser=not args.no_browser,
+            verbose=bool(args.verbose),
         )
     if args.command in ("web", "serve"):
         run_http_server(
             host=args.host,
             port=args.port,
             enforce_host=not args.no_host_check,
+            verbose=bool(args.verbose),
         )
         return 0
     if args.command == "convert":

@@ -126,8 +126,51 @@ export interface VoiceCatalogItem {
   language: string;
   language_label: string;
   gender: string;
-  gender_code: string;
+  gender_code?: string;
   display_name: string;
+  tags?: string[];
+}
+
+export interface ProviderParameterSchema {
+  id: string;
+  name: string;
+  description: string;
+  type: "float" | "int" | "string" | "boolean" | "enum" | string;
+  default: unknown;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  options?: { value: string; label: string }[];
+  unit?: string | null;
+  group?: string | null;
+}
+
+export interface ProviderDescriptor {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  source: "builtin" | "user" | string;
+  path?: string | null;
+  capabilities: string[];
+  requires?: {
+    gpu?: { required?: boolean; type?: string | null; memory?: number | null } | null;
+    memory?: number | null;
+    internet?: boolean | null;
+  };
+  parameters: ProviderParameterSchema[];
+  voices: VoiceCatalogItem[];
+  default_voice: string;
+}
+
+export interface ProvidersResponse {
+  default_provider: string;
+  plugin_dirs: string[];
+  user_plugins_dir: string;
+  load_errors: { dir: string; name: string; source: string; error: string }[];
+  providers: ProviderDescriptor[];
+  created_dir?: string;
 }
 
 export interface SettingSchemaItem {
@@ -329,6 +372,34 @@ export const api = {
     apiFetch<JobDTO>(`/api/drafts/${encodeURIComponent(draftId)}/commit`, {
       method: "POST",
       body: JSON.stringify({ overrides }),
+    }),
+  uploadDraftCover: (draftId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiFetch<DraftDTO>(`/api/drafts/${encodeURIComponent(draftId)}/cover`, {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  // AI Models / TTS Providers
+  getProviders: () => apiFetch<ProvidersResponse>("/api/providers"),
+  reloadProviders: () =>
+    apiFetch<ProvidersResponse>("/api/providers/reload", { method: "POST" }),
+  setDefaultProvider: (providerId: string, defaultVoice?: string) =>
+    apiFetch<ProvidersResponse>("/api/providers/default", {
+      method: "POST",
+      body: JSON.stringify({ provider_id: providerId, default_voice: defaultVoice ?? null }),
+    }),
+  scaffoldProvider: (payload: {
+    id: string;
+    name: string;
+    description?: string;
+    author?: string;
+  }) =>
+    apiFetch<ProvidersResponse>("/api/providers/scaffold", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   // Voices & Speakers

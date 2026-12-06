@@ -20,6 +20,7 @@ from abogen.application.storage import _parse_language
 from abogen.application.voice_preview import generate_preview_wav
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.speaker_configs import delete_config, list_configs, load_configs, save_configs
+from abogen.tts_plugin.plugin_manager import get_plugin_manager
 from abogen.tts_plugin.utils import get_voices, is_plugin_registered
 from abogen.voice_profiles import (
     delete_profile,
@@ -47,7 +48,21 @@ def get_voice_catalog() -> dict:
         supertonic = [{"id": v, "provider": "supertonic"} for v in get_voices("supertonic")]
     except Exception:
         supertonic = []
-    return {"kokoro": kokoro, "supertonic": supertonic}
+    providers_map: Dict[str, list] = {}
+    for manifest in get_plugin_manager().list_plugins():
+        if manifest.id == "kokoro":
+            providers_map["kokoro"] = kokoro
+        elif manifest.id == "supertonic":
+            providers_map["supertonic"] = supertonic
+        else:
+            try:
+                providers_map[manifest.id] = [
+                    {"id": v, "display_name": v, "provider": manifest.id}
+                    for v in get_voices(manifest.id)
+                ]
+            except Exception:
+                providers_map[manifest.id] = []
+    return {"kokoro": kokoro, "supertonic": supertonic, "providers": providers_map}
 
 
 @router.get("/api/voices/profiles")

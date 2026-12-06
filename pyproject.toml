@@ -124,7 +124,12 @@ cuda130 = ["torch"]
 # AMD GPU (Linux) (ROCm 6.4)             # uv tool install abogen[rocm]
 rocm = ["torch", "pytorch-triton-rocm"]
 # Optional native WebView desktop shell # uv tool install abogen[desktop]
-desktop = ["pywebview>=5.3"]
+desktop = [
+  "pywebview>=5.3",
+  "PyQt6>=6.5.0; sys_platform == 'linux'",
+  "PyQt6-WebEngine>=6.5.0; sys_platform == 'linux'",
+  "qtpy>=2.4.0; sys_platform == 'linux'",
+]
 # Optional legacy PyQt6 desktop UI       # uv tool install abogen[pyqt]
 pyqt = ["PyQt6>=6.5.0", "pygame>=2.6.1"]
 # Development dependencies               # uv tool install abogen[dev]

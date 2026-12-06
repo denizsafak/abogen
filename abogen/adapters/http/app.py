@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from abogen.adapters.http.routers import (
@@ -16,6 +17,7 @@ from abogen.adapters.http.routers import (
     jobs,
     models,
     overrides,
+    providers,
     settings,
     system,
     voices,
@@ -75,6 +77,29 @@ def create_api_app(
         lifespan=lifespan,
     )
     app.state.runtime = runtime
+    _api_log = logging.getLogger("abogen.http")
+
+    @app.exception_handler(Exception)
+    async def _log_unhandled_exception(request: Request, exc: Exception):
+        _api_log.exception(
+            "Unhandled error on %s %s",
+            request.method,
+            request.url.path,
+            exc_info=exc,
+        )
+        return JSONResponse({"detail": str(exc) or "Internal server error"}, status_code=500)
+
+    @app.middleware("http")
+    async def _log_server_errors(request: Request, call_next):
+        response = await call_next(request)
+        if response.status_code >= 500:
+            _api_log.error(
+                "HTTP %s on %s %s",
+                response.status_code,
+                request.method,
+                request.url.path,
+            )
+        return response
 
     app.add_middleware(
         AbogenSecurityMiddleware,
@@ -93,6 +118,7 @@ def create_api_app(
     app.include_router(overrides.router)
     app.include_router(integrations.router)
     app.include_router(models.router)
+    app.include_router(providers.router)
     app.include_router(settings.router)
     app.include_router(sse_router)
 

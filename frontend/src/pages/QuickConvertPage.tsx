@@ -1,19 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowUp,
+  ChevronDown,
+  ChevronUp,
   FileText,
   FolderOpen,
   Layers,
-  Play,
+  Paperclip,
   SlidersHorizontal,
   Sparkles,
-  Upload,
+  Volume2,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
 import { FileBrowserModal } from "../components/FileBrowserModal";
-import { Badge, Button, Card, Input, Select, Textarea, cn } from "../components/ui";
+import { Badge, Button, Input, ModelPicker, Select, StatusDot, cn } from "../components/ui";
+import { useAudioDock } from "../lib/audio";
 import { getPlatformBridge } from "../lib/bridge";
 
 const LANGUAGES = [
@@ -29,13 +33,13 @@ const LANGUAGES = [
   { code: "hi", label: "Hindi" },
 ];
 
-const OUTPUT_FORMATS = ["wav", "mp3", "flac", "opus", "m4b"];
+const OUTPUT_FORMATS = ["m4b", "mp3", "wav", "flac", "opus"];
 const SUBTITLE_MODES = [
-  "Disabled",
-  "Line",
-  "Sentence",
-  "Sentence + Comma",
-  "Sentence + Highlighting",
+  { value: "Disabled", label: "Subtitles: Off" },
+  { value: "Sentence", label: "Subtitles: Sentence" },
+  { value: "Sentence + Comma", label: "Subtitles: Phrase" },
+  { value: "Sentence + Highlighting", label: "Subtitles: Highlight" },
+  { value: "Line", label: "Subtitles: Line" },
 ];
 
 type SelectedSource =
@@ -47,29 +51,32 @@ export function QuickConvertPage() {
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const bridge = getPlatformBridge();
+  const { playWavBlob } = useAudioDock();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [inputMode, setInputMode] = useState<"files" | "text">("files");
   const [sources, setSources] = useState<SelectedSource[]>([]);
   const [dragOver, setDragOver] = useState(false);
 
-  const [directTitle, setDirectTitle] = useState("Untitled Text");
+  const [directTitle, setDirectTitle] = useState("");
   const [directText, setDirectText] = useState("");
 
+  const [provider, setProvider] = useState("kokoro");
   const [language, setLanguage] = useState("en-US");
   const [voice, setVoice] = useState("af_heart");
   const [speed, setSpeed] = useState(1.0);
-  const [outputFormat, setOutputFormat] = useState("wav");
+  const [supertonicSteps, setSupertonicSteps] = useState(5);
+  const [outputFormat, setOutputFormat] = useState("m4b");
   const [subtitleMode, setSubtitleMode] = useState("Sentence");
+  const [subtitleFormat, setSubtitleFormat] = useState("srt");
   const [saveMode, setSaveMode] = useState("save_next_to_input");
   const [outputFolder, setOutputFolder] = useState("");
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [subtitleFormat, setSubtitleFormat] = useState("srt");
   const [useGpu, setUseGpu] = useState(true);
   const [generateEpub3, setGenerateEpub3] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
 
   const [browserOpen, setBrowserOpen] = useState<"file" | "folder" | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -85,23 +92,10 @@ export function QuickConvertPage() {
     staleTime: 30_000,
   });
 
-  useEffect(() => {
-    const s = settingsData?.settings;
-    if (!s) return;
-    if (typeof s.default_voice === "string" && s.default_voice) setVoice(s.default_voice);
-    if (typeof s.speed === "number") setSpeed(s.speed);
-    if (typeof s.output_format === "string") setOutputFormat(s.output_format);
-    if (typeof s.subtitle_mode === "string") setSubtitleMode(s.subtitle_mode);
-    if (typeof s.subtitle_format === "string") setSubtitleFormat(s.subtitle_format);
-    if (typeof s.save_mode === "string") setSaveMode(s.save_mode);
-    if (typeof s.use_gpu === "boolean") setUseGpu(s.use_gpu);
-    if (typeof s.generate_epub3 === "boolean") setGenerateEpub3(s.generate_epub3);
-  }, [settingsData]);
-
-  const { data: catalogData } = useQuery({
-    queryKey: ["voice-catalog"],
-    queryFn: api.getVoiceCatalog,
-    staleTime: 120_000,
+  const { data: providersData } = useQuery({
+    queryKey: ["providers"],
+    queryFn: api.getProviders,
+    staleTime: 60_000,
   });
 
   const { data: profilesData } = useQuery({
@@ -116,23 +110,67 @@ export function QuickConvertPage() {
     staleTime: 60_000,
   });
 
+  const { data: jobsData } = useQuery({
+    queryKey: ["jobs"],
+    queryFn: () => api.listJobs(),
+    staleTime: 10_000,
+  });
+
+  useEffect(() => {
+    const s = settingsData?.settings;
+    if (!s) return;
+    if (typeof s.default_tts_provider === "string" && s.default_tts_provider) {
+      setProvider(s.default_tts_provider);
+    }
+    if (typeof s.default_voice === "string" && s.default_voice) setVoice(s.default_voice);
+    if (typeof s.speed === "number") setSpeed(s.speed);
+    if (typeof s.supertonic_total_steps === "number") setSupertonicSteps(s.supertonic_total_steps);
+    if (typeof s.output_format === "string") setOutputFormat(s.output_format);
+    if (typeof s.subtitle_mode === "string") setSubtitleMode(s.subtitle_mode);
+    if (typeof s.subtitle_format === "string") setSubtitleFormat(s.subtitle_format);
+    if (typeof s.save_mode === "string") setSaveMode(s.save_mode);
+    if (typeof s.use_gpu === "boolean") setUseGpu(s.use_gpu);
+    if (typeof s.generate_epub3 === "boolean") setGenerateEpub3(s.generate_epub3);
+  }, [settingsData]);
+
+  const providers = providersData?.providers ?? [];
+  const activeProviderMeta = providers.find((p) => p.id === provider) ?? providers[0];
+
   const voiceOptions = useMemo(() => {
-    const profiles = Object.keys(profilesData?.profiles ?? {}).map((name) => ({
-      value: `profile:${name}`,
-      label: `Profile: ${name}`,
-    }));
-    const kokoro = (catalogData?.kokoro ?? []).map((v) => ({
+    const profiles = Object.entries(profilesData?.profiles ?? {})
+      .filter(([, cfg]) => !cfg.provider || String(cfg.provider) === provider)
+      .map(([name]) => ({
+        value: `profile:${name}`,
+        label: `Profile · ${name}`,
+      }));
+
+    const baseVoices = (activeProviderMeta?.voices ?? []).map((v) => ({
       value: v.id,
-      label: `${v.display_name} (${v.language_label}, ${v.gender})`,
+      label:
+        v.language_label && v.gender && v.gender !== "Neutral"
+          ? `${v.display_name} (${v.language_label}, ${v.gender})`
+          : v.display_name || v.id,
     }));
-    return [...profiles, ...kokoro];
-  }, [catalogData, profilesData]);
+    return [...profiles, ...baseVoices];
+  }, [activeProviderMeta, profilesData, provider]);
+
+  const handleProviderChange = (nextId: string) => {
+    setProvider(nextId);
+    const meta = providers.find((p) => p.id === nextId);
+    if (meta?.default_voice) {
+      setVoice(meta.default_voice);
+    } else if (meta?.voices?.[0]) {
+      setVoice(meta.voices[0].id);
+    }
+  };
 
   const currentOptions = useMemo(
     () => ({
+      tts_provider: provider,
       language,
       voice,
       speed,
+      supertonic_total_steps: supertonicSteps,
       output_format: outputFormat,
       subtitle_mode: subtitleMode,
       subtitle_format: subtitleFormat,
@@ -146,10 +184,12 @@ export function QuickConvertPage() {
       language,
       outputFolder,
       outputFormat,
+      provider,
       saveMode,
       speed,
       subtitleFormat,
       subtitleMode,
+      supertonicSteps,
       useGpu,
       voice,
     ]
@@ -200,12 +240,35 @@ export function QuickConvertPage() {
     setDirectText((prev) => (prev ? `${prev.trimEnd()}\n${snippet}\n` : `${snippet}\n`));
   };
 
+  const handlePreviewVoice = async () => {
+    setError(null);
+    setPreviewBusy(true);
+    try {
+      const sample = directText.trim().slice(0, 140) || "This is a quick preview of the selected voice and model.";
+      const blob = await api.previewVoice({
+        text: sample,
+        voice,
+        language,
+        speed,
+        tts_provider: provider,
+        supertonic_total_steps: supertonicSteps,
+      });
+      playWavBlob(blob, `${activeProviderMeta?.name ?? provider} · ${voice}`, voice);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Voice preview failed");
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const hasContent = sources.length > 0 || directText.trim().length > 0;
+
   const handleConvertNow = async () => {
     setError(null);
     setSubmitting(true);
     try {
-      if (inputMode === "text") {
-        if (!directText.trim()) throw new Error("Enter some text to convert.");
+      if (sources.length === 0) {
+        if (!directText.trim()) throw new Error("Attach a file or paste text first.");
         const job = await api.createJob({
           direct_text: directText,
           original_filename: directTitle.trim() ? `${directTitle.trim()}.txt` : "direct_text.txt",
@@ -215,8 +278,6 @@ export function QuickConvertPage() {
         navigate(`/jobs/${encodeURIComponent(job.id)}`);
         return;
       }
-
-      if (sources.length === 0) throw new Error("Add at least one file first.");
 
       const allPaths = sources.every((s) => s.kind === "path");
       if (allPaths) {
@@ -264,343 +325,457 @@ export function QuickConvertPage() {
     setSubmitting(true);
     try {
       let draft;
-      if (inputMode === "text") {
-        if (!directText.trim()) throw new Error("Enter some text first.");
-        draft = await api.createTextDraft(directText, directTitle.trim() || "Direct Text", currentOptions);
-      } else {
+      if (sources.length > 0) {
         const first = sources[0];
-        if (!first) throw new Error("Select a file to open in Studio.");
         draft =
           first.kind === "upload"
             ? await api.uploadDraft(first.file)
             : await api.createPathDraft(first.path, currentOptions);
         await api.updateDraft(draft.id, { options: currentOptions });
+      } else {
+        if (!directText.trim()) throw new Error("Attach a file or enter text to open in Studio.");
+        draft = await api.createTextDraft(
+          directText,
+          directTitle.trim() || "Direct Text",
+          currentOptions
+        );
       }
       navigate(`/studio/${encodeURIComponent(draft.id)}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to prepare studio draft");
+      setError(err instanceof Error ? err.message : "Failed to open Studio");
     } finally {
       setSubmitting(false);
     }
   };
 
+  const recentJobs = (jobsData?.jobs ?? []).slice(0, 3);
+
   return (
-    <div className="mx-auto max-w-3xl space-y-5 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">New Conversion</h1>
-          <p className="text-sm text-[var(--text-muted)]">
-            Drop an EPUB, PDF, Markdown, text, or subtitle file—or paste text directly.
-          </p>
-        </div>
-        <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
-          <button
-            type="button"
-            onClick={() => setInputMode("files")}
-            className={cn(
-              "rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer",
-              inputMode === "files"
-                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "text-[var(--text-muted)]"
-            )}
-          >
-            Files &amp; Books
-          </button>
-          <button
-            type="button"
-            onClick={() => setInputMode("text")}
-            className={cn(
-              "rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer",
-              inputMode === "text"
-                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                : "text-[var(--text-muted)]"
-            )}
-          >
-            Paste Text
-          </button>
-        </div>
+    <div className="mx-auto flex min-h-[calc(100vh-8rem)] max-w-3xl flex-col justify-center py-6 space-y-6">
+      {/* Centered Hero Prompt Header */}
+      <div className="text-center space-y-2">
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight">
+          What would you like to listen to?
+        </h1>
+        <p className="text-sm text-[var(--text-muted)]">
+          Drop a book, document, or subtitle file—or start typing below.
+        </p>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-500">
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-500">
           {error}
         </div>
       )}
 
-      {inputMode === "files" ? (
-        <Card
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragOver(true);
+      {/* Unified Floating Composer */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          if (e.dataTransfer.files?.length) addLocalFiles(e.dataTransfer.files);
+        }}
+        style={{ boxShadow: "var(--composer-shadow)" }}
+        className={cn(
+          "rounded-3xl border bg-[var(--surface)] transition-all",
+          dragOver
+            ? "border-[var(--accent)] ring-2 ring-[var(--accent)]/20"
+            : "border-[var(--border-strong)]"
+        )}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept=".epub,.pdf,.txt,.md,.markdown,.srt,.ass,.vtt"
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) addLocalFiles(e.target.files);
+            e.target.value = "";
           }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            if (e.dataTransfer.files?.length) addLocalFiles(e.dataTransfer.files);
-          }}
-          className={cn(
-            "border-dashed p-6 transition-colors",
-            dragOver && "border-[var(--accent)] bg-[var(--accent-soft)]"
-          )}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".epub,.pdf,.txt,.md,.markdown,.srt,.ass,.vtt"
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) addLocalFiles(e.target.files);
-              e.target.value = "";
-            }}
-          />
+        />
 
-          <div className="flex flex-col items-center text-center">
-            <div className="mb-3 rounded-xl bg-[var(--surface-elevated)] p-3 text-[var(--accent)]">
-              <Upload className="h-6 w-6" />
-            </div>
-            <p className="text-sm font-medium">
-              Drag &amp; drop files here (single or batch)
-            </p>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              Supports .epub, .pdf, .txt, .md, .srt, .vtt, .ass
-            </p>
-            <div className="mt-4 flex flex-wrap justify-center gap-2">
-              <Button variant="secondary" onClick={() => void handleNativeOrBrowserPick()}>
-                <Upload className="h-4 w-4" />
-                Choose Files
-              </Button>
-              {(caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0) && (
-                <Button variant="secondary" onClick={() => setBrowserOpen("file")}>
-                  <FolderOpen className="h-4 w-4" />
-                  Browse Path
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {sources.length > 0 && (
-            <div className="mt-5 divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--bg)]">
-              {sources.map((item, idx) => (
-                <div
-                  key={`${item.name}-${idx}`}
-                  className="flex items-center justify-between px-3 py-2 text-sm"
+        {/* Attached Files Strip */}
+        {sources.length > 0 && (
+          <div className="flex flex-wrap gap-2 border-b border-[var(--border)] px-4 pt-3.5 pb-3">
+            {sources.map((item, idx) => (
+              <div
+                key={`${item.name}-${idx}`}
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] px-3 py-1 text-xs"
+              >
+                <FileText className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span className="max-w-48 truncate font-medium">{item.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setSources((prev) => prev.filter((_, i) => i !== idx))}
+                  className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                  aria-label="Remove file"
                 >
-                  <span className="flex items-center gap-2 truncate">
-                    <FileText className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                    <span className="truncate font-medium">{item.name}</span>
-                    <Badge>{item.kind === "path" ? "Path" : "Upload"}</Badge>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSources((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
-                    aria-label="Remove file"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Text Input Area */}
+        <div className="px-4 pt-3.5 pb-2">
+          {directText.length > 0 && sources.length === 0 && (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <Input
+                value={directTitle}
+                onChange={(e) => setDirectTitle(e.target.value)}
+                placeholder="Optional audiobook title..."
+                className="h-8 max-w-xs border-transparent bg-[var(--surface-elevated)] text-xs"
+              />
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => insertMarker(`<<VOICE:${voice}>>`)}
+                  className="rounded-full bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  + Voice Marker
+                </button>
+                <button
+                  type="button"
+                  onClick={() => insertMarker("<<CHAPTER_MARKER:New Chapter>>")}
+                  className="rounded-full bg-[var(--surface-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  + Chapter
+                </button>
+              </div>
             </div>
           )}
-        </Card>
-      ) : (
-        <Card className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Input
-              value={directTitle}
-              onChange={(e) => setDirectTitle(e.target.value)}
-              placeholder="Title"
-              className="max-w-xs"
-            />
-            <div className="flex flex-wrap gap-1.5">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => insertMarker(`<<VOICE:${voice}>>`)}
-              >
-                + Voice Marker
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => insertMarker("<<CHAPTER_MARKER:New Chapter>>")}
-              >
-                + Chapter Marker
-              </Button>
-            </div>
-          </div>
-          <Textarea
-            rows={9}
+
+          <textarea
+            rows={directText ? 6 : 3}
             value={directText}
             onChange={(e) => setDirectText(e.target.value)}
-            placeholder="Paste text, Markdown, or timestamped script here..."
+            placeholder={
+              sources.length > 0
+                ? "Files attached above. Click Studio to customize chapters & speakers, or press Start."
+                : "Paste text, Markdown, or drag and drop EPUB, PDF, TXT, or SRT files here..."
+            }
+            disabled={sources.length > 0}
+            className="w-full resize-none bg-transparent text-sm leading-relaxed text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
           />
-          <div className="text-right text-xs text-[var(--text-muted)]">
-            {directText.length.toLocaleString()} characters
-          </div>
-        </Card>
-      )}
+        </div>
 
-      {/* Inline Quick Options */}
-      <Card className="p-4 space-y-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">Language</span>
-            <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
-              {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.label}
-                </option>
-              ))}
-            </Select>
-          </label>
+        {/* Inline Pill Controls Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pb-3 pt-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void handleNativeOrBrowserPick()}
+              className="border border-[var(--border)] bg-[var(--surface-elevated)] text-[var(--text)]"
+              title="Upload or pick files"
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+              Attach
+            </Button>
 
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">Voice / Profile</span>
-            <Select value={voice} onChange={(e) => setVoice(e.target.value)}>
-              {voiceOptions.length === 0 ? (
-                <option value={voice}>{voice}</option>
-              ) : (
-                voiceOptions.map((v) => (
-                  <option key={v.value} value={v.value}>
-                    {v.label}
-                  </option>
-                ))
-              )}
-            </Select>
-          </label>
+            {(caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setBrowserOpen("file")}
+                className="border border-[var(--border)]"
+                title="Browse server/local folder path"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Browse
+              </Button>
+            )}
 
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">Format</span>
-            <Select value={outputFormat} onChange={(e) => setOutputFormat(e.target.value)}>
+            {providers.length > 0 && (
+              <ModelPicker
+                compact
+                providers={providers.map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  description: p.description,
+                  version: p.version,
+                  source: p.source,
+                  voiceCount: p.voices.length,
+                }))}
+                value={provider}
+                onChange={handleProviderChange}
+                onManageModels={() => navigate("/models")}
+              />
+            )}
+
+            <div className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] pl-2.5 pr-1 h-8">
+              <select
+                value={voice}
+                onChange={(e) => setVoice(e.target.value)}
+                aria-label="Voice"
+                className="max-w-44 bg-transparent text-xs font-medium text-[var(--text)] focus:outline-none cursor-pointer"
+              >
+                {voiceOptions.length === 0 ? (
+                  <option value={voice}>{voice}</option>
+                ) : (
+                  voiceOptions.map((v) => (
+                    <option key={v.value} value={v.value}>
+                      {v.label}
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                disabled={previewBusy}
+                onClick={() => void handlePreviewVoice()}
+                title="Preview selected voice"
+                className="ml-1 inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-40"
+              >
+                <Volume2 className={cn("h-3.5 w-3.5", previewBusy && "animate-pulse")} />
+              </button>
+            </div>
+
+            <select
+              value={outputFormat}
+              onChange={(e) => setOutputFormat(e.target.value)}
+              aria-label="Output format"
+              className="h-8 rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] px-2.5 text-xs font-medium text-[var(--text)] focus:outline-none cursor-pointer"
+            >
               {OUTPUT_FORMATS.map((fmt) => (
                 <option key={fmt} value={fmt}>
                   {fmt.toUpperCase()}
                 </option>
               ))}
-            </Select>
-          </label>
+            </select>
 
-          <label className="space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">Subtitles</span>
-            <Select value={subtitleMode} onChange={(e) => setSubtitleMode(e.target.value)}>
-              {SUBTITLE_MODES.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </Select>
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="space-y-1">
-            <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
-              <span>Speed</span>
-              <span className="font-mono text-[var(--text)]">{speed.toFixed(2)}x</span>
-            </div>
-            <input
-              type="range"
-              min={0.5}
-              max={2.5}
-              step={0.05}
-              value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value))}
-              className="w-full accent-[var(--accent)]"
-            />
-          </label>
-
-          <div className="space-y-1">
-            <span className="text-xs font-medium text-[var(--text-muted)]">Save Location</span>
-            <div className="flex gap-2">
-              <Select value={saveMode} onChange={(e) => setSaveMode(e.target.value)}>
-                <option value="save_next_to_input">Save next to input</option>
-                <option value="save_to_desktop">Save to Desktop</option>
-                <option value="choose_output_folder">Choose output folder</option>
-                <option value="default_output">Default output directory</option>
-              </Select>
-              {saveMode === "choose_output_folder" && (
-                <Button size="sm" variant="secondary" onClick={() => void handleFolderPick()}>
-                  <FolderOpen className="h-4 w-4" />
-                </Button>
+            <button
+              type="button"
+              onClick={() => setShowOptions((v) => !v)}
+              className={cn(
+                "inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border)] px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                showOptions
+                  ? "bg-[var(--accent-soft)] text-[var(--text)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)]"
               )}
-            </div>
-            {saveMode === "choose_output_folder" && outputFolder && (
-              <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                {outputFolder}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {showAdvanced && (
-          <div className="grid grid-cols-1 gap-3 border-t border-[var(--border)] pt-3 sm:grid-cols-3">
-            <label className="space-y-1">
-              <span className="text-xs font-medium text-[var(--text-muted)]">Subtitle Format</span>
-              <Select value={subtitleFormat} onChange={(e) => setSubtitleFormat(e.target.value)}>
-                <option value="srt">SRT</option>
-                <option value="vtt">WebVTT</option>
-                <option value="ass">ASS (Centered / Karaoke)</option>
-              </Select>
-            </label>
-            <label className="flex items-center gap-2 pt-5 text-sm">
-              <input
-                type="checkbox"
-                checked={useGpu}
-                onChange={(e) => setUseGpu(e.target.checked)}
-              />
-              <span>Use GPU acceleration</span>
-            </label>
-            <label className="flex items-center gap-2 pt-5 text-sm">
-              <input
-                type="checkbox"
-                checked={generateEpub3}
-                onChange={(e) => setGenerateEpub3(e.target.checked)}
-              />
-              <span>Generate EPUB 3 package</span>
-            </label>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setShowAdvanced((v) => !v)}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            {showAdvanced ? "Hide Advanced" : "Advanced"}
-          </Button>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              disabled={submitting || (inputMode === "files" && sources.length === 0)}
-              onClick={() => void handleOpenInStudio()}
             >
-              <Layers className="h-4 w-4" />
-              Open in Studio
-            </Button>
-            <Button
-              variant="primary"
-              size="lg"
-              disabled={submitting}
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Options
+              {showOptions ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {hasContent && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={submitting}
+                onClick={() => void handleOpenInStudio()}
+                title="Edit chapters, assign speakers, and fine-tune pronunciations"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Studio
+              </Button>
+            )}
+            <button
+              type="button"
+              disabled={submitting || !hasContent}
               onClick={() => void handleConvertNow()}
+              title="Start conversion"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
             >
               {submitting ? (
-                <Sparkles className="h-4 w-4 animate-spin" />
+                <Sparkles className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Play className="h-4 w-4" />
+                <ArrowUp className="h-3.5 w-3.5" />
               )}
-              {sources.length > 1 && inputMode === "files"
-                ? `Convert ${sources.length} Files`
-                : "Convert Now"}
-            </Button>
+              <span>
+                {sources.length > 1 ? `Convert ${sources.length}` : "Convert"}
+              </span>
+            </button>
           </div>
         </div>
-      </Card>
+
+        {/* Collapsible Clear Options Drawer */}
+        {showOptions && (
+          <div className="border-t border-[var(--border)] bg-[var(--sidebar-bg)] rounded-b-3xl p-4 space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">Language</span>
+                <Select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                  {LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">Subtitles</span>
+                <Select value={subtitleMode} onChange={(e) => setSubtitleMode(e.target.value)}>
+                  {SUBTITLE_MODES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">Subtitle Format</span>
+                <Select value={subtitleFormat} onChange={(e) => setSubtitleFormat(e.target.value)}>
+                  <option value="srt">SRT (Standard)</option>
+                  <option value="vtt">WebVTT</option>
+                  <option value="ass">ASS (Styled / Karaoke)</option>
+                </Select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="space-y-1">
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
+                  <span>Speech Speed</span>
+                  <span className="font-mono text-[var(--text)]">{speed.toFixed(2)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.5}
+                  step={0.05}
+                  value={speed}
+                  onChange={(e) => setSpeed(Number(e.target.value))}
+                  className="w-full accent-[var(--accent)]"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <span className="text-xs font-medium text-[var(--text-muted)]">Where to Save Output</span>
+                <div className="flex gap-2">
+                  <Select value={saveMode} onChange={(e) => setSaveMode(e.target.value)}>
+                    <option value="save_next_to_input">Same folder as input file</option>
+                    <option value="save_to_desktop">Desktop folder</option>
+                    <option value="choose_output_folder">Pick a custom folder...</option>
+                    <option value="default_output">Abogen default output folder</option>
+                  </Select>
+                  {saveMode === "choose_output_folder" && (
+                    <Button size="sm" variant="secondary" onClick={() => void handleFolderPick()}>
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
+                {saveMode === "choose_output_folder" && outputFolder && (
+                  <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                    {outputFolder}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {provider === "supertonic" && (
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
+                  <span>SuperTonic Quality Steps (higher = richer, slower)</span>
+                  <span className="font-mono text-[var(--text)]">{supertonicSteps}</span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={15}
+                  step={1}
+                  value={supertonicSteps}
+                  onChange={(e) => setSupertonicSteps(Number(e.target.value))}
+                  className="w-full accent-[var(--accent)]"
+                />
+              </label>
+            )}
+
+            <div className="flex flex-wrap gap-5 pt-1 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={useGpu}
+                  onChange={(e) => setUseGpu(e.target.checked)}
+                />
+                <span>Use GPU acceleration when available</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={generateEpub3}
+                  onChange={(e) => setGenerateEpub3(e.target.checked)}
+                />
+                <span>Include synchronized EPUB 3 audiobook</span>
+              </label>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Subtle Quick-Action Suggestions & Recent Conversions */}
+      {!hasContent && (
+        <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => void handleNativeOrBrowserPick()}
+            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          >
+            Convert an EPUB or PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/voices")}
+            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          >
+            Blend custom voices
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/models")}
+            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          >
+            Configure AI models
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/books")}
+            className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          >
+            Browse Calibre library
+          </button>
+        </div>
+      )}
+
+      {recentJobs.length > 0 && (
+        <div className="space-y-2 pt-2">
+          <div className="flex items-center justify-between text-xs text-[var(--text-muted)] px-1">
+            <span>Recent activity</span>
+            <Link to="/queue" className="hover:text-[var(--text)]">
+              View all &rarr;
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {recentJobs.map((job) => (
+              <Link
+                key={job.id}
+                to={`/jobs/${encodeURIComponent(job.id)}`}
+                className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs hover:bg-[var(--surface-elevated)] transition-colors"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <StatusDot status={job.state.status} />
+                  <span className="truncate font-medium">
+                    {job.original_filename || "Untitled"}
+                  </span>
+                </span>
+                <Badge>{String(job.request.output_format ?? "wav").toUpperCase()}</Badge>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
 
       <FileBrowserModal
         open={browserOpen !== null}

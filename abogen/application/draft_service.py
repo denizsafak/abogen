@@ -253,6 +253,7 @@ _UPDATABLE_DRAFT_FIELDS = frozenset({
     "normalization_overrides",
     "options",
     "is_timestamp_text",
+    "cover_image_path",
     "cover_image_mime",
 })
 
@@ -385,6 +386,8 @@ class DraftService:
                 draft.options.update(value)
             elif key == "metadata_tags" and isinstance(value, Mapping):
                 draft.metadata_tags.update(value)
+            elif key == "cover_image_path":
+                draft.cover_image_path = Path(value) if value else None
             else:
                 setattr(draft, key, value)
         if "chapters" in patch:

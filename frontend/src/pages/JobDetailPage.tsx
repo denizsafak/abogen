@@ -45,8 +45,8 @@ export function JobDetailPage() {
 
   if (isLoading || !job) {
     return (
-      <div className="mx-auto max-w-5xl py-10 text-center text-sm text-[var(--text-muted)]">
-        Loading job details...
+      <div className="mx-auto max-w-5xl py-16 text-center text-sm text-[var(--text-muted)]">
+        Loading conversion job...
       </div>
     );
   }
@@ -69,7 +69,7 @@ export function JobDetailPage() {
   const isActive = st === "pending" || st === "running" || st === "paused";
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <Link to="/queue">
@@ -82,6 +82,7 @@ export function JobDetailPage() {
             {job.original_filename || "Conversion Job"}
           </h1>
           <Badge>{st}</Badge>
+          <Badge>{String(job.request.tts_provider ?? "kokoro")}</Badge>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -138,7 +139,7 @@ export function JobDetailPage() {
       </div>
 
       {notice && (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-sm">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-elevated)] px-4 py-2.5 text-xs">
           {notice}
         </div>
       )}
@@ -150,7 +151,7 @@ export function JobDetailPage() {
           <span>{job.state.etr_str ? `ETR: ${job.state.etr_str}` : "Ready"}</span>
         </div>
         {job.state.error && (
-          <div className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-500">
+          <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
             {job.state.error}
           </div>
         )}
@@ -158,11 +159,12 @@ export function JobDetailPage() {
 
       {st === "completed" && (
         <Card className="p-4 space-y-3">
-          <h2 className="text-sm font-semibold">Output Artifacts</h2>
+          <h2 className="text-sm font-semibold">Output Files</h2>
           <div className="flex flex-wrap gap-2">
             {job.result.audio_path && (
               <>
                 <Button
+                  size="sm"
                   variant="primary"
                   onClick={() =>
                     playTrack({
@@ -171,15 +173,15 @@ export function JobDetailPage() {
                     })
                   }
                 >
-                  <Volume2 className="h-4 w-4" />
+                  <Volume2 className="h-3.5 w-3.5" />
                   Play Audio
                 </Button>
                 <a
                   href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/audio`}
                   download
                 >
-                  <Button variant="secondary">
-                    <Download className="h-4 w-4" />
+                  <Button size="sm" variant="secondary">
+                    <Download className="h-3.5 w-3.5" />
                     Download Audio
                   </Button>
                 </a>
@@ -190,9 +192,9 @@ export function JobDetailPage() {
                 href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/subtitle`}
                 download
               >
-                <Button variant="secondary">
-                  <Download className="h-4 w-4" />
-                  Download Subtitles
+                <Button size="sm" variant="secondary">
+                  <Download className="h-3.5 w-3.5" />
+                  Subtitles
                 </Button>
               </a>
             )}
@@ -201,20 +203,21 @@ export function JobDetailPage() {
                 href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/epub3`}
                 download
               >
-                <Button variant="secondary">
-                  <Download className="h-4 w-4" />
-                  Download EPUB 3
+                <Button size="sm" variant="secondary">
+                  <Download className="h-3.5 w-3.5" />
+                  EPUB 3
                 </Button>
               </a>
             )}
             <Link to={`/jobs/${encodeURIComponent(job.id)}/reader`}>
-              <Button variant="secondary">
-                <BookOpen className="h-4 w-4" />
-                Open in Reader
+              <Button size="sm" variant="secondary">
+                <BookOpen className="h-3.5 w-3.5" />
+                Open Reader
               </Button>
             </Link>
             {caps?.local_machine && job.result.audio_path && (
               <Button
+                size="sm"
                 variant="secondary"
                 onClick={async () => {
                   try {
@@ -224,11 +227,12 @@ export function JobDetailPage() {
                   }
                 }}
               >
-                <FolderOpen className="h-4 w-4" />
-                Reveal in Folder
+                <FolderOpen className="h-3.5 w-3.5" />
+                Reveal Folder
               </Button>
             )}
             <Button
+              size="sm"
               variant="secondary"
               onClick={async () => {
                 try {
@@ -239,7 +243,7 @@ export function JobDetailPage() {
                 }
               }}
             >
-              <Send className="h-4 w-4" />
+              <Send className="h-3.5 w-3.5" />
               Send to Audiobookshelf
             </Button>
           </div>
@@ -248,7 +252,7 @@ export function JobDetailPage() {
 
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Live Logs ({logs.length})</h2>
+          <h2 className="text-sm font-semibold">Activity Log ({logs.length})</h2>
           <Input
             value={logSearch}
             onChange={(e) => setLogSearch(e.target.value)}
@@ -256,9 +260,9 @@ export function JobDetailPage() {
             className="h-8 max-w-xs text-xs"
           />
         </div>
-        <div className="max-h-96 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-xs space-y-1">
+        <div className="max-h-96 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--sidebar-bg)] p-3 font-mono text-xs space-y-1">
           {logs.length === 0 ? (
-            <div className="text-[var(--text-muted)]">No log entries yet.</div>
+            <div className="text-[var(--text-muted)]">Waiting for log output...</div>
           ) : (
             logs.map((entry) => {
               const level = String(entry.data.level ?? "info");

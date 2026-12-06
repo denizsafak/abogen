@@ -7,14 +7,14 @@ export function AudioDock() {
   if (!track) return null;
 
   return (
-    <div className="border-t border-[var(--border)] bg-[var(--surface)] px-4 py-2.5">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3">
+    <div className="border-t border-[var(--border)] bg-[var(--sidebar-bg)] px-4 py-2.5">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--text)]">
             <Volume2 className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <div className="truncate text-xs font-semibold">{track.title}</div>
+            <div className="truncate text-xs font-medium">{track.title}</div>
             {track.subtitle && (
               <div className="truncate text-[11px] text-[var(--text-muted)]">{track.subtitle}</div>
             )}

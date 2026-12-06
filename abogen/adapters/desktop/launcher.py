@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import secrets
 import socket
 import sys
@@ -17,10 +18,18 @@ from urllib.parse import quote
 
 import abogen.shutdown as abogen_shutdown
 from abogen.adapters.desktop.hosts import DesktopHost, select_desktop_host
+from abogen.adapters.http.console_log import (
+    attach_event_bus_logger,
+    configure_server_logging,
+    print_cli_error,
+    print_startup_banner,
+)
 from abogen.adapters.http.runtime import AppRuntime, create_default_runtime
 from abogen.adapters.http.server import start_background_server
 from abogen.bootstrap import bootstrap_process
-from abogen.utils import setup_console_logging
+from abogen.domain.device import select_device
+from abogen.tts_plugin.plugin_manager import get_plugin_manager
+from abogen.utils import get_user_settings_dir
 
 _log = logging.getLogger("abogen.desktop.launcher")
 
@@ -93,12 +102,13 @@ def launch_desktop(
     host_pref: Optional[str] = None,
     port: int = 0,
     open_browser: bool = True,
+    verbose: bool = False,
     desktop_host: Optional[DesktopHost] = None,
     runtime: Optional[AppRuntime] = None,
 ) -> int:
     """Start loopback FastAPI server, open the selected DesktopHost, and shut down cleanly."""
     bootstrap_process()
-    setup_console_logging()
+    configure_server_logging(verbose=verbose)
 
     resolved_host = "127.0.0.1"
     resolved_port = port or find_free_port(resolved_host)
@@ -132,11 +142,13 @@ def launch_desktop(
         if runtime.shutdown_callback is None:
             runtime.shutdown_callback = shutdown_event.set
 
+    unsubscribe_events = attach_event_bus_logger(runtime.event_bus)
     next_path = register_initial_files(runtime, files or [])
     server, thread = start_background_server(
         host=resolved_host,
         port=resolved_port,
         runtime=runtime,
+        verbose=verbose,
     )
 
     try:
@@ -154,6 +166,27 @@ def launch_desktop(
         else:
             launch_url = f"http://{resolved_host}:{resolved_port}{next_path or '/'}"
 
+        try:
+            device = select_device().upper()
+        except Exception:
+            device = "CPU"
+        try:
+            providers = [m.name for m in get_plugin_manager().list_plugins()]
+        except Exception:
+            providers = ["kokoro"]
+        settings_dir = Path(
+            os.environ.get("ABOGEN_SETTINGS_DIR") or get_user_settings_dir()
+        )
+        print_startup_banner(
+            mode="Desktop App",
+            host_shell=host_obj.host_name,
+            url=f"http://{resolved_host}:{resolved_port}/",
+            device=device,
+            providers=providers,
+            outputs_dir=runtime.outputs_dir,
+            settings_dir=settings_dir,
+        )
+
         host_obj.start(
             launch_url,
             title="abogen",
@@ -163,6 +196,7 @@ def launch_desktop(
         return 0
     finally:
         shutdown_event.set()
+        unsubscribe_events()
         server.should_exit = True
         thread.join(timeout=5.0)
         if own_runtime:
@@ -173,37 +207,63 @@ def launch_desktop(
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="abogen",
-        description="Launch the Abogen desktop application.",
+        description="Launch Abogen with a single unified UI (desktop window or browser).",
+        epilog=(
+            "Window modes (--window / --host):\n"
+            "  auto     Best option for this OS (Chromium app window on Linux; WebView if available)\n"
+            "  webview  Built-in desktop window (requires optional 'abogen[desktop]')\n"
+            "  app      Standalone borderless window via Chrome/Edge/Chromium\n"
+            "  browser  Open in your default web browser tab\n\n"
+            "Other commands:\n"
+            "  abogen-web                 Start standalone HTTP server (Docker/LAN)\n"
+            "  abogen-cli convert book.epub   Convert headless in terminal\n"
+            "  abogen-pyqt                Launch legacy PyQt6 GUI (abogen[pyqt])"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
+        "--window",
         "--host",
+        dest="host",
         choices=("auto", "webview", "app", "browser"),
         default=None,
-        help="Desktop shell preference (default: auto or $ABOGEN_DESKTOP_HOST)",
+        help="How to open the UI window (auto, webview, app, browser)",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=0,
-        help="Loopback HTTP port (default: ephemeral free port)",
+        help="Local port to bind on 127.0.0.1 (default: automatic free port)",
     )
     parser.add_argument(
         "--no-browser",
         action="store_true",
-        help="Do not automatically open a browser window in browser fallback mode",
+        help="Start the backend without opening a browser window automatically",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show detailed debug and HTTP access logs in the terminal",
     )
     parser.add_argument(
         "files",
         nargs="*",
-        help="Optional book or text files to open in Studio on launch",
+        help="Optional book, text, or subtitle files to open right away",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
-    return launch_desktop(
-        files=args.files,
-        host_pref=args.host,
-        port=args.port,
-        open_browser=not args.no_browser,
-    )
+    try:
+        return launch_desktop(
+            files=args.files,
+            host_pref=args.host,
+            port=args.port,
+            open_browser=not args.no_browser,
+            verbose=bool(args.verbose),
+        )
+    except (RuntimeError, ValueError) as exc:
+        configure_server_logging(verbose=bool(args.verbose))
+        print_cli_error("Failed to launch Abogen", str(exc))
+        return 1
 
 
 if __name__ == "__main__":  # pragma: no cover

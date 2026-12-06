@@ -1,55 +1,103 @@
 """Plugin Manager
 
 Provides a simple interface for consumers to access TTS engines via the
-new Plugin Architecture. Discovers, loads, and manages plugins from the
-plugins directory.
+Plugin Architecture. Discovers, loads, and manages built-in and user plugins.
 
 Usage:
     from abogen.tts_plugin.plugin_manager import get_plugin_manager
 
     manager = get_plugin_manager()
     engine = manager.create_engine("kokoro", language=Language.EN_US, device="cpu")
-    session = engine.create_session()
-    try:
-        result = session.synthesize("Hello world")
-    finally:
-        session.dispose()
 """
 
-from typing import Any, Dict, List, Optional, Type
+from __future__ import annotations
 
-from abogen.tts_plugin.engine import Engine, EngineSession
+import logging
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from abogen.tts_plugin.engine import Engine
 from abogen.tts_plugin.manifest import PluginManifest
-from abogen.tts_plugin.types import AudioFormat
+
+_log = logging.getLogger("abogen.plugins")
+
+
+def get_builtin_plugins_dir() -> Path:
+    """Return the built-in ``plugins/`` directory shipped with abogen."""
+    cwd_plugins = Path("plugins")
+    if cwd_plugins.is_dir():
+        return cwd_plugins.resolve()
+    return (Path(__file__).resolve().parent.parent.parent / "plugins").resolve()
+
+
+def get_user_plugins_dir() -> Path:
+    """Return the writable user-plugins directory inside abogen settings."""
+    try:
+        from abogen.utils import get_user_settings_dir
+
+        return (Path(get_user_settings_dir()) / "plugins").resolve()
+    except Exception:
+        return (Path.home() / ".abogen" / "plugins").resolve()
+
+
+def get_plugin_search_dirs(extra_dir: Optional[str] = None) -> List[tuple[Path, str]]:
+    """Return ``(directory, source_kind)`` pairs searched when discovering plugins."""
+    dirs: List[tuple[Path, str]] = []
+    seen: set[Path] = set()
+
+    def _add(path: Path, source: str) -> None:
+        try:
+            resolved = path.expanduser().resolve()
+        except Exception:
+            resolved = path
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        dirs.append((resolved, source))
+
+    if extra_dir is not None:
+        explicit = Path(extra_dir)
+        if not explicit.exists() and extra_dir == "plugins":
+            explicit = get_builtin_plugins_dir()
+        _add(explicit, "builtin")
+        return dirs
+
+    _add(get_builtin_plugins_dir(), "builtin")
+    _add(get_user_plugins_dir(), "user")
+
+    env_dirs = os.environ.get("ABOGEN_PLUGINS_DIR", "")
+    for item in env_dirs.split(os.pathsep):
+        if item.strip():
+            _add(Path(item.strip()), "user")
+
+    return dirs
 
 
 class PluginManager:
-    """Manages TTS plugins and provides a simple interface for consumers."""
+    """Manages TTS plugins across built-in and user plugin directories."""
 
     def __init__(self) -> None:
         self._plugins: Dict[str, dict] = {}
         self._engines: Dict[str, Engine] = {}
+        self._load_errors: List[Dict[str, str]] = []
         self._loaded = False
 
-    def discover(self, plugins_dir: str = "plugins") -> None:
-        """Discover and load all plugins from the given directory."""
-        import os
-        from pathlib import Path
+    def discover(self, plugins_dir: Optional[str] = None) -> None:
+        """Discover and load all plugins from built-in/user dirs or explicit ``plugins_dir``."""
         from abogen.tts_plugin.loader import load_plugin_from_dir
 
         self._plugins.clear()
         self._engines.clear()
+        self._load_errors.clear()
 
-        plugins_path = Path(plugins_dir)
-        if not plugins_path.exists():
-            if plugins_dir == "plugins":
-                plugins_path = Path(__file__).resolve().parent.parent.parent / "plugins"
-            if not plugins_path.exists():
-                self._loaded = True
-                return
+        for search_path, source_kind in get_plugin_search_dirs(plugins_dir):
+            if not search_path.exists() or not search_path.is_dir():
+                continue
 
-        for entry in plugins_path.iterdir():
-            if entry.is_dir() and (entry / "__init__.py").exists():
+            for entry in sorted(search_path.iterdir(), key=lambda p: p.name.lower()):
+                if not entry.is_dir() or not (entry / "__init__.py").exists():
+                    continue
                 try:
                     result = load_plugin_from_dir(entry)
                     if result.success and result.manifest is not None:
@@ -57,12 +105,38 @@ class PluginManager:
                             "manifest": result.manifest,
                             "create_engine": result.create_engine,
                             "module": result.module,
+                            "source": source_kind,
+                            "path": str(entry.resolve()),
                         }
-                except Exception as e:
-                    # Log error but continue with other plugins
-                    print(f"Warning: Failed to load plugin from {entry}: {e}")
+                    else:
+                        err = result.error or "Invalid plugin manifest or entry point"
+                        _log.warning("Skipped plugin %s: %s", entry.name, err)
+                        self._load_errors.append(
+                            {
+                                "dir": str(entry),
+                                "name": entry.name,
+                                "source": source_kind,
+                                "error": err,
+                            }
+                        )
+                except Exception as exc:
+                    _log.warning("Failed to load plugin from %s: %s", entry, exc)
+                    self._load_errors.append(
+                        {
+                            "dir": str(entry),
+                            "name": entry.name,
+                            "source": source_kind,
+                            "error": str(exc),
+                        }
+                    )
 
         self._loaded = True
+
+    def reload(self, plugins_dir: Optional[str] = None) -> None:
+        """Dispose cached engines and re-scan plugin directories."""
+        self.dispose_all()
+        self._loaded = False
+        self.discover(plugins_dir)
 
     def _ensure_loaded(self) -> None:
         """Ensure plugins have been discovered."""
@@ -73,6 +147,23 @@ class PluginManager:
         """Return manifests for all loaded plugins."""
         self._ensure_loaded()
         return [info["manifest"] for info in self._plugins.values()]
+
+    def list_load_errors(self) -> List[Dict[str, str]]:
+        """Return plugin load errors recorded during the last discovery pass."""
+        self._ensure_loaded()
+        return list(self._load_errors)
+
+    def get_plugin_source(self, plugin_id: str) -> str:
+        """Return ``'builtin'`` or ``'user'`` for a loaded plugin."""
+        info = self.get_plugin(plugin_id)
+        if not info:
+            return "builtin"
+        return str(info.get("source") or "builtin")
+
+    def get_plugin_path(self, plugin_id: str) -> Optional[str]:
+        """Return filesystem path of a loaded plugin directory."""
+        info = self.get_plugin(plugin_id)
+        return str(info["path"]) if info and info.get("path") else None
 
     def get_plugin(self, plugin_id: str) -> Optional[dict]:
         """Get plugin info by ID."""
@@ -85,19 +176,7 @@ class PluginManager:
         return plugin_id in self._plugins
 
     def create_engine(self, plugin_id: str, **kwargs: Any) -> Engine:
-        """Create an engine instance for the given plugin.
-
-        Args:
-            plugin_id: The plugin identifier (e.g., "kokoro")
-            **kwargs: Arguments passed to the engine constructor
-
-        Returns:
-            An Engine instance
-
-        Raises:
-            KeyError: If plugin_id is not found
-            Exception: If engine creation fails
-        """
+        """Create an engine instance for the given plugin."""
         self._ensure_loaded()
 
         if plugin_id not in self._plugins:
@@ -105,25 +184,17 @@ class PluginManager:
 
         plugin_info = self._plugins[plugin_id]
         create_engine_func = plugin_info["create_engine"]
-
-        # Create engine using the plugin's factory
-        engine = create_engine_func(**kwargs)
-        return engine
+        return create_engine_func(**kwargs)
 
     def get_or_create_engine(self, plugin_id: str, **kwargs: Any) -> Engine:
-        """Get an existing engine or create a new one.
-
-        Engines are cached by plugin_id. If you need multiple instances
-        with different parameters, use create_engine() directly.
-        """
+        """Get an existing engine or create a new one cached by ``plugin_id``."""
         self._ensure_loaded()
 
-        cache_key = plugin_id
-        if cache_key in self._engines:
-            return self._engines[cache_key]
+        if plugin_id in self._engines:
+            return self._engines[plugin_id]
 
         engine = self.create_engine(plugin_id, **kwargs)
-        self._engines[cache_key] = engine
+        self._engines[plugin_id] = engine
         return engine
 
     def dispose_all(self) -> None:
@@ -132,11 +203,10 @@ class PluginManager:
             try:
                 engine.dispose()
             except Exception:
-                pass  # dispose() should never raise
+                pass
         self._engines.clear()
 
 
-# Global singleton
 _manager: Optional[PluginManager] = None
 
 
@@ -154,3 +224,13 @@ def reset_plugin_manager() -> None:
     if _manager is not None:
         _manager.dispose_all()
     _manager = None
+
+
+__all__ = [
+    "PluginManager",
+    "get_builtin_plugins_dir",
+    "get_plugin_manager",
+    "get_plugin_search_dirs",
+    "get_user_plugins_dir",
+    "reset_plugin_manager",
+]

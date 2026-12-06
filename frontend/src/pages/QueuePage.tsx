@@ -45,27 +45,27 @@ export function QueuePage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Queue &amp; History</h1>
           <p className="text-sm text-[var(--text-muted)]">
-            Live conversion queue persisted in SQLite.
+            Track live conversions and revisit finished audiobooks.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+          <div className="inline-flex rounded-full border border-[var(--border)] bg-[var(--surface-elevated)] p-0.5">
             {(["all", "active", "completed", "failed"] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setFilter(tab)}
                 className={cn(
-                  "rounded-md px-2.5 py-1 text-xs font-medium capitalize cursor-pointer",
+                  "rounded-full px-3 py-1 text-xs font-medium capitalize transition-colors cursor-pointer",
                   filter === tab
-                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                    : "text-[var(--text-muted)]"
+                    ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)]"
                 )}
               >
                 {tab}
@@ -87,12 +87,12 @@ export function QueuePage() {
       </div>
 
       {isLoading ? (
-        <Card className="p-8 text-center text-sm text-[var(--text-muted)]">Loading jobs...</Card>
+        <Card className="p-10 text-center text-sm text-[var(--text-muted)]">Loading jobs...</Card>
       ) : jobs.length === 0 ? (
         <EmptyState
           icon={<ListOrdered className="h-6 w-6" />}
           title="No jobs matching this view"
-          description="Start a new conversion from the home page to see live progress here."
+          description="Start a new conversion from the home workspace to track progress here."
           action={
             <Link to="/">
               <Button variant="primary">New Conversion</Button>
@@ -111,11 +111,12 @@ export function QueuePage() {
                     <StatusDot status={st} />
                     <Link
                       to={`/jobs/${encodeURIComponent(job.id)}`}
-                      className="truncate text-sm font-semibold hover:text-[var(--accent)]"
+                      className="truncate text-sm font-semibold hover:underline"
                     >
                       {job.original_filename || "Untitled Conversion"}
                     </Link>
                     <Badge tone={renderTone(st)}>{st}</Badge>
+                    <Badge>{String(job.request.tts_provider ?? "kokoro")}</Badge>
                     <Badge>{String(job.request.output_format ?? "wav").toUpperCase()}</Badge>
                   </div>
 
@@ -217,7 +218,7 @@ export function QueuePage() {
                 )}
 
                 {job.state.error && (
-                  <div className="rounded-lg bg-red-500/10 px-3 py-1.5 text-xs text-red-500">
+                  <div className="rounded-xl bg-red-500/10 px-3 py-1.5 text-xs text-red-500">
                     {job.state.error}
                   </div>
                 )}

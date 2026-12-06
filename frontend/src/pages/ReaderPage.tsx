@@ -57,7 +57,7 @@ export function ReaderPage() {
 
   if (isLoading || !manifest) {
     return (
-      <div className="mx-auto max-w-5xl py-10 text-center text-sm text-[var(--text-muted)]">
+      <div className="mx-auto max-w-5xl py-16 text-center text-sm text-[var(--text-muted)]">
         Loading reader...
       </div>
     );
@@ -67,7 +67,7 @@ export function ReaderPage() {
 
   return (
     <div className="flex h-[calc(100vh-7rem)] flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
         <div className="flex items-center gap-2 min-w-0">
           <Link to={`/jobs/${encodeURIComponent(manifest.job_id)}`}>
             <Button size="sm" variant="ghost">
@@ -80,7 +80,7 @@ export function ReaderPage() {
           <h1 className="truncate text-sm font-semibold">{manifest.title}</h1>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {manifest.epub_url && (
             <>
               <Button size="sm" onClick={() => setFontSize((s) => Math.max(80, s - 10))}>
@@ -112,7 +112,7 @@ export function ReaderPage() {
                     key={`${item.href}-${i}`}
                     type="button"
                     onClick={() => void renditionRef.current?.display(item.href)}
-                    className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-elevated)] cursor-pointer"
+                    className="block w-full truncate rounded-xl px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-elevated)] cursor-pointer"
                   >
                     {item.label}
                   </button>
@@ -127,7 +127,7 @@ export function ReaderPage() {
                         void audioRef.current.play();
                       }
                     }}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-elevated)] cursor-pointer"
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-elevated)] cursor-pointer"
                   >
                     <span className="truncate">{ch.title}</span>
                     <span className="ml-2 font-mono text-[10px] text-[var(--text-muted)]">
@@ -138,14 +138,14 @@ export function ReaderPage() {
           </Card>
         )}
 
-        <Card className="flex-1 overflow-hidden bg-white dark:bg-slate-900">
+        <Card className="flex-1 overflow-hidden bg-white dark:bg-[#1b1b1b]">
           {manifest.epub_url ? (
             <div ref={viewerRef} className="h-full w-full" />
           ) : (
             <div className="flex h-full flex-col items-center justify-center p-8 text-center">
               <h2 className="text-base font-semibold">{manifest.title}</h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Audio-only playback mode (enable &ldquo;Generate EPUB 3 package&rdquo; for synchronized text view).
+                Audio-only playback mode (enable EPUB 3 export in Options/Studio for synchronized text).
               </p>
             </div>
           )}

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
@@ -160,6 +161,44 @@ def analyze_draft_entities(draft_id: str, request: Request) -> DraftResponse:
         "stats": asdict(result.stats),
     }
     updated = runtime.draft_service.update(draft_id, {"entity_summary": summary})
+    return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
+
+
+@router.get("/{draft_id}/cover")
+def get_draft_cover(draft_id: str, request: Request) -> FileResponse:
+    draft = _get_runtime(request).draft_service.get(draft_id)
+    if draft is None or not draft.cover_image_path:
+        raise HTTPException(status_code=404, detail="Cover image not found")
+    cover_path = Path(draft.cover_image_path)
+    if not cover_path.is_file():
+        raise HTTPException(status_code=404, detail="Cover file missing on disk")
+    return FileResponse(cover_path, media_type=draft.cover_image_mime or "image/jpeg")
+
+
+@router.post("/{draft_id}/cover", response_model=DraftResponse)
+async def upload_draft_cover(
+    draft_id: str,
+    request: Request,
+    file: UploadFile = File(...),
+) -> DraftResponse:
+    runtime = _get_runtime(request)
+    draft = runtime.draft_service.get(draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+
+    ext = Path(file.filename or "cover.jpg").suffix.lower() or ".jpg"
+    if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+        raise HTTPException(status_code=400, detail="Unsupported cover format (use JPG, PNG, or WebP)")
+
+    cover_dir = runtime.uploads_dir / "covers"
+    cover_dir.mkdir(parents=True, exist_ok=True)
+    target = cover_dir / f"{draft_id}_{uuid.uuid4().hex[:8]}{ext}"
+    target.write_bytes(await file.read())
+    mime = file.content_type or ("image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg"))
+    updated = runtime.draft_service.update(
+        draft_id,
+        {"cover_image_path": str(target), "cover_image_mime": mime},
+    )
     return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
 
 
