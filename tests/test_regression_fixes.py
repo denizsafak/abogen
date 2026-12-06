@@ -44,6 +44,20 @@ def test_currency_pronunciation():
     assert "five cents" in normalized.lower()
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("£5", "five pounds sterling"),
+        ("£1.00", "one pound sterling"),
+        ("£1,000", "one thousand pounds sterling"),
+    ],
+)
+def test_whole_pound_amounts_drop_zero_pence(text: str, expected: str) -> None:
+    normalized = normalize(f"It costs {text} today.").lower()
+    assert expected in normalized
+    assert "zero pence" not in normalized
+
+
 def test_url_pronunciation():
     # https://www.amazon.com -> amazon dot com
     normalized = normalize("https://www.amazon.com")

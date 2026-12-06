@@ -1990,9 +1990,12 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
                 amount, to="currency", currency=currency_code, lang=language
             )
 
-            # Remove "zero cents" if present
-            # Patterns: ", zero cents", " and zero cents"
-            words = words.replace(", zero cents", "").replace(" and zero cents", "")
+            # Remove "zero cents" / "zero pence" if present
+            # Patterns: ", zero <subunit>", " and zero <subunit>"
+            for subunit in ("cents", "pence"):
+                words = words.replace(f", zero {subunit}", "").replace(
+                    f" and zero {subunit}", ""
+                )
             return words
         except Exception:
             return match.group(0)
