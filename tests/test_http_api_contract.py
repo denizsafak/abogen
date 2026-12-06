@@ -321,3 +321,26 @@ def test_sse_replay_and_token_scrub_filter(tmp_path: Path) -> None:
     assert flt.filter(rec) is True
     assert "supersecret123" not in rec.getMessage()
     assert "?t=<redacted>" in rec.getMessage()
+
+
+def test_built_frontend_assets_served_when_present(tmp_path: Path) -> None:
+    from abogen.adapters.http.app import DEFAULT_STATIC_DIR
+
+    index_file = DEFAULT_STATIC_DIR / "index.html"
+    assert index_file.exists(), "Run `cd frontend && npm run build` before testing built SPA"
+
+    runtime, _ = _make_test_runtime(tmp_path)
+    app = create_api_app(runtime)
+    try:
+        with TestClient(app) as client:
+            root_resp = client.get("/")
+            assert root_resp.status_code == 200
+            assert "<div id=\"root\"></div>" in root_resp.text
+            for cdn in ("unpkg.com", "jsdelivr.net", "cdnjs.cloudflare.com", "fonts.googleapis.com"):
+                assert cdn not in root_resp.text
+
+            queue_resp = client.get("/queue")
+            assert queue_resp.status_code == 200
+            assert "<div id=\"root\"></div>" in queue_resp.text
+    finally:
+        runtime.close()

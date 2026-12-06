@@ -99,6 +99,7 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["abogen", "plugins"]
+artifacts = ["abogen/adapters/http/static/**"]
 
 
 [tool.hatch.version]
