@@ -365,6 +365,10 @@ def execute_conversion(
     )
     logging.debug("[executor] Base voice resolved: provider=%s voice=%s speed=%s", base_provider, base_voice_choice, base_speed)
 
+    from abogen.domain.audio_buffer import SAMPLE_RATE as _DEFAULT_SAMPLE_RATE
+
+    target_sample_rate = 44100 if base_provider == "supertonic" else _DEFAULT_SAMPLE_RATE
+
     # Use ExitStack for resource management
     with ExitStack() as stack:
         # Open merged audio sink
@@ -379,6 +383,7 @@ def execute_conversion(
                     request.output_format,
                     metadata=meta,
                     cancel_check=check_cancelled,
+                    sample_rate=target_sample_rate,
                 )
             )
             result.audio_path = audio_path
@@ -407,6 +412,7 @@ def execute_conversion(
             max_subtitle_words=request.subtitle.max_words,
             language=request.language,
             use_spacy_segmentation=use_spacy,
+            sample_rate=target_sample_rate,
         )
 
         # Chapter directory
@@ -457,9 +463,18 @@ def execute_conversion(
         chapter_works, upcoming = tee(prepare_chapters())
         speech = SpeechQueue(job for work in upcoming for job in work.jobs())
 
+        on_live_plan = getattr(events, "on_live_plan", None)
         on_live_chapter = getattr(events, "on_live_chapter", None)
         on_live_segment = getattr(events, "on_live_segment", None)
         on_live_flush = getattr(events, "on_live_flush", None)
+
+        if callable(on_live_plan):
+            on_live_plan(
+                [
+                    {"index": idx - 1, "title": ch.title}
+                    for idx, ch in enumerate(plan.chapters, 1)
+                ]
+            )
 
         def speak(
             job: SpeechJob,
@@ -518,6 +533,7 @@ def execute_conversion(
                         chapter_path,
                         request.save.separate_chapters_format,
                         cancel_check=check_cancelled,
+                        sample_rate=target_sample_rate,
                     )
                 )
                 result.chapter_paths.append(chapter_path)
@@ -571,6 +587,7 @@ def execute_conversion(
                         chapter_sink=chapter_sink,
                         audio_sink=audio_sink,
                         stats=stats,
+                        sample_rate=target_sample_rate,
                     )
 
             # Process heading
@@ -582,6 +599,7 @@ def execute_conversion(
                         chapter_sink=chapter_sink,
                         audio_sink=audio_sink,
                         stats=stats,
+                        sample_rate=target_sample_rate,
                     )
 
             # Process body segments
@@ -642,6 +660,7 @@ def execute_conversion(
                     chapter_sink=chapter_sink,
                     audio_sink=audio_sink,
                     stats=stats,
+                    sample_rate=target_sample_rate,
                 )
 
             # Close chapter sink
@@ -684,6 +703,7 @@ def execute_conversion(
                     chapter_sink=None,
                     audio_sink=audio_sink,
                     stats=stats,
+                    sample_rate=target_sample_rate,
                 )
 
             outro_start = stats.current_time
@@ -787,11 +807,12 @@ def _append_silence(
     chapter_sink: Optional[AudioSink],
     audio_sink: Optional[AudioSink],
     stats: SegmentStats,
+    sample_rate: int = 24000,
 ) -> None:
     """Append silence to sinks."""
     from abogen.domain.audio_buffer import create_silence
 
-    silence = create_silence(duration)
+    silence = create_silence(duration, sample_rate=sample_rate)
     if silence.size == 0:
         return
     if chapter_sink:

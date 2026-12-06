@@ -37,8 +37,8 @@ export function CommandPalette({
 
   const actions = useMemo(
     () => [
-      { id: "library", label: STRINGS.nav.library, icon: Library, run: () => navigate("/") },
-      { id: "new", label: STRINGS.nav.newAudiobook, icon: Plus, run: () => navigate("/new") },
+      { id: "new", label: STRINGS.nav.newAudiobook, icon: Plus, run: () => navigate("/") },
+      { id: "library", label: STRINGS.nav.library, icon: Library, run: () => navigate("/library") },
       { id: "voices", label: STRINGS.nav.voices, icon: Mic2, run: () => navigate("/voices") },
       { id: "settings", label: STRINGS.nav.settings, icon: Settings, run: () => navigate("/settings") },
       {

@@ -19,10 +19,19 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { BookCover } from "../components/books/BookCover";
-import { Badge, Button, Card, ProgressBar, StatusBadge } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  ProgressBar,
+  StatusBadge,
+  cn,
+} from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayer } from "../lib/bookPlayer";
+import { CORNER_RADIUS, Squircle } from "../lib/squircle";
+import { useToast } from "../lib/toast";
 
 function formatDuration(seconds?: number | null): string {
   if (!seconds || seconds <= 0) return "--";
@@ -35,22 +44,34 @@ function formatDuration(seconds?: number | null): string {
   return `${secs}s`;
 }
 
+function formatClockTime(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
 /**
- * Redesigned Book Detail page with cover art, metadata, primary Play / Reader
- * actions, Export menu, interactive Chapter List with per-chapter voice override
- * & regeneration, and collapsible diagnostic logs.
+ * Redesigned editorial Book Detail page synchronized with backend playback progress
+ * so Resume, Pause, Read & Listen, and chapter playback match the Library view.
  */
 export function BookDetailPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { loadBook } = useBookPlayer();
+  const { activeBook, playing, togglePlay, loadBook, getBookProgress } =
+    useBookPlayer();
+  const { success, error: toastError } = useToast();
 
   const [exportOpen, setExportOpen] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
-  const [voiceTargetChapter, setVoiceTargetChapter] = useState<number | null>(null);
+  const [voiceTargetChapter, setVoiceTargetChapter] = useState<number | null>(
+    null,
+  );
   const [busyChapter, setBusyChapter] = useState<number | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const exportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -74,12 +95,6 @@ export function BookDetailPage() {
     enabled: Boolean(jobId),
   });
 
-  const { data: eventsData } = useQuery({
-    queryKey: ["job-events", jobId],
-    queryFn: () => api.getJobEvents(jobId!),
-    enabled: Boolean(jobId) && logsOpen,
-  });
-
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
@@ -94,7 +109,7 @@ export function BookDetailPage() {
 
   if (isLoading || !job) {
     return (
-      <div className="mx-auto max-w-5xl py-16 text-center text-sm text-[var(--c-ink-2)]">
+      <div className="mx-auto max-w-4xl py-16 text-center text-sm text-[var(--c-ink-3)]">
         Loading audiobook...
       </div>
     );
@@ -113,13 +128,41 @@ export function BookDetailPage() {
   const author = meta?.author || "";
   const chapters = chaptersData?.chapters ?? [];
   const providers = providersData?.providers ?? [];
-  const logs = (eventsData?.events ?? []).filter((e) => e.type === "job.log");
 
-  const startPlayback = (startTime = 0) => {
+  const bookId = `job:${job.id}`;
+  const saved = getBookProgress(bookId, {
+    jobId: job.id,
+    audioPath: job.result.audio_path,
+  });
+  const totalDur =
+    saved?.duration_seconds && saved.duration_seconds > 0
+      ? saved.duration_seconds
+      : meta?.duration_seconds ?? 0;
+  const hasResume =
+    !isActive &&
+    Boolean(saved) &&
+    (saved?.position_seconds ?? 0) > 2 &&
+    !saved?.completed &&
+    (totalDur <= 0 || (saved?.position_seconds ?? 0) < totalDur - 5);
+  const listenRatio =
+    hasResume && saved && totalDur > 0
+      ? Math.min(0.99, Math.max(0.01, saved.position_seconds / totalDur))
+      : 0;
+  const isPlayingThis =
+    playing &&
+    (activeBook?.jobId === job.id ||
+      activeBook?.id === bookId ||
+      (Boolean(job.result.audio_path) &&
+        activeBook?.audioPath === job.result.audio_path));
+
+  const startPlayback = (explicitStartTime?: number) => {
     loadBook(
       {
-        id: `job:${job.id}`,
+        id: bookId,
+        bookId,
         jobId: job.id,
+        audioPath: job.result.audio_path ?? undefined,
+        readable: st === "completed" || st === "running" || st === "paused",
         title,
         author,
         coverUrl: `/api/jobs/${encodeURIComponent(job.id)}/cover`,
@@ -128,31 +171,38 @@ export function BookDetailPage() {
           : null,
         isLive: isActive,
       },
-      { autoPlay: true, startTime }
+      {
+        autoPlay: true,
+        ...(typeof explicitStartTime === "number"
+          ? { startTime: explicitStartTime }
+          : {}),
+      },
     );
   };
 
   const handleRegenerateChapter = async (
     chapterIndex: number,
-    overrides: { voice?: string; tts_provider?: string; tts_model?: string } = {}
+    overrides: { voice?: string; tts_provider?: string; tts_model?: string } = {},
   ) => {
     setBusyChapter(chapterIndex);
     try {
       const nextJob = await api.regenerateJobChapter(job.id, chapterIndex, overrides);
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      setNotice(`Queued updated version of "${title}".`);
+      success(`Queued updated version of "${title}".`);
       navigate(`/books/${encodeURIComponent(nextJob.id)}`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to regenerate chapter");
     } finally {
       setBusyChapter(null);
     }
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 animate-fade-up">
+    <div className="mx-auto max-w-4xl space-y-6 animate-fade-up">
       {/* Top Breadcrumb */}
       <div className="flex items-center justify-between gap-2">
         <Link
-          to="/"
+          to="/library"
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
@@ -160,14 +210,8 @@ export function BookDetailPage() {
         </Link>
       </div>
 
-      {notice && (
-        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-600 dark:text-emerald-400">
-          {notice}
-        </div>
-      )}
-
       {/* Editorial Book Header */}
-      <Card className="p-5 space-y-5">
+      <Card className="p-5 sm:p-6 space-y-5">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
           <BookCover
             title={title}
@@ -176,9 +220,11 @@ export function BookDetailPage() {
             size="lg"
           />
 
-          <div className="min-w-0 flex-1 space-y-3">
+          <div className="min-w-0 flex-1 space-y-3.5">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={st} />
+              {(isActive || st === "failed" || st === "cancelled") && (
+                <StatusBadge status={st} />
+              )}
               <Badge>{String(job.request.output_format ?? "m4b").toUpperCase()}</Badge>
               {meta?.voice_label && <Badge>{meta.voice_label}</Badge>}
             </div>
@@ -187,12 +233,14 @@ export function BookDetailPage() {
               <h1 className="text-2xl font-semibold tracking-tight text-[var(--c-ink)]">
                 {title}
               </h1>
-              {author && <p className="mt-0.5 text-sm text-[var(--c-ink-2)]">{author}</p>}
+              {author && (
+                <p className="mt-0.5 text-sm text-[var(--c-ink-2)]">{author}</p>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--c-ink-2)]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--c-ink-3)]">
               <span className="inline-flex items-center gap-1.5">
-                <Clock className="h-3.5 w-3.5 text-[var(--c-ink-3)]" />
+                <Clock className="h-3.5 w-3.5" />
                 {formatDuration(meta?.duration_seconds)}
               </span>
               <span>{chapters.length || meta?.chapter_count || 1} chapters</span>
@@ -205,15 +253,40 @@ export function BookDetailPage() {
               </span>
             </div>
 
-            {/* Primary Actions */}
+            {/* Unified Primary Actions */}
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {(job.result.audio_path || st === "running" || st === "paused") && (
                 <Button
-                  variant="accent"
-                  onClick={() => startPlayback(0)}
+                  variant={isPlayingThis ? "primary" : "accent"}
+                  onClick={() => {
+                    if (isPlayingThis) {
+                      togglePlay();
+                    } else {
+                      startPlayback();
+                    }
+                  }}
                 >
-                  {isActive ? <Headphones className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                  {isActive ? STRINGS.library.listenLive : STRINGS.library.playBook}
+                  {isPlayingThis ? (
+                    <>
+                      <Pause className="h-4 w-4" />
+                      Pause
+                    </>
+                  ) : isActive ? (
+                    <>
+                      <Headphones className="h-4 w-4" />
+                      {STRINGS.library.listenLive}
+                    </>
+                  ) : hasResume ? (
+                    <>
+                      <Play className="h-4 w-4 fill-current" />
+                      {STRINGS.library.resume}
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4 fill-current" />
+                      {STRINGS.library.playBook}
+                    </>
+                  )}
                 </Button>
               )}
 
@@ -224,6 +297,18 @@ export function BookDetailPage() {
                     {STRINGS.library.readBook}
                   </Button>
                 </Link>
+              )}
+
+              {hasResume && job.result.audio_path && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => startPlayback(0)}
+                  title="Restart from beginning"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Start over
+                </Button>
               )}
 
               {/* Export Dropdown */}
@@ -238,12 +323,19 @@ export function BookDetailPage() {
                     <ChevronDown className="h-3.5 w-3.5" />
                   </Button>
                   {exportOpen && (
-                    <div className="absolute left-0 top-10 z-30 w-56 rounded-2xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 shadow-2xl space-y-0.5 text-xs">
+                    <Squircle
+                      radius={CORNER_RADIUS.md}
+                      borderWidth={1}
+                      borderColor="var(--c-border-strong)"
+                      shadow="2xl"
+                      wrapperClassName="animate-popover-in absolute left-0 top-11 z-30 w-56"
+                      className="w-full bg-[var(--c-surface)] p-1.5 space-y-0.5 text-xs"
+                    >
                       {job.result.audio_path && (
                         <a
                           href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/audio`}
                           download
-                          className="flex items-center gap-2 rounded-xl px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
+                          className="flex items-center gap-2 rounded-lg px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                           onClick={() => setExportOpen(false)}
                         >
                           <Download className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
@@ -254,7 +346,7 @@ export function BookDetailPage() {
                         <a
                           href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/subtitle`}
                           download
-                          className="flex items-center gap-2 rounded-xl px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
+                          className="flex items-center gap-2 rounded-lg px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                           onClick={() => setExportOpen(false)}
                         >
                           <Download className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
@@ -265,7 +357,7 @@ export function BookDetailPage() {
                         <a
                           href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/epub3`}
                           download
-                          className="flex items-center gap-2 rounded-xl px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
+                          className="flex items-center gap-2 rounded-lg px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                           onClick={() => setExportOpen(false)}
                         >
                           <Download className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
@@ -279,7 +371,7 @@ export function BookDetailPage() {
                             setExportOpen(false);
                             await api.openPath(job.result.audio_path!);
                           }}
-                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
                         >
                           <FolderOpen className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
                           Reveal in Folder
@@ -291,19 +383,21 @@ export function BookDetailPage() {
                           setExportOpen(false);
                           try {
                             await api.sendToAudiobookshelf(job.id);
-                            setNotice("Uploaded to Audiobookshelf.");
+                            success("Uploaded to Audiobookshelf.");
                           } catch (err) {
-                            setNotice(
-                              err instanceof Error ? err.message : "Audiobookshelf upload failed"
+                            toastError(
+                              err instanceof Error
+                                ? err.message
+                                : "Audiobookshelf upload failed",
                             );
                           }
                         }}
-                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
                       >
                         <Send className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
                         Send to Audiobookshelf
                       </button>
-                    </div>
+                    </Squircle>
                   )}
                 </div>
               )}
@@ -362,6 +456,29 @@ export function BookDetailPage() {
           </div>
         </div>
 
+        {/* Listening Resume Progress */}
+        {hasResume && saved && (
+          <div className="space-y-1.5 border-t border-[var(--c-border)] pt-4">
+            <div className="flex items-center justify-between text-xs text-[var(--c-ink-2)]">
+              <span>
+                {saved.chapter_title ? `${saved.chapter_title} · ` : ""}
+                {formatClockTime(saved.position_seconds)}
+                {totalDur > 0 ? ` / ${formatClockTime(totalDur)}` : ""}
+              </span>
+              <span className="font-mono text-[var(--c-ink-3)]">
+                {Math.round(listenRatio * 100)}% listened
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-border-strong)]/60">
+              <div
+                className="h-full rounded-full bg-[var(--c-accent)] transition-all"
+                style={{ width: `${Math.round(listenRatio * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Active Conversion Progress */}
         {isActive && (
           <div className="space-y-1.5 border-t border-[var(--c-border)] pt-4">
             <ProgressBar value={job.state.progress} accent />
@@ -382,97 +499,86 @@ export function BookDetailPage() {
         )}
       </Card>
 
-      {/* Chapters List */}
-      <Card className="p-5 space-y-3">
+      {/* Chapters Section */}
+      <Card className="p-5 sm:p-6 space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--c-ink)]">
             Chapters ({chapters.length})
           </h2>
         </div>
 
-        <div className="divide-y divide-[var(--c-border)] rounded-2xl border border-[var(--c-border)]">
-          {chapters.map((ch) => (
-            <div
-              key={ch.index}
-              className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-3">
-                <button
-                  type="button"
-                  disabled={ch.status !== "ready"}
-                  onClick={() => startPlayback(ch.start)}
-                  aria-label={`Play ${ch.title}`}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--c-border-strong)] bg-[var(--c-elevated)] text-[var(--c-ink)] hover:border-[var(--c-accent)] disabled:opacity-35 cursor-pointer"
-                >
-                  <Play className="h-3 w-3 ml-0.5" />
-                </button>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-medium text-[var(--c-ink)]">
-                    {ch.title}
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
-                    <span>{formatDuration(ch.duration)}</span>
-                    {ch.voice && <span>{ch.voice}</span>}
+        <div className="divide-y divide-[var(--c-border)]">
+          {chapters.map((ch) => {
+            const isSavedChapter =
+              hasResume && saved && saved.chapter_index === ch.index;
+            return (
+              <div
+                key={ch.index}
+                className={cn(
+                  "group flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs rounded-lg px-2 -mx-2 transition-colors",
+                  isSavedChapter
+                    ? "bg-[var(--c-accent-soft)]/30"
+                    : "hover:bg-[var(--c-hover)]/45",
+                )}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={ch.status !== "ready"}
+                    onClick={() => startPlayback(ch.start)}
+                    aria-label={`Play ${ch.title}`}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--c-elevated)] text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-accent-soft)] hover:text-[var(--c-accent)] disabled:opacity-35 cursor-pointer"
+                  >
+                    <Play className="h-3 w-3 ml-0.5 fill-current" />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          "truncate text-[13px] font-medium",
+                          isSavedChapter
+                            ? "text-[var(--c-accent)]"
+                            : "text-[var(--c-ink)]",
+                        )}
+                      >
+                        {ch.title}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
+                      <span>{formatDuration(ch.duration)}</span>
+                      {ch.voice && <span>· {ch.voice}</span>}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="flex items-center gap-2">
-                <StatusBadge status={ch.status} />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setVoiceTargetChapter(ch.index)}
-                  title="Override voice for this chapter"
-                >
-                  <Mic2 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Voice</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busyChapter !== null}
-                  onClick={() => void handleRegenerateChapter(ch.index)}
-                  title="Regenerate with this chapter configuration"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Regenerate</span>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  {ch.status !== "ready" && <StatusBadge status={ch.status} />}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setVoiceTargetChapter(ch.index)}
+                    title="Override voice for this chapter"
+                    className="opacity-70 group-hover:opacity-100"
+                  >
+                    <Mic2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Voice</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyChapter !== null}
+                    onClick={() => void handleRegenerateChapter(ch.index)}
+                    title="Regenerate with this chapter configuration"
+                    className="opacity-70 group-hover:opacity-100"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Regenerate</span>
+                  </Button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
-      </Card>
-
-      {/* Collapsible Diagnostics Log */}
-      <Card className="p-4 space-y-3">
-        <button
-          type="button"
-          onClick={() => setLogsOpen((o) => !o)}
-          className="flex w-full items-center justify-between text-left text-xs font-semibold text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
-        >
-          <span>Generation Logs</span>
-          <ChevronDown
-            className={`h-4 w-4 transition-transform ${logsOpen ? "rotate-180" : ""}`}
-          />
-        </button>
-
-        {logsOpen && (
-          <div className="max-h-72 overflow-y-auto rounded-xl border border-[var(--c-border)] bg-[var(--c-canvas)] p-3 font-mono text-[11.5px] space-y-1">
-            {logs.length === 0 ? (
-              <div className="text-[var(--c-ink-3)]">No log entries recorded.</div>
-            ) : (
-              logs.map((entry) => (
-                <div key={entry.seq} className="text-[var(--c-ink-2)]">
-                  <span className="mr-2 text-[var(--c-ink-3)]">
-                    [{new Date(entry.timestamp * 1000).toLocaleTimeString()}]
-                  </span>
-                  {String(entry.data.message ?? "")}
-                </div>
-              ))
-            )}
-          </div>
-        )}
       </Card>
 
       <VoicePickerModal
@@ -487,7 +593,6 @@ export function BookDetailPage() {
             : undefined
         }
         favoriteVoices={providersData?.favorite_voices ?? []}
-        disabledVoices={providersData?.disabled_voices ?? []}
         title="Override Chapter Voice"
         onSelect={({ providerId, modelId, voiceId }) => {
           if (voiceTargetChapter === null) return;

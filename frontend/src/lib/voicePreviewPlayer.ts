@@ -78,6 +78,12 @@ class InlineVoicePreviewController {
     }
   }
 
+  clearError(): void {
+    if (this.state.error !== null) {
+      this.emit({ ...this.state, error: null });
+    }
+  }
+
   async toggle(key: string, params: VoicePreviewParams): Promise<void> {
     if (this.state.playingKey === key || this.state.loadingKey === key) {
       this.stop();
@@ -159,5 +165,6 @@ export function useVoicePreview() {
     togglePreview: (key: string, params: VoicePreviewParams) =>
       voicePreviewController.toggle(key, params),
     stopPreview: () => voicePreviewController.stop(),
+    clearError: () => voicePreviewController.clearError(),
   };
 }

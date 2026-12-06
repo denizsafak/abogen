@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Squircle, useConcentricRadius } from "../../lib/squircle";
 import { cn } from "../ui";
 
 const COVER_PALETTES = [
@@ -38,10 +39,17 @@ export interface BookCoverProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<BookCoverProps["size"]>, string> = {
-  xs: "h-10 w-8 rounded-md text-[10px]",
-  sm: "h-12 w-9 rounded-lg text-xs",
-  md: "h-28 w-20 rounded-xl text-base",
-  lg: "h-40 w-28 rounded-2xl text-xl",
+  xs: "h-10 w-8 text-[10px]",
+  sm: "h-12 w-9 text-xs",
+  md: "h-28 w-20 text-base",
+  lg: "h-40 w-28 text-xl",
+};
+
+const BASE_COVER_RADIUS: Record<NonNullable<BookCoverProps["size"]>, number> = {
+  xs: 6,
+  sm: 8,
+  md: 11,
+  lg: 14,
 };
 
 /**
@@ -59,12 +67,17 @@ export function BookCover({
   const showImage = Boolean(coverUrl) && !imgFailed;
   const palette = COVER_PALETTES[hashTitle(title || "Book") % COVER_PALETTES.length];
   const initials = getInitials(title || "Book");
+  // Concentrically nest inside parent Squircle cards when present
+  const radius = useConcentricRadius(size === "sm" ? 14 : 16, BASE_COVER_RADIUS[size]);
 
   if (showImage && coverUrl) {
     return (
-      <div
+      <Squircle
+        radius={radius}
+        borderWidth={1}
+        borderColor="var(--c-border-strong)"
         className={cn(
-          "relative shrink-0 overflow-hidden border border-[var(--c-border-strong)] bg-[var(--c-elevated)] shadow-sm",
+          "relative shrink-0 bg-[var(--c-elevated)] shadow-sm",
           SIZE_CLASSES[size],
           className
         )}
@@ -76,14 +89,17 @@ export function BookCover({
           className="h-full w-full object-cover"
           loading="lazy"
         />
-      </div>
+      </Squircle>
     );
   }
 
   return (
-    <div
+    <Squircle
+      radius={radius}
+      borderWidth={1}
+      borderColor="rgba(255, 255, 255, 0.1)"
       className={cn(
-        "relative flex shrink-0 flex-col justify-between overflow-hidden border border-white/10 bg-gradient-to-br p-2 shadow-sm select-none",
+        "relative flex shrink-0 flex-col justify-between bg-gradient-to-br p-2 shadow-sm select-none",
         palette,
         SIZE_CLASSES[size],
         className
@@ -105,6 +121,6 @@ export function BookCover({
           )}
         </div>
       )}
-    </div>
+    </Squircle>
   );
 }

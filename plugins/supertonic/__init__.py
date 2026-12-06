@@ -33,23 +33,27 @@ from .engine import SuperTonicEngine
 
 
 def _load_supertonic_pipeline(language: Any = None) -> Any:
-    """Lazy-load SuperTonic dependencies and create pipeline."""
-    from plugins.supertonic.pipeline import SupertonicPipeline
+    """Lazy-load Supertonic 3 dependencies and create native 44.1 kHz pipeline."""
+    from plugins.supertonic.pipeline import (
+        SUPERTONIC_DEFAULT_STEPS,
+        SUPERTONIC_NATIVE_SAMPLE_RATE,
+        SupertonicPipeline,
+    )
 
     return SupertonicPipeline(
         language=language,
-        sample_rate=24000,
+        sample_rate=SUPERTONIC_NATIVE_SAMPLE_RATE,
         auto_download=True,
-        total_steps=5,
+        total_steps=SUPERTONIC_DEFAULT_STEPS,
     )
 
 
 PLUGIN_MANIFEST = PluginManifest(
     id="supertonic",
     name="SuperTonic",
-    version="0.1.0",
+    version="3.0.0",
     api_version="1.0",
-    description="SuperTonic TTS engine - fast high-quality text-to-speech",
+    description="Supertonic 3 multilingual ONNX TTS (44.1 kHz, 31 languages, offline)",
     author="SuperTonic Team",
     capabilities=("voice_list",),
     requires=RequirementManifest(
@@ -68,19 +72,19 @@ PLUGIN_MANIFEST = PluginManifest(
             ParameterManifest(
                 id="speed",
                 name="Speed",
-                description="Speech speed multiplier",
+                description="Speech speed multiplier (recommended 0.9 to 1.5)",
                 type="float",
-                default=1.0,
+                default=1.05,
                 min=0.7,
                 max=2.0,
-                step=0.1,
+                step=0.05,
             ),
             ParameterManifest(
                 id="total_steps",
                 name="Quality Steps",
-                description="Inference steps (higher = better quality, slower)",
+                description="Denoising steps (higher = better quality, slower; 8 recommended)",
                 type="int",
-                default=5,
+                default=8,
                 min=2,
                 max=15,
                 step=1,
@@ -91,16 +95,16 @@ PLUGIN_MANIFEST = PluginManifest(
         ),
     ),
     voices=(
-        VoiceManifest(id="M1", name="Male 1", tags=("male",)),
-        VoiceManifest(id="M2", name="Male 2", tags=("male",)),
-        VoiceManifest(id="M3", name="Male 3", tags=("male",)),
-        VoiceManifest(id="M4", name="Male 4", tags=("male",)),
-        VoiceManifest(id="M5", name="Male 5", tags=("male",)),
-        VoiceManifest(id="F1", name="Female 1", tags=("female",)),
-        VoiceManifest(id="F2", name="Female 2", tags=("female",)),
-        VoiceManifest(id="F3", name="Female 3", tags=("female",)),
-        VoiceManifest(id="F4", name="Female 4", tags=("female",)),
-        VoiceManifest(id="F5", name="Female 5", tags=("female",)),
+        VoiceManifest(id="M1", name="Male 1", tags=("male", "multilingual")),
+        VoiceManifest(id="M2", name="Male 2", tags=("male", "multilingual")),
+        VoiceManifest(id="M3", name="Male 3", tags=("male", "multilingual")),
+        VoiceManifest(id="M4", name="Male 4", tags=("male", "multilingual")),
+        VoiceManifest(id="M5", name="Male 5", tags=("male", "multilingual")),
+        VoiceManifest(id="F1", name="Female 1", tags=("female", "multilingual")),
+        VoiceManifest(id="F2", name="Female 2", tags=("female", "multilingual")),
+        VoiceManifest(id="F3", name="Female 3", tags=("female", "multilingual")),
+        VoiceManifest(id="F4", name="Female 4", tags=("female", "multilingual")),
+        VoiceManifest(id="F5", name="Female 5", tags=("female", "multilingual")),
     ),
 )
 

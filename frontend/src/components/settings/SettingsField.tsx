@@ -1,7 +1,9 @@
-import { RotateCcw } from "lucide-react";
+import { Monitor, Moon, RotateCcw, Sun } from "lucide-react";
 import type { SettingSchemaItem } from "../../api/types";
+import { useTheme, type ThemeMode } from "../../lib/theme";
 import { FolderPicker } from "../FolderPicker";
 import { Badge, Button, Input, Select, Switch, Textarea, cn } from "../ui";
+import { LanguageFlagIcon } from "../voices/VoiceIcons";
 
 const SEGMENTED_KEYS = new Set([
   "theme",
@@ -10,6 +12,54 @@ const SEGMENTED_KEYS = new Set([
   "normalization_apostrophe_mode",
   "normalization_numbers_year_style",
 ]);
+
+function ThemeSegmentedControl({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const { setTheme } = useTheme();
+  const choices: { id: ThemeMode; label: string; Icon: typeof Monitor }[] = [
+    { id: "system", label: "System", Icon: Monitor },
+    { id: "dark", label: "Dark", Icon: Moon },
+    { id: "light", label: "Light", Icon: Sun },
+  ];
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Appearance theme"
+      className="inline-flex w-full rounded-xl border border-[var(--c-border)] bg-[var(--c-canvas)] p-1 gap-1"
+    >
+      {choices.map(({ id, label, Icon }) => {
+        const active = value === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => {
+              onChange(id);
+              setTheme(id);
+            }}
+            className={cn(
+              "flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer",
+              active
+                ? "bg-[var(--c-elevated)] text-[var(--c-ink)] ring-1 ring-[var(--c-border-strong)]"
+                : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
+            )}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            <span>{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 const KOKORO_LANGUAGES = [
   { code: "a", label: "English (US)" },
@@ -132,18 +182,24 @@ export function SettingsField({
                   onChange(Array.from(next));
                 }}
                 className={cn(
-                  "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
                   active
                     ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
                     : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                 )}
               >
+                <LanguageFlagIcon code={lang.code} label={lang.label} />
                 {lang.label}
               </button>
             );
           })}
         </div>
       );
+    }
+
+    // 4.5. Icon segmented control for Appearance / Theme
+    if (item.key === "theme") {
+      return <ThemeSegmentedControl value={String(value ?? item.default ?? "system")} onChange={(v) => onChange(v)} />;
     }
 
     // 5. Segmented control for compact 2-3 choice enums

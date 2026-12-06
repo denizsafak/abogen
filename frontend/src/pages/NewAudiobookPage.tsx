@@ -3,31 +3,29 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
-  CheckCircle2,
   Download,
   FileText,
   FolderOpen,
   Plus,
   Search,
-  SlidersHorizontal,
   Sparkles,
   Upload,
-  X,
 } from "lucide-react";
 import { api, type ChapterEntry, type DraftDTO } from "../api/client";
 import { FileBrowserModal } from "../components/FileBrowserModal";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { ChapterEditorModal } from "../components/studio/ChapterEditorModal";
 import {
-  RightSettingsPanel,
+  BookSettingsPanel,
   type StudioOptionsState,
-} from "../components/studio/RightSettingsPanel";
+} from "../components/studio/BookSettingsPanel";
+import { ChapterEditorModal } from "../components/studio/ChapterEditorModal";
 import { StagedBookCard } from "../components/studio/StagedBookCard";
 import { Badge, Button, Card, Input, Modal, Select, Switch, Textarea, cn } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
-import { makeVoiceKey } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
 import { getPlatformBridge } from "../lib/bridge";
+import { CORNER_RADIUS, Squircle } from "../lib/squircle";
+import { useToast } from "../lib/toast";
 
 type IntakeTab = "upload" | "calibre" | "paste";
 
@@ -45,7 +43,7 @@ const DEFAULT_STUDIO_OPTIONS: StudioOptionsState = {
   voice: "af_heart",
   language: "en-US",
   speed: 1.0,
-  supertonic_total_steps: 5,
+  supertonic_total_steps: 8,
   output_format: "m4b",
   silence_between_chapters: 2.0,
   use_gpu: true,
@@ -126,9 +124,9 @@ function optionsFromSettings(settings?: Record<string, unknown>): StudioOptionsS
 }
 
 /**
- * Two-column New Audiobook Studio workspace with unified intake, automatic
- * Chapter Selection & Processed Text Editor modal, StagedBookCard, and
- * persistent RightSettingsPanel.
+ * Stacked single-column New Audiobook workspace with unified source intake,
+ * StagedBookCard, Chapter Selection & Processed Text Editor modal, and
+ * flat BookSettingsPanel directly underneath.
  */
 export function NewAudiobookPage() {
   const { draftId } = useParams<{ draftId?: string }>();
@@ -136,6 +134,7 @@ export function NewAudiobookPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const bridge = getPlatformBridge();
+  const { success, error: toastError } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const initialTabParam = searchParams.get("source") === "calibre" ? "calibre" : "upload";
@@ -144,8 +143,6 @@ export function NewAudiobookPage() {
   const [stagedDraft, setStagedDraft] = useState<DraftDTO | null>(null);
   const [stagingBusy, setStagingBusy] = useState(false);
   const [submitting, setSubmitting] = useState<"live" | "queue" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [queueToast, setQueueToast] = useState<string | null>(null);
 
   const [pasteTitle, setPasteTitle] = useState("");
   const [pasteText, setPasteText] = useState("");
@@ -154,7 +151,6 @@ export function NewAudiobookPage() {
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
   const [addApiOpen, setAddApiOpen] = useState(false);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   // Calibre state
@@ -241,7 +237,7 @@ export function NewAudiobookPage() {
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load draft");
+        if (!cancelled) toastError(err instanceof Error ? err.message : "Failed to load draft");
       });
     return () => {
       cancelled = true;
@@ -250,7 +246,6 @@ export function NewAudiobookPage() {
 
   const providers = providersData?.providers ?? [];
   const favoriteVoices = providersData?.favorite_voices ?? [];
-  const disabledVoices = providersData?.disabled_voices ?? [];
   const presets = providersData?.presets ?? [];
 
   const activeProviderMeta = providers.find((p) => p.id === options.tts_provider);
@@ -273,33 +268,30 @@ export function NewAudiobookPage() {
     setSpeakerMode(draft.speaker_mode || "single");
     setSpeakers(draft.speakers ?? {});
     setManualOverridesText("");
-    setQueueToast(null);
     if (!draft.is_subtitle && !draft.is_timestamp_text && draft.chapters.length > 0) {
       setChapterModalOpen(true);
     }
   };
 
   const handleStageFile = async (file: File) => {
-    setError(null);
     setStagingBusy(true);
     try {
       const draft = await api.uploadDraft(file);
       stageDraftAndOpenChapters(draft);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to read file");
+      toastError(err instanceof Error ? err.message : "Failed to read file");
     } finally {
       setStagingBusy(false);
     }
   };
 
   const handleStagePath = async (path: string) => {
-    setError(null);
     setStagingBusy(true);
     try {
       const draft = await api.createPathDraft(path, options as unknown as Record<string, unknown>);
       stageDraftAndOpenChapters(draft);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load book");
+      toastError(err instanceof Error ? err.message : "Failed to load book");
     } finally {
       setStagingBusy(false);
     }
@@ -321,7 +313,6 @@ export function NewAudiobookPage() {
 
   const handleStagePastedText = async () => {
     if (!pasteText.trim()) return;
-    setError(null);
     setStagingBusy(true);
     try {
       const draft = await api.createTextDraft(
@@ -331,7 +322,7 @@ export function NewAudiobookPage() {
       );
       stageDraftAndOpenChapters(draft);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to stage text");
+      toastError(err instanceof Error ? err.message : "Failed to stage text");
     } finally {
       setStagingBusy(false);
     }
@@ -353,7 +344,6 @@ export function NewAudiobookPage() {
 
   const handleCommit = async (mode: "live" | "queue") => {
     if (!stagedDraft) return;
-    setError(null);
     setSubmitting(mode);
     try {
       const manualList = manualOverridesText
@@ -382,11 +372,16 @@ export function NewAudiobookPage() {
         setStagedDraft(null);
         setPasteText("");
         setPasteTitle("");
-        setQueueToast(STRINGS.studio.addedToQueue);
-        if (draftId) navigate("/new", { replace: true });
+        success(STRINGS.studio.addedToQueue, {
+          action: {
+            label: "View Activity",
+            onClick: () => window.dispatchEvent(new CustomEvent("abogen:open-activity")),
+          },
+        });
+        if (draftId) navigate("/", { replace: true });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to queue audiobook");
+      toastError(err instanceof Error ? err.message : "Failed to queue audiobook");
     } finally {
       setSubmitting(null);
     }
@@ -397,7 +392,7 @@ export function NewAudiobookPage() {
       await api.deleteDraft(stagedDraft.id).catch(() => {});
     }
     setStagedDraft(null);
-    if (draftId) navigate("/new", { replace: true });
+    if (draftId) navigate("/", { replace: true });
   };
 
   const handleToggleFavorite = async (voiceKey: string) => {
@@ -415,7 +410,7 @@ export function NewAudiobookPage() {
   const calibreEntries = calibreFeed.entries ?? [];
 
   const settingsPanelNode = (
-    <RightSettingsPanel
+    <BookSettingsPanel
       options={options}
       defaults={defaultOptions}
       providers={providers}
@@ -426,63 +421,18 @@ export function NewAudiobookPage() {
   );
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 animate-fade-up">
+    <div className="mx-auto max-w-3xl space-y-6 animate-fade-up">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
-            {STRINGS.studio.title}
-          </h1>
-          <p className="text-sm text-[var(--c-ink-2)]">{STRINGS.studio.subtitle}</p>
-        </div>
-
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => setMobileSettingsOpen(true)}
-          className="lg:hidden"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          {STRINGS.studio.settingsDrawer}
-        </Button>
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
+          {STRINGS.studio.title}
+        </h1>
+        <p className="text-sm text-[var(--c-ink-2)]">{STRINGS.studio.subtitle}</p>
       </div>
 
-      {queueToast && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-600 dark:text-emerald-400">
-          <div className="flex items-center gap-2 font-medium">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{queueToast}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent("abogen:open-activity"))}
-              className="font-semibold underline cursor-pointer"
-            >
-              View Activity
-            </button>
-            <button
-              type="button"
-              onClick={() => setQueueToast(null)}
-              aria-label="Dismiss notification"
-              className="cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {error && (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-500">
-          {error}
-        </div>
-      )}
-
-      {/* Two-Column Studio Workspace */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Main Workspace */}
-        <div className="lg:col-span-8 space-y-4">
+      {/* Focused Single-Column Workspace */}
+      <div className="space-y-6">
+        <div className="space-y-4">
           {stagedDraft ? (
             <StagedBookCard
               draft={stagedDraft}
@@ -494,7 +444,9 @@ export function NewAudiobookPage() {
               onOpenChapters={() => setChapterModalOpen(true)}
               onOpenVoicePicker={() => setVoicePickerOpen(true)}
               onOpenSpeakersAndDetails={() => setDetailsOpen(true)}
-              onOpenSettingsDrawer={() => setMobileSettingsOpen(true)}
+              onOpenSettingsDrawer={() => {
+                document.getElementById("book-settings-section")?.scrollIntoView({ behavior: "smooth" });
+              }}
               onRemove={() => void handleRemoveStaged()}
               onDraftUpdated={setStagedDraft}
             />
@@ -617,7 +569,12 @@ export function NewAudiobookPage() {
                   </form>
 
                   {calibreError ? (
-                    <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-8 text-center space-y-3">
+                    <Squircle
+                      radius={CORNER_RADIUS.lg}
+                      borderWidth={1}
+                      borderColor="var(--c-border)"
+                      className="bg-[var(--c-canvas)]/45 p-8 text-center space-y-3"
+                    >
                       <BookOpen className="mx-auto h-6 w-6 text-[var(--c-ink-3)]" />
                       <div className="text-sm font-medium">Calibre OPDS not connected</div>
                       <p className="text-xs text-[var(--c-ink-2)]">
@@ -628,7 +585,7 @@ export function NewAudiobookPage() {
                           Open Settings
                         </Button>
                       </Link>
-                    </div>
+                    </Squircle>
                   ) : calibreLoading ? (
                     <div className="py-10 text-center text-xs text-[var(--c-ink-2)]">
                       Loading Calibre catalog...
@@ -639,9 +596,12 @@ export function NewAudiobookPage() {
                         const dl = entry.acquisition_links?.[0];
                         const navLink = entry.links?.find((l) => l.href);
                         return (
-                          <div
+                          <Squircle
                             key={idx}
-                            className="flex flex-col justify-between gap-2.5 rounded-xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-3.5"
+                            radius={CORNER_RADIUS.md}
+                            borderWidth={1}
+                            borderColor="var(--c-border)"
+                            className="flex flex-col justify-between gap-2.5 bg-[var(--c-canvas)]/40 p-3.5"
                           >
                             <div>
                               <div className="flex items-start justify-between gap-2">
@@ -676,7 +636,7 @@ export function NewAudiobookPage() {
                                       });
                                       stageDraftAndOpenChapters(draft);
                                     } catch (err) {
-                                      setError(
+                                      toastError(
                                         err instanceof Error ? err.message : "Calibre import failed"
                                       );
                                     } finally {
@@ -689,7 +649,7 @@ export function NewAudiobookPage() {
                                 </Button>
                               )}
                             </div>
-                          </div>
+                          </Squircle>
                         );
                       })}
                     </div>
@@ -756,8 +716,8 @@ export function NewAudiobookPage() {
           )}
         </div>
 
-        {/* Persistent Right Settings Panel (Desktop) */}
-        <aside className="hidden lg:block lg:col-span-4">{settingsPanelNode}</aside>
+        {/* Settings Panel Stacked Directly Underneath */}
+        <div id="book-settings-section">{settingsPanelNode}</div>
       </div>
 
       {/* Automatic Chapter Selection & Processed Text Editor Modal */}
@@ -771,7 +731,6 @@ export function NewAudiobookPage() {
           defaultVoiceId={options.voice}
           speed={options.speed}
           favoriteVoices={favoriteVoices}
-          disabledVoices={disabledVoices}
           onClose={() => setChapterModalOpen(false)}
           onConfirm={handleConfirmChapters}
         />
@@ -785,7 +744,6 @@ export function NewAudiobookPage() {
         selectedProviderId={options.tts_provider}
         selectedVoiceId={options.voice}
         favoriteVoices={favoriteVoices}
-        disabledVoices={disabledVoices}
         onSelect={({ providerId, modelId, voiceId }) => {
           setOptions((prev) => ({
             ...prev,
@@ -822,16 +780,6 @@ export function NewAudiobookPage() {
         onClose={() => setFileBrowserOpen(false)}
         onSelect={(path) => void handleStagePath(path)}
       />
-
-      {/* Mobile Book Settings Drawer */}
-      <Modal
-        open={mobileSettingsOpen}
-        onClose={() => setMobileSettingsOpen(false)}
-        title={STRINGS.studio.settingsDrawer}
-        maxWidth="max-w-lg"
-      >
-        {settingsPanelNode}
-      </Modal>
 
       {/* Speakers & Book-Specific Pronunciations Modal */}
       {stagedDraft && (
@@ -897,13 +845,11 @@ export function NewAudiobookPage() {
                     >
                       <option value="">Default narrator voice</option>
                       {providers.flatMap((p) =>
-                        p.voices
-                          .filter((v) => !disabledVoices.includes(makeVoiceKey(p.id, v.id)))
-                          .map((v) => (
-                            <option key={`${p.id}:${v.id}`} value={v.id}>
-                              {p.name} · {v.display_name || v.id}
-                            </option>
-                          ))
+                        p.voices.map((v) => (
+                          <option key={`${p.id}:${v.id}`} value={v.id}>
+                            {p.name} · {v.display_name || v.id}
+                          </option>
+                        ))
                       )}
                     </Select>
                   </div>

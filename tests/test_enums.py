@@ -125,10 +125,12 @@ class TestLanguage:
         assert Language.from_str("EN-US") == Language.EN_US
         assert Language.from_str("en-gb") == Language.EN_GB
         assert Language.from_str("ZH") == Language.ZH
+        assert Language.from_str("en") == Language.EN_US
+        assert Language.from_str("na") == Language.NA
 
     def test_from_str_invalid(self):
         with pytest.raises(ValueError, match="Invalid Language"):
-            Language.from_str("en")
+            Language.from_str("xx-invalid")
 
     def test_kokoro_letter_codes_not_accepted_by_domain(self):
         # Letter codes are kokoro-engine internals, not domain API.

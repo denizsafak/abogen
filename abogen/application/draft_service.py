@@ -457,7 +457,7 @@ class DraftService:
             voice_profile=opts.get("voice_profile"),
             speed=float(opts.get("speed", 1.0)),
             use_gpu=bool(opts.get("use_gpu", True)),
-            supertonic_total_steps=int(opts.get("supertonic_total_steps", 5)),
+            supertonic_total_steps=int(opts.get("supertonic_total_steps", 8)),
             output_format=_parse_output_format(opts.get("output_format", "wav")),
             silence_between_chapters=float(opts.get("silence_between_chapters", 2.0)),
             chapter_intro_delay=float(opts.get("chapter_intro_delay", 0.0)),

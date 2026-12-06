@@ -45,7 +45,24 @@ def get_voice_catalog() -> dict:
     kokoro = build_voice_catalog()
     supertonic = []
     try:
-        supertonic = [{"id": v, "provider": "supertonic"} for v in get_voices("supertonic")]
+        from plugins.supertonic.engine import supported_languages as supertonic_supported_languages
+
+        lang_codes = [lang.value for lang in supertonic_supported_languages()]
+    except Exception:
+        lang_codes = ["en-US", "na"]
+    try:
+        supertonic = [
+            {
+                "id": v,
+                "display_name": f"Male {v[1:]}" if v.startswith("M") else (f"Female {v[1:]}" if v.startswith("F") else v),
+                "provider": "supertonic",
+                "language": "na",
+                "language_label": "Multilingual (31 languages)",
+                "languages": lang_codes,
+                "gender": "Female" if v.startswith("F") else ("Male" if v.startswith("M") else "Neutral"),
+            }
+            for v in get_voices("supertonic")
+        ]
     except Exception:
         supertonic = []
     providers_map: Dict[str, list] = {}

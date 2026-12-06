@@ -28,6 +28,7 @@ LANGUAGE_DESCRIPTIONS = {
     Language.JA: "Japanese",
     Language.PT_BR: "Brazilian Portuguese",
     Language.ZH: "Mandarin Chinese",
+    Language.NA: "Auto (Language-Agnostic)",
 }
 
 # Display-only mapping for kokoro codes → labels.

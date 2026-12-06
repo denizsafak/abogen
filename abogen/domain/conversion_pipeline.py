@@ -17,7 +17,7 @@ import numpy as np
 from abogen.domain.audio_helpers import to_float32
 from abogen.domain.normalization import prepare_text_for_tts
 from abogen.domain.tokens import FakeToken
-from abogen.domain.audio_buffer import SAMPLE_RATE
+from abogen.domain.audio_buffer import SAMPLE_RATE, resample_audio_array
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +144,7 @@ def tts_segments(
     split_pattern: str,
     current_time: float = 0.0,
     total_steps: Optional[int] = None,
+    target_sample_rate: Optional[int] = None,
 ) -> Iterator[SegmentResult]:
     """Invoke TTS backend on (already normalized) text and yield SegmentResults.
 
@@ -184,7 +185,14 @@ def tts_segments(
         if audio.size == 0:
             continue
 
-        duration = len(audio) / SAMPLE_RATE
+        seg_rate = int(getattr(segment, "sample_rate", 0) or target_sample_rate or SAMPLE_RATE)
+        effective_rate = int(target_sample_rate or seg_rate or SAMPLE_RATE)
+        if seg_rate > 0 and effective_rate > 0 and seg_rate != effective_rate:
+            audio = resample_audio_array(audio, seg_rate, effective_rate)
+            if audio.size == 0:
+                continue
+
+        duration = len(audio) / float(effective_rate)
 
         tokens_list = getattr(segment, "tokens", [])
         was_fallback = False
@@ -236,6 +244,7 @@ def emit_text_segments(
     split_pattern: str,
     current_time: float = 0.0,
     total_steps: Optional[int] = None,
+    target_sample_rate: Optional[int] = None,
     # normalization
     heteronym_rules: Any = None,
     pronunciation_rules: Any = None,
@@ -287,6 +296,7 @@ def emit_text_segments(
         split_pattern=split_pattern,
         current_time=current_time,
         total_steps=total_steps,
+        target_sample_rate=target_sample_rate,
     )
 
 

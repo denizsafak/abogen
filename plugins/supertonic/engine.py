@@ -27,10 +27,10 @@ from abogen.tts_plugin.types import (
 
 logger = logging.getLogger(__name__)
 
-# Sample rate for SuperTonic audio
-_SUPERTONIC_SAMPLE_RATE = 24000
+# Native sample rate for Supertonic 3 audio
+_SUPERTONIC_SAMPLE_RATE = 44100
 
-# Engine-internal language mapping: Language enum → Supertonic ISO 639-1 code.
+# Engine-internal language mapping: Language enum -> Supertonic 3 ISO 639-1 code (31 languages + "na").
 _SUPERTONIC_LANG_MAP: dict[Language, str] = {
     Language.EN_US: "en",
     Language.EN_GB: "en",
@@ -64,7 +64,10 @@ _SUPERTONIC_LANG_MAP: dict[Language, str] = {
     Language.TR: "tr",
     Language.UK: "uk",
     Language.VI: "vi",
+    Language.NA: "na",
 }
+
+SUPERTONIC_LANGUAGE_CODES: tuple[str, ...] = tuple(dict.fromkeys(_SUPERTONIC_LANG_MAP.values()))
 
 
 def supported_languages() -> list[Language]:
@@ -106,7 +109,7 @@ class SuperTonicSession:
             import soundfile as sf
 
             voice = request.voice.key
-            speed = float(request.parameters.values.get("speed", 1.0))
+            speed = float(request.parameters.values.get("speed", 1.05))
             total_steps = request.parameters.values.get("total_steps", None)
             split_pattern = request.parameters.values.get("split_pattern", None)
 
@@ -184,11 +187,9 @@ class SuperTonicEngine:
         self._disposed = True
 
     def listVoices(self, sourceId: str) -> list[VoiceManifest]:
-        """List available SuperTonic voices. Implements VoiceLister capability.
-        
-        Note: Static voice catalog is declared in plugin manifest.
-        This method is retained for VoiceLister interface compliance.
-        """
+        """List available Supertonic voices. Implements VoiceLister capability."""
         if self._disposed:
             raise EngineError("Engine disposed")
-        return []
+        from . import PLUGIN_MANIFEST
+
+        return list(PLUGIN_MANIFEST.voices or ())

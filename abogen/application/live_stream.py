@@ -29,6 +29,14 @@ def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
     os.replace(tmp, target)
 
 
+_ATTACHING_PUNCT = set(".,!?;:%)]}\u201d\u2019\u00bb\u203a\u2026")
+_OPENING_PUNCT = set("([{\u201c\u2018\u00ab\u2039$\u20ac\u00a3")
+_CONTRACTIONS = {
+    "'s", "'t", "'re", "'ve", "'ll", "'d", "'m", "n't",
+    "\u2019s", "\u2019t", "\u2019re", "\u2019ve", "\u2019ll", "\u2019d", "\u2019m", "n\u2019t",
+}
+
+
 def _extract_words(
     tokens: List[Any],
     *,
@@ -38,25 +46,47 @@ def _extract_words(
     if not tokens or len(tokens) <= 1:
         return None
     words: List[Dict[str, Any]] = []
+    prev_ws = " "
+    attach_next = False
     for tok in tokens:
         if isinstance(tok, dict):
             text = str(tok.get("text") or "").strip()
             t_start = tok.get("start")
             t_end = tok.get("end")
+            ws = tok.get("whitespace")
         else:
             text = str(getattr(tok, "text", "") or "").strip()
             t_start = getattr(tok, "start_ts", getattr(tok, "start", None))
             t_end = getattr(tok, "end_ts", getattr(tok, "end", None))
+            ws = getattr(tok, "whitespace", None)
         if not text:
+            if ws:
+                prev_ws = str(ws)
+                attach_next = False
             continue
-        s = float(t_start) if t_start is not None else global_start
-        e = float(t_end) if t_end is not None else max(s, global_end)
-        words.append(
-            {
-                "text": text,
-                "start": round(s, 3),
-                "end": round(max(s, e), 3),
-            }
+        s = round(float(t_start) if t_start is not None else global_start, 3)
+        e = round(max(s, float(t_end) if t_end is not None else max(s, global_end)), 3)
+
+        is_attaching = (
+            all(ch in _ATTACHING_PUNCT for ch in text)
+            or text.lower() in _CONTRACTIONS
+        )
+        should_merge_prev = bool(words) and (
+            attach_next
+            or is_attaching
+            or (prev_ws == "" and not all(ch in _OPENING_PUNCT for ch in text))
+        )
+
+        if should_merge_prev:
+            words[-1]["text"] = f"{words[-1]['text']}{text}"
+            words[-1]["end"] = max(words[-1]["end"], e)
+        else:
+            words.append({"text": text, "start": s, "end": e})
+
+        ws_str = " " if ws is None else str(ws)
+        prev_ws = ws_str
+        attach_next = all(ch in _OPENING_PUNCT for ch in text) or (
+            words[-1]["text"][-1:] in _OPENING_PUNCT and ws_str == ""
         )
     return words or None
 
@@ -69,11 +99,13 @@ class LiveStreamRecorder:
         job_id: str,
         live_dir: Path,
         *,
+        sample_rate: int = SAMPLE_RATE,
         on_chunk_flushed: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self._job_id = job_id
         self._dir = Path(live_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
+        self._sample_rate = int(sample_rate or SAMPLE_RATE)
         self._on_chunk_flushed = on_chunk_flushed
         self._lock = threading.RLock()
 
@@ -93,6 +125,26 @@ class LiveStreamRecorder:
     def directory(self) -> Path:
         return self._dir
 
+    def set_planned_chapters(self, chapters: List[Dict[str, Any]]) -> None:
+        """Pre-seed all planned chapters with pending status before synthesis starts."""
+        with self._lock:
+            self._total_chapters = max(1, len(chapters))
+            by_idx = {int(c["index"]): c for c in self._chapters}
+            for item in chapters:
+                idx = int(item.get("index", len(by_idx)))
+                if idx in by_idx:
+                    continue
+                by_idx[idx] = {
+                    "index": idx,
+                    "title": str(item.get("title") or f"Chapter {idx + 1}"),
+                    "start": None,
+                    "end": None,
+                    "ready": False,
+                    "status": "pending",
+                }
+            self._chapters = [by_idx[k] for k in sorted(by_idx.keys())]
+            self._write_manifest_locked()
+
     def start_chapter(
         self,
         chapter_index: int,
@@ -106,10 +158,14 @@ class LiveStreamRecorder:
             self._current_chapter_index = int(chapter_index)
             self._current_chapter_title = title or f"Chapter {chapter_index + 1}"
             self._total_chapters = max(1, int(total_chapters))
-            # Mark any previous chapter as ended
-            if self._chapters and self._chapters[-1]["index"] < chapter_index:
-                self._chapters[-1]["end"] = round(float(start_time), 3)
-                self._chapters[-1]["ready"] = True
+            start_val = round(float(start_time), 3)
+
+            for ch in self._chapters:
+                if ch["index"] < chapter_index:
+                    if ch.get("end") is None or float(ch.get("end") or 0.0) < start_val:
+                        ch["end"] = start_val
+                    ch["ready"] = True
+                    ch["status"] = "ready"
 
             existing = next((c for c in self._chapters if c["index"] == chapter_index), None)
             if existing is None:
@@ -117,11 +173,19 @@ class LiveStreamRecorder:
                     {
                         "index": int(chapter_index),
                         "title": self._current_chapter_title,
-                        "start": round(float(start_time), 3),
-                        "end": round(float(start_time), 3),
+                        "start": start_val,
+                        "end": start_val,
                         "ready": False,
+                        "status": "generating",
                     }
                 )
+                self._chapters.sort(key=lambda c: int(c["index"]))
+            else:
+                existing["title"] = self._current_chapter_title
+                existing["start"] = start_val
+                existing["end"] = start_val
+                existing["ready"] = False
+                existing["status"] = "generating"
             self._write_manifest_locked()
 
     def add_segment(
@@ -136,12 +200,13 @@ class LiveStreamRecorder:
         arr = np.asarray(audio, dtype=np.float32).reshape(-1)
         if arr.size == 0:
             return
-        dur = float(duration) if duration > 0 else (arr.shape[0] / float(SAMPLE_RATE))
+        dur = float(duration) if duration > 0 else (arr.shape[0] / float(self._sample_rate))
         start_val = float(start_time)
         end_val = start_val + dur
 
         with self._lock:
-            if not self._chapters:
+            target_ch = next((c for c in self._chapters if c["index"] == chapter_index), None)
+            if target_ch is None:
                 self._chapters.append(
                     {
                         "index": int(chapter_index),
@@ -149,10 +214,15 @@ class LiveStreamRecorder:
                         "start": round(start_val, 3),
                         "end": round(end_val, 3),
                         "ready": False,
+                        "status": "generating",
                     }
                 )
+                self._chapters.sort(key=lambda c: int(c["index"]))
             else:
-                self._chapters[-1]["end"] = round(end_val, 3)
+                if target_ch.get("start") is None:
+                    target_ch["start"] = round(start_val, 3)
+                target_ch["end"] = round(end_val, 3)
+                target_ch["status"] = "generating"
 
             if self._pending_samples == 0:
                 self._pending_start = start_val
@@ -174,14 +244,17 @@ class LiveStreamRecorder:
                 self._pending_cues.append(cue)
 
             threshold_sec = FIRST_CHUNK_SECONDS if not self._chunks else SUBSEQUENT_CHUNK_SECONDS
-            if (self._pending_samples / float(SAMPLE_RATE)) >= threshold_sec:
+            if (self._pending_samples / float(self._sample_rate)) >= threshold_sec:
                 self._flush_locked()
 
     def flush(self, *, mark_complete: bool = False) -> Optional[Dict[str, Any]]:
         with self._lock:
             flushed = self._flush_locked()
             if mark_complete and self._chapters:
-                self._chapters[-1]["ready"] = True
+                for ch in self._chapters:
+                    if ch["index"] <= self._current_chapter_index or ch.get("status") == "generating":
+                        ch["ready"] = True
+                        ch["status"] = "ready"
                 self._write_manifest_locked()
             return flushed
 
@@ -199,10 +272,10 @@ class LiveStreamRecorder:
             if len(self._pending_audio) == 1
             else np.concatenate(self._pending_audio)
         )
-        sf.write(str(tmp), samples, SAMPLE_RATE, format="WAV")
+        sf.write(str(tmp), samples, self._sample_rate, format="WAV")
         os.replace(tmp, target)
 
-        duration = samples.shape[0] / float(SAMPLE_RATE)
+        duration = samples.shape[0] / float(self._sample_rate)
         chunk_start = self._pending_start
         chunk_end = chunk_start + duration
 
@@ -224,9 +297,15 @@ class LiveStreamRecorder:
             self._cues.append(cue)
             flushed_cues.append(dict(cue))
 
-        if self._chapters:
-            self._chapters[-1]["end"] = round(max(self._chapters[-1]["end"], chunk_end), 3)
-            self._chapters[-1]["ready"] = True
+        active_ch = next(
+            (c for c in self._chapters if c["index"] == self._current_chapter_index),
+            self._chapters[-1] if self._chapters else None,
+        )
+        if active_ch is not None:
+            prev_end = float(active_ch.get("end") or 0.0)
+            active_ch["end"] = round(max(prev_end, chunk_end), 3)
+            if active_ch.get("status") != "ready":
+                active_ch["status"] = "generating"
 
         self._pending_audio.clear()
         self._pending_cues.clear()

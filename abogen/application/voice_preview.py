@@ -19,6 +19,8 @@ from abogen.domain.pronunciation import (
     merge_pronunciation_overrides,
 )
 from abogen.domain.split_pattern import get_split_pattern
+from abogen.domain.voice_utils import resolve_voice_target, split_speaker_reference
+from abogen.voice_profiles import load_profiles, normalize_profile_entry
 
 SAMPLE_RATE = 24000
 
@@ -79,7 +81,7 @@ def generate_preview_wav(
     *,
     tts_provider: str = "kokoro",
     tts_model: str = "",
-    supertonic_total_steps: int = 5,
+    supertonic_total_steps: int = 8,
     max_seconds: float = 8.0,
     pronunciation_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
     manual_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
@@ -90,6 +92,30 @@ def generate_preview_wav(
         raise ValueError("Preview text is required")
 
     provider = (tts_provider or "kokoro").strip().lower()
+    profile_name, _ = split_speaker_reference(voice_spec)
+    if profile_name:
+        raw_profiles = load_profiles() or {}
+        normalized_profiles: Dict[str, Dict[str, Any]] = {}
+        for pname, pentry in raw_profiles.items():
+            norm = normalize_profile_entry(pentry)
+            if norm:
+                normalized_profiles[str(pname)] = norm
+        if profile_name not in normalized_profiles:
+            raise ValueError(f"Voice profile '{profile_name}' was not found")
+        res_provider, res_spec, res_speed, res_steps = resolve_voice_target(
+            voice_spec,
+            normalized_profiles,
+            job_voice=voice_spec,
+            job_tts_provider=provider,
+            job_supertonic_total_steps=supertonic_total_steps,
+            job_speed=speed,
+        )
+        provider = res_provider or provider
+        voice_spec = res_spec
+        if res_speed is not None:
+            speed = res_speed
+        if res_steps is not None:
+            supertonic_total_steps = res_steps
     source_text = text
     if pronunciation_overrides or manual_overrides or speakers:
         try:
@@ -166,12 +192,17 @@ def generate_preview_wav(
 
     audio_chunks: List[np.ndarray] = []
     accumulated = 0
-    max_samples = int(max(1.0, max_seconds) * SAMPLE_RATE)
+    output_rate = 44100 if provider == "supertonic" else SAMPLE_RATE
+    max_samples = int(max(1.0, max_seconds) * output_rate)
 
     for segment in segments:
         graphemes = getattr(segment, "graphemes", "").strip()
         if not graphemes:
             continue
+        seg_rate = int(getattr(segment, "sample_rate", 0) or output_rate)
+        if not audio_chunks and seg_rate > 0:
+            output_rate = seg_rate
+            max_samples = int(max(1.0, max_seconds) * output_rate)
         audio = to_float32(getattr(segment, "audio", None))
         if audio.size == 0:
             continue
@@ -190,7 +221,7 @@ def generate_preview_wav(
 
     audio_data = np.concatenate(audio_chunks)
     buffer = io.BytesIO()
-    sf.write(buffer, audio_data, SAMPLE_RATE, format="WAV")
+    sf.write(buffer, audio_data, output_rate, format="WAV")
     return buffer.getvalue()
 
 

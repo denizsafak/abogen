@@ -70,8 +70,9 @@ def _build_book_meta(job: ManagedJob) -> Dict[str, Any]:
 
     meta_json = _load_job_metadata_json(job)
     chapters_meta = list(meta_json.get("chapters") or [])
+    chapter_chunk = getattr(job.request, "chapter_chunk", None)
     req_chapters = [
-        ch for ch in (job.request.chapter_chunk.chapter_overrides or []) if ch.get("enabled", True)
+        ch for ch in ((chapter_chunk.chapter_overrides if chapter_chunk else None) or []) if ch.get("enabled", True)
     ]
     chapter_count = len(chapters_meta) or len(req_chapters) or 1
 
@@ -364,19 +365,12 @@ def get_job_cover(job_id: str, request: Request) -> FileResponse:
     raise HTTPException(status_code=404, detail="Cover image not found")
 
 
-@router.get("/{job_id}/chapters")
-def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
-    job = runtime.job_manager.get_job(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    meta_json = _load_job_metadata_json(job)
-    live_data = runtime.job_manager.get_live_manifest(job_id)
+def _merge_job_chapters(job: ManagedJob, meta_json: Dict[str, Any], live_data: Dict[str, Any]) -> List[Dict[str, Any]]:
     completed_chapters = list(meta_json.get("chapters") or [])
     live_chapters = list(live_data.get("chapters") or [])
+    chapter_chunk = getattr(job.request, "chapter_chunk", None)
     req_chapters = [
-        ch for ch in (job.request.chapter_chunk.chapter_overrides or []) if ch.get("enabled", True)
+        ch for ch in ((chapter_chunk.chapter_overrides if chapter_chunk else None) or []) if ch.get("enabled", True)
     ]
 
     count = max(len(completed_chapters), len(live_chapters), len(req_chapters))
@@ -387,20 +381,21 @@ def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
             if completed_chapters
             else (round(job.state.total_chars / (15.0 * max(0.5, float(job.request.speed or 1.0))), 1) if job.state.total_chars else 0.0)
         )
-        return {
-            "chapters": [
-                {
-                    "index": 0,
-                    "title": title,
-                    "status": "ready" if job.state.status == JobStatus.COMPLETED else job.state.status.value,
-                    "start": 0.0,
-                    "end": est,
-                    "duration": est,
-                    "voice": job.request.voice,
-                    "characters": job.state.total_chars,
-                }
-            ]
-        }
+        return [
+            {
+                "index": 0,
+                "title": title,
+                "status": "ready" if job.state.status == JobStatus.COMPLETED else (
+                    "generating" if job.state.status == JobStatus.RUNNING else job.state.status.value
+                ),
+                "ready": job.state.status == JobStatus.COMPLETED,
+                "start": 0.0,
+                "end": est,
+                "duration": est,
+                "voice": job.request.voice,
+                "characters": job.state.total_chars,
+            }
+        ]
 
     chapters_out: List[Dict[str, Any]] = []
     for idx in range(count):
@@ -417,18 +412,21 @@ def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
             or req_ch.get("title")
             or f"Chapter {idx + 1}"
         )
-        start = float((comp_ch or live_ch or {}).get("start") or 0.0)
-        end = float((comp_ch or live_ch or {}).get("end") or start)
+        raw_start = (comp_ch or live_ch or {}).get("start")
+        raw_end = (comp_ch or live_ch or {}).get("end")
+        start = float(raw_start) if raw_start is not None else 0.0
+        end = float(raw_end) if raw_end is not None else start
         chars = int(req_ch.get("characters") or len(str(req_ch.get("text") or "")))
         duration = round(max(0.0, end - start), 2)
         if duration <= 0 and chars > 0:
             duration = round(chars / (15.0 * max(0.5, float(job.request.speed or 1.0))), 1)
 
+        live_status = str((live_ch or {}).get("status") or "")
         if job.state.status == JobStatus.COMPLETED or comp_ch is not None or (live_ch and live_ch.get("ready")):
             ch_status = "ready"
         elif job.state.status == JobStatus.FAILED:
             ch_status = "failed"
-        elif live_ch is not None and job.state.status == JobStatus.RUNNING:
+        elif live_status == "generating" or (live_ch is not None and raw_start is not None and job.state.status in {JobStatus.RUNNING, JobStatus.PAUSED}):
             ch_status = "generating"
         else:
             ch_status = "pending"
@@ -439,6 +437,7 @@ def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
                 "index": idx,
                 "title": title,
                 "status": ch_status,
+                "ready": ch_status == "ready",
                 "start": round(start, 3),
                 "end": round(end, 3),
                 "duration": duration,
@@ -446,7 +445,19 @@ def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
                 "characters": chars,
             }
         )
-    return {"chapters": chapters_out}
+    return chapters_out
+
+
+@router.get("/{job_id}/chapters")
+def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
+    runtime = _get_runtime(request)
+    job = runtime.job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    meta_json = _load_job_metadata_json(job)
+    live_data = runtime.job_manager.get_live_manifest(job_id)
+    return {"chapters": _merge_job_chapters(job, meta_json, live_data)}
 
 
 @router.post("/{job_id}/chapters/{chapter_index}/regenerate", response_model=JobResponse, status_code=201)
@@ -534,7 +545,7 @@ def reader_manifest(job_id: str, request: Request) -> dict:
 
     live_data = runtime.job_manager.get_live_manifest(job_id)
     live_chunks = list(live_data.get("chunks") or [])
-    chapters = list(metadata_payload.get("chapters") or live_data.get("chapters") or [])
+    chapters = _merge_job_chapters(job, metadata_payload, live_data)
     cues = list(live_data.get("cues") or [])
 
     if not cues and job.result.subtitle_paths:

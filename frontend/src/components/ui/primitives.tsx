@@ -1,26 +1,36 @@
 import React from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { Squircle } from "../../lib/squircle";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+  radius?: number;
+  borderColor?: string;
+  borderWidth?: number;
+}
+
 export function Card({
   className,
   children,
+  radius = 16,
+  borderColor = "var(--c-border)",
+  borderWidth = 1,
   ...props
-}: React.HTMLAttributes<HTMLDivElement>) {
+}: CardProps) {
   return (
-    <div
-      className={cn(
-        "rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface)]",
-        className
-      )}
+    <Squircle
+      radius={radius}
+      borderWidth={borderWidth}
+      borderColor={borderColor}
+      className={cn("bg-[var(--c-surface)]", className)}
       {...props}
     >
       {children}
-    </div>
+    </Squircle>
   );
 }
 

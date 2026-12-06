@@ -2,8 +2,10 @@ import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAbogenEvents } from "./api/sse";
 import { AppShell } from "./components/layout/AppShell";
+import { ToastContainer } from "./components/ui";
 import { BookPlayerProvider } from "./lib/bookPlayer";
 import { ThemeProvider } from "./lib/theme";
+import { ToastProvider } from "./lib/toast";
 import { BookDetailPage } from "./pages/BookDetailPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { NewAudiobookPage } from "./pages/NewAudiobookPage";
@@ -27,7 +29,7 @@ function LegacyStudioRedirect() {
 
 function LegacyJobRedirect({ reader = false }: { reader?: boolean }) {
   const { jobId } = useParams<{ jobId: string }>();
-  if (!jobId) return <Navigate to="/" replace />;
+  if (!jobId) return <Navigate to="/library" replace />;
   const base = `/books/${encodeURIComponent(jobId)}`;
   return <Navigate to={reader ? `${base}/reader` : base} replace />;
 }
@@ -38,16 +40,18 @@ function AppRoutes() {
   return (
     <AppShell sseConnected={connected}>
       <Routes>
-        <Route path="/" element={<LibraryPage />} />
+        <Route path="/" element={<NewAudiobookPage />} />
         <Route path="/new" element={<NewAudiobookPage />} />
         <Route path="/new/:draftId" element={<NewAudiobookPage />} />
+        <Route path="/library" element={<LibraryPage />} />
+        <Route path="/library/reader" element={<ReaderPage />} />
         <Route path="/books/:jobId" element={<BookDetailPage />} />
         <Route path="/books/:jobId/reader" element={<ReaderPage />} />
         <Route path="/voices" element={<VoicesPage />} />
         <Route path="/settings" element={<SettingsPage modelNotice={modelNotice} />} />
 
         {/* Backward-compatible legacy route redirects */}
-        <Route path="/queue" element={<Navigate to="/" replace />} />
+        <Route path="/queue" element={<Navigate to="/library" replace />} />
         <Route path="/studio/:draftId" element={<LegacyStudioRedirect />} />
         <Route path="/jobs/:jobId" element={<LegacyJobRedirect />} />
         <Route path="/jobs/:jobId/reader" element={<LegacyJobRedirect reader />} />
@@ -56,23 +60,26 @@ function AppRoutes() {
         <Route path="/books" element={<Navigate to="/new?source=calibre" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      <ToastContainer />
     </AppShell>
   );
 }
 
 /**
- * Root application component providing query cache, theme, persistent book
- * playback state, and router configuration.
+ * Root application component providing query cache, backend-synced theme,
+ * swipeable toast notifications, persistent book playback state, and router.
  */
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <BookPlayerProvider>
-          <BrowserRouter>
-            <AppRoutes />
-          </BrowserRouter>
-        </BookPlayerProvider>
+        <ToastProvider>
+          <BookPlayerProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </BookPlayerProvider>
+        </ToastProvider>
       </ThemeProvider>
     </QueryClientProvider>
   );

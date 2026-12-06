@@ -29,15 +29,22 @@ def metadata_to_ffmpeg_args(metadata: Optional[Dict[str, Any]]) -> List[str]:
     return args
 
 
-def build_ffmpeg_command(path: Path, fmt: str, metadata: Optional[Dict[str, str]] = None) -> list[str]:
+def build_ffmpeg_command(
+    path: Path,
+    fmt: str,
+    metadata: Optional[Dict[str, str]] = None,
+    *,
+    sample_rate: int = SAMPLE_RATE,
+) -> list[str]:
 
+    rate = int(sample_rate or SAMPLE_RATE)
     base = [
         "ffmpeg",
         "-y",
         "-f",
         "f32le",
         "-ar",
-        str(SAMPLE_RATE),
+        str(rate),
         "-ac",
         "1",
         "-i",

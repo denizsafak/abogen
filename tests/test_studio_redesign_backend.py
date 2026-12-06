@@ -15,7 +15,11 @@ from fastapi.testclient import TestClient
 from abogen.adapters.http.app import create_api_app
 from abogen.adapters.http.console_log import attach_event_bus_logger
 from abogen.adapters.http.runtime import AppRuntime, create_default_runtime
-from abogen.adapters.http.server import DEFAULT_WEB_PORT, resolve_server_port
+from abogen.adapters.http.server import (
+    DEFAULT_WEB_PORT,
+    is_port_available,
+    resolve_server_port,
+)
 from abogen.application.conversion_ports import ConversionEvents
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_result import ConversionResult
@@ -75,9 +79,23 @@ def test_fixed_port_resolution_and_occupied_error(monkeypatch: pytest.MonkeyPatc
     # Occupied port raises clear RuntimeError rather than falling back to random port
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
         occupied = sock.getsockname()[1]
         with pytest.raises(RuntimeError, match=f"Port {occupied}.*already in use"):
             resolve_server_port("127.0.0.1", occupied, check_available=True)
+
+    # TIME_WAIT connection left by a closed server/SSE client must not block restart
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    reusable_port = srv.getsockname()[1]
+    cli = socket.create_connection(("127.0.0.1", reusable_port), timeout=1.0)
+    conn, _ = srv.accept()
+    conn.close()
+    srv.close()
+    cli.close()
+    assert is_port_available("127.0.0.1", reusable_port) is True
 
 
 def test_supertonic_44100_to_24000_resampling_preserves_pitch_and_attenuates_aliasing(

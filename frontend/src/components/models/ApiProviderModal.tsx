@@ -469,7 +469,7 @@ export function ApiProviderModal({
               <div>
                 <div className="text-xs font-medium text-[var(--c-ink)]">Enable Provider</div>
                 <div className="text-[11px] text-[var(--c-ink-3)]">
-                  Show this provider and its models in the Model Picker.
+                  Show this provider and its voices in the Voice Picker.
                 </div>
               </div>
               <Switch checked={enabled} onChange={setEnabled} />

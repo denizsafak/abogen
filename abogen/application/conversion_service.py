@@ -243,6 +243,81 @@ def _finalize(
         result.artifacts["metadata"] = metadata_file
         events.log(f"Metadata written to {metadata_file}")
 
+    # Always write a clean .abogen.json sidecar next to the generated audio file
+    if result.audio_path and result.audio_path.is_file():
+        try:
+            import shutil
+            from pathlib import Path
+            from abogen.application.book_sidecar import write_book_sidecar
+
+            audio_file = Path(result.audio_path)
+            sibling_cover: Optional[Path] = None
+            if request.cover.path and Path(request.cover.path).is_file():
+                src_cover = Path(request.cover.path)
+                ext = src_cover.suffix.lower() or ".jpg"
+                target_cover = audio_file.with_name(f"{audio_file.stem}.cover{ext}")
+                if not target_cover.exists():
+                    shutil.copy2(src_cover, target_cover)
+                sibling_cover = target_cover
+
+            meta_tags = dict(result.metadata or request.metadata_tags or {})
+            title = str(
+                meta_tags.get("title")
+                or Path(request.original_filename or audio_file.stem).stem
+                or audio_file.stem
+            ).strip()
+            author = str(
+                meta_tags.get("artist")
+                or meta_tags.get("album_artist")
+                or ""
+            ).strip()
+            dur_seconds: Optional[float] = None
+            if result.chapter_markers:
+                try:
+                    dur_seconds = float(result.chapter_markers[-1].get("end") or 0.0)
+                except (TypeError, ValueError):
+                    dur_seconds = None
+            if dur_seconds is None or dur_seconds <= 0:
+                try:
+                    import soundfile as sf
+
+                    info = sf.info(str(audio_file))
+                    if info.samplerate > 0:
+                        dur_seconds = info.frames / float(info.samplerate)
+                except Exception:
+                    try:
+                        from mutagen import File as MutagenFile  # type: ignore[import-untyped]
+
+                        mf = MutagenFile(str(audio_file))
+                        if mf is not None and getattr(mf, "info", None) is not None:
+                            dur_seconds = float(getattr(mf.info, "length", 0.0) or 0.0) or None
+                    except Exception:
+                        pass
+
+            sample_rate = 44100 if (request.tts_provider or "").strip().lower() == "supertonic" else 24000
+            sub_path = result.subtitle_paths[0] if result.subtitle_paths else None
+            sidecar_path = write_book_sidecar(
+                audio_file,
+                title=title,
+                author=author,
+                source_filename=request.original_filename or audio_file.name,
+                subtitle_path=Path(sub_path) if sub_path else None,
+                epub_path=Path(result.epub_path) if result.epub_path else None,
+                cover_path=sibling_cover,
+                chapters=result.chapter_markers,
+                tts_provider=request.tts_provider,
+                tts_model=request.tts_model,
+                voice=request.voice,
+                voice_profile=request.voice_profile,
+                language=request.language.value,
+                speed=request.speed,
+                sample_rate=sample_rate,
+                duration_seconds=dur_seconds,
+            )
+            result.artifacts["sidecar"] = sidecar_path
+        except Exception as exc:
+            events.log(f"Could not write sidecar metadata: {exc}", level="debug")
+
     # Record override usage
     if result.usage_counter:
         try:

@@ -7,9 +7,9 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { ReaderChapter, ReaderLiveChunk } from "../api/types";
+import type { PlaybackProgressItem, ReaderChapter, ReaderLiveChunk } from "../api/types";
 import { voicePreviewController } from "./voicePreviewPlayer";
 
 export type SleepTimerState =
@@ -19,7 +19,10 @@ export type SleepTimerState =
 
 export interface ActiveBookTrack {
   id: string;
+  bookId?: string;
   jobId?: string;
+  audioPath?: string;
+  readable?: boolean;
   title: string;
   author?: string;
   coverUrl?: string | null;
@@ -43,6 +46,11 @@ interface BookPlayerContextValue {
   muted: boolean;
   sleepTimer: SleepTimerState;
   sleepRemainingSec: number | null;
+  progressMap: Record<string, PlaybackProgressItem>;
+  getBookProgress: (
+    bookId: string,
+    hints?: { jobId?: string | null; audioPath?: string | null }
+  ) => PlaybackProgressItem | undefined;
   loadBook: (book: ActiveBookTrack, options?: { autoPlay?: boolean; startTime?: number }) => void;
   play: () => Promise<void>;
   pause: () => void;
@@ -62,28 +70,67 @@ interface BookPlayerContextValue {
 const BookPlayerContext = createContext<BookPlayerContextValue | null>(null);
 
 /**
- * Persistent global audiobook player context powering both the Spotify-like
- * bottom BookPlayerBar and the full Book Player / Reader view.
- * Strictly isolated from inline voice previews.
+ * Persistent global audiobook player context powering both the bottom
+ * BookPlayerBar and the full Book Player / Reader view, backed by backend
+ * playback_progress.json persistence for resume-where-you-left-off.
  */
 export function BookPlayerProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const preloadRef = useRef<HTMLAudioElement | null>(null);
   const pendingOffsetRef = useRef<number | null>(null);
   const wantsPlayRef = useRef(false);
   const prevChapterIdxRef = useRef(0);
+  const prevUsingFullAudioRef = useRef(false);
+  const lastSavedAtRef = useRef(0);
+  const currentTimeRef = useRef(0);
+  const manualSeekedRef = useRef(false);
+  const resumeAppliedBookRef = useRef<string | null>(null);
+  const lastRafEmitRef = useRef(0);
 
   const [activeBook, setActiveBook] = useState<ActiveBookTrack | null>(null);
   const [activeChunkIdx, setActiveChunkIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [waitingForChunk, setWaitingForChunk] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+
+  useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
   const [fullDuration, setFullDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [volume, setVolume] = useState(1.0);
   const [muted, setMuted] = useState(false);
   const [sleepTimer, setSleepTimer] = useState<SleepTimerState>({ mode: "off" });
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+
+  const { data: progressData } = useQuery({
+    queryKey: ["playback-progress"],
+    queryFn: api.getProgress,
+    staleTime: 30_000,
+  });
+
+  const progressMap = useMemo(() => progressData?.items ?? {}, [progressData?.items]);
+  const getBookProgress = useCallback(
+    (bookId: string, hints?: { jobId?: string | null; audioPath?: string | null }) => {
+      if (bookId && progressMap[bookId]) return progressMap[bookId];
+      if (hints?.jobId && progressMap[`job:${hints.jobId}`]) {
+        return progressMap[`job:${hints.jobId}`];
+      }
+      if (hints?.audioPath && progressMap[`fs:${hints.audioPath}`]) {
+        return progressMap[`fs:${hints.audioPath}`];
+      }
+      if (hints?.jobId || hints?.audioPath) {
+        return Object.values(progressMap).find(
+          (item) =>
+            (hints.jobId && item.job_id === hints.jobId) ||
+            (hints.audioPath && item.audio_path === hints.audioPath)
+        );
+      }
+      return undefined;
+    },
+    [progressMap]
+  );
 
   const jobId = activeBook?.jobId;
   const { data: manifest } = useQuery({
@@ -106,6 +153,14 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
 
   const usingFullAudio = Boolean(resolvedAudioUrl);
 
+  // Preserve playback position across live-chunks -> completed audio file transition
+  useEffect(() => {
+    if (!prevUsingFullAudioRef.current && usingFullAudio && currentTime > 0.5) {
+      pendingOffsetRef.current = currentTime;
+    }
+    prevUsingFullAudioRef.current = usingFullAudio;
+  }, [usingFullAudio, currentTime]);
+
   const duration = useMemo(() => {
     if (usingFullAudio && fullDuration > 0) return fullDuration;
     if (liveChunks.length > 0) return liveChunks[liveChunks.length - 1].end;
@@ -125,22 +180,121 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   const currentChapterIndex = useMemo(() => {
     if (chapters.length === 0) return 0;
     const hit = chapters.findIndex(
-      (ch) => currentTime >= ch.start && currentTime < (ch.end > ch.start ? ch.end : Number.POSITIVE_INFINITY)
+      (ch) =>
+        currentTime >= (ch.start ?? 0) &&
+        currentTime < ((ch.end ?? 0) > (ch.start ?? 0) ? (ch.end ?? 0) : Number.POSITIVE_INFINITY)
     );
     if (hit !== -1) return hit;
     let passed = 0;
     for (let i = 0; i < chapters.length; i += 1) {
-      if (chapters[i].start <= currentTime) passed = i;
+      if ((chapters[i].start ?? 0) <= currentTime) passed = i;
     }
     return passed;
   }, [chapters, currentTime]);
+
+  const buildProgressPayload = useCallback(
+    (posSeconds: number, completed = false): (Partial<PlaybackProgressItem> & { book_id: string }) | null => {
+      if (!activeBook) return null;
+      const key = activeBook.bookId || activeBook.id;
+      if (!key) return null;
+      const ch = chapters[currentChapterIndex];
+      const dur = duration > 0 ? duration : 0;
+      const clampedPos = Math.max(0, posSeconds);
+      const pct = dur > 0 ? Math.min(100, (clampedPos / dur) * 100) : 0;
+      return {
+        book_id: key,
+        title: manifest?.title || activeBook.title,
+        audio_path: activeBook.audioPath ?? null,
+        job_id: activeBook.jobId ?? null,
+        position_seconds: clampedPos,
+        duration_seconds: dur,
+        chapter_index: currentChapterIndex,
+        chapter_title: ch?.title || "",
+        percent: pct,
+        completed,
+      };
+    },
+    [activeBook, chapters, currentChapterIndex, duration, manifest?.title]
+  );
+
+  const persistProgress = useCallback(
+    (force = false, explicitPos?: number, completed = false) => {
+      if (!activeBook) return;
+      const now = Date.now();
+      if (!force && now - lastSavedAtRef.current < 5000) return;
+      const payload = buildProgressPayload(
+        explicitPos ?? currentTimeRef.current,
+        completed
+      );
+      if (!payload) return;
+      if (!force && payload.position_seconds !== undefined && payload.position_seconds <= 0.2) return;
+      lastSavedAtRef.current = now;
+
+      const optimistic: PlaybackProgressItem = {
+        book_id: payload.book_id,
+        title: payload.title ?? "",
+        audio_path: payload.audio_path ?? null,
+        job_id: payload.job_id ?? null,
+        position_seconds: payload.position_seconds ?? 0,
+        duration_seconds: payload.duration_seconds ?? 0,
+        chapter_index: payload.chapter_index ?? 0,
+        chapter_title: payload.chapter_title ?? "",
+        percent: payload.percent ?? 0,
+        completed: Boolean(payload.completed),
+        last_played_at: now / 1000,
+      };
+
+      queryClient.setQueryData<{ items: Record<string, PlaybackProgressItem>; recent: PlaybackProgressItem[] }>(
+        ["playback-progress"],
+        (prev) => {
+          const items = { ...(prev?.items ?? {}), [optimistic.book_id]: optimistic };
+          const recent = Object.values(items).sort((a, b) => b.last_played_at - a.last_played_at);
+          return { items, recent };
+        }
+      );
+
+      void api.saveProgress(payload).catch(() => {
+        // ignore transient network errors during background progress saves
+      });
+    },
+    [activeBook, buildProgressPayload, queryClient]
+  );
+
+  // Flush progress on pagehide / tab hide using sendBeacon
+  useEffect(() => {
+    if (!activeBook) return;
+    const flushBeacon = () => {
+      const payload = buildProgressPayload(currentTimeRef.current, false);
+      if (!payload || (payload.position_seconds ?? 0) <= 0.2) return;
+      try {
+        if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+          navigator.sendBeacon(
+            "/api/progress",
+            new Blob([JSON.stringify(payload)], { type: "application/json" })
+          );
+        }
+      } catch {
+        // ignore beacon errors
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushBeacon();
+    };
+    window.addEventListener("pagehide", flushBeacon);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushBeacon);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [activeBook, buildProgressPayload]);
 
   const pause = useCallback(() => {
     wantsPlayRef.current = false;
     setWaitingForChunk(false);
     setPlaying(false);
     audioRef.current?.pause();
-  }, []);
+    persistProgress(true);
+  }, [persistProgress]);
 
   // Ensure inline voice previews pause an actively playing audiobook without closing it
   useEffect(() => {
@@ -185,18 +339,27 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     el.volume = muted ? 0 : volume;
   }, [playbackRate, volume, muted, activeSrc]);
 
-  // Smooth RAF progress updates while playing
+  // Throttled RAF progress updates while playing so navigation clicks stay responsive
   useEffect(() => {
     if (!playing || waitingForChunk) return;
     let raf = 0;
-    const tick = () => {
+    const tick = (now: number) => {
       const el = audioRef.current;
       if (el && !el.paused) {
+        let nextTime = 0;
         if (usingFullAudio) {
-          setCurrentTime(el.currentTime || 0);
+          nextTime = el.currentTime || 0;
         } else {
           const chunk = liveChunks[activeChunkIdx];
-          setCurrentTime((chunk?.start ?? 0) + (el.currentTime || 0));
+          nextTime = (chunk?.start ?? 0) + (el.currentTime || 0);
+        }
+        if (
+          now - lastRafEmitRef.current >= 75 ||
+          Math.abs(nextTime - currentTimeRef.current) >= 0.1
+        ) {
+          lastRafEmitRef.current = now;
+          currentTimeRef.current = nextTime;
+          setCurrentTime(nextTime);
         }
       }
       raf = window.requestAnimationFrame(tick);
@@ -205,13 +368,22 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     return () => window.cancelAnimationFrame(raf);
   }, [playing, waitingForChunk, usingFullAudio, liveChunks, activeChunkIdx]);
 
-  // Sleep timer: countdown + end-of-chapter handling
+  // Save on chapter transition
   useEffect(() => {
-    if (sleepTimer.mode === "off") {
-      setSleepRemainingSec(null);
-      return;
+    if (currentChapterIndex !== prevChapterIdxRef.current) {
+      if (sleepTimer.mode === "chapter_end" && playing && currentChapterIndex > prevChapterIdxRef.current) {
+        pause();
+        setSleepTimer({ mode: "off" });
+      } else if (activeBook) {
+        persistProgress(true);
+      }
+      prevChapterIdxRef.current = currentChapterIndex;
     }
-    if (sleepTimer.mode === "chapter_end") {
+  }, [currentChapterIndex, playing, sleepTimer.mode, pause, activeBook, persistProgress]);
+
+  // Sleep timer countdown
+  useEffect(() => {
+    if (sleepTimer.mode !== "minutes") {
       setSleepRemainingSec(null);
       return;
     }
@@ -227,18 +399,6 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [sleepTimer, pause]);
-
-  useEffect(() => {
-    if (
-      sleepTimer.mode === "chapter_end" &&
-      playing &&
-      currentChapterIndex > prevChapterIdxRef.current
-    ) {
-      pause();
-      setSleepTimer({ mode: "off" });
-    }
-    prevChapterIdxRef.current = currentChapterIndex;
-  }, [currentChapterIndex, playing, sleepTimer.mode, pause]);
 
   const play = useCallback(async () => {
     voicePreviewController.stop();
@@ -268,12 +428,15 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
 
   const seek = useCallback(
     (targetSeconds: number, autoPlay = true) => {
+      manualSeekedRef.current = true;
       const clamped = Math.max(0, targetSeconds);
       if (usingFullAudio) {
         const el = audioRef.current;
         if (el) {
           el.currentTime = Math.min(clamped, el.duration || clamped);
+          currentTimeRef.current = el.currentTime;
           setCurrentTime(el.currentTime);
+          persistProgress(true, el.currentTime);
           if (autoPlay) {
             voicePreviewController.stop();
             wantsPlayRef.current = true;
@@ -281,7 +444,9 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
           }
         } else {
           pendingOffsetRef.current = clamped;
+          currentTimeRef.current = clamped;
           setCurrentTime(clamped);
+          persistProgress(true, clamped);
           if (autoPlay) wantsPlayRef.current = true;
         }
         return;
@@ -295,7 +460,10 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       const chunk = liveChunks[targetIdx];
       const offset = Math.max(0, Math.min(clamped - chunk.start, chunk.duration));
       setWaitingForChunk(false);
-      setCurrentTime(chunk.start + offset);
+      const nextPos = chunk.start + offset;
+      currentTimeRef.current = nextPos;
+      setCurrentTime(nextPos);
+      persistProgress(true, nextPos);
 
       if (targetIdx === activeChunkIdx && audioRef.current) {
         audioRef.current.currentTime = offset;
@@ -311,14 +479,14 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
         if (autoPlay) setPlaying(true);
       }
     },
-    [usingFullAudio, liveChunks, activeChunkIdx, playing]
+    [usingFullAudio, liveChunks, activeChunkIdx, playing, persistProgress]
   );
 
   const skipBy = useCallback(
     (deltaSeconds: number) => {
-      seek(currentTime + deltaSeconds, playing);
+      seek(currentTimeRef.current + deltaSeconds, playing);
     },
-    [seek, currentTime, playing]
+    [seek, playing]
   );
 
   const nextChapter = useCallback(() => {
@@ -333,52 +501,117 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       return;
     }
     const cur = chapters[currentChapterIndex];
-    if (cur && currentTime - cur.start > 3) {
-      seek(cur.start, playing);
+    if (cur && currentTimeRef.current - (cur.start ?? 0) > 3) {
+      seek(cur.start ?? 0, playing);
       return;
     }
     const prevIdx = Math.max(0, currentChapterIndex - 1);
     seek(chapters[prevIdx]?.start ?? 0, playing);
-  }, [chapters, currentChapterIndex, currentTime, playing, seek]);
+  }, [chapters, currentChapterIndex, playing, seek]);
 
   const loadBook = useCallback(
     (book: ActiveBookTrack, options?: { autoPlay?: boolean; startTime?: number }) => {
       const autoPlay = options?.autoPlay ?? true;
-      const startTime = options?.startTime;
+      let startTime = options?.startTime;
+
+      if (startTime === undefined) {
+        const key = book.bookId || book.id;
+        const saved = getBookProgress(key, {
+          jobId: book.jobId,
+          audioPath: book.audioPath,
+        });
+        if (
+          saved &&
+          saved.position_seconds > 2 &&
+          !saved.completed &&
+          (saved.duration_seconds <= 0 || saved.position_seconds < saved.duration_seconds - 5)
+        ) {
+          startTime = saved.position_seconds;
+        }
+      }
 
       if (activeBook?.id === book.id) {
         setActiveBook((prev) => (prev ? { ...prev, ...book } : book));
-        if (typeof startTime === "number") {
-          seek(startTime, autoPlay);
+        if (typeof options?.startTime === "number") {
+          seek(options.startTime, autoPlay);
+        } else if (typeof startTime === "number" && currentTimeRef.current <= 0.5 && !manualSeekedRef.current) {
+          pendingOffsetRef.current = startTime;
+          currentTimeRef.current = startTime;
+          setCurrentTime(startTime);
+          if (audioRef.current) {
+            audioRef.current.currentTime = Math.min(
+              startTime,
+              audioRef.current.duration || startTime
+            );
+          }
+          if (autoPlay && !playing) void play();
         } else if (autoPlay && !playing) {
           void play();
         }
         return;
       }
 
+      if (activeBook) {
+        persistProgress(true);
+      }
       if (autoPlay) {
         voicePreviewController.stop();
       }
-      pendingOffsetRef.current = typeof startTime === "number" ? startTime : 0;
+      manualSeekedRef.current = typeof options?.startTime === "number";
+      resumeAppliedBookRef.current =
+        typeof startTime === "number" ? book.id : null;
+      const resolvedStart = typeof startTime === "number" ? Math.max(0, startTime) : 0;
+      pendingOffsetRef.current = resolvedStart;
       wantsPlayRef.current = autoPlay;
       setActiveChunkIdx(0);
-      setCurrentTime(typeof startTime === "number" ? startTime : 0);
+      currentTimeRef.current = resolvedStart;
+      setCurrentTime(resolvedStart);
       setFullDuration(0);
       setWaitingForChunk(false);
       setPlaying(autoPlay);
+      prevUsingFullAudioRef.current = Boolean(book.audioUrl);
       setActiveBook(book);
     },
-    [activeBook?.id, play, playing, seek]
+    [activeBook, getBookProgress, persistProgress, play, playing, seek]
   );
 
+  // Deferred resume hydration if book loaded before /api/progress resolved
+  useEffect(() => {
+    if (!activeBook || resumeAppliedBookRef.current === activeBook.id || manualSeekedRef.current) {
+      return;
+    }
+    const key = activeBook.bookId || activeBook.id;
+    const saved = getBookProgress(key, {
+      jobId: activeBook.jobId,
+      audioPath: activeBook.audioPath,
+    });
+    if (!saved) return;
+    resumeAppliedBookRef.current = activeBook.id;
+    if (
+      currentTimeRef.current <= 1.5 &&
+      saved.position_seconds > 2 &&
+      !saved.completed &&
+      (saved.duration_seconds <= 0 || saved.position_seconds < saved.duration_seconds - 5)
+    ) {
+      const target = saved.position_seconds;
+      pendingOffsetRef.current = target;
+      currentTimeRef.current = target;
+      setCurrentTime(target);
+      if (usingFullAudio && audioRef.current) {
+        audioRef.current.currentTime = Math.min(target, audioRef.current.duration || target);
+      }
+    }
+  }, [activeBook, getBookProgress, usingFullAudio]);
+
   const closePlayer = useCallback(() => {
+    persistProgress(true);
     pause();
     setActiveBook(null);
     setCurrentTime(0);
     setFullDuration(0);
     setActiveChunkIdx(0);
     setSleepTimer({ mode: "off" });
-  }, [pause]);
+  }, [pause, persistProgress]);
 
   const toggleMute = useCallback(() => setMuted((m) => !m), []);
 
@@ -450,18 +683,22 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   const handleTimeUpdate = () => {
     const el = audioRef.current;
     if (!el) return;
+    let nextTime = 0;
     if (usingFullAudio) {
-      setCurrentTime(el.currentTime || 0);
+      nextTime = el.currentTime || 0;
     } else {
       const chunk = liveChunks[activeChunkIdx];
-      setCurrentTime((chunk?.start ?? 0) + (el.currentTime || 0));
+      nextTime = (chunk?.start ?? 0) + (el.currentTime || 0);
     }
+    setCurrentTime(nextTime);
+    persistProgress(false, nextTime);
   };
 
   const handleEnded = () => {
     if (usingFullAudio) {
       setPlaying(false);
       wantsPlayRef.current = false;
+      persistProgress(true, duration, true);
       if (sleepTimer.mode === "chapter_end") {
         setSleepTimer({ mode: "off" });
       }
@@ -477,6 +714,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     } else {
       setPlaying(false);
       wantsPlayRef.current = false;
+      persistProgress(true, duration, true);
     }
   };
 
@@ -485,45 +723,81 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     return {
       ...activeBook,
       title: manifest?.title || activeBook.title,
+      readable: activeBook.readable ?? Boolean(activeBook.jobId),
       coverUrl:
         activeBook.coverUrl ??
+        manifest?.cover_url ??
         (activeBook.jobId ? `/api/jobs/${encodeURIComponent(activeBook.jobId)}/cover` : null),
     };
-  }, [activeBook, manifest?.title]);
+  }, [activeBook, manifest?.title, manifest?.cover_url]);
+
+  const contextValue = useMemo<BookPlayerContextValue>(
+    () => ({
+      activeBook: resolvedBook,
+      chapters,
+      currentChapterIndex,
+      playing,
+      waitingForChunk,
+      isLive,
+      usingFullAudio,
+      currentTime,
+      duration,
+      playbackRate,
+      volume,
+      muted,
+      sleepTimer,
+      sleepRemainingSec,
+      progressMap,
+      getBookProgress,
+      loadBook,
+      play,
+      pause,
+      togglePlay,
+      seek,
+      skipBy,
+      nextChapter,
+      prevChapter,
+      setPlaybackRate,
+      setVolume,
+      toggleMute,
+      setSleepTimerMinutes,
+      setSleepAtChapterEnd,
+      closePlayer,
+    }),
+    [
+      resolvedBook,
+      chapters,
+      currentChapterIndex,
+      playing,
+      waitingForChunk,
+      isLive,
+      usingFullAudio,
+      currentTime,
+      duration,
+      playbackRate,
+      volume,
+      muted,
+      sleepTimer,
+      sleepRemainingSec,
+      progressMap,
+      getBookProgress,
+      loadBook,
+      play,
+      pause,
+      togglePlay,
+      seek,
+      skipBy,
+      nextChapter,
+      prevChapter,
+      toggleMute,
+      setSleepTimerMinutes,
+      setSleepAtChapterEnd,
+      closePlayer,
+    ]
+  );
 
   return (
-    <BookPlayerContext.Provider
-      value={{
-        activeBook: resolvedBook,
-        chapters,
-        currentChapterIndex,
-        playing,
-        waitingForChunk,
-        isLive,
-        usingFullAudio,
-        currentTime,
-        duration,
-        playbackRate,
-        volume,
-        muted,
-        sleepTimer,
-        sleepRemainingSec,
-        loadBook,
-        play,
-        pause,
-        togglePlay,
-        seek,
-        skipBy,
-        nextChapter,
-        prevChapter,
-        setPlaybackRate,
-        setVolume,
-        toggleMute,
-        setSleepTimerMinutes,
-        setSleepAtChapterEnd,
-        closePlayer,
-      }}
-    >
+    <BookPlayerContext.Provider value={contextValue}>
       {children}
       {activeSrc && (
         <audio
@@ -545,7 +819,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
 }
 
 /**
- * Access the global audiobook player state and transport controls.
+ * Access the global audiobook player state, transport controls, and reading progress.
  */
 export function useBookPlayer(): BookPlayerContextValue {
   const ctx = useContext(BookPlayerContext);

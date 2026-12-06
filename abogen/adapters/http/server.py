@@ -34,6 +34,11 @@ def is_port_available(host: str, port: int) -> bool:
     bind_host = "127.0.0.1" if host in {"", "0.0.0.0"} else ("::1" if host == "::" else host)
     family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
     with socket.socket(family, socket.SOCK_STREAM) as sock:
+        # Match Uvicorn's SO_REUSEADDR bind behavior on POSIX so TIME_WAIT sockets
+        # left behind by a recently terminated client/SSE session do not falsely
+        # block immediate restarts after Ctrl+C.
+        if os.name != "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((host if host in {"0.0.0.0", "::"} else bind_host, int(port)))
             return True
@@ -167,6 +172,7 @@ def run_http_server(
             log_level="debug" if verbose else "info",
             log_config=None,
             access_log=verbose,
+            timeout_graceful_shutdown=2.0,
         )
         server = uvicorn.Server(config)
         server.run()
@@ -192,6 +198,7 @@ def start_background_server(
         log_level="debug" if verbose else "warning",
         log_config=None,
         access_log=verbose,
+        timeout_graceful_shutdown=2.0,
     )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, name="abogen-http", daemon=True)

@@ -9,12 +9,21 @@ from __future__ import annotations
 
 import ast
 import logging
+import os
 import re
+from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+SUPERTONIC_MODEL_NAME = "supertonic-3"
+SUPERTONIC_HF_REPO = "supertone-oss-archive/supertonic-3"
+SUPERTONIC_HF_REVISION = "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+SUPERTONIC_NATIVE_SAMPLE_RATE = 44100
+SUPERTONIC_DEFAULT_STEPS = 8
+SUPERTONIC_DEFAULT_SPEED = 1.05
 
 
 def _ensure_float32_mono(wav: Any) -> np.ndarray:
@@ -169,6 +178,28 @@ def _remove_unsupported_characters(text: str, unsupported: Iterable[str]) -> str
     return result
 
 
+def _configure_supertonic_model_source() -> None:
+    """Point supertonic-3 to the pinned archived Hugging Face repository unless overridden."""
+    try:
+        import supertonic.config as supertonic_config
+        import supertonic.loader as supertonic_loader
+
+        configs = getattr(supertonic_config, "MODEL_CONFIGS", None)
+        if isinstance(configs, dict) and SUPERTONIC_MODEL_NAME in configs:
+            entry = configs[SUPERTONIC_MODEL_NAME]
+            if isinstance(entry, dict):
+                if not os.environ.get("SUPERTONIC_MODEL_REPO"):
+                    entry["repo"] = SUPERTONIC_HF_REPO
+                    if hasattr(supertonic_config, "DEFAULT_MODEL_REPO"):
+                        supertonic_config.DEFAULT_MODEL_REPO = SUPERTONIC_HF_REPO
+                    if hasattr(supertonic_loader, "DEFAULT_MODEL_REPO"):
+                        supertonic_loader.DEFAULT_MODEL_REPO = SUPERTONIC_HF_REPO
+                if not os.environ.get("SUPERTONIC_MODEL_REVISION"):
+                    entry["revision"] = SUPERTONIC_HF_REVISION
+    except Exception as exc:
+        logger.debug("Could not configure supertonic-3 repository source: %s", exc)
+
+
 def _configure_supertonic_gpu() -> None:
     """Patch supertonic's config to enable GPU acceleration if available."""
     try:
@@ -208,49 +239,65 @@ class SupertonicPipeline:
         self,
         *,
         language: Any = None,
-        sample_rate: int,
+        sample_rate: int = SUPERTONIC_NATIVE_SAMPLE_RATE,
         auto_download: bool = True,
-        total_steps: int = 5,
-        max_chunk_length: int = 300,
+        total_steps: int = SUPERTONIC_DEFAULT_STEPS,
+        max_chunk_length: Optional[int] = None,
     ) -> None:
         self.sample_rate = int(sample_rate)
         self.total_steps = int(total_steps)
-        self.max_chunk_length = int(max_chunk_length)
 
-        # Resolve language to ISO 639-1 code for Supertonic
+        # Resolve language to ISO 639-1 code for Supertonic 3 (31 languages + "na")
         if language is not None:
             from plugins.supertonic.engine import engine_language
             self._lang = engine_language(language)
         else:
             self._lang = "en"
 
+        if max_chunk_length is None:
+            self.max_chunk_length = 120 if self._lang == "ko" else 300
+        else:
+            self.max_chunk_length = int(max_chunk_length)
+
+        _configure_supertonic_model_source()
         _configure_supertonic_gpu()
 
         try:
             from supertonic import TTS  # type: ignore[import-not-found]
         except Exception as exc:  # pragma: no cover
             raise RuntimeError(
-                "Supertonic is not installed. Install it with `pip install supertonic`."
+                "Supertonic is not installed. Install it with `pip install supertonic>=1.3.1`."
             ) from exc
 
-        self._tts = TTS(auto_download=auto_download)
+        try:
+            self._tts = TTS(model=SUPERTONIC_MODEL_NAME, auto_download=auto_download)
+        except TypeError:
+            self._tts = TTS(auto_download=auto_download)
+
+    def _resolve_voice_style(self, voice_name: str) -> Any:
+        candidate = Path(voice_name).expanduser()
+        if voice_name.lower().endswith(".json") and candidate.is_file():
+            loader = getattr(self._tts, "get_voice_style_from_path", None)
+            if callable(loader):
+                return loader(str(candidate))
+        return self._tts.get_voice_style(voice_name=voice_name)
 
     def __call__(
         self,
         text: str,
         *,
         voice: str,
-        speed: float,
+        speed: float = SUPERTONIC_DEFAULT_SPEED,
         split_pattern: Optional[str] = None,
         total_steps: Optional[int] = None,
     ) -> Iterator[SupertonicSegment]:
         voice_name = (voice or "").strip() or "M1"
         steps = int(total_steps) if total_steps is not None else self.total_steps
         steps = max(2, min(15, steps))
-        speed_value = float(speed) if speed is not None else 1.0
+        speed_value = float(speed) if speed is not None else SUPERTONIC_DEFAULT_SPEED
         speed_value = max(0.7, min(2.0, speed_value))
 
-        style = self._tts.get_voice_style(voice_name=voice_name)
+        style = self._resolve_voice_style(voice_name)
         chunks = _split_text(
             text, split_pattern=split_pattern, max_chunk_length=self.max_chunk_length
         )

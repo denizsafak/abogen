@@ -5,11 +5,14 @@ import type {
   Capabilities,
   DraftDTO,
   FolderBookItem,
+  FsEntry,
   FsListResponse,
   JobChapterDTO,
   JobDTO,
   JobEventDTO,
   ModelsStatusResponse,
+  PlaybackProgressItem,
+  PlaybackProgressResponse,
   ProcessedChapterPreview,
   ProvidersResponse,
   ReaderManifest,
@@ -27,6 +30,11 @@ export const api = {
     apiFetch<FsListResponse>(
       path ? `/api/fs/list?path=${encodeURIComponent(path)}` : "/api/fs/list"
     ),
+  mkdirFs: (parent: string, name: string) =>
+    apiFetch<FsEntry>("/api/fs/mkdir", {
+      method: "POST",
+      body: JSON.stringify({ parent, name }),
+    }),
   openPath: (path: string) =>
     apiFetch<{ opened: string }>("/api/system/open-path", {
       method: "POST",
@@ -123,6 +131,29 @@ export const api = {
       query ? `/api/library/folders/books?${query}` : "/api/library/folders/books"
     );
   },
+  listLibraryBooks: (params: { folder?: string; kind?: "source" | "audiobook" } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.folder) qs.set("folder", params.folder);
+    if (params.kind) qs.set("kind", params.kind);
+    const query = qs.toString();
+    return apiFetch<{ books: FolderBookItem[] }>(
+      query ? `/api/library/books?${query}` : "/api/library/books"
+    );
+  },
+  getFolderReaderManifest: (path: string) =>
+    apiFetch<ReaderManifest>(
+      `/api/library/folders/reader/manifest?path=${encodeURIComponent(path)}`
+    ),
+  getProgress: () => apiFetch<PlaybackProgressResponse>("/api/progress"),
+  saveProgress: (payload: Partial<PlaybackProgressItem> & { book_id: string }) =>
+    apiFetch<{ progress: PlaybackProgressItem }>("/api/progress", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteProgress: (bookId: string) =>
+    apiFetch<{ deleted: boolean }>(`/api/progress/${encodeURIComponent(bookId)}`, {
+      method: "DELETE",
+    }),
 
   // Drafts
   listDrafts: () => apiFetch<{ drafts: DraftDTO[] }>("/api/drafts"),

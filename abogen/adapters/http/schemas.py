@@ -64,7 +64,7 @@ class CreateJobRequest(BaseModel):
     voice_profile: Optional[str] = None
     speed: float = 1.0
     use_gpu: bool = True
-    supertonic_total_steps: int = 5
+    supertonic_total_steps: int = 8
     output_format: str = "wav"
     silence_between_chapters: float = 2.0
     chapter_intro_delay: float = 0.0
@@ -273,7 +273,7 @@ class VoicePreviewRequest(BaseModel):
     use_gpu: Optional[bool] = None
     tts_provider: str = "kokoro"
     tts_model: str = ""
-    supertonic_total_steps: int = 5
+    supertonic_total_steps: int = 8
     max_seconds: float = 8.0
 
 

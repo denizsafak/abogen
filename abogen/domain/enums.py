@@ -164,6 +164,7 @@ class Language(str, Enum):
     TR = "tr"
     UK = "uk"
     VI = "vi"
+    NA = "na"
 
     @property
     def display_name(self) -> str:
@@ -202,6 +203,7 @@ class Language(str, Enum):
             "tr": "Turkish",
             "uk": "Ukrainian",
             "vi": "Vietnamese",
+            "na": "Auto (Language-Agnostic)",
         }
         return _names[self.value]
 
@@ -225,7 +227,14 @@ class Language(str, Enum):
         if isinstance(value, Language):
             return value
         normalized = value.strip()
+        lower = normalized.lower()
+        if lower == "en":
+            return cls.EN_US
+        if lower == "pt":
+            return cls.PT_BR
+        if lower in ("na", "auto"):
+            return cls.NA
         for member in cls:
-            if member.value.lower() == normalized.lower():
+            if member.value.lower() == lower:
                 return member
         raise ValueError(f"Invalid Language: {value!r}. Valid: {[m.value for m in cls]}")

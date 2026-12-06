@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
@@ -135,6 +136,40 @@ def list_fs(
             parent = str(target.parent)
 
     return FsListResponse(path=str(target), parent=parent, entries=entries)
+
+
+class MkdirRequest(BaseModel):
+    parent: str
+    name: str
+
+
+@router.post("/api/fs/mkdir", status_code=201)
+def mkdir_fs(payload: MkdirRequest, request: Request) -> FsEntry:
+    runtime = _get_runtime(request)
+    parent = resolve_allowed_path(payload.parent, runtime)
+    if not parent.exists() or not parent.is_dir():
+        raise HTTPException(status_code=404, detail="Parent directory not found")
+
+    folder_name = payload.name.strip()
+    if (
+        not folder_name
+        or folder_name in {".", ".."}
+        or "/" in folder_name
+        or "\\" in folder_name
+    ):
+        raise HTTPException(status_code=400, detail="Invalid folder name")
+
+    target = resolve_allowed_path(str(parent / folder_name), runtime)
+    if target.exists():
+        if target.is_dir():
+            return FsEntry(name=target.name, path=str(target), is_dir=True, size=None)
+        raise HTTPException(status_code=409, detail="A file with that name already exists")
+
+    try:
+        target.mkdir(parents=False, exist_ok=False)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return FsEntry(name=target.name, path=str(target), is_dir=True, size=None)
 
 
 @router.post("/api/system/open-path")

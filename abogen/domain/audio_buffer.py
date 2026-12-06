@@ -17,24 +17,68 @@ import numpy as np
 SAMPLE_RATE = 24000
 
 
-def create_silence(duration_seconds: float) -> np.ndarray:
+def create_silence(duration_seconds: float, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Create a silence audio buffer.
     
     Args:
         duration_seconds: Duration of silence in seconds.
+        sample_rate: Target sample rate in Hz (default SAMPLE_RATE).
         
     Returns:
-        Numpy array of float32 zeros with length = duration_seconds * SAMPLE_RATE.
+        Numpy array of float32 zeros with length = duration_seconds * sample_rate.
         Returns empty array if duration is <= 0.
     """
     if duration_seconds <= 0:
         return np.array([], dtype="float32")
     
-    samples = int(round(duration_seconds * SAMPLE_RATE))
+    rate = int(sample_rate or SAMPLE_RATE)
+    samples = int(round(duration_seconds * rate))
     if samples <= 0:
         return np.array([], dtype="float32")
     
     return np.zeros(samples, dtype="float32")
+
+
+def resample_audio_array(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+    """Resample float32 mono audio between sample rates with anti-aliasing."""
+    arr = np.asarray(audio, dtype="float32").reshape(-1)
+    if src_rate <= 0 or dst_rate <= 0 or src_rate == dst_rate or arr.size == 0:
+        return arr
+
+    try:
+        from math import gcd
+        from scipy.signal import resample_poly  # type: ignore[import-not-found]
+
+        g = gcd(int(src_rate), int(dst_rate))
+        up = int(dst_rate) // g
+        down = int(src_rate) // g
+        out = resample_poly(arr.astype("float64", copy=False), up, down)
+        return out.astype("float32", copy=False)
+    except Exception:
+        pass
+
+    ratio = dst_rate / float(src_rate)
+    new_len = int(round(arr.size * ratio))
+    if new_len <= 1:
+        return np.zeros(0, dtype="float32")
+
+    work = arr.astype("float64", copy=False)
+    if dst_rate < src_rate:
+        cutoff_norm = 0.90 * (dst_rate / float(src_rate)) * 0.5
+        taps = 63
+        half = taps // 2
+        n = np.arange(-half, half + 1, dtype="float64")
+        sinc = 2.0 * cutoff_norm * np.sinc(2.0 * cutoff_norm * n)
+        window = np.hanning(taps)
+        kernel = sinc * window
+        kernel_sum = np.sum(kernel)
+        if kernel_sum > 0:
+            kernel /= kernel_sum
+        work = np.convolve(work, kernel, mode="same")
+
+    x_old = np.linspace(0.0, 1.0, num=work.size, endpoint=False)
+    x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
+    return np.interp(x_new, x_old, work).astype("float32", copy=False)
 
 
 def mix_audio(

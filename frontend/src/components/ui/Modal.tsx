@@ -2,6 +2,7 @@ import React, { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { usePresence } from "../../hooks/usePresence";
+import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { cn } from "./primitives";
 
 export function Modal({
@@ -19,7 +20,7 @@ export function Modal({
   maxWidth?: string;
   children: React.ReactNode;
 }) {
-  const { mounted, visible } = usePresence(open, 170);
+  const { mounted, visible } = usePresence(open, 200);
 
   useEffect(() => {
     if (!open) return;
@@ -38,7 +39,7 @@ export function Modal({
   return createPortal(
     <div
       className={cn(
-        "fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] transition-opacity duration-150 sm:p-5",
+        "fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] transition-opacity duration-200 ease-out sm:p-5",
         visible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
       )}
       role="dialog"
@@ -48,12 +49,17 @@ export function Modal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        className={cn(
-          "flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] shadow-2xl transition-all duration-150",
-          visible ? "translate-y-0 scale-100 opacity-100" : "translate-y-2 scale-[0.98] opacity-0",
+      <Squircle
+        radius={CORNER_RADIUS.xl}
+        borderWidth={1}
+        borderColor="var(--c-border-strong)"
+        shadow="2xl"
+        wrapperClassName={cn(
+          "w-full transition-all duration-200 ease-out",
+          visible ? "translate-y-0 scale-100 opacity-100" : "translate-y-2.5 scale-[0.97] opacity-0",
           maxWidth
         )}
+        className="flex max-h-[90vh] w-full flex-col bg-[var(--c-surface)]"
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--c-border)] px-5 py-3.5">
           <div className="min-w-0">
@@ -72,7 +78,7 @@ export function Modal({
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
-      </div>
+      </Squircle>
     </div>,
     document.body
   );

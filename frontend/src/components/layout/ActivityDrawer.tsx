@@ -17,6 +17,7 @@ import {
 import { api, type JobDTO } from "../../api/client";
 import { usePresence } from "../../hooks/usePresence";
 import { STRINGS } from "../../i18n/strings";
+import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { BookCover } from "../books/BookCover";
 import { Button, ProgressBar, StatusBadge, cn } from "../ui";
 
@@ -31,7 +32,7 @@ export interface ActivityDrawerProps {
 export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { mounted, visible } = usePresence(open, 180);
+  const { mounted, visible } = usePresence(open, 200);
 
   const { data: jobsData } = useQuery({
     queryKey: ["jobs"],
@@ -126,9 +127,12 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                   {runningJobs.map((job) => {
                     const st = job.state.status;
                     return (
-                      <div
+                      <Squircle
                         key={job.id}
-                        className="rounded-2xl border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/45 p-3.5 space-y-3"
+                        radius={CORNER_RADIUS.lg}
+                        borderWidth={1}
+                        borderColor="var(--c-border-strong)"
+                        className="bg-[var(--c-elevated)]/45 p-3.5 space-y-3"
                       >
                         <div className="flex items-start gap-3">
                           <BookCover
@@ -217,7 +221,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                             {STRINGS.library.cancel}
                           </Button>
                         </div>
-                      </div>
+                      </Squircle>
                     );
                   })}
                 </div>
@@ -228,7 +232,12 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
                     {STRINGS.activity.queuedSection} ({pendingJobs.length})
                   </div>
-                  <div className="divide-y divide-[var(--c-border)] rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40">
+                  <Squircle
+                    radius={CORNER_RADIUS.lg}
+                    borderWidth={1}
+                    borderColor="var(--c-border)"
+                    className="divide-y divide-[var(--c-border)] bg-[var(--c-canvas)]/40"
+                  >
                     {pendingJobs.map((job, idx) => (
                       <div key={job.id} className="flex items-center justify-between gap-2 p-3">
                         <div className="min-w-0 flex-1">
@@ -281,7 +290,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                         </div>
                       </div>
                     ))}
-                  </div>
+                  </Squircle>
                 </div>
               )}
 
@@ -292,9 +301,12 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                   </div>
                   <div className="space-y-2">
                     {failedJobs.map((job) => (
-                      <div
+                      <Squircle
                         key={job.id}
-                        className="rounded-2xl border border-red-500/25 bg-red-500/8 p-3 space-y-2"
+                        radius={CORNER_RADIUS.lg}
+                        borderWidth={1}
+                        borderColor="rgba(239, 68, 68, 0.25)"
+                        className="bg-red-500/8 p-3 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate text-[13px] font-medium text-[var(--c-ink)]">
@@ -331,7 +343,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                             Dismiss
                           </Button>
                         </div>
-                      </div>
+                      </Squircle>
                     ))}
                   </div>
                 </div>

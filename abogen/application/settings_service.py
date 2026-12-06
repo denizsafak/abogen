@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any, Callable, Dict, List, Optional
 
 from abogen.domain.settings_core import (
+    SAVE_MODE_LABELS,
     SETTINGS_REGISTRY,
     all_settings_defaults,
     get_setting,
@@ -43,6 +44,37 @@ def _default_save(cfg: Dict[str, Any]) -> None:
     save_config(cfg)
 
 
+def _apply_legacy_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Backfill canonical keys from legacy PyQt config keys when absent."""
+    merged = dict(raw)
+    if "save_mode" not in merged and "save_option" in merged:
+        merged["save_mode"] = merged["save_option"]
+    if "default_output_folder" not in merged and "selected_output_folder" in merged:
+        merged["default_output_folder"] = merged["selected_output_folder"]
+    if "silence_between_chapters" not in merged and "silence_duration" in merged:
+        merged["silence_between_chapters"] = merged["silence_duration"]
+    if "default_voice" not in merged and "selected_voice" in merged:
+        merged["default_voice"] = merged["selected_voice"]
+    if "output_format" not in merged and "selected_format" in merged:
+        merged["output_format"] = merged["selected_format"]
+    return merged
+
+
+def _sync_legacy_aliases(raw_cfg: Dict[str, Any]) -> None:
+    """Keep legacy PyQt config keys synchronized alongside canonical keys."""
+    if "save_mode" in raw_cfg:
+        mode = str(raw_cfg["save_mode"])
+        raw_cfg["save_option"] = SAVE_MODE_LABELS.get(mode, mode)
+    if "default_output_folder" in raw_cfg:
+        raw_cfg["selected_output_folder"] = raw_cfg["default_output_folder"]
+    if "silence_between_chapters" in raw_cfg:
+        raw_cfg["silence_duration"] = raw_cfg["silence_between_chapters"]
+    if "default_voice" in raw_cfg:
+        raw_cfg["selected_voice"] = raw_cfg["default_voice"]
+    if "output_format" in raw_cfg:
+        raw_cfg["selected_format"] = raw_cfg["output_format"]
+
+
 class SettingsService:
     """Single source of truth for reading, validating, updating, and resetting config."""
 
@@ -57,7 +89,7 @@ class SettingsService:
 
     def get_all(self) -> Dict[str, Any]:
         defaults = all_settings_defaults()
-        raw = self._load_fn() or {}
+        raw = _apply_legacy_aliases(self._load_fn() or {})
         result: Dict[str, Any] = {}
         for setting in SETTINGS_REGISTRY:
             val = raw.get(setting.key, defaults[setting.key])
@@ -131,8 +163,12 @@ class SettingsService:
                 existing_integrations[str(name)] = merged
             raw_cfg["integrations"] = existing_integrations
 
-        self._save_fn(raw_cfg)
+        self._sync_and_save(raw_cfg)
         return self.get_all()
+
+    def _sync_and_save(self, raw_cfg: Dict[str, Any]) -> None:
+        _sync_legacy_aliases(raw_cfg)
+        self._save_fn(raw_cfg)
 
     def reset(self) -> Dict[str, Any]:
         raw_cfg = dict(self._load_fn() or {})
@@ -140,7 +176,7 @@ class SettingsService:
         for key, val in defaults.items():
             raw_cfg[key] = val
         raw_cfg["integrations"] = integration_defaults()
-        self._save_fn(raw_cfg)
+        self._sync_and_save(raw_cfg)
         return self.get_all()
 
     def get_schema(self, *, scope: Optional[str] = None) -> List[Dict[str, Any]]:

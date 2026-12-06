@@ -115,6 +115,7 @@ def open_audio_sink(
     cancel_check: Optional[Callable[[], bool]] = None,
     extra_ffmpeg_args: Optional[list[str]] = None,
     ffmpeg_cmd: Optional[list[str]] = None,
+    sample_rate: int = SAMPLE_RATE,
 ) -> AudioSink:
     """Open an audio output sink for writing raw float32 PCM samples.
 
@@ -130,6 +131,7 @@ def open_audio_sink(
         AudioSink with write() and close() methods.
     """
     fmt = fmt.lower()
+    rate = int(sample_rate or SAMPLE_RATE)
 
     if fmt in {"wav", "flac"}:
         import soundfile as sf
@@ -137,7 +139,7 @@ def open_audio_sink(
         soundfile_obj = sf.SoundFile(
             path,
             mode="w",
-            samplerate=SAMPLE_RATE,
+            samplerate=rate,
             channels=1,
             format=fmt.upper(),
         )
@@ -158,7 +160,10 @@ def open_audio_sink(
     if ffmpeg_cmd is not None:
         cmd = list(ffmpeg_cmd)
     else:
-        cmd = build_ffmpeg_command(path, fmt, metadata=metadata)
+        if rate != SAMPLE_RATE:
+            cmd = build_ffmpeg_command(path, fmt, metadata=metadata, sample_rate=rate)
+        else:
+            cmd = build_ffmpeg_command(path, fmt, metadata=metadata)
         if extra_ffmpeg_args:
             cmd[2:2] = extra_ffmpeg_args
 

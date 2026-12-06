@@ -79,7 +79,7 @@ const SAMPLE_PROVIDERS: ProviderDescriptor[] = [
   },
 ];
 
-test("voiceUtils groups voices under providers and filters by search, language, gender, favorites, and disabled state", () => {
+test("voiceUtils groups voices under providers and filters by search, language, gender, favorites, and custom profiles", () => {
   assert.equal(formatProviderName(SAMPLE_PROVIDERS[0]), "Kokoro");
   assert.equal(
     deriveAccentLabel({ id: "nova", display_name: "Nova", language: "en-US", language_label: "API", gender: "Neutral" }),
@@ -87,34 +87,32 @@ test("voiceUtils groups voices under providers and filters by search, language, 
   );
 
   const favs = new Set([makeVoiceKey("kokoro", "af_heart")]);
-  const disabled = new Set([makeVoiceKey("kokoro", "ff_siwis")]);
+  const profiles = {
+    "Warm Duo": { provider: "kokoro", language: "a", voices: [["af_heart", 0.6], ["bm_daniel", 0.4]] as [string, number][] },
+  };
 
-  const defaultGroups = groupAndFilterVoices(SAMPLE_PROVIDERS, {}, favs, disabled);
+  const defaultGroups = groupAndFilterVoices(SAMPLE_PROVIDERS, {}, favs, profiles);
   assert.equal(defaultGroups.length, 2);
   assert.deepEqual(
     defaultGroups[0].voices.map((v) => v.id),
-    ["af_heart", "bm_daniel"]
+    ["profile:Warm Duo", "af_heart", "bm_daniel", "ff_siwis"]
   );
+  assert.equal(defaultGroups[0].voices[0].isProfile, true);
 
-  const favOnly = groupAndFilterVoices(SAMPLE_PROVIDERS, { favoritesOnly: true }, favs, disabled);
+  const favOnly = groupAndFilterVoices(SAMPLE_PROVIDERS, { favoritesOnly: true }, favs, profiles);
   assert.equal(favOnly.length, 1);
   assert.equal(favOnly[0].voices[0].id, "af_heart");
 
-  const searchBritish = groupAndFilterVoices(SAMPLE_PROVIDERS, { search: "british" }, favs, disabled);
+  const searchBritish = groupAndFilterVoices(SAMPLE_PROVIDERS, { search: "british" }, favs, profiles);
   assert.equal(searchBritish.length, 1);
   assert.equal(searchBritish[0].voices[0].id, "bm_daniel");
 
-  const withDisabled = groupAndFilterVoices(
-    SAMPLE_PROVIDERS,
-    { language: "fr", showDisabled: true },
-    favs,
-    disabled
-  );
-  assert.equal(withDisabled.length, 1);
-  assert.equal(withDisabled[0].voices[0].id, "ff_siwis");
+  const frenchOnly = groupAndFilterVoices(SAMPLE_PROVIDERS, { language: "fr" }, favs, profiles);
+  assert.equal(frenchOnly.length, 1);
+  assert.equal(frenchOnly[0].voices[0].id, "ff_siwis");
 
   const langs = extractAvailableLanguages(SAMPLE_PROVIDERS);
-  assert.ok(langs.some((l) => l.code === "en"));
+  assert.ok(langs.some((l) => l.code.startsWith("en")));
   assert.ok(langs.some((l) => l.code === "fr"));
 });
 

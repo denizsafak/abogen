@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { usePresence } from "../../hooks/usePresence";
 import { STRINGS } from "../../i18n/strings";
 import { useTheme } from "../../lib/theme";
 import { BookPlayerBar } from "../player/BookPlayerBar";
@@ -25,18 +26,38 @@ import { ActivityDrawer } from "./ActivityDrawer";
 import { CommandPalette } from "./CommandPalette";
 
 const NAV_ITEMS = [
-  { to: "/", label: STRINGS.nav.library, icon: Library, end: true },
-  { to: "/new", label: STRINGS.nav.newAudiobook, icon: PlusCircle, end: false },
-  { to: "/voices", label: STRINGS.nav.voices, icon: Mic2, end: false },
-  { to: "/settings", label: STRINGS.nav.settings, icon: Settings, end: false },
+  {
+    to: "/",
+    label: STRINGS.nav.newAudiobook,
+    icon: PlusCircle,
+    match: (path: string) => path === "/" || path.startsWith("/new"),
+  },
+  {
+    to: "/library",
+    label: STRINGS.nav.library,
+    icon: Library,
+    match: (path: string) => path.startsWith("/library") || path.startsWith("/books"),
+  },
+  {
+    to: "/voices",
+    label: STRINGS.nav.voices,
+    icon: Mic2,
+    match: (path: string) => path.startsWith("/voices"),
+  },
+  {
+    to: "/settings",
+    label: STRINGS.nav.settings,
+    icon: Settings,
+    match: (path: string) => path.startsWith("/settings"),
+  },
 ];
 
 function getHeaderTitle(pathname: string): string {
-  if (pathname === "/") return STRINGS.nav.library;
-  if (pathname.startsWith("/new")) return STRINGS.nav.newAudiobook;
+  if (pathname === "/" || pathname.startsWith("/new")) return STRINGS.nav.newAudiobook;
+  if (pathname.includes("/reader")) return "Reader";
+  if (pathname.startsWith("/library")) return STRINGS.nav.library;
   if (pathname.startsWith("/voices")) return STRINGS.nav.voices;
   if (pathname.startsWith("/settings")) return STRINGS.nav.settings;
-  if (pathname.includes("/reader")) return "Reader";
   if (pathname.startsWith("/books/")) return "Audiobook";
   return STRINGS.appName;
 }
@@ -57,6 +78,7 @@ export function AppShell({
   const { resolvedTheme, setTheme } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { mounted: mobileDrawerMounted, visible: mobileDrawerVisible } = usePresence(mobileOpen, 200);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
 
@@ -104,19 +126,30 @@ export function AppShell({
   }, []);
 
   const sectionTitle = getHeaderTitle(location.pathname);
+  const isReaderRoute = location.pathname.includes("/reader");
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
       {/* Brand & Collapse */}
       <div className="flex h-13 items-center justify-between px-3">
-        {!collapsed && (
+        {!collapsed ? (
           <Link to="/" className="flex items-center gap-2.5 text-sm font-semibold tracking-tight">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--c-accent)] text-xs font-bold text-white shadow-sm">
-              a
-            </span>
+            <img
+              src="/icon.png"
+              alt="abogen"
+              className="h-7 w-7 shrink-0 rounded-lg object-contain"
+            />
             <span className="text-[15px] font-semibold text-[var(--c-ink)]">
               {STRINGS.appName}
             </span>
+          </Link>
+        ) : (
+          <Link to="/" className="mx-auto flex items-center justify-center" title={STRINGS.appName}>
+            <img
+              src="/icon.png"
+              alt="abogen"
+              className="h-7 w-7 shrink-0 rounded-lg object-contain"
+            />
           </Link>
         )}
         <Button
@@ -144,21 +177,19 @@ export function AppShell({
       <nav className="flex-1 overflow-y-auto px-2 py-2 space-y-1" aria-label="Main navigation">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
+          const isActive = item.match(location.pathname);
           return (
             <NavLink
               key={item.to}
               to={item.to}
-              end={item.end}
               onClick={() => setMobileOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] font-medium transition-colors",
-                  isActive
-                    ? "bg-[var(--c-active)] text-[var(--c-ink)]"
-                    : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
-                  collapsed && "justify-center px-0"
-                )
-              }
+              className={cn(
+                "flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] font-medium transition-colors",
+                isActive
+                  ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                  : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+                collapsed && "justify-center px-0"
+              )}
               title={collapsed ? item.label : undefined}
             >
               <Icon className="h-4 w-4 shrink-0" />
@@ -228,13 +259,19 @@ export function AppShell({
       </aside>
 
       {/* Mobile Drawer */}
-      {mobileOpen && (
+      {mobileDrawerMounted && (
         <div
-          className="fixed inset-0 z-40 flex md:hidden bg-black/50"
+          className={cn(
+            "fixed inset-0 z-40 flex md:hidden bg-black/50 backdrop-blur-[1px] transition-opacity duration-200 ease-out",
+            mobileDrawerVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
           onClick={() => setMobileOpen(false)}
         >
           <aside
-            className="h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-sidebar)]"
+            className={cn(
+              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-sidebar)] transition-transform duration-200 ease-out",
+              mobileDrawerVisible ? "translate-x-0" : "-translate-x-full"
+            )}
             onClick={(e) => e.stopPropagation()}
           >
             {sidebarContent}
@@ -262,22 +299,22 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Compact Activity Indicator */}
+            {/* Minimal Borderless Activity Indicator */}
             <button
               type="button"
               onClick={() => setActivityOpen(true)}
               aria-label="Open activity queue"
               className={cn(
-                "inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors cursor-pointer",
+                "inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors cursor-pointer",
                 activeJobs.length > 0
-                  ? "border-[var(--c-accent)]/45 bg-[var(--c-accent-soft)] text-[var(--c-accent)] hover:brightness-105"
+                  ? "text-[var(--c-accent)] hover:bg-[var(--c-hover)]"
                   : failedCount > 0
-                    ? "border-red-500/35 bg-red-500/10 text-red-500"
-                    : "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                    ? "text-red-500 hover:bg-[var(--c-hover)]"
+                    : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
               )}
             >
               {activeJobs.length > 0 ? (
-                <svg className="h-4 w-4 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
+                <svg className="h-3.5 w-3.5 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
                   <circle
                     cx="8"
                     cy="8"
@@ -309,11 +346,23 @@ export function AppShell({
                     ? `${failedCount} failed`
                     : STRINGS.nav.activity}
               </span>
+              {activeJobs.length > 0 && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--c-accent)] live-pulse-dot" />
+              )}
             </button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-4 pb-8 pt-5 md:px-8">{children}</main>
+        <main
+          className={cn(
+            "flex-1",
+            isReaderRoute
+              ? "flex min-h-0 flex-col overflow-hidden p-0"
+              : "overflow-y-auto px-4 pb-8 pt-5 md:px-8"
+          )}
+        >
+          {children}
+        </main>
 
         {/* Mobile Bottom Nav */}
         <nav
@@ -322,17 +371,15 @@ export function AppShell({
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
+            const isActive = item.match(location.pathname);
             return (
               <NavLink
                 key={item.to}
                 to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  cn(
-                    "flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[11px] font-medium transition-colors",
-                    isActive ? "text-[var(--c-accent)]" : "text-[var(--c-ink-2)]"
-                  )
-                }
+                className={cn(
+                  "flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[11px] font-medium transition-colors",
+                  isActive ? "text-[var(--c-accent)]" : "text-[var(--c-ink-2)]"
+                )}
               >
                 <Icon className="h-4 w-4" />
                 <span>{item.label}</span>

@@ -121,10 +121,29 @@ def console_handler(show_level=True):
 
 
 def setup_console_logging(level=logging.INFO):
-    """Configure the root logger once with a colored console handler."""
+    """Configure the root logger once with a colored console handler and rotating log file."""
     root = logging.getLogger()
     if not root.handlers:
         root.addHandler(console_handler())
+    if not any(getattr(h, "_abogen_file_handler", False) for h in root.handlers):
+        try:
+            from logging.handlers import RotatingFileHandler
+
+            log_path = get_user_log_path()
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            file_handler = RotatingFileHandler(
+                log_path,
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+            file_handler.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+            )
+            file_handler._abogen_file_handler = True  # type: ignore[attr-defined]
+            root.addHandler(file_handler)
+        except OSError:
+            pass
     root.setLevel(level)
 
 
@@ -285,6 +304,10 @@ def get_user_settings_dir():
 
 def get_user_config_path():
     return os.path.join(get_user_settings_dir(), "config.json")
+
+
+def get_user_log_path():
+    return os.path.join(get_user_settings_dir(), "logs", "abogen.log")
 
 
 # Define cache path

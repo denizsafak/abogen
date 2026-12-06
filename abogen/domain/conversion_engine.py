@@ -99,6 +99,7 @@ def run_tts_segment_loop(
         split_pattern=split_pattern,
         current_time=params.stats.current_time,
         total_steps=total_steps,
+        target_sample_rate=params.sample_rate,
     ):
         if params.check_cancel():
             break
@@ -218,6 +219,7 @@ class SynthParams:
     max_subtitle_words: int = 50
     language: Language = Language.EN_US
     use_spacy_segmentation: bool = False
+    sample_rate: int = 24000
 
 
 def synthesize_text(

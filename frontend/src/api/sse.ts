@@ -65,8 +65,10 @@ export function useAbogenEvents(queryClient: QueryClient) {
       try {
         const env = JSON.parse(raw.data) as SseEnvelope;
         queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        queryClient.invalidateQueries({ queryKey: ["library-books"] });
         if (env.job_id) {
           queryClient.invalidateQueries({ queryKey: ["job", env.job_id] });
+          queryClient.invalidateQueries({ queryKey: ["job-chapters", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["job-events", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["reader-manifest", env.job_id] });
         }
@@ -102,8 +104,10 @@ export function useAbogenEvents(queryClient: QueryClient) {
     const handleArtifact = (raw: MessageEvent) => {
       try {
         const env = JSON.parse(raw.data) as SseEnvelope;
+        queryClient.invalidateQueries({ queryKey: ["library-books"] });
         if (env.job_id) {
           queryClient.invalidateQueries({ queryKey: ["job", env.job_id] });
+          queryClient.invalidateQueries({ queryKey: ["job-chapters", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["jobs"] });
           queryClient.invalidateQueries({ queryKey: ["reader-manifest", env.job_id] });
         }
@@ -150,7 +154,11 @@ export function useAbogenEvents(queryClient: QueryClient) {
             }
           }
 
-          const chapters = [...(prev.chapters ?? [])];
+          const chapters = [...(prev.chapters ?? [])].map((ch) =>
+            ch.index < chapterIndex
+              ? { ...ch, ready: true, status: "ready" }
+              : ch
+          );
           const chIdx = chapters.findIndex((c) => c.index === chapterIndex);
           if (chIdx === -1) {
             chapters.push({
@@ -158,13 +166,16 @@ export function useAbogenEvents(queryClient: QueryClient) {
               title: chapterTitle,
               start,
               end,
-              ready: true,
+              ready: false,
+              status: "generating",
             });
           } else {
             chapters[chIdx] = {
               ...chapters[chIdx],
+              start: chapters[chIdx].start > 0 ? Math.min(chapters[chIdx].start, start) : start,
               end: Math.max(chapters[chIdx].end, end),
-              ready: true,
+              ready: false,
+              status: "generating",
             };
           }
 
@@ -175,6 +186,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
             chapters,
           };
         });
+        queryClient.invalidateQueries({ queryKey: ["job-chapters", jobId] });
       } catch {
         // ignore parse error
       }

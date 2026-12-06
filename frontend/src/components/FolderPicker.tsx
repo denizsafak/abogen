@@ -11,6 +11,7 @@ export interface FolderPickerProps {
   buttonLabel?: string;
   allowClear?: boolean;
   className?: string;
+  modalTitle?: string;
 }
 
 /**
@@ -24,6 +25,7 @@ export function FolderPicker({
   buttonLabel = "Choose Folder",
   allowClear = false,
   className,
+  modalTitle,
 }: FolderPickerProps) {
   const bridge = getPlatformBridge();
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -79,6 +81,7 @@ export function FolderPicker({
       <FileBrowserModal
         open={browserOpen}
         mode="folder"
+        title={modalTitle}
         onClose={() => setBrowserOpen(false)}
         onSelect={(path) => onChange(path)}
       />

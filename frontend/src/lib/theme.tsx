@@ -1,4 +1,6 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "../api/client";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -9,21 +11,37 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
-const STORAGE_KEY = "abogen.theme";
 
 function getSystemDark(): boolean {
   if (typeof window === "undefined" || !window.matchMedia) return false;
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
+function normalizeThemeMode(value: unknown): ThemeMode {
+  if (value === "light" || value === "dark" || value === "system") return value;
+  return "system";
+}
+
+/**
+ * Backend-persisted theme provider synchronized with Abogen's unified config.json.
+ */
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>(() => {
-    const saved = typeof window !== "undefined" ? window.localStorage.getItem(STORAGE_KEY) : null;
-    if (saved === "light" || saved === "dark" || saved === "system") return saved;
-    return "system";
+  const queryClient = useQueryClient();
+  const [theme, setThemeState] = useState<ThemeMode>("system");
+  const [systemDark, setSystemDark] = useState<boolean>(getSystemDark);
+
+  const { data: settingsData } = useQuery({
+    queryKey: ["settings"],
+    queryFn: api.getSettings,
+    staleTime: 30_000,
   });
 
-  const [systemDark, setSystemDark] = useState<boolean>(getSystemDark);
+  useEffect(() => {
+    const serverTheme = settingsData?.settings?.theme;
+    if (serverTheme !== undefined) {
+      setThemeState(normalizeThemeMode(serverTheme));
+    }
+  }, [settingsData?.settings?.theme]);
 
   useEffect(() => {
     if (!window.matchMedia) return;
@@ -41,14 +59,23 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.classList.toggle("dark", resolvedTheme === "dark");
   }, [resolvedTheme]);
 
-  const setTheme = (next: ThemeMode) => {
-    setThemeState(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // ignore storage errors
-    }
-  };
+  const setTheme = useCallback(
+    (next: ThemeMode) => {
+      setThemeState(next);
+      queryClient.setQueryData<{ settings: Record<string, unknown> }>(["settings"], (prev) =>
+        prev ? { settings: { ...prev.settings, theme: next } } : prev
+      );
+      void api
+        .patchSettings({ theme: next })
+        .then((res) => {
+          queryClient.setQueryData(["settings"], res);
+        })
+        .catch(() => {
+          // Keep optimistic UI theme even if offline/transiently unavailable
+        });
+    },
+    [queryClient]
+  );
 
   return (
     <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme }}>
@@ -57,6 +84,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * Access current theme mode, resolved light/dark appearance, and setter.
+ */
 export function useTheme(): ThemeContextValue {
   const ctx = useContext(ThemeContext);
   if (!ctx) throw new Error("useTheme must be used inside ThemeProvider");

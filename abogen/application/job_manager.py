@@ -189,6 +189,10 @@ class _ManagedJobEvents:
     def log(self, message: str, level: str = "info") -> None:
         self._manager._record_log(self._job.id, message, level=level)
 
+    def on_live_plan(self, chapters: List[Dict[str, Any]]) -> None:
+        if self._live_recorder is not None:
+            self._live_recorder.set_planned_chapters(chapters)
+
     def on_live_chapter(
         self,
         chapter_index: int,
@@ -680,9 +684,13 @@ class JobManager:
                 )
             )
 
+        live_sample_rate = (
+            44100 if (job.request.tts_provider or "").strip().lower() == "supertonic" else 24000
+        )
         recorder = LiveStreamRecorder(
             job.id,
             self._live_root / job.id,
+            sample_rate=live_sample_rate,
             on_chunk_flushed=_publish_live_chunk,
         )
         with self._lock:

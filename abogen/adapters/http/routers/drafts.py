@@ -125,13 +125,13 @@ def analyze_draft_speakers(draft_id: str, request: Request) -> DraftResponse:
 
     threshold = int(runtime.settings_service.get_all().get("speaker_analysis_threshold", 3))
     analysis = analyze_speakers(draft.chapters, chunks, threshold=threshold)
+    base = analysis.to_dict()
+    stats = analysis.stats or {}
     analysis_dict = {
-        "speakers": {k: asdict(v) for k, v in analysis.speakers.items()},
-        "assignments": dict(analysis.assignments),
-        "explicit_assignments": analysis.explicit_assignments,
-        "unique_speaker_count": analysis.unique_speaker_count,
-        "suppressed": list(analysis.suppressed),
-        "suggest_multi": analysis.suggest_multi,
+        **base,
+        "explicit_assignments": int(stats.get("explicit_chunks", 0)),
+        "unique_speaker_count": int(stats.get("unique_speakers", len(analysis.speakers))),
+        "suggest_multi": int(stats.get("active_speakers", 0)) >= 2,
     }
     updated = runtime.draft_service.update(
         draft_id,

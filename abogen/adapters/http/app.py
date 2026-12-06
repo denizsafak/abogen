@@ -18,6 +18,7 @@ from abogen.adapters.http.routers import (
     library,
     models,
     overrides,
+    progress,
     providers,
     settings,
     system,
@@ -122,6 +123,7 @@ def create_api_app(
     app.include_router(models.router)
     app.include_router(providers.router)
     app.include_router(settings.router)
+    app.include_router(progress.router)
     app.include_router(sse_router)
 
     resolved_static = Path(static_dir) if static_dir is not None else DEFAULT_STATIC_DIR

@@ -15,6 +15,7 @@ from abogen.application.draft_service import DraftService
 from abogen.application.events import EventBus
 from abogen.application.job_manager import JobManager
 from abogen.application.model_manager import ModelManager
+from abogen.application.playback_progress import PlaybackProgressStore
 from abogen.application.settings_service import SettingsService
 from abogen.application.storage import SQLiteStore, migrate_legacy_json_state
 from abogen.utils import (
@@ -78,6 +79,7 @@ class AppRuntime:
     settings_service: SettingsService
     uploads_dir: Path
     outputs_dir: Path
+    progress_store: PlaybackProgressStore = field(default_factory=PlaybackProgressStore)
     fs_roots: List[Path] = field(default_factory=list)
     local_machine: bool = True
     host_mode: str = "web"
@@ -139,6 +141,7 @@ def create_default_runtime(
     draft_service = DraftService(store, cover_dir=resolved_uploads / "covers")
     model_manager = ModelManager(event_bus)
     settings_service = SettingsService()
+    progress_store = PlaybackProgressStore(resolved_db.parent / "playback_progress.json")
 
     return AppRuntime(
         store=store,
@@ -149,6 +152,7 @@ def create_default_runtime(
         settings_service=settings_service,
         uploads_dir=resolved_uploads,
         outputs_dir=resolved_outputs,
+        progress_store=progress_store,
         fs_roots=resolved_roots,
         local_machine=local_machine,
         host_mode=host_mode,

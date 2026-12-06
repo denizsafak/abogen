@@ -78,7 +78,7 @@ def _coerce_supertonic_steps(value: Any) -> int:
     try:
         steps = int(value)
     except (TypeError, ValueError):
-        return 5
+        return 8
     return max(2, min(15, steps))
 
 
@@ -86,7 +86,7 @@ def _coerce_supertonic_speed(value: Any) -> float:
     try:
         speed = float(value)
     except (TypeError, ValueError):
-        return 1.0
+        return 1.05
     return max(0.7, min(2.0, speed))
 
 

@@ -77,6 +77,30 @@ def _get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
 
 
+def _provider_supported_languages(
+    plugin_id: str,
+    kokoro_catalog: List[Dict[str, str]],
+) -> List[Dict[str, str]]:
+    if plugin_id == "supertonic":
+        try:
+            from plugins.supertonic.engine import supported_languages as supertonic_supported_languages
+
+            return [
+                {"code": lang.value, "label": lang.display_name}
+                for lang in supertonic_supported_languages()
+            ]
+        except Exception:
+            return [{"code": "en-US", "label": "American English"}]
+    if plugin_id == "kokoro":
+        seen: Dict[str, str] = {}
+        for item in kokoro_catalog:
+            code = str(item.get("language") or "").strip()
+            if code and code not in seen:
+                seen[code] = str(item.get("language_label") or code)
+        return [{"code": code, "label": label} for code, label in seen.items()]
+    return [{"code": "en-US", "label": "American English"}]
+
+
 def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: List[Dict[str, str]]) -> List[Dict[str, Any]]:
     if plugin_id == "kokoro":
         return [
@@ -89,6 +113,27 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
                 "tags": [item.get("language", ""), item.get("gender", "").lower()],
             }
             for item in kokoro_catalog
+        ]
+
+    if plugin_id == "supertonic":
+        try:
+            from plugins.supertonic.engine import supported_languages as supertonic_supported_languages
+
+            lang_codes = [lang.value for lang in supertonic_supported_languages()]
+        except Exception:
+            lang_codes = ["en-US", "na"]
+        raw_voices = getattr(manifest, "voices", None) or ()
+        return [
+            {
+                "id": v.id,
+                "display_name": v.name or v.id,
+                "language": "na",
+                "language_label": "Multilingual (31 languages)",
+                "languages": lang_codes,
+                "gender": "Female" if "female" in v.tags else ("Male" if "male" in v.tags else "Neutral"),
+                "tags": list(v.tags),
+            }
+            for v in raw_voices
         ]
 
     raw_voices = getattr(manifest, "voices", None)
@@ -133,9 +178,9 @@ _BUILTIN_MODELS: Dict[str, List[Dict[str, Any]]] = {
     ],
     "supertonic": [
         {
-            "id": "supertonic-v1",
-            "name": "SuperTonic v1",
-            "description": "Expressive local diffusion TTS (offline)",
+            "id": "supertonic-3",
+            "name": "Supertonic 3",
+            "description": "Fast 44.1 kHz multilingual ONNX TTS (31 languages, offline)",
             "free": True,
         }
     ],
@@ -209,6 +254,7 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             "default_model": provider_default_model,
             "voices": voices,
             "default_voice": provider_default_voice,
+            "supported_languages": _provider_supported_languages(manifest.id, kokoro_catalog),
         }
         if api_cfg is not None:
             pub = api_cfg.to_public_dict()

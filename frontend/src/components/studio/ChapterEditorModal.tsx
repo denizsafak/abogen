@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api, type ChapterEntry, type ProviderDescriptor } from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
+import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { Button, Input, Modal, Textarea, cn } from "../ui";
 import { VoicePickerModal } from "../voices/VoicePickerModal";
 import {
@@ -29,7 +30,6 @@ export interface ChapterEditorModalProps {
   defaultVoiceId: string;
   speed: number;
   favoriteVoices?: string[];
-  disabledVoices?: string[];
   onClose: () => void;
   onConfirm: (chapters: ChapterEntry[]) => Promise<void> | void;
 }
@@ -48,7 +48,6 @@ export function ChapterEditorModal({
   defaultVoiceId,
   speed,
   favoriteVoices = [],
-  disabledVoices = [],
   onClose,
   onConfirm,
 }: ChapterEditorModalProps) {
@@ -130,7 +129,12 @@ export function ChapterEditorModal({
       <div className="flex flex-col gap-4">
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Left Pane: Chapter Checklist, Reorder, & Per-Chapter Voice */}
-          <div className="lg:col-span-5 flex flex-col gap-2.5 rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-3">
+          <Squircle
+            radius={CORNER_RADIUS.lg}
+            borderWidth={1}
+            borderColor="var(--c-border)"
+            className="lg:col-span-5 flex flex-col gap-2.5 bg-[var(--c-canvas)]/45 p-3"
+          >
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-36">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
@@ -246,10 +250,15 @@ export function ChapterEditorModal({
                 })
               )}
             </div>
-          </div>
+          </Squircle>
 
           {/* Right Pane: Selected Chapter Title, Voice Override, & Processed Text Editor */}
-          <div className="lg:col-span-7 flex flex-col gap-3 rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface)] p-3.5">
+          <Squircle
+            radius={CORNER_RADIUS.lg}
+            borderWidth={1}
+            borderColor="var(--c-border)"
+            className="lg:col-span-7 flex flex-col gap-3 bg-[var(--c-surface)] p-3.5"
+          >
             {activeChapter ? (
               <>
                 <div className="flex flex-wrap items-center gap-2">
@@ -362,7 +371,7 @@ export function ChapterEditorModal({
                 No chapters extracted for this file.
               </div>
             )}
-          </div>
+          </Squircle>
         </div>
 
         {/* Footer Confirm Bar */}
@@ -396,7 +405,6 @@ export function ChapterEditorModal({
             : defaultVoiceId
         }
         favoriteVoices={favoriteVoices}
-        disabledVoices={disabledVoices}
         title="Chapter Narrator Voice"
         onSelect={({ voiceId }) => {
           if (voiceTargetIdx === null) return;

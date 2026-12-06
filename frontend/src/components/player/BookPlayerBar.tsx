@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { STRINGS } from "../../i18n/strings";
 import { useBookPlayer } from "../../lib/bookPlayer";
+import { Squircle } from "../../lib/squircle";
 import { BookCover } from "../books/BookCover";
 import { cn } from "../ui";
 
@@ -89,12 +90,14 @@ export function BookPlayerBar() {
   const remaining = Math.max(0, duration - currentTime);
   const readerPath = activeBook.jobId
     ? `/books/${encodeURIComponent(activeBook.jobId)}/reader`
-    : null;
-  const onReaderRoute = readerPath ? location.pathname === readerPath : false;
+    : activeBook.audioPath && activeBook.readable
+      ? `/library/reader?path=${encodeURIComponent(activeBook.audioPath)}`
+      : null;
+  const onReaderRoute = readerPath ? location.pathname + location.search === readerPath : false;
 
   return (
     <div
-      className="relative z-30 shrink-0 border-t border-[var(--c-border-strong)] bg-[var(--c-sidebar)]/95 px-3 py-2.5 backdrop-blur-md md:px-5"
+      className="relative z-30 shrink-0 border-t border-[var(--c-border)] bg-[var(--c-sidebar)]/95 px-3 py-2.5 backdrop-blur-md md:px-5"
       role="region"
       aria-label="Audiobook Player"
     >
@@ -107,9 +110,10 @@ export function BookPlayerBar() {
               if (readerPath) navigate(readerPath);
             }}
             disabled={!readerPath}
+            title={readerPath ? STRINGS.player.expandReader : undefined}
             className={cn(
-              "flex min-w-0 items-center gap-3 text-left",
-              readerPath ? "cursor-pointer hover:opacity-90" : "cursor-default"
+              "group flex min-w-0 items-center gap-3 text-left",
+              readerPath ? "cursor-pointer" : "cursor-default"
             )}
           >
             <BookCover
@@ -120,7 +124,12 @@ export function BookPlayerBar() {
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-[13px] font-semibold text-[var(--c-ink)]">
+                <span
+                  className={cn(
+                    "truncate text-[13px] font-semibold text-[var(--c-ink)]",
+                    readerPath && "group-hover:underline underline-offset-2"
+                  )}
+                >
                   {activeBook.title}
                 </span>
                 {isLive && (
@@ -181,14 +190,14 @@ export function BookPlayerBar() {
               disabled={duration <= 0 && !isLive}
               title={playing ? "Pause (Space)" : "Play (Space)"}
               aria-label={playing ? "Pause" : "Play"}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-primary)] text-[var(--c-primary-ink)] shadow-sm transition-transform hover:scale-105 disabled:opacity-40 cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-accent)] text-white shadow-sm transition-all hover:scale-105 hover:bg-[var(--c-accent-hover)] disabled:opacity-40 cursor-pointer"
             >
               {waitingForChunk ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : playing ? (
                 <Pause className="h-4 w-4" />
               ) : (
-                <Play className="h-4 w-4 ml-0.5" />
+                <Play className="h-4 w-4 ml-0.5 fill-current" />
               )}
             </button>
 
@@ -338,7 +347,14 @@ export function BookPlayerBar() {
 
           {/* Popovers */}
           {openPopover === "speed" && (
-            <div className="absolute bottom-11 right-0 z-40 w-56 rounded-2xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-3 shadow-2xl space-y-2.5">
+            <Squircle
+              radius={14}
+              borderWidth={1}
+              borderColor="var(--c-border-strong)"
+              shadow="2xl"
+              wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-56"
+              className="w-full bg-[var(--c-surface)] p-3 space-y-2.5"
+            >
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span>{STRINGS.player.playbackSpeed}</span>
                 <span className="font-mono text-[var(--c-accent)]">
@@ -371,11 +387,18 @@ export function BookPlayerBar() {
                   </button>
                 ))}
               </div>
-            </div>
+            </Squircle>
           )}
 
           {openPopover === "sleep" && (
-            <div className="absolute bottom-11 right-0 z-40 w-48 rounded-2xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 shadow-2xl space-y-0.5">
+            <Squircle
+              radius={14}
+              borderWidth={1}
+              borderColor="var(--c-border-strong)"
+              shadow="2xl"
+              wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-48"
+              className="w-full bg-[var(--c-surface)] p-1.5 space-y-0.5"
+            >
               <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--c-ink-3)]">
                 {STRINGS.player.sleepTimerLabel}
               </div>
@@ -404,11 +427,18 @@ export function BookPlayerBar() {
                   <span>{opt.label}</span>
                 </button>
               ))}
-            </div>
+            </Squircle>
           )}
 
           {openPopover === "chapters" && (
-            <div className="absolute bottom-11 right-0 z-40 max-h-72 w-72 overflow-y-auto rounded-2xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 shadow-2xl space-y-0.5">
+            <Squircle
+              radius={14}
+              borderWidth={1}
+              borderColor="var(--c-border-strong)"
+              shadow="2xl"
+              wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-72"
+              className="max-h-72 w-full overflow-y-auto bg-[var(--c-surface)] p-1.5 space-y-0.5"
+            >
               <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--c-ink-3)]">
                 Chapters ({chapters.length})
               </div>
@@ -436,7 +466,7 @@ export function BookPlayerBar() {
                   </button>
                 );
               })}
-            </div>
+            </Squircle>
           )}
         </div>
       </div>

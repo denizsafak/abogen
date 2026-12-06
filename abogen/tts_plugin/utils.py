@@ -110,6 +110,10 @@ def resolve_voice_to_plugin(spec: str, fallback: str = "kokoro") -> str:
     manager = get_plugin_manager()
 
     for manifest in manager.list_plugins():
+        if manifest.voices is not None:
+            voice_ids = [v.id.upper() for v in manifest.voices]
+            if upper in voice_ids:
+                return manifest.id
         for voice_source in manifest.engine.voiceSources:
             if voice_source.type == "list" and isinstance(voice_source.config, dict):
                 try:
@@ -145,6 +149,7 @@ class Segment:
     graphemes: str
     audio: np.ndarray
     tokens: list[Token] = field(default_factory=list)
+    sample_rate: int = 24000
 
 
 def _to_request(
@@ -174,6 +179,7 @@ def _to_segment(seg: AudioSegment) -> Segment:
             Token(text=tok.text, whitespace=tok.whitespace, start_ts=tok.start, end_ts=tok.end)
             for tok in seg.tokens
         ],
+        sample_rate=int(getattr(seg, "sample_rate", 24000) or 24000),
     )
 
 

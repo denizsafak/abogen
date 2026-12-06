@@ -103,6 +103,41 @@ export interface FolderBookItem {
   duration_seconds: number | null;
   chapter_count: number | null;
   has_cover: boolean;
+  book_id?: string;
+  has_sidecar?: boolean;
+  has_subtitles?: boolean;
+  subtitle_path?: string | null;
+  cover_path?: string | null;
+  epub_path?: string | null;
+  voice_label?: string;
+  provider_id?: string;
+  language?: string;
+  chapters?: ReaderChapter[] | null;
+  job_id?: string | null;
+  created_at?: string | null;
+  audio_url?: string | null;
+  cover_url?: string | null;
+}
+
+export interface PlaybackProgressItem {
+  book_id: string;
+  title: string;
+  audio_path?: string | null;
+  job_id?: string | null;
+  position_seconds: number;
+  duration_seconds: number;
+  chapter_index: number;
+  chapter_title: string;
+  cue_index?: number | null;
+  word_index?: number | null;
+  percent: number;
+  completed: boolean;
+  last_played_at: number;
+}
+
+export interface PlaybackProgressResponse {
+  items: Record<string, PlaybackProgressItem>;
+  recent: PlaybackProgressItem[];
 }
 
 export interface ProcessedChapterPreview {
@@ -169,6 +204,7 @@ export interface VoiceCatalogItem {
   id: string;
   language: string;
   language_label: string;
+  languages?: string[];
   gender: string;
   gender_code?: string;
   display_name: string;
@@ -228,6 +264,7 @@ export interface ProviderDescriptor {
   default_model?: string;
   voices: VoiceCatalogItem[];
   default_voice: string;
+  supported_languages?: { code: string; label: string }[];
   base_url?: string;
   has_api_key?: boolean;
   api_key_masked?: string;
@@ -326,16 +363,23 @@ export interface ReaderChapter {
   title: string;
   start: number;
   end: number;
+  duration?: number;
   ready?: boolean;
+  status?: "pending" | "generating" | "ready" | "failed" | string;
+  voice?: string;
+  characters?: number;
 }
 
 export interface ReaderManifest {
   job_id: string;
+  book_id?: string;
   title: string;
+  author?: string;
   status: string;
   progress: number;
   is_live: boolean;
   audio_url: string | null;
+  cover_url?: string | null;
   epub_url: string | null;
   subtitle_urls: string[];
   chapters: ReaderChapter[];

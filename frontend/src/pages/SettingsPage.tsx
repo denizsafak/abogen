@@ -14,13 +14,13 @@ import {
   Globe,
   KeyRound,
   Mic2,
-  Pencil,
   PlugZap,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Settings as SettingsIcon,
   Sparkles,
   Square,
   Trash2,
@@ -32,11 +32,15 @@ import type { ModelDownloadNotice } from "../api/sse";
 import { FolderPicker } from "../components/FolderPicker";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import { SettingsField } from "../components/settings/SettingsField";
-import { Badge, Button, Card, Input, ProgressBar, Select, Switch, Textarea, cn } from "../components/ui";
+import { Badge, Button, Card, Input, ProgressBar, Switch, Textarea, cn } from "../components/ui";
+import { LanguageSelect } from "../components/voices/LanguageSelect";
+import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { formatProviderName } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
+import { CORNER_RADIUS, Squircle } from "../lib/squircle";
 import { useTheme, type ThemeMode } from "../lib/theme";
+import { useToast } from "../lib/toast";
 import { useVoicePreview } from "../lib/voicePreviewPlayer";
 
 type SettingsSectionId =
@@ -111,6 +115,9 @@ const HIDDEN_SCHEMA_KEYS = new Set([
   "book_folders",
   "favorite_voices",
   "disabled_voices",
+  "supertonic_total_steps",
+  "supertonic_speed",
+  "disable_kokoro_internet",
 ]);
 
 const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
@@ -127,6 +134,7 @@ export function SettingsPage({
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { setTheme } = useTheme();
+  const { success, error: toastError } = useToast();
   const { playingKey, togglePreview } = useVoicePreview();
 
   const initialSection = (searchParams.get("section") as SettingsSectionId) || "general";
@@ -138,8 +146,6 @@ export function SettingsPage({
   const [draftValues, setDraftValues] = useState<Record<string, unknown>>({});
   const [savedSnapshot, setSavedSnapshot] = useState<string>("");
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
 
@@ -151,6 +157,7 @@ export function SettingsPage({
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [apiModalTab, setApiModalTab] = useState<"visual" | "json">("visual");
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
+  const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
 
@@ -302,8 +309,6 @@ export function SettingsPage({
 
   const handleSave = async () => {
     setSaving(true);
-    setError(null);
-    setNotice(null);
     try {
       const res = await api.patchSettings(draftValues);
       const cloned = structuredClone(res.settings);
@@ -318,9 +323,9 @@ export function SettingsPage({
       }
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
       await queryClient.invalidateQueries({ queryKey: ["providers"] });
-      setNotice("All changes saved.");
+      success("All changes saved.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save settings");
+      toastError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setSaving(false);
     }
@@ -369,7 +374,7 @@ export function SettingsPage({
               setDraftValues(cloned);
               setSavedSnapshot(JSON.stringify(cloned));
               await queryClient.invalidateQueries({ queryKey: ["settings"] });
-              setNotice("Settings reset to defaults.");
+              success("Settings reset to defaults.");
             }}
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -412,17 +417,6 @@ export function SettingsPage({
           </button>
         )}
       </div>
-
-      {notice && (
-        <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-600 dark:text-emerald-400">
-          {notice}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-500">
-          {error}
-        </div>
-      )}
 
       {isSearching ? (
         <Card className="p-5 space-y-4">
@@ -503,7 +497,12 @@ export function SettingsPage({
 
               {/* Audio & Defaults: Unified Voice Picker Card */}
               {activeSection === "audio" && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--c-border)] bg-[var(--c-elevated)]/45 p-4">
+                <Squircle
+                  radius={CORNER_RADIUS.lg}
+                  borderWidth={1}
+                  borderColor="var(--c-border)"
+                  className="flex flex-wrap items-center justify-between gap-3 bg-[var(--c-elevated)]/45 p-4"
+                >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--c-accent-soft)] text-[var(--c-accent)]">
                       <Mic2 className="h-5 w-5" />
@@ -521,7 +520,7 @@ export function SettingsPage({
                   <Button size="sm" variant="secondary" onClick={() => setVoicePickerOpen(true)}>
                     Change Voice
                   </Button>
-                </div>
+                </Squircle>
               )}
 
               {/* Generic Schema Fields for Sections with Categories */}
@@ -551,7 +550,6 @@ export function SettingsPage({
                       size="sm"
                       variant="secondary"
                       onClick={async () => {
-                        setError(null);
                         try {
                           const res = await api.listLLMModels({
                             base_url: draftValues.llm_base_url,
@@ -562,9 +560,9 @@ export function SettingsPage({
                             typeof m === "string" ? { id: m, label: m } : m
                           );
                           setLlmModels(list);
-                          setNotice(`Loaded ${list.length} models from LLM endpoint.`);
+                          success(`Loaded ${list.length} models from LLM endpoint.`);
                         } catch (err) {
-                          setError(err instanceof Error ? err.message : "Failed to fetch LLM models");
+                          toastError(err instanceof Error ? err.message : "Failed to fetch LLM models");
                         }
                       }}
                     >
@@ -580,7 +578,6 @@ export function SettingsPage({
                   <Button
                     size="sm"
                     onClick={async () => {
-                      setError(null);
                       try {
                         const res = await api.previewLLM({
                           text: llmSample,
@@ -592,7 +589,7 @@ export function SettingsPage({
                         });
                         setLlmOut(res.normalized_text);
                       } catch (err) {
-                        setError(err instanceof Error ? err.message : "LLM test failed");
+                        toastError(err instanceof Error ? err.message : "LLM test failed");
                       }
                     }}
                   >
@@ -626,15 +623,22 @@ export function SettingsPage({
                           setNewFolderPath("");
                           await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
                           await queryClient.invalidateQueries({ queryKey: ["folder-books"] });
-                          setNotice("Book folder linked to Library.");
+                          await queryClient.invalidateQueries({ queryKey: ["library-books"] });
+                          success("Book folder linked to Library.");
                         } catch (err) {
-                          setError(err instanceof Error ? err.message : "Failed to add folder");
+                          toastError(err instanceof Error ? err.message : "Failed to add folder");
                         }
                       }}
                       placeholder="Link a folder on disk..."
                       buttonLabel={STRINGS.library.addFolder}
+                      modalTitle="Link Book Folder"
                     />
-                    <div className="divide-y divide-[var(--c-border)] rounded-2xl border border-[var(--c-border)]">
+                    <Squircle
+                      radius={CORNER_RADIUS.lg}
+                      borderWidth={1}
+                      borderColor="var(--c-border)"
+                      className="divide-y divide-[var(--c-border)]"
+                    >
                       {folders.length === 0 ? (
                         <div className="p-5 text-center text-xs text-[var(--c-ink-3)]">
                           No main book folders configured yet.
@@ -664,7 +668,7 @@ export function SettingsPage({
                           </div>
                         ))
                       )}
-                    </div>
+                    </Squircle>
                   </div>
 
                   {/* Audiobookshelf */}
@@ -733,9 +737,9 @@ export function SettingsPage({
                                 ...abs,
                                 use_saved_token: true,
                               });
-                              setNotice(res.message);
+                              success(res.message);
                             } catch (err) {
-                              setError(err instanceof Error ? err.message : "Test failed");
+                              toastError(err instanceof Error ? err.message : "Test failed");
                             }
                           }}
                         >
@@ -751,7 +755,7 @@ export function SettingsPage({
                               });
                               setAbsFolders(res.folders);
                             } catch (err) {
-                              setError(err instanceof Error ? err.message : "Failed to load folders");
+                              toastError(err instanceof Error ? err.message : "Failed to load folders");
                             }
                           }}
                         >
@@ -832,9 +836,9 @@ export function SettingsPage({
                               ...calibre,
                               use_saved_password: true,
                             });
-                            setNotice(res.message);
+                            success(res.message);
                           } catch (err) {
-                            setError(err instanceof Error ? err.message : "Test failed");
+                            toastError(err instanceof Error ? err.message : "Test failed");
                           }
                         }}
                       >
@@ -862,7 +866,7 @@ export function SettingsPage({
                           try {
                             await api.reloadProviders();
                             await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                            setNotice("Reloaded providers.");
+                            success("Reloaded providers.");
                           } finally {
                             setProviderBusy(false);
                           }
@@ -898,60 +902,66 @@ export function SettingsPage({
                     </div>
                   </div>
 
-                  {/* Connected APIs */}
+                  {/* Connected APIs (Single-column hairline list) */}
                   <div className="space-y-2.5">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
                       API Providers ({apiProviders.length})
                     </h3>
                     {apiProviders.length === 0 ? (
-                      <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-5 text-xs text-[var(--c-ink-2)]">
+                      <div className="border-y border-[var(--c-border)] py-5 text-xs text-[var(--c-ink-3)]">
                         No API providers connected yet. Click &ldquo;Add API Provider&rdquo; to connect OpenAI or any compatible endpoint.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
                         {apiProviders.map((p) => (
                           <div
                             key={p.id}
-                            className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-3.5 space-y-2.5"
+                            className="flex flex-wrap items-center justify-between gap-3 py-3"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <Globe className="h-4 w-4 shrink-0 text-[var(--c-accent)]" />
-                                <span className="truncate text-sm font-semibold">{p.name}</span>
+                                <span className="truncate text-sm font-medium text-[var(--c-ink)]">
+                                  {p.name}
+                                </span>
+                                {p.id === defaultProviderId && (
+                                  <Badge tone="success">
+                                    <Check className="h-3 w-3" /> Default
+                                  </Badge>
+                                )}
+                                <span className="text-xs text-[var(--c-ink-3)]">
+                                  {p.voices.length} voices
+                                </span>
+                                {p.has_api_key && (
+                                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--c-ink-3)]">
+                                    <KeyRound className="h-3 w-3" />
+                                    {p.api_key_masked}
+                                  </span>
+                                )}
                               </div>
-                              {p.id === defaultProviderId ? (
-                                <Badge tone="success">
-                                  <Check className="h-3 w-3" /> Default
-                                </Badge>
-                              ) : (
+                              <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
+                                {p.base_url}
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              {p.id !== defaultProviderId && (
                                 <Button
                                   size="sm"
+                                  variant="ghost"
                                   onClick={async () => {
                                     await api.setDefaultProvider(
                                       p.id,
                                       p.default_voice || undefined,
-                                      p.default_model || undefined
+                                      p.default_model || undefined,
                                     );
                                     await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                                    success(`Default provider set to ${p.name}.`);
                                   }}
                                 >
                                   Set Default
                                 </Button>
                               )}
-                            </div>
-                            <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
-                              {p.base_url}
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              <Badge>{p.voices.length} voices</Badge>
-                              {p.has_api_key && (
-                                <Badge>
-                                  <KeyRound className="h-2.5 w-2.5" />
-                                  {p.api_key_masked}
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="flex justify-end gap-1 border-t border-[var(--c-border)] pt-2">
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -964,8 +974,8 @@ export function SettingsPage({
                                       base_url: p.base_url || "",
                                       use_saved_key: true,
                                     });
-                                    if (res.ok) setNotice(`${p.name}: ${res.message}`);
-                                    else setError(`${p.name}: ${res.message}`);
+                                    if (res.ok) success(`${p.name}: ${res.message}`);
+                                    else toastError(`${p.name}: ${res.message}`);
                                   } finally {
                                     setTestingId(null);
                                   }
@@ -974,27 +984,32 @@ export function SettingsPage({
                                 <PlugZap className="h-3.5 w-3.5" />
                                 {testingId === p.id ? "Testing..." : "Test"}
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
+                              <button
+                                type="button"
+                                aria-label={`Configure ${p.name}`}
+                                title="Provider settings"
                                 onClick={() => {
                                   setEditingProvider(p);
                                   setApiModalTab("visual");
                                   setApiModalOpen(true);
                                 }}
+                                className="rounded-md p-1.5 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
                               >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
+                                <SettingsIcon className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${p.name}`}
+                                title="Remove API provider"
                                 onClick={async () => {
                                   await api.deleteApiProvider(p.id);
                                   await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                                  success(`Removed ${p.name}.`);
                                 }}
+                                className="rounded-md p-1.5 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
+                              </button>
                             </div>
                           </div>
                         ))}
@@ -1002,25 +1017,38 @@ export function SettingsPage({
                     )}
                   </div>
 
-                  {/* Local Voice Engines */}
+                  {/* Local Voice Engines (Single-column hairline list) */}
                   <div className="space-y-2.5">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
                       Local Voice Engines ({localProviders.length})
                     </h3>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
                       {localProviders.map((p) => (
                         <div
                           key={p.id}
-                          className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-3.5 space-y-2"
+                          className="flex items-start justify-between gap-4 py-3"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
                             <div className="flex items-center gap-2">
-                              <Cpu className="h-4 w-4 text-emerald-500" />
-                              <span className="text-sm font-semibold">{formatProviderName(p)}</span>
+                              <Cpu className="h-4 w-4 shrink-0 text-emerald-500" />
+                              <span className="text-sm font-medium text-[var(--c-ink)]">
+                                {formatProviderName(p)}
+                              </span>
+                              <span className="text-xs text-[var(--c-ink-3)]">
+                                {p.voices.length} voices
+                              </span>
                             </div>
-                            <Badge>{p.voices.length} voices</Badge>
+                            <p className="text-xs text-[var(--c-ink-2)]">{p.description}</p>
                           </div>
-                          <p className="text-xs text-[var(--c-ink-2)]">{p.description}</p>
+                          <button
+                            type="button"
+                            onClick={() => setSettingsProvider(p)}
+                            aria-label={`${formatProviderName(p)} settings`}
+                            title={`${formatProviderName(p)} settings`}
+                            className="shrink-0 rounded-md p-1.5 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+                          >
+                            <SettingsIcon className="h-4 w-4" />
+                          </button>
                         </div>
                       ))}
                     </div>
@@ -1135,17 +1163,16 @@ export function SettingsPage({
                 <div className="space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-semibold">Global Pronunciation Dictionary</div>
-                    <Select
+                    <LanguageSelect
                       value={pronLang}
-                      onChange={(e) => setPronLang(e.target.value)}
-                      className="h-8 w-28 text-xs"
-                    >
-                      {PRONUNCIATION_LANGS.map((l) => (
-                        <option key={l} value={l}>
-                          {l.toUpperCase()}
-                        </option>
-                      ))}
-                    </Select>
+                      onChange={(val) => setPronLang(val)}
+                      options={PRONUNCIATION_LANGS.map((l) => ({
+                        code: l,
+                        label: l.toUpperCase(),
+                      }))}
+                      ariaLabel="Pronunciation dictionary language"
+                      className="w-32"
+                    />
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -1315,9 +1342,9 @@ export function SettingsPage({
                           setPluginName("");
                           setPluginDesc("");
                           await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                          setNotice(`Created starter plugin at ${res.created_dir}`);
+                          success(`Created starter plugin at ${res.created_dir}`);
                         } catch (err) {
-                          setError(err instanceof Error ? err.message : "Failed to scaffold plugin");
+                          toastError(err instanceof Error ? err.message : "Failed to scaffold plugin");
                         }
                       }}
                     >
@@ -1332,7 +1359,7 @@ export function SettingsPage({
                         variant="secondary"
                         onClick={async () => {
                           const res = await api.clearCache();
-                          setNotice(`Cleared ${res.cleared_entries} cached items.`);
+                          success(`Cleared ${res.cleared_entries} cached items.`);
                         }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1343,7 +1370,7 @@ export function SettingsPage({
                         variant="secondary"
                         onClick={async () => {
                           const res = await api.createShortcut();
-                          setNotice(`Shortcut created at ${res.path}`);
+                          success(`Shortcut created at ${res.path}`);
                         }}
                       >
                         Create Desktop Shortcut
@@ -1364,7 +1391,6 @@ export function SettingsPage({
         selectedProviderId={defaultProviderId}
         selectedVoiceId={defaultVoiceId}
         favoriteVoices={providersData?.favorite_voices ?? []}
-        disabledVoices={providersData?.disabled_voices ?? []}
         onSelect={({ providerId, modelId, voiceId }) => {
           setField("default_tts_provider", providerId);
           setField("default_tts_model", modelId);
@@ -1379,8 +1405,14 @@ export function SettingsPage({
         editingProvider={editingProvider}
         initialTab={apiModalTab}
         onSaved={() => {
-          setNotice("API provider configuration saved.");
+          success("API provider configuration saved.");
         }}
+      />
+
+      <ProviderSettingsModal
+        open={settingsProvider !== null}
+        provider={settingsProvider}
+        onClose={() => setSettingsProvider(null)}
       />
     </div>
   );
