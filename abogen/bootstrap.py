@@ -35,19 +35,46 @@ def _preload_windows_torch_dll() -> None:
 
 
 def _configure_huggingface_env() -> None:
-    """Set Hugging Face Hub defaults and honour offline setting."""
+    """Set Hugging Face Hub defaults and honour offline setting.
+
+    This must run before ``huggingface_hub`` is imported: the library freezes
+    its cache constants at import time, so setting ``HF_HOME`` later has no
+    effect.
+    """
     os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "10")
     os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "10")
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
     try:
-        from abogen.utils import load_config
+        from abogen.utils import get_huggingface_home, load_config
+
+        hf_home = get_huggingface_home()
+        hub_cache = os.path.join(hf_home, "hub")
+        os.environ["HF_HOME"] = hf_home
+        os.environ["HF_HUB_CACHE"] = hub_cache
+        os.environ["HUGGINGFACE_HUB_CACHE"] = hub_cache
+        os.environ["TRANSFORMERS_CACHE"] = hub_cache
+        os.environ.setdefault("HF_XET_CACHE", os.path.join(hf_home, "xet"))
+        # Keep Supertonic's own model files inside the app folder too.
+        os.environ.setdefault(
+            "SUPERTONIC_CACHE_DIR", os.path.join(hf_home, "supertonic")
+        )
 
         cfg = load_config() or {}
         if cfg.get("disable_kokoro_internet", False):
-            _logger.info("Kokoro's internet access is disabled (HF_HUB_OFFLINE=1).")
+            _logger.info(
+                "Kokoro's internet access is disabled (HF_HUB_OFFLINE=1, cache=%s).",
+                hf_home,
+            )
             os.environ["HF_HUB_OFFLINE"] = "1"
+    except Exception:
+        pass
+
+    # Install the local-first download wrapper for every entry point. Import
+    # after the environment above is set so huggingface_hub sees the app cache.
+    try:
+        from abogen import hf_tracker  # noqa: F401
     except Exception:
         pass
 

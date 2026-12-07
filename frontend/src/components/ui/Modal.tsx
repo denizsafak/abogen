@@ -2,6 +2,7 @@ import React, { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { usePresence } from "../../hooks/usePresence";
+import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { cn } from "./primitives";
 
@@ -21,6 +22,13 @@ export function Modal({
   children: React.ReactNode;
 }) {
   const { mounted, visible } = usePresence(open, 200);
+  const { ref: bodyRef, update } = useScrollbarPadding<HTMLDivElement>(20);
+
+  // A modal's content mounts (and starts/stop scrolling) after this render, so
+  // re-measure the scrollbar once the body actually exists.
+  useEffect(() => {
+    if (mounted) update();
+  }, [open, mounted, children, update]);
 
   useEffect(() => {
     if (!open) return;
@@ -77,7 +85,12 @@ export function Modal({
             <X size={16} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
+        <div
+          ref={bodyRef}
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-5"
+        >
+          {children}
+        </div>
       </Squircle>
     </div>,
     document.body

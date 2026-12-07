@@ -50,7 +50,6 @@ from abogen.domain.metadata_extraction import (
 from abogen.domain.text_chapters import parse_chapters_from_text
 from abogen.infrastructure.exporters import ExportService
 import abogen.hf_tracker as hf_tracker
-import static_ffmpeg
 import threading  # for efficient waiting
 
 logger = logging.getLogger(__name__)
@@ -1366,7 +1365,9 @@ class ConversionThread(QThread):
             ) as sink:
                 yield sink
         elif self.output_format == "m4b":
-            static_ffmpeg.add_paths()
+            from abogen.domain.ffmpeg_setup import ensure_ffmpeg
+
+            ensure_ffmpeg()
             metadata_options, cover_path = (
                 self._extract_and_add_metadata_tags_to_ffmpeg_cmd()
             )

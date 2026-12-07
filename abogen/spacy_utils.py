@@ -94,6 +94,15 @@ def get_spacy_model(language: Language, log_callback=None):
         return nlp
     except OSError:
         # Model not found, attempt download
+        from abogen.offline_mode import is_offline_mode
+
+        if is_offline_mode():
+            log(
+                f"\nspaCy: Model '{model_name}' is not installed and Strict Offline Mode is enabled. "
+                "Install it manually or disable Strict Offline Mode once.",
+                is_error=True,
+            )
+            return None
         log(f"\nspaCy: Downloading model '{model_name}'...")
         try:
             from spacy.cli import download

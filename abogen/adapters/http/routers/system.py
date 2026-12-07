@@ -64,6 +64,8 @@ def capabilities(request: Request) -> CapabilitiesResponse:
     except Exception:
         gpu_available = False
 
+    from abogen.offline_mode import is_offline_mode
+
     return CapabilitiesResponse(
         local_machine=runtime.local_machine,
         host_mode=runtime.host_mode,
@@ -72,6 +74,7 @@ def capabilities(request: Request) -> CapabilitiesResponse:
         plugins=plugins,
         gpu_available=gpu_available,
         auth_required=bool(runtime.auth_token),
+        offline_mode_active=is_offline_mode(),
     )
 
 

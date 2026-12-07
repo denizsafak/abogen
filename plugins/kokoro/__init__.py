@@ -41,6 +41,13 @@ def _load_kpipeline() -> Any:
         from transformers.models.albert import AlbertModel as _AlbertModel
         transformers.AlbertModel = _AlbertModel
 
+    # misaki's English G2P calls spacy.cli.download directly when the model is
+    # missing. Guard that path when the user enabled Strict Offline Mode.
+    from abogen.offline_mode import block_spacy_downloads, is_offline_mode
+
+    if is_offline_mode():
+        block_spacy_downloads()
+
     from kokoro import KPipeline  # type: ignore[import-not-found]
     return KPipeline
 

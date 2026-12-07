@@ -1,21 +1,7 @@
 from __future__ import annotations
 
-import os
 import threading
 from typing import Callable, Dict, Iterable, Optional, Set, Tuple
-
-try:  # pragma: no cover - optional dependency guard
-    from huggingface_hub import hf_hub_download  # type: ignore
-    from huggingface_hub.utils import LocalEntryNotFoundError  # type: ignore
-except Exception:  # pragma: no cover - import fallback
-    hf_hub_download = None  # type: ignore[assignment]
-    LocalEntryNotFoundError = None  # type: ignore[assignment]
-
-if LocalEntryNotFoundError is None:  # pragma: no cover - fallback for tests
-
-    class LocalEntryNotFoundError(Exception):
-        pass
-
 
 from abogen.tts_plugin.utils import get_voices
 
@@ -23,6 +9,20 @@ _CACHE_LOCK = threading.Lock()
 _CACHED_VOICES: Set[str] = set()
 _BOOTSTRAP_LOCK = threading.Lock()
 _BOOTSTRAPPED = False
+
+
+def _hf_download_helpers():
+    """Import huggingface_hub lazily so bootstrap can set the cache first.
+
+    ``huggingface_hub`` freezes ``HF_HOME``/``HF_HUB_CACHE`` at import time, so
+    importing it at module scope would ignore the app-owned cache directory.
+    """
+    try:
+        from huggingface_hub import hf_hub_download  # type: ignore
+        from huggingface_hub.utils import LocalEntryNotFoundError  # type: ignore
+    except Exception:  # pragma: no cover - optional dependency guard
+        return None, None
+    return hf_hub_download, LocalEntryNotFoundError
 
 
 def _normalize_targets(voices: Optional[Iterable[str]]) -> Set[str]:
@@ -54,13 +54,9 @@ def ensure_voice_assets(
     voice id to the underlying exception message.
     """
 
+    hf_hub_download, _local_entry_error = _hf_download_helpers()
     if hf_hub_download is None:
         raise RuntimeError("huggingface_hub is required to cache voices")
-
-    effective_cache_dir = cache_dir
-    if effective_cache_dir is None:
-        env_cache_dir = os.environ.get("ABOGEN_VOICE_CACHE_DIR", "").strip()
-        effective_cache_dir = env_cache_dir or None
 
     targets = _normalize_targets(voices)
     if not targets:
@@ -79,7 +75,7 @@ def ensure_voice_assets(
             downloaded_flag = _ensure_single_voice_asset(
                 voice_id,
                 repo_id=repo_id,
-                cache_dir=effective_cache_dir,
+                cache_dir=cache_dir,
             )
         except Exception as exc:  # pragma: no cover - network variance
             errors[voice_id] = str(exc)
@@ -125,6 +121,7 @@ def _ensure_single_voice_asset(
     repo_id: str,
     cache_dir: Optional[str],
 ) -> bool:
+    hf_hub_download, local_entry_error = _hf_download_helpers()
     if hf_hub_download is None:
         raise RuntimeError("huggingface_hub is required to cache voices")
 
@@ -139,7 +136,7 @@ def _ensure_single_voice_asset(
     try:
         hf_hub_download(local_files_only=True, **common_kwargs)
         return False
-    except LocalEntryNotFoundError:
+    except local_entry_error:
         pass
 
     hf_hub_download(resume_download=True, **common_kwargs)

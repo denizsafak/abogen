@@ -256,12 +256,12 @@ def ffmpeg_time_stretch(
     import math
     import subprocess
 
-    import static_ffmpeg
+    from abogen.domain.ffmpeg_setup import ensure_ffmpeg
 
     if speed_factor <= 1.0 or audio.size == 0:
         return audio
 
-    static_ffmpeg.add_paths()
+    ensure_ffmpeg()
     num_stages = max(1, int(math.ceil(math.log(speed_factor) / math.log(2.0))))
     tempo = speed_factor ** (1.0 / num_stages)
     filter_str = ",".join([f"atempo={tempo:.6f}"] * num_stages)

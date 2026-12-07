@@ -166,8 +166,8 @@ pre,
 }
 
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 11px;
+  height: 11px;
 }
 
 ::-webkit-scrollbar-track {
@@ -175,8 +175,16 @@ pre,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--c-border-strong);
+  /* The transparent border keeps the visible thumb inset from the popup edge. */
+  background-color: var(--c-border-strong);
+  background-clip: padding-box;
+  border: 3px solid transparent;
   border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--c-ink-3);
+  background-clip: padding-box;
 }
 
 .animate-fade-up {

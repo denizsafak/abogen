@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api, type JobDTO } from "../../api/client";
 import { usePresence } from "../../hooks/usePresence";
+import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { STRINGS } from "../../i18n/strings";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { BookCover } from "../books/BookCover";
@@ -32,6 +33,7 @@ export interface ActivityDrawerProps {
 export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const contentRef = useScrollbarPadding<HTMLDivElement>(16).ref;
   const { mounted, visible } = usePresence(open, 200);
 
   const { data: jobsData } = useQuery({
@@ -104,7 +106,10 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        <div
+          ref={contentRef}
+          className="flex-1 overflow-x-hidden overflow-y-auto p-4 space-y-5"
+        >
           {!hasAny ? (
             <div className="flex flex-col items-center justify-center py-16 text-center space-y-2.5">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--c-elevated)] text-[var(--c-ink-2)]">

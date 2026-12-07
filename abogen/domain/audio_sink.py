@@ -10,10 +10,8 @@ Usage:
 
 from __future__ import annotations
 
-import os
 import queue
 import subprocess
-import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -86,25 +84,16 @@ class _BackgroundWriter:
 
 
 def _ensure_ffmpeg() -> None:
-    """Ensure static ffmpeg binaries are on PATH."""
-    import static_ffmpeg  # type: ignore
+    """Ensure ffmpeg binaries are available, respecting Strict Offline Mode."""
+    from abogen.domain.ffmpeg_setup import ensure_ffmpeg
 
-    ffmpeg_cache_root = _get_ffmpeg_cache_root()
-    platform_cache = os.path.join(ffmpeg_cache_root, sys.platform)
-    os.makedirs(platform_cache, exist_ok=True)
-    try:
-        import static_ffmpeg.run as static_ffmpeg_run  # type: ignore
-
-        static_ffmpeg_run.LOCK_FILE = os.path.join(ffmpeg_cache_root, "lock.file")
-    except Exception:
-        pass
-    static_ffmpeg.add_paths(weak=True, download_dir=platform_cache)
+    ensure_ffmpeg()
 
 
 def _get_ffmpeg_cache_root() -> str:
-    from abogen.utils import get_internal_cache_path
+    from abogen.domain.ffmpeg_setup import get_ffmpeg_cache_root
 
-    return get_internal_cache_path("ffmpeg")
+    return get_ffmpeg_cache_root()
 
 
 def open_audio_sink(

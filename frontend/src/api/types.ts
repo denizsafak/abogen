@@ -12,6 +12,7 @@ export interface Capabilities {
   }[];
   gpu_available: boolean;
   auth_required: boolean;
+  offline_mode_active?: boolean;
 }
 
 export interface FsEntry {

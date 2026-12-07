@@ -107,7 +107,6 @@ def collect_required_voice_ids(request: Any) -> Set[str]:
             for key in ("resolved_voice", "voice_formula", "voice"):
                 voices.update(spec_to_voice_ids(payload.get(key)))
 
-    voices.update(get_voices("kokoro"))
     return voices
 
 

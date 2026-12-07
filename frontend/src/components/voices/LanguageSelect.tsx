@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Globe } from "lucide-react";
+import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { cn } from "../ui";
 import { LanguageFlagIcon } from "./VoiceIcons";
@@ -38,6 +39,7 @@ export function LanguageSelect({
   menuClassName,
 }: LanguageSelectProps) {
   const [open, setOpen] = useState(false);
+  const { ref: menuRef } = useScrollbarPadding<HTMLDivElement>(8);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const selected = useMemo(
@@ -101,8 +103,9 @@ export function LanguageSelect({
           wrapperClassName="animate-popover-in absolute left-0 top-full z-[90] mt-1.5 w-full min-w-[210px]"
           role="listbox"
           aria-label={ariaLabel}
+          innerRef={menuRef}
           className={cn(
-            "max-h-68 w-full overflow-y-auto bg-[var(--c-surface)] p-1",
+            "max-h-68 w-full overflow-x-hidden overflow-y-auto bg-[var(--c-surface)] p-2",
             menuClassName,
           )}
         >

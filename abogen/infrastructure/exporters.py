@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Mapping, Sequence
 
-import static_ffmpeg
-
+from abogen.domain.ffmpeg_setup import ensure_ffmpeg
 from abogen.domain.metadata_helpers import (
     split_people_field,
     split_simple_list,
@@ -35,7 +34,7 @@ class ExportService:
     
     def __init__(self, config: Optional[ExportConfig] = None):
         self.config = config or ExportConfig()
-        static_ffmpeg.add_paths()
+        ensure_ffmpeg()
     
     # ----------------------------------------------------------------------
     # FFMETADATA

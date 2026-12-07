@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   CheckCircle2,
@@ -117,7 +118,6 @@ const HIDDEN_SCHEMA_KEYS = new Set([
   "disabled_voices",
   "supertonic_total_steps",
   "supertonic_speed",
-  "disable_kokoro_internet",
 ]);
 
 const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
@@ -352,6 +352,13 @@ export function SettingsPage({
 
   const isSearching = searchQuery.trim().length > 0;
 
+  const offlineDraft = Boolean(draftValues.disable_kokoro_internet);
+  const offlineActive = Boolean(caps?.offline_mode_active);
+  const offlineRestartPending =
+    caps !== undefined &&
+    draftValues.disable_kokoro_internet !== undefined &&
+    offlineDraft !== offlineActive;
+
   return (
     <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
       {/* Header + Save / Reset */}
@@ -395,6 +402,19 @@ export function SettingsPage({
           </Button>
         </div>
       </div>
+
+      {offlineRestartPending && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            Strict Offline Mode is {offlineDraft ? "enabled" : "disabled"} in your
+            settings but {offlineActive ? "active" : "inactive"} in the running
+            process.{" "}
+            {isDirty ? "Save your changes, then restart" : "Restart"} Abogen for the
+            change to take effect.
+          </span>
+        </div>
+      )}
 
       {/* Instant Settings Search */}
       <div className="relative">

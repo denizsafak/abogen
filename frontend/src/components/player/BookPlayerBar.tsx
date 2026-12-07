@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { STRINGS } from "../../i18n/strings";
 import { useBookPlayer } from "../../lib/bookPlayer";
+import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { Squircle } from "../../lib/squircle";
 import { BookCover } from "../books/BookCover";
 import { cn } from "../ui";
@@ -70,6 +71,7 @@ export function BookPlayerBar() {
   } = useBookPlayer();
 
   const [openPopover, setOpenPopover] = useState<"speed" | "sleep" | "chapters" | null>(null);
+  const chaptersRef = useScrollbarPadding<HTMLDivElement>(6).ref;
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -437,7 +439,8 @@ export function BookPlayerBar() {
               borderColor="var(--c-border-strong)"
               shadow="2xl"
               wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-72"
-              className="max-h-72 w-full overflow-y-auto bg-[var(--c-surface)] p-1.5 space-y-0.5"
+              innerRef={chaptersRef}
+              className="max-h-72 w-full overflow-x-hidden overflow-y-auto bg-[var(--c-surface)] p-1.5 space-y-0.5"
             >
               <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--c-ink-3)]">
                 Chapters ({chapters.length})

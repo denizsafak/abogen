@@ -40,7 +40,6 @@ export function ProviderSettingsModal({
   const [supertonicSteps, setSupertonicSteps] = useState(8);
   const [supertonicSpeed, setSupertonicSpeed] = useState(1.05);
   const [useGpu, setUseGpu] = useState(true);
-  const [disableKokoroInternet, setDisableKokoroInternet] = useState(false);
   const [kokoroSpeed, setKokoroSpeed] = useState(1.0);
   const [saving, setSaving] = useState(false);
 
@@ -55,9 +54,8 @@ export function ProviderSettingsModal({
       typeof settings.supertonic_speed === "number" ? settings.supertonic_speed : 1.05
     );
     setUseGpu(typeof settings.use_gpu === "boolean" ? settings.use_gpu : true);
-    setDisableKokoroInternet(Boolean(settings.disable_kokoro_internet));
     setKokoroSpeed(typeof settings.speed === "number" ? settings.speed : 1.0);
-  }, [open, settingsData?.settings, settings.supertonic_total_steps, settings.supertonic_speed, settings.use_gpu, settings.disable_kokoro_internet, settings.speed]);
+  }, [open, settingsData?.settings, settings.supertonic_total_steps, settings.supertonic_speed, settings.use_gpu, settings.speed]);
 
   if (!provider) return null;
 
@@ -74,7 +72,6 @@ export function ProviderSettingsModal({
         patch.supertonic_speed = supertonicSpeed;
       } else if (isKokoro) {
         patch.use_gpu = useGpu;
-        patch.disable_kokoro_internet = disableKokoroInternet;
         patch.speed = kokoroSpeed;
       }
       if (Object.keys(patch).length > 0) {
@@ -175,22 +172,6 @@ export function ProviderSettingsModal({
                 checked={useGpu}
                 onChange={setUseGpu}
                 label="Use GPU Acceleration"
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 border-t border-[var(--c-border)] pt-4">
-              <div>
-                <div className="text-sm font-medium text-[var(--c-ink)]">
-                  Disable Kokoro internet access
-                </div>
-                <div className="text-xs text-[var(--c-ink-3)]">
-                  Prevent Hugging Face downloads when running strictly offline.
-                </div>
-              </div>
-              <Switch
-                checked={disableKokoroInternet}
-                onChange={setDisableKokoroInternet}
-                label="Disable Kokoro internet access"
               />
             </div>
 

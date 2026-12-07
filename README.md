@@ -256,7 +256,7 @@ Here’s Abogen in action: in this demo, it processes ∼3,000 characters of tex
 | **Subtitle speed adjustment method** | Choose how to speed up audio when needed: `TTS Regeneration (better quality)` re-generates the audio at a faster speed, while `FFmpeg Time-stretch (better speed)` quickly speeds up the generated audio. (for subtitle files). |
 | **Use spaCy for sentence segmentation** | When this option is enabled, Abogen uses [spaCy](https://spacy.io/) to detect sentence boundaries more accurately, instead of using punctuation marks (like periods, question marks, etc.) to split sentences, which could incorrectly cut off phrases like "Mr." or "Dr.". With spaCy, sentences are divided more accurately. For non-English text, spaCy runs **before** audio generation to create sentence chunks. For English text, spaCy runs **during** subtitle generation to improve timing and readability. spaCy is only used when subtitle mode is `Sentence` or `Sentence + Comma`. If you prefer the old punctuation splitting method, you can turn this option off. |
 | **Pre-download models and voices for offline use** | Opens a window that displays the available models and voices. Click `Download all` button to download all required models and voices, allowing you to use Abogen completely offline without any internet connection. |
-| **Disable Kokoro's internet access** | Prevents Kokoro from downloading models or voices from HuggingFace Hub, useful for offline use. |
+| **Strict Offline Mode** | Blocks all model and binary downloads (Hugging Face, spaCy, Supertonic, and FFmpeg). Cached files are still used. Restart Abogen after changing this setting. |
 | **Check for updates at startup** | Automatically checks for updates when the program starts. |
 | **Reset to default settings** | Resets all settings to their default values. |
 
@@ -334,6 +334,7 @@ Browse to http://localhost:8808. Uploaded source files are stored in `/data/uplo
 | `ABOGEN_OUTPUT_DIR` | `/data/outputs` | Container path for rendered audio/subtitles |
 | `ABOGEN_SETTINGS_DIR` | `/config` | Container path for JSON settings/configuration |
 | `ABOGEN_TEMP_DIR` | `/data/cache` (Docker) or platform cache dir | Container path for temporary audio working files |
+| `ABOGEN_HF_HOME` | `<ABOGEN_SETTINGS_DIR>/huggingface` | Root directory for Hugging Face model and voice downloads. Defaults to the app's own data folder, not `~/.cache/huggingface`. |
 | `ABOGEN_UID` | `1000` | UID that the container should run as (matches host user) |
 | `ABOGEN_GID` | `1000` | GID that the container should run as (matches host group) |
 | `ABOGEN_LLM_BASE_URL` | `""` | OpenAI-compatible endpoint used to seed the Settings → LLM panel |
@@ -358,9 +359,11 @@ When running via Docker Compose, set `ABOGEN_SETTINGS_DIR`,
 `ABOGEN_OUTPUT_DIR`, and `ABOGEN_TEMP_DIR` in your `.env` file to the host
 directories you want mounted into the container. Compose maps them to
 `/config`, `/data/outputs`, and `/data/cache` respectively while exporting
-those in-container paths to the application. Non-audio caches (e.g., Hugging
-Face downloads) stick to the container's internal cache under `/tmp/abogen-home/.cache`
-by default, so only conversion scratch data touches the mounted `ABOGEN_TEMP_DIR`.
+those in-container paths to the application. Hugging Face models and voices
+are stored under `/config/huggingface` by default, so they persist with the
+rest of the app data and are downloaded only once. Set `ABOGEN_HF_HOME` to
+move that directory. Only conversion scratch data touches the mounted
+`ABOGEN_TEMP_DIR`.
 Ensure each host directory exists and is writable by the UID/GID you configure
 before starting the stack.
 

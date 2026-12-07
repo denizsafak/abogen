@@ -31,6 +31,7 @@ class CapabilitiesResponse(BaseModel):
     plugins: List[PluginSummary]
     gpu_available: bool
     auth_required: bool
+    offline_mode_active: bool = False
 
 
 class OpenPathRequest(BaseModel):

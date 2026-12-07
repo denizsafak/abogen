@@ -34,6 +34,7 @@ from .engine import SuperTonicEngine
 
 def _load_supertonic_pipeline(language: Any = None) -> Any:
     """Lazy-load Supertonic 3 dependencies and create native 44.1 kHz pipeline."""
+    from abogen.offline_mode import is_offline_mode
     from plugins.supertonic.pipeline import (
         SUPERTONIC_DEFAULT_STEPS,
         SUPERTONIC_NATIVE_SAMPLE_RATE,
@@ -43,7 +44,7 @@ def _load_supertonic_pipeline(language: Any = None) -> Any:
     return SupertonicPipeline(
         language=language,
         sample_rate=SUPERTONIC_NATIVE_SAMPLE_RATE,
-        auto_download=True,
+        auto_download=not is_offline_mode(),
         total_steps=SUPERTONIC_DEFAULT_STEPS,
     )
 

@@ -306,6 +306,28 @@ def get_user_config_path():
     return os.path.join(get_user_settings_dir(), "config.json")
 
 
+def get_huggingface_home():
+    """Return the app-owned Hugging Face cache root.
+
+    Resolution order:
+    1. ``ABOGEN_HF_HOME`` (explicit app override)
+    2. ``HF_HOME`` (external override, e.g. Docker or a user export)
+    3. ``<settings dir>/huggingface``
+
+    The value is created and returned as an absolute path. Callers must set
+    ``HF_HOME``/``HF_HUB_CACHE`` before importing ``huggingface_hub`` so its
+    module-level constants use this directory.
+    """
+    override = (
+        os.environ.get("ABOGEN_HF_HOME")
+        or os.environ.get("HF_HOME")
+        or ""
+    ).strip()
+    if override:
+        return ensure_directory(override)
+    return ensure_directory(os.path.join(get_user_settings_dir(), "huggingface"))
+
+
 def get_user_log_path():
     return os.path.join(get_user_settings_dir(), "logs", "abogen.log")
 

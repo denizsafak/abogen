@@ -284,6 +284,16 @@ class ModelManager:
             if self._spacy_installed_check(model_name):
                 self._emit("spacy", "installed", f"{idx}/{total}: {model_name} already installed", idx / total)
                 continue
+            from abogen.offline_mode import is_offline_mode
+
+            if is_offline_mode():
+                self._emit(
+                    "spacy",
+                    "warning",
+                    f"{idx}/{total}: {model_name} is not installed and Strict Offline Mode is enabled",
+                    idx / total,
+                )
+                continue
             self._emit("spacy", "downloading", f"{idx}/{total}: downloading {model_name}...", (idx - 1) / total)
             try:
                 dl_fn(model_name)

@@ -74,6 +74,8 @@ export interface SquircleProps extends React.HTMLAttributes<HTMLDivElement> {
   wrapperStyle?: React.CSSProperties;
   /** Semantic HTML tag rendered for the clipped container. */
   as?: "div" | "article" | "section" | "aside";
+  /** Ref to the clipped inner container (useful for scroll padding compensation). */
+  innerRef?: React.Ref<HTMLDivElement>;
 }
 
 function getNumericRadiusForContext(radii: CornerRadii): number {
@@ -110,6 +112,7 @@ export function Squircle({
   className,
   style,
   children,
+  innerRef,
   ...props
 }: SquircleProps) {
   const parent = useContext(SquircleContext);
@@ -174,7 +177,13 @@ export function Squircle({
 
   const inner = (
     <Tag
-      ref={ref as React.Ref<never>}
+      ref={(node: HTMLDivElement | null) => {
+        ref.current = node;
+        if (typeof innerRef === "function") innerRef(node);
+        else if (innerRef) {
+          (innerRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+        }
+      }}
       className={className}
       style={{
         ...style,

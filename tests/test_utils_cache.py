@@ -53,3 +53,24 @@ def test_abogen_temp_dir_configures_hf_cache(monkeypatch, tmp_path):
     assert os.environ["HF_HOME"] == expected_hf
     assert os.environ["HUGGINGFACE_HUB_CACHE"] == expected_hf
     assert os.environ["TRANSFORMERS_CACHE"] == expected_hf
+
+
+def test_huggingface_home_defaults_to_settings_dir(monkeypatch, tmp_path):
+    import abogen.utils as utils
+
+    settings = tmp_path / "settings"
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
+    _clear_env(monkeypatch, ("ABOGEN_HF_HOME", "HF_HOME"))
+    utils.get_user_settings_dir.cache_clear()
+
+    assert utils.get_huggingface_home() == os.path.abspath(str(settings / "huggingface"))
+    utils.get_user_settings_dir.cache_clear()
+
+
+def test_huggingface_home_honours_app_override(monkeypatch, tmp_path):
+    import abogen.utils as utils
+
+    override = tmp_path / "custom-hf"
+    monkeypatch.setenv("ABOGEN_HF_HOME", str(override))
+
+    assert utils.get_huggingface_home() == os.path.abspath(str(override))

@@ -281,11 +281,11 @@ class TestCollectRequiredVoiceIds:
             result = collect_required_voice_ids(request)
         assert "af_nicole" in result
 
-    def test_always_includes_kokoro_voices(self):
+    def test_does_not_download_unused_kokoro_voices(self):
         from abogen.domain.voice_resolution import collect_required_voice_ids
 
         request = _make_request(voice="")
         with patch("abogen.domain.voice_resolution.get_voices", return_value={"af_heart", "af_bella"}), \
              patch("abogen.domain.voice_resolution.job_voice_fallback", return_value=""):
             result = collect_required_voice_ids(request)
-        assert {"af_heart", "af_bella"}.issubset(result)
+        assert result == set()

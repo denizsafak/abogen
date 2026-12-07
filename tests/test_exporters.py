@@ -326,8 +326,8 @@ class TestEmbedM4bCoverInputIndex:
 class TestEmbedM4bCoverRealFfmpeg:
     """Real FFmpeg mux through ExportService.embed_m4b_metadata (no argv mocks).
 
-    Only static_ffmpeg.add_paths is stubbed (tests/__init__.py and below) so
-    the already-installed ffmpeg on PATH is used and nothing is downloaded.
+    Only the FFmpeg bootstrap is stubbed so the already-installed ffmpeg on
+    PATH is used and nothing is downloaded.
     """
 
     CHAPTERS = TestEmbedM4bCoverInputIndex.CHAPTERS
@@ -347,7 +347,7 @@ class TestEmbedM4bCoverRealFfmpeg:
         return audio, cover
 
     def test_cover_and_chapters_mux_into_playable_m4b(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("abogen.infrastructure.exporters.static_ffmpeg.add_paths", lambda *a, **k: None)
+        monkeypatch.setattr("abogen.domain.ffmpeg_setup.ensure_ffmpeg", lambda *a, **k: None)
         audio, cover = self._fixture(tmp_path)
 
         ExportService().embed_m4b_metadata(
@@ -381,7 +381,7 @@ class TestEmbedM4bCoverRealFfmpeg:
         self._assert_cover(audio, tmp_path)
 
     def test_cover_without_chapter_metadata_is_kept(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("abogen.infrastructure.exporters.static_ffmpeg.add_paths", lambda *a, **k: None)
+        monkeypatch.setattr("abogen.domain.ffmpeg_setup.ensure_ffmpeg", lambda *a, **k: None)
         audio, cover = self._fixture(tmp_path)
 
         ExportService().embed_m4b_metadata(audio, {}, [], cover_path=cover, cover_mime="image/png")
@@ -404,7 +404,7 @@ class TestEmbedM4bCoverRealFfmpeg:
     }
 
     def _mux_rich(self, tmp_path, monkeypatch, with_cover):
-        monkeypatch.setattr("abogen.infrastructure.exporters.static_ffmpeg.add_paths", lambda *a, **k: None)
+        monkeypatch.setattr("abogen.domain.ffmpeg_setup.ensure_ffmpeg", lambda *a, **k: None)
         audio, cover = self._fixture(tmp_path)
         ExportService().embed_m4b_metadata(
             audio, dict(self.RICH_METADATA), self.CHAPTERS,
