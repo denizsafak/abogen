@@ -318,14 +318,11 @@ def get_huggingface_home():
     ``HF_HOME``/``HF_HUB_CACHE`` before importing ``huggingface_hub`` so its
     module-level constants use this directory.
     """
-    override = (
-        os.environ.get("ABOGEN_HF_HOME")
-        or os.environ.get("HF_HOME")
-        or ""
-    ).strip()
-    if override:
-        return ensure_directory(override)
-    return ensure_directory(os.path.join(get_user_settings_dir(), "huggingface"))
+    from pathlib import Path
+    from abogen.domain.model_paths import resolve_hf_home
+
+    resolved = resolve_hf_home(Path(get_user_settings_dir()))
+    return ensure_directory(str(resolved))
 
 
 def get_user_log_path():
@@ -381,9 +378,11 @@ def get_user_cache_root():
         elif temp_root:
             hf_cache = ensure_directory(os.path.join(temp_root, "huggingface"))
             os.environ["HF_HOME"] = hf_cache
+            os.environ["ABOGEN_HF_HOME_AUTO"] = hf_cache
         else:
             hf_cache = ensure_directory(os.path.join(cache_base, "huggingface"))
             os.environ["HF_HOME"] = hf_cache
+            os.environ["ABOGEN_HF_HOME_AUTO"] = hf_cache
 
         for env_var in ("HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
             os.environ.setdefault(env_var, hf_cache)

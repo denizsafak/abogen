@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import os
 import zipfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from xml.etree import ElementTree as ET
 
 from abogen.application.book_sidecar import (
     SIDECAR_SUFFIX,
-    read_book_sidecar,
+    read_book_sidecar_with_status,
     stable_book_id_for_path,
 )
 
@@ -27,6 +27,7 @@ SUPPORTED_BOOK_EXTENSIONS = frozenset({
 })
 SUPPORTED_AUDIO_EXTENSIONS = frozenset({".m4b", ".mp3", ".wav", ".flac", ".opus"})
 ALL_LIBRARY_EXTENSIONS = SUPPORTED_BOOK_EXTENSIONS | SUPPORTED_AUDIO_EXTENSIONS
+DEFAULT_MAX_FILES_PER_FOLDER = 1500
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,27 @@ class BookFolderInfo:
     exists: bool
     book_count: int
     audiobook_count: int
+    readable: bool = True
+    error: Optional[str] = None
+    truncated: bool = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class FolderScanStatus:
+    """Availability and scan diagnostics for one configured main book folder."""
+
+    path: str
+    name: str
+    exists: bool
+    readable: bool
+    item_count: int = 0
+    book_count: int = 0
+    audiobook_count: int = 0
+    truncated: bool = False
+    error: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -71,22 +93,55 @@ class FolderBookItem:
     chapters: Optional[List[Dict[str, Any]]] = None
     job_id: Optional[str] = None
     created_at: Optional[str] = None
+    progress: Optional[Dict[str, Any]] = None
+    sidecar_warning: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
-def _iter_folder_files(root: Path, *, max_depth: int = 3, max_files: int = 1000) -> List[Path]:
-    """Walk ``root`` safely up to ``max_depth`` skipping hidden directories."""
+@dataclass(frozen=True)
+class LibraryScanResult:
+    """Full result of scanning configured book folders including warnings."""
+
+    books: List[FolderBookItem] = field(default_factory=list)
+    folder_statuses: List[FolderScanStatus] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+
+
+def _iter_folder_files(
+    root: Path,
+    *,
+    max_depth: int = 3,
+    max_files: int = DEFAULT_MAX_FILES_PER_FOLDER,
+) -> Tuple[List[Path], bool, Optional[str]]:
+    """Walk ``root`` safely up to ``max_depth`` skipping hidden directories.
+
+    Returns ``(files, truncated, error_message)``.
+    """
     results: List[Path] = []
-    if not root.is_dir():
-        return results
+    try:
+        if not root.exists():
+            return results, False, "Folder does not exist"
+        if not root.is_dir():
+            return results, False, "Path is not a folder"
+        # Probe directory readability upfront
+        with os.scandir(root) as it:
+            next(it, None)
+    except PermissionError:
+        return results, False, "Folder is not readable (permission denied)"
+    except OSError as exc:
+        return results, False, f"Cannot read folder: {exc}"
 
     root_depth = len(root.parts)
-    for dirpath, dirnames, filenames in os.walk(root):
+    truncated = False
+
+    def _on_walk_error(_exc: OSError) -> None:
+        pass
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
         current = Path(dirpath)
         depth = len(current.parts) - root_depth
-        # Prune hidden directories and stop descending past max_depth
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         if depth >= max_depth:
             dirnames[:] = []
@@ -101,15 +156,19 @@ def _iter_folder_files(root: Path, *, max_depth: int = 3, max_files: int = 1000)
             if ext in ALL_LIBRARY_EXTENSIONS:
                 results.append(current / fname)
                 if len(results) >= max_files:
-                    return results
-    return results
+                    truncated = True
+                    return results, truncated, None
+    return results, truncated, None
 
 
 def _find_sibling_subtitle(audio_path: Path) -> Optional[Path]:
     for ext in (".srt", ".vtt", ".ass"):
         candidate = audio_path.with_suffix(ext)
-        if candidate.is_file():
-            return candidate
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
     return None
 
 
@@ -120,39 +179,50 @@ def _find_sibling_cover(audio_path: Path) -> Optional[Path]:
             audio_path.with_suffix(ext),
             audio_path.parent / f"cover{ext}",
         ):
-            if candidate.is_file():
-                return candidate
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
     return None
+
+
+def _find_sibling_epub(audio_path: Path) -> Optional[Path]:
+    candidate = audio_path.with_suffix(".epub")
+    try:
+        if candidate.is_file():
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+def configured_book_folders(settings: Mapping[str, Any]) -> List[str]:
+    """Return deduplicated user-selected Main Book Folders only (no app storage dirs)."""
+    deduped: List[str] = []
+    seen: set[str] = set()
+    for raw in settings.get("book_folders") or []:
+        cleaned = str(raw or "").strip()
+        if not cleaned:
+            continue
+        try:
+            resolved = str(Path(cleaned).expanduser().resolve())
+        except Exception:
+            resolved = cleaned
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        deduped.append(cleaned)
+    return deduped
 
 
 def default_scan_folders(
     settings: Mapping[str, Any],
     outputs_dir: Optional[Path] = None,
 ) -> List[str]:
-    """Return deduplicated configured book folders plus default/system output folders."""
-    candidates: List[str] = []
-    for raw in settings.get("book_folders") or []:
-        cleaned = str(raw or "").strip()
-        if cleaned:
-            candidates.append(cleaned)
-    default_out = str(settings.get("default_output_folder") or "").strip()
-    if default_out:
-        candidates.append(default_out)
-    if outputs_dir is not None:
-        candidates.append(str(outputs_dir))
-
-    deduped: List[str] = []
-    seen: set[str] = set()
-    for item in candidates:
-        try:
-            resolved = str(Path(item).expanduser().resolve())
-        except Exception:
-            resolved = item
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        deduped.append(item)
-    return deduped
+    """Backwards-compatible alias; library scans use ``configured_book_folders``."""
+    del outputs_dir
+    return configured_book_folders(settings)
 
 
 def _read_epub_quick_meta(path: Path) -> tuple[str, str, bool]:
@@ -228,23 +298,41 @@ def _read_audio_quick_meta(path: Path) -> tuple[str, str, Optional[float], Optio
     return title, author, duration, chapter_count, has_cover
 
 
-def summarize_book_folders(folders: Sequence[str]) -> List[BookFolderInfo]:
-    """Return folder availability and file counts for configured main book folders."""
+def summarize_book_folders(
+    folders: Sequence[str],
+    *,
+    max_files_per_folder: int = DEFAULT_MAX_FILES_PER_FOLDER,
+) -> List[BookFolderInfo]:
+    """Return folder availability, readability, and file counts for configured main book folders."""
     summaries: List[BookFolderInfo] = []
     for raw in folders:
         cleaned = str(raw or "").strip()
         if not cleaned:
             continue
         p = Path(cleaned).expanduser()
-        exists = p.is_dir()
+        exists = False
+        try:
+            exists = p.is_dir()
+        except OSError:
+            exists = False
         book_count = 0
         audio_count = 0
+        readable = exists
+        error: Optional[str] = None
+        truncated = False
         if exists:
-            for item in _iter_folder_files(p):
-                if item.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
-                    audio_count += 1
-                else:
-                    book_count += 1
+            files, truncated, walk_error = _iter_folder_files(p, max_files=max_files_per_folder)
+            if walk_error:
+                readable = False
+                error = walk_error
+            else:
+                for item in files:
+                    if item.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
+                        audio_count += 1
+                    else:
+                        book_count += 1
+        else:
+            error = "Folder not found"
         summaries.append(
             BookFolderInfo(
                 path=str(p),
@@ -252,42 +340,90 @@ def summarize_book_folders(folders: Sequence[str]) -> List[BookFolderInfo]:
                 exists=exists,
                 book_count=book_count,
                 audiobook_count=audio_count,
+                readable=readable,
+                error=error,
+                truncated=truncated,
             )
         )
     return summaries
 
 
-def scan_book_folders(
+def scan_book_folders_detailed(
     folders: Sequence[str],
     *,
     selected_folder: Optional[str] = None,
     kind_filter: Optional[str] = None,
-) -> List[FolderBookItem]:
-    """Scan configured book folders and return discovered books and audiobooks."""
+    max_files_per_folder: int = DEFAULT_MAX_FILES_PER_FOLDER,
+) -> LibraryScanResult:
+    """Scan configured book folders safely, returning items, folder status, and warnings."""
     target_folders: List[str] = []
-    sel_norm = str(Path(selected_folder).expanduser().resolve()) if selected_folder else None
+    sel_norm = None
+    if selected_folder:
+        try:
+            sel_norm = str(Path(selected_folder).expanduser().resolve())
+        except Exception:
+            sel_norm = selected_folder
+
     for raw in folders:
         cleaned = str(raw or "").strip()
         if not cleaned:
             continue
-        resolved = str(Path(cleaned).expanduser().resolve())
+        try:
+            resolved = str(Path(cleaned).expanduser().resolve())
+        except Exception:
+            resolved = cleaned
         if sel_norm and resolved != sel_norm:
             continue
         target_folders.append(cleaned)
 
     items: List[FolderBookItem] = []
+    statuses: List[FolderScanStatus] = []
+    warnings: List[str] = []
     seen_paths: set[str] = set()
+
     for folder_str in target_folders:
         root = Path(folder_str).expanduser()
-        if not root.is_dir():
+        files, truncated, walk_error = _iter_folder_files(root, max_files=max_files_per_folder)
+        if walk_error is not None:
+            exists = False
+            try:
+                exists = root.exists()
+            except OSError:
+                exists = False
+            statuses.append(
+                FolderScanStatus(
+                    path=str(root),
+                    name=root.name or str(root),
+                    exists=exists,
+                    readable=False,
+                    error=walk_error,
+                )
+            )
+            warnings.append(f"{root.name or root}: {walk_error}")
             continue
-        for file_path in _iter_folder_files(root):
-            resolved_str = str(file_path.resolve())
+
+        if truncated:
+            warnings.append(
+                f"{root.name or root}: Showing first {max_files_per_folder} items in this large folder."
+            )
+
+        folder_books = 0
+        folder_audio = 0
+        for file_path in files:
+            try:
+                resolved_str = str(file_path.resolve())
+            except OSError:
+                resolved_str = str(file_path)
             if resolved_str in seen_paths:
                 continue
             seen_paths.add(resolved_str)
             ext = file_path.suffix.lower()
             is_audio = ext in SUPPORTED_AUDIO_EXTENSIONS
+            if is_audio:
+                folder_audio += 1
+            else:
+                folder_books += 1
+
             kind = "audiobook" if is_audio else "source"
             if kind_filter and kind != kind_filter:
                 continue
@@ -297,15 +433,15 @@ def scan_book_folders(
                 size_bytes = int(stat.st_size)
                 modified_at = float(stat.st_mtime)
             except OSError:
-                size_bytes = 0
-                modified_at = 0.0
+                # Skip inaccessible / broken symlink entries safely
+                continue
 
             title = file_path.stem
             author = ""
             duration: Optional[float] = None
             chapter_count: Optional[int] = None
             has_cover = False
-            book_id = stable_book_id_for_path(file_path) if is_audio else f"src:{file_path.resolve()}"
+            book_id = stable_book_id_for_path(file_path) if is_audio else f"src:{resolved_str}"
             has_sidecar = False
             subtitle_path: Optional[str] = None
             cover_path: Optional[str] = None
@@ -316,11 +452,15 @@ def scan_book_folders(
             chapters: Optional[List[Dict[str, Any]]] = None
             job_id: Optional[str] = None
             created_at: Optional[str] = None
+            progress: Optional[Dict[str, Any]] = None
+            sidecar_warning: Optional[str] = None
 
             if ext == ".epub":
                 title, author, has_cover = _read_epub_quick_meta(file_path)
             elif is_audio:
-                sidecar = read_book_sidecar(file_path)
+                sidecar, sidecar_warning = read_book_sidecar_with_status(file_path)
+                if sidecar_warning:
+                    warnings.append(f"{file_path.name}: {sidecar_warning}")
                 if sidecar:
                     has_sidecar = True
                     book_id = str(sidecar.get("book_id") or book_id)
@@ -344,6 +484,7 @@ def scan_book_folders(
                     language = str(sidecar.get("language") or "")
                     job_id = str(sidecar.get("job_id")) if sidecar.get("job_id") else None
                     created_at = str(sidecar.get("created_at")) if sidecar.get("created_at") else None
+                    progress = sidecar.get("progress") if isinstance(sidecar.get("progress"), dict) else None
                     has_cover = bool(cover_path)
 
                 if not has_sidecar or duration is None or not has_cover:
@@ -362,6 +503,10 @@ def scan_book_folders(
                     sib_sub = _find_sibling_subtitle(file_path)
                     if sib_sub:
                         subtitle_path = str(sib_sub)
+                if not epub_path:
+                    sib_epub = _find_sibling_epub(file_path)
+                    if sib_epub:
+                        epub_path = str(sib_epub)
                 if not cover_path:
                     sib_cover = _find_sibling_cover(file_path)
                     if sib_cover:
@@ -394,20 +539,54 @@ def scan_book_folders(
                     chapters=chapters,
                     job_id=job_id,
                     created_at=created_at,
+                    progress=progress,
+                    sidecar_warning=sidecar_warning,
                 )
             )
 
+        statuses.append(
+            FolderScanStatus(
+                path=str(root),
+                name=root.name or str(root),
+                exists=True,
+                readable=True,
+                item_count=folder_books + folder_audio,
+                book_count=folder_books,
+                audiobook_count=folder_audio,
+                truncated=truncated,
+            )
+        )
+
     items.sort(key=lambda item: item.modified_at, reverse=True)
-    return items
+    return LibraryScanResult(books=items, folder_statuses=statuses, warnings=warnings)
+
+
+def scan_book_folders(
+    folders: Sequence[str],
+    *,
+    selected_folder: Optional[str] = None,
+    kind_filter: Optional[str] = None,
+) -> List[FolderBookItem]:
+    """Scan configured book folders and return discovered books and audiobooks."""
+    return scan_book_folders_detailed(
+        folders,
+        selected_folder=selected_folder,
+        kind_filter=kind_filter,
+    ).books
 
 
 __all__ = [
     "ALL_LIBRARY_EXTENSIONS",
     "BookFolderInfo",
+    "DEFAULT_MAX_FILES_PER_FOLDER",
     "FolderBookItem",
+    "FolderScanStatus",
+    "LibraryScanResult",
     "SUPPORTED_AUDIO_EXTENSIONS",
     "SUPPORTED_BOOK_EXTENSIONS",
+    "configured_book_folders",
     "default_scan_folders",
     "scan_book_folders",
+    "scan_book_folders_detailed",
     "summarize_book_folders",
 ]

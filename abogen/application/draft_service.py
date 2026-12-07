@@ -8,11 +8,12 @@ preparation workflow.
 from __future__ import annotations
 
 import mimetypes
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from abogen.application.conversion_config import (
     ChapterChunkConfig,
@@ -150,6 +151,8 @@ class Draft:
     total_characters: int = 0
     cover_image_path: Optional[Path] = None
     cover_image_mime: Optional[str] = None
+    cover_bytes: Optional[bytes] = None
+    ephemeral_source_path: Optional[Path] = None
     chunk_level: str = "paragraph"
     chunks: List[Dict[str, Any]] = field(default_factory=list)
     speaker_mode: str = "single"
@@ -180,6 +183,7 @@ class Draft:
             "total_characters": self.total_characters,
             "cover_image_path": str(self.cover_image_path) if self.cover_image_path else None,
             "cover_image_mime": self.cover_image_mime,
+            "has_cover": bool(self.cover_bytes or self.cover_image_path),
             "chunk_level": self.chunk_level,
             "chunks": [dict(c) for c in self.chunks],
             "speaker_mode": self.speaker_mode,
@@ -259,18 +263,24 @@ _UPDATABLE_DRAFT_FIELDS = frozenset({
 
 
 class DraftService:
-    """Manages persistent multi-step preparation drafts backed by SQLiteStore."""
+    """Manages multi-step preparation drafts in memory or backed by SQLiteStore."""
 
     def __init__(
         self,
-        store: SQLiteStore,
+        store: Optional[SQLiteStore] = None,
         *,
         cover_dir: Optional[Path] = None,
         default_ttl_seconds: float = 86400.0,
+        persist: bool = True,
+        settings_provider: Optional[Callable[[], Mapping[str, Any]]] = None,
     ) -> None:
-        self._store = store
-        self._cover_dir = Path(cover_dir) if cover_dir is not None else None
+        self._store = store if persist else None
+        self._persist_enabled = bool(persist and store is not None)
+        self._cover_dir = Path(cover_dir) if (cover_dir is not None and self._persist_enabled) else None
         self._default_ttl = float(default_ttl_seconds)
+        self._settings_provider = settings_provider
+        self._lock = threading.RLock()
+        self._memory_drafts: Dict[str, Draft] = {}
 
     def _save_cover(
         self,
@@ -286,13 +296,24 @@ class DraftService:
         target.write_bytes(cover_bytes)
         return target
 
+    @staticmethod
+    def _cleanup_ephemeral_file(path: Optional[Path]) -> None:
+        if path is None:
+            return
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def create_from_path(
         self,
         path: Path,
         *,
         original_filename: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
+        ephemeral_source: bool = False,
     ) -> Draft:
+        self.purge_expired()
         analysis = analyze_source(path)
         draft_id = uuid.uuid4().hex
         now = time.time()
@@ -316,6 +337,8 @@ class DraftService:
             total_characters=analysis.total_characters,
             cover_image_path=cover_path,
             cover_image_mime=analysis.cover_mime,
+            cover_bytes=analysis.cover_image if cover_path is None else None,
+            ephemeral_source_path=analysis.source_path if ephemeral_source else None,
             options=dict(options or {}),
         )
         self._persist(draft)
@@ -330,6 +353,7 @@ class DraftService:
     ) -> Draft:
         from abogen.domain.text_chapters import parse_chapters_from_text
 
+        self.purge_expired()
         draft_id = uuid.uuid4().hex
         now = time.time()
         expires_at = now + self._default_ttl if self._default_ttl > 0 else None
@@ -367,43 +391,88 @@ class DraftService:
         return draft
 
     def get(self, draft_id: str) -> Optional[Draft]:
+        if not self._persist_enabled:
+            with self._lock:
+                draft = self._memory_drafts.get(draft_id)
+                if draft is None:
+                    return None
+                if draft.expires_at is not None and draft.expires_at <= time.time():
+                    self._memory_drafts.pop(draft_id, None)
+                    self._cleanup_ephemeral_file(draft.ephemeral_source_path)
+                    return None
+                return draft
+        assert self._store is not None
         row = self._store.get_draft(draft_id)
         if row is None:
             return None
         return Draft.from_row(row)
 
     def list_drafts(self) -> List[Draft]:
+        if not self._persist_enabled:
+            self.purge_expired()
+            with self._lock:
+                return sorted(self._memory_drafts.values(), key=lambda d: d.updated_at, reverse=True)
+        assert self._store is not None
         return [Draft.from_row(row) for row in self._store.list_drafts()]
 
     def update(self, draft_id: str, patch: Mapping[str, Any]) -> Optional[Draft]:
-        draft = self.get(draft_id)
-        if draft is None:
-            return None
-        for key, value in patch.items():
-            if key not in _UPDATABLE_DRAFT_FIELDS:
-                continue
-            if key == "options" and isinstance(value, Mapping):
-                draft.options.update(value)
-            elif key == "metadata_tags" and isinstance(value, Mapping):
-                draft.metadata_tags.update(value)
-            elif key == "cover_image_path":
-                draft.cover_image_path = Path(value) if value else None
-            else:
-                setattr(draft, key, value)
-        if "chapters" in patch:
-            draft.total_characters = sum(
-                int(c.get("characters", calculate_text_length(str(c.get("text", "")))))
-                for c in draft.chapters
-                if c.get("enabled", True)
-            )
-        draft.updated_at = time.time()
-        self._persist(draft)
-        return draft
+        with self._lock:
+            draft = self.get(draft_id)
+            if draft is None:
+                return None
+            for key, value in patch.items():
+                if key == "cover_bytes":
+                    draft.cover_bytes = value
+                    continue
+                if key not in _UPDATABLE_DRAFT_FIELDS:
+                    continue
+                if key == "options" and isinstance(value, Mapping):
+                    draft.options.update(value)
+                elif key == "metadata_tags" and isinstance(value, Mapping):
+                    draft.metadata_tags.update(value)
+                elif key == "cover_image_path":
+                    draft.cover_image_path = Path(value) if value else None
+                else:
+                    setattr(draft, key, value)
+            if "chapters" in patch:
+                draft.total_characters = sum(
+                    int(c.get("characters", calculate_text_length(str(c.get("text", "")))))
+                    for c in draft.chapters
+                    if c.get("enabled", True)
+                )
+            draft.updated_at = time.time()
+            self._persist(draft)
+            return draft
 
-    def delete(self, draft_id: str) -> bool:
+    def delete(self, draft_id: str, *, keep_ephemeral_source: bool = False) -> bool:
+        if not self._persist_enabled:
+            with self._lock:
+                draft = self._memory_drafts.pop(draft_id, None)
+                if draft is None:
+                    return False
+                if not keep_ephemeral_source:
+                    self._cleanup_ephemeral_file(draft.ephemeral_source_path)
+                return True
+        assert self._store is not None
         return self._store.delete_draft(draft_id)
 
     def purge_expired(self, now: Optional[float] = None) -> int:
+        ts = time.time() if now is None else float(now)
+        if not self._persist_enabled:
+            removed = 0
+            with self._lock:
+                expired_ids = [
+                    did
+                    for did, d in self._memory_drafts.items()
+                    if d.expires_at is not None and d.expires_at <= ts
+                ]
+                for did in expired_ids:
+                    d = self._memory_drafts.pop(did, None)
+                    if d is not None:
+                        self._cleanup_ephemeral_file(d.ephemeral_source_path)
+                        removed += 1
+            return removed
+        assert self._store is not None
         return self._store.purge_expired_drafts(now=now)
 
     def commit(
@@ -412,12 +481,23 @@ class DraftService:
         job_manager: JobManager,
         *,
         request_overrides: Optional[Mapping[str, Any]] = None,
+        base_settings: Optional[Mapping[str, Any]] = None,
     ) -> ManagedJob:
         draft = self.get(draft_id)
         if draft is None:
             raise KeyError(f"Draft not found: {draft_id}")
 
-        opts: Dict[str, Any] = dict(draft.options)
+        global_settings: Dict[str, Any] = {}
+        if base_settings is not None:
+            global_settings = dict(base_settings)
+        elif callable(self._settings_provider):
+            try:
+                global_settings = dict(self._settings_provider() or {})
+            except Exception:
+                global_settings = {}
+
+        opts: Dict[str, Any] = dict(global_settings)
+        opts.update(draft.options)
         if request_overrides:
             opts.update(request_overrides)
 
@@ -445,15 +525,38 @@ class DraftService:
             else None
         )
 
-        output_folder_raw = opts.get("output_folder")
+        output_folder_raw = opts.get("output_folder") or opts.get("default_output_folder")
+        save_mode_parsed = _parse_save_mode(opts.get("save_mode", "save_next_to_input"))
+        # For browser-uploaded ephemeral temp files, never dump final audiobooks into /tmp.
+        if (
+            draft.ephemeral_source_path is not None
+            and save_mode_parsed.value == "save_next_to_input"
+        ):
+            fallback_folder = str(opts.get("default_output_folder") or "").strip()
+            if not fallback_folder:
+                folders = opts.get("book_folders") or []
+                if isinstance(folders, list) and folders:
+                    fallback_folder = str(folders[0] or "").strip()
+            if fallback_folder:
+                output_folder_raw = fallback_folder
+                save_mode_parsed = _parse_save_mode("choose_output_folder")
+
+        default_lang = opts.get("language") or opts.get("default_language") or "en-US"
+        default_provider = opts.get("tts_provider") or opts.get("default_tts_provider") or "kokoro"
+        default_model = opts.get("tts_model") or opts.get("default_tts_model") or ""
+        default_voice = opts.get("voice") or opts.get("default_voice") or "M1"
+        chunk_level = str(opts.get("chunk_level") or draft.chunk_level or "paragraph")
+        if chunk_level not in ("paragraph", "sentence"):
+            chunk_level = "paragraph"
+
         request = ConversionRequest(
             source_path=draft.source_path,
             direct_text=draft.direct_text,
             original_filename=draft.original_filename,
-            language=_parse_language(opts.get("language", "en-US")),
-            tts_provider=str(opts.get("tts_provider", "kokoro") or "kokoro"),
-            tts_model=str(opts.get("tts_model", "") or ""),
-            voice=str(opts.get("voice", "M1") or "M1"),
+            language=_parse_language(default_lang),
+            tts_provider=str(default_provider or "kokoro"),
+            tts_model=str(default_model or ""),
+            voice=str(default_voice or "M1"),
             voice_profile=opts.get("voice_profile"),
             speed=float(opts.get("speed", 1.0)),
             use_gpu=bool(opts.get("use_gpu", True)),
@@ -462,6 +565,7 @@ class DraftService:
             silence_between_chapters=float(opts.get("silence_between_chapters", 2.0)),
             chapter_intro_delay=float(opts.get("chapter_intro_delay", 0.0)),
             replace_single_newlines=bool(opts.get("replace_single_newlines", False)),
+            use_spacy_segmentation=bool(opts.get("use_spacy_segmentation", True)),
             read_title_intro=bool(opts.get("read_title_intro", False)),
             read_closing_outro=bool(opts.get("read_closing_outro", True)),
             auto_prefix_chapter_titles=bool(opts.get("auto_prefix_chapter_titles", True)),
@@ -473,9 +577,10 @@ class DraftService:
                 mode=_parse_subtitle_mode(opts.get("subtitle_mode", "Disabled")),
                 format=_parse_subtitle_format(opts.get("subtitle_format", "srt")),
                 max_words=int(opts.get("max_subtitle_words", 50)),
+                style=str(opts.get("subtitle_format", "srt") or "srt"),
             ),
             save=SaveConfig(
-                mode=_parse_save_mode(opts.get("save_mode", "save_next_to_input")),
+                mode=save_mode_parsed,
                 output_folder=Path(output_folder_raw) if output_folder_raw else None,
                 save_chapters_separately=bool(opts.get("save_chapters_separately", False)),
                 merge_chapters_at_end=bool(opts.get("merge_chapters_at_end", True)),
@@ -487,6 +592,7 @@ class DraftService:
             cover=CoverConfig(
                 path=draft.cover_image_path,
                 mime=draft.cover_image_mime,
+                data=draft.cover_bytes,
             ),
             pronunciation=PronunciationConfig(
                 pronunciation_overrides=list(draft.pronunciation_overrides),
@@ -500,17 +606,22 @@ class DraftService:
             chapter_chunk=ChapterChunkConfig(
                 chapter_overrides=list(draft.chapters),
                 chunks=list(draft.chunks),
-                chunk_level=draft.chunk_level,
+                chunk_level=chunk_level,
                 speaker_mode=draft.speaker_mode,
                 speakers=dict(draft.speakers),
             ),
         )
 
-        job = job_manager.enqueue(request)
-        self.delete(draft_id)
+        job = job_manager.enqueue(request, ephemeral_source_path=draft.ephemeral_source_path)
+        self.delete(draft_id, keep_ephemeral_source=True)
         return job
 
     def _persist(self, draft: Draft) -> None:
+        if not self._persist_enabled:
+            with self._lock:
+                self._memory_drafts[draft.id] = draft
+            return
+        assert self._store is not None
         self._store.upsert_draft(
             draft.id,
             created_at=draft.created_at,

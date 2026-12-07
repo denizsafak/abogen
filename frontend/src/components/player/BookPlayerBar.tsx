@@ -57,6 +57,9 @@ export function BookPlayerBar() {
     muted,
     sleepTimer,
     sleepRemainingSec,
+    listenSession,
+    listenCursor,
+    selectListenOnlyChapter,
     togglePlay,
     seek,
     skipBy,
@@ -87,14 +90,19 @@ export function BookPlayerBar() {
 
   if (!activeBook) return null;
 
-  const safeDuration = Math.max(duration, 0.01);
+  const isListenOnly = Boolean(activeBook.listenSessionId && listenSession);
+  const safeDuration = isListenOnly
+    ? Math.max((listenSession?.sentences.length ?? 1) - 1, 1)
+    : Math.max(duration, 0.01);
   const currentChapter = chapters[currentChapterIndex];
   const remaining = Math.max(0, duration - currentTime);
-  const readerPath = activeBook.jobId
-    ? `/books/${encodeURIComponent(activeBook.jobId)}/reader`
-    : activeBook.audioPath && activeBook.readable
-      ? `/library/reader?path=${encodeURIComponent(activeBook.audioPath)}`
-      : null;
+  const readerPath = activeBook.listenSessionId
+    ? `/listen/${encodeURIComponent(activeBook.listenSessionId)}`
+    : activeBook.jobId
+      ? `/books/${encodeURIComponent(activeBook.jobId)}/reader`
+      : activeBook.audioPath && activeBook.readable
+        ? `/library/reader?path=${encodeURIComponent(activeBook.audioPath)}`
+        : null;
   const onReaderRoute = readerPath ? location.pathname + location.search === readerPath : false;
 
   return (
@@ -137,7 +145,7 @@ export function BookPlayerBar() {
                 {isLive && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--c-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--c-accent)]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--c-accent)] live-pulse-dot" />
-                    Live
+                    {isListenOnly ? "Listen Only" : "Live"}
                   </span>
                 )}
               </div>
@@ -153,7 +161,8 @@ export function BookPlayerBar() {
           <button
             type="button"
             onClick={closePlayer}
-            aria-label={STRINGS.player.closePlayer}
+            title={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
+            aria-label={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] lg:hidden cursor-pointer"
           >
             <X className="h-4 w-4" />
@@ -229,20 +238,26 @@ export function BookPlayerBar() {
 
           <div className="flex w-full items-center gap-2">
             <span className="w-11 text-right font-mono text-[10.5px] text-[var(--c-ink-3)]">
-              {formatClock(currentTime)}
+              {isListenOnly ? String(listenCursor + 1) : formatClock(currentTime)}
             </span>
             <input
               type="range"
               min={0}
               max={safeDuration}
-              step={0.25}
-              value={Math.min(currentTime, safeDuration)}
+              step={isListenOnly ? 1 : 0.25}
+              value={Math.min(isListenOnly ? listenCursor : currentTime, safeDuration)}
               onChange={(e) => seek(Number(e.target.value), playing)}
               aria-label="Playback position"
               className="h-1 flex-1 accent-[var(--c-accent)] cursor-pointer"
             />
             <span className="w-12 font-mono text-[10.5px] text-[var(--c-ink-3)]">
-              {duration > 0 ? `-${formatClock(remaining)}` : isLive ? "Live" : "0:00"}
+              {isListenOnly
+                ? `/ ${listenSession?.sentences.length ?? 0}`
+                : duration > 0
+                  ? `-${formatClock(remaining)}`
+                  : isLive
+                    ? "Live"
+                    : "0:00"}
             </span>
           </div>
         </div>
@@ -340,8 +355,8 @@ export function BookPlayerBar() {
           <button
             type="button"
             onClick={closePlayer}
-            title={STRINGS.player.closePlayer}
-            aria-label={STRINGS.player.closePlayer}
+            title={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
+            aria-label={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
             className="hidden lg:flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
@@ -452,7 +467,11 @@ export function BookPlayerBar() {
                     key={`${ch.index}-${idx}`}
                     type="button"
                     onClick={() => {
-                      seek(ch.start, true);
+                      if (isListenOnly) {
+                        selectListenOnlyChapter(ch.index ?? idx);
+                      } else {
+                        seek(ch.start, true);
+                      }
                       setOpenPopover(null);
                     }}
                     className={cn(
@@ -463,9 +482,11 @@ export function BookPlayerBar() {
                     )}
                   >
                     <span className="truncate">{ch.title}</span>
-                    <span className="shrink-0 font-mono text-[10px] text-[var(--c-ink-3)]">
-                      {formatClock(ch.start)}
-                    </span>
+                    {!isListenOnly && (
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--c-ink-3)]">
+                        {formatClock(ch.start)}
+                      </span>
+                    )}
                   </button>
                 );
               })}

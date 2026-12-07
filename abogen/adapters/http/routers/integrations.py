@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -113,9 +114,15 @@ def calibre_import(payload: CalibreImportRequest, request: Request) -> DraftResp
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     filename = Path(resource.filename or f"{uuid.uuid4().hex}.epub").name
-    dest = runtime.uploads_dir / f"{uuid.uuid4().hex}_{filename}"
+    tmp_dir = Path(tempfile.gettempdir()) / "abogen_ephemeral_uploads"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    dest = tmp_dir / f"{uuid.uuid4().hex}_{filename}"
     dest.write_bytes(resource.content)
-    draft = runtime.draft_service.create_from_path(dest, original_filename=filename)
+    draft = runtime.draft_service.create_from_path(
+        dest,
+        original_filename=filename,
+        ephemeral_source=True,
+    )
     if payload.metadata:
         overrides = normalize_opds_metadata(payload.metadata)
         if overrides:

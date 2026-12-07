@@ -4,7 +4,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { api } from "../../api/client";
 import type { ProviderDescriptor } from "../../api/types";
 import { useToast } from "../../lib/toast";
-import { Button, Modal, Switch, cn } from "../ui";
+import { Button, Input, Modal, Select, Switch, cn } from "../ui";
 import { formatProviderName } from "./voiceUtils";
 
 export interface ProviderSettingsModalProps {
@@ -41,6 +41,7 @@ export function ProviderSettingsModal({
   const [supertonicSpeed, setSupertonicSpeed] = useState(1.05);
   const [useGpu, setUseGpu] = useState(true);
   const [kokoroSpeed, setKokoroSpeed] = useState(1.0);
+  const [extraParams, setExtraParams] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -55,13 +56,29 @@ export function ProviderSettingsModal({
     );
     setUseGpu(typeof settings.use_gpu === "boolean" ? settings.use_gpu : true);
     setKokoroSpeed(typeof settings.speed === "number" ? settings.speed : 1.0);
-  }, [open, settingsData?.settings, settings.supertonic_total_steps, settings.supertonic_speed, settings.use_gpu, settings.speed]);
+    const initialExtra: Record<string, unknown> = {};
+    for (const param of provider?.parameters ?? []) {
+      const pKey = String(param.id || param.name || "");
+      if (!pKey) continue;
+      initialExtra[pKey] = settings[pKey] ?? param.default ?? "";
+    }
+    setExtraParams(initialExtra);
+  }, [
+    open,
+    provider,
+    settingsData?.settings,
+    settings.supertonic_total_steps,
+    settings.supertonic_speed,
+    settings.use_gpu,
+    settings.speed,
+  ]);
 
   if (!provider) return null;
 
   const isSupertonic = provider.id === "supertonic";
   const isKokoro = provider.id === "kokoro";
   const displayName = formatProviderName(provider);
+  const providerParams = provider.parameters ?? [];
 
   const handleSave = async () => {
     setSaving(true);
@@ -73,6 +90,13 @@ export function ProviderSettingsModal({
       } else if (isKokoro) {
         patch.use_gpu = useGpu;
         patch.speed = kokoroSpeed;
+      } else if (providerParams.length > 0) {
+        for (const param of providerParams) {
+          const pKey = String(param.id || param.name || "");
+          if (pKey && pKey in extraParams) {
+            patch[pKey] = extraParams[pKey];
+          }
+        }
       }
       if (Object.keys(patch).length > 0) {
         await api.patchSettings(patch);
@@ -211,10 +235,78 @@ export function ProviderSettingsModal({
         )}
 
         {!isSupertonic && !isKokoro && (
-          <div className="space-y-2 text-xs text-[var(--c-ink-2)]">
-            <p>Plugin ID: <span className="font-mono">{provider.id}</span></p>
-            <p>Version: <span className="font-mono">{provider.version}</span></p>
-            <p>Voices: {provider.voices.length}</p>
+          <div className="space-y-4">
+            <div className="space-y-1 text-xs text-[var(--c-ink-2)]">
+              <p>Provider ID: <span className="font-mono">{provider.id}</span></p>
+              <p>Version: <span className="font-mono">{provider.version}</span></p>
+              <p>Voices: {provider.voices.length}</p>
+            </div>
+            {providerParams.length > 0 && (
+              <div className="space-y-3 border-t border-[var(--c-border)] pt-3">
+                {providerParams.map((param) => {
+                  const pKey = String(param.id || param.name || "");
+                  if (!pKey) return null;
+                  const pLabel = String(param.name || param.id);
+                  const pHelp = param.description || "";
+                  const pType = String(param.type || typeof param.default || "string").toLowerCase();
+                  const isBool = pType === "boolean" || pType === "bool";
+                  const val = extraParams[pKey] ?? param.default ?? "";
+                  const options = Array.isArray(param.options) && param.options.length > 0
+                    ? param.options
+                    : null;
+
+                  return (
+                    <div key={pKey} className="space-y-1">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs font-medium text-[var(--c-ink)]">{pLabel}</span>
+                        {isBool && (
+                          <Switch
+                            checked={Boolean(val)}
+                            onChange={(checked) =>
+                              setExtraParams((prev) => ({ ...prev, [pKey]: checked }))
+                            }
+                          />
+                        )}
+                      </div>
+                      {pHelp && <p className="text-[11px] text-[var(--c-ink-3)]">{pHelp}</p>}
+                      {!isBool && options && (
+                        <Select
+                          value={String(val)}
+                          onChange={(e) =>
+                            setExtraParams((prev) => ({ ...prev, [pKey]: e.target.value }))
+                          }
+                        >
+                          {options.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label || opt.value}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                      {!isBool && !options && (
+                        <Input
+                          type={pType === "int" || pType === "float" ? "number" : "text"}
+                          min={param.min ?? undefined}
+                          max={param.max ?? undefined}
+                          step={param.step ?? (pType === "float" ? "0.05" : undefined)}
+                          value={String(val)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const parsed =
+                              pType === "int"
+                                ? parseInt(raw || "0", 10)
+                                : pType === "float"
+                                  ? Number(raw || 0)
+                                  : raw;
+                            setExtraParams((prev) => ({ ...prev, [pKey]: parsed }));
+                          }}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -222,9 +314,9 @@ export function ProviderSettingsModal({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          {(isSupertonic || isKokoro) && (
+          {(isSupertonic || isKokoro || providerParams.length > 0) && (
             <Button variant="primary" disabled={saving} onClick={() => void handleSave()}>
-              {saving ? "Saving..." : "Save Settings"}
+              {saving ? "Saving..." : "Save Changes"}
             </Button>
           )}
         </div>

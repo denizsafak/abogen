@@ -35,6 +35,7 @@ class ProgressEvent:
     etr: str = ""
     processed_chars: int = 0
     total_chars: int = 0
+    current_chapter: str = ""
 
     EVENT_TYPE = "job.progress"
 
@@ -91,6 +92,26 @@ class LiveChunkEvent:
     EVENT_TYPE = "job.live_chunk"
 
 
+@dataclass(frozen=True)
+class LibraryChangedEvent:
+    reason: str = "updated"
+
+    EVENT_TYPE = "library.changed"
+
+
+@dataclass(frozen=True)
+class EphemeralSentenceEvent:
+    session_id: str
+    sentence_id: int
+    status: str
+    chapter_index: int = 0
+    duration: Optional[float] = None
+    words: Optional[List[Dict[str, Any]]] = None
+    error: Optional[str] = None
+
+    EVENT_TYPE = "ephemeral.sentence_state"
+
+
 CoreEvent = Union[
     LogEvent,
     ProgressEvent,
@@ -99,6 +120,8 @@ CoreEvent = Union[
     ArtifactEvent,
     ModelDownloadEvent,
     LiveChunkEvent,
+    LibraryChangedEvent,
+    EphemeralSentenceEvent,
 ]
 
 

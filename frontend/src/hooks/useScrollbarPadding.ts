@@ -1,12 +1,11 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 
 let cachedScrollbarWidth: number | null = null;
 
 /**
  * Measure the width the platform scrollbar takes out of the content box.
  *
- * Classic scrollbars consume layout space (typically 11px here); overlay
- * scrollbars (macOS, some touch devices) consume none.
+ * Classic scrollbars consume layout space; overlay scrollbars consume none.
  */
 export function getScrollbarWidth(): number {
   if (cachedScrollbarWidth !== null) return cachedScrollbarWidth;
@@ -26,51 +25,52 @@ export function getScrollbarWidth(): number {
  * edges. A classic scrollbar is laid out next to the padding box, so without
  * compensation the right gap becomes `padding + scrollbarWidth`.
  *
- * `scrollbar-gutter: stable` reserves the gutter even when the content fits,
- * which prevents the padding (and layout) from shifting when the scrollbar
- * appears or disappears.
- *
- * Call `update()` again once the container's content has mounted, and on
- * resize, because whether it scrolls can change after the first layout pass.
+ * Uses a callback ref so listeners attach reliably even when the container
+ * mounts conditionally after initial render (e.g. modals and drawers).
  */
 export function useScrollbarPadding<T extends HTMLElement>(basePadding: number) {
-  const ref = useRef<T | null>(null);
+  const [node, setNode] = useState<T | null>(null);
+
+  const ref = useCallback((el: T | null) => {
+    setNode(el);
+  }, []);
 
   const apply = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-
+    if (!node) return;
     const scrollbarWidth = getScrollbarWidth();
     if (scrollbarWidth <= 0) return;
 
-    el.style.scrollbarGutter = "stable";
-    el.style.paddingRight = `${Math.max(0, basePadding - scrollbarWidth)}px`;
-  }, [basePadding]);
+    node.style.scrollbarGutter = "stable";
+    node.style.paddingRight = `${Math.max(0, basePadding - scrollbarWidth)}px`;
+  }, [node, basePadding]);
 
-  /** Re-measure after the container's content has mounted. */
   const update = useCallback(() => {
     requestAnimationFrame(() => requestAnimationFrame(apply));
   }, [apply]);
 
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
+    if (!node) return;
 
     apply();
-    // Popup content mounts (and can start scrolling) right after this layout
-    // pass, so check again once the frame has been painted.
     const frameId = requestAnimationFrame(() => {
       requestAnimationFrame(apply);
     });
     window.addEventListener("resize", apply);
 
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(apply);
+      ro.observe(node);
+    }
+
     return () => {
       cancelAnimationFrame(frameId);
       window.removeEventListener("resize", apply);
-      el.style.scrollbarGutter = "";
-      el.style.paddingRight = "";
+      ro?.disconnect();
+      node.style.scrollbarGutter = "";
+      node.style.paddingRight = "";
     };
-  }, [apply]);
+  }, [node, apply]);
 
   return { ref, update };
 }

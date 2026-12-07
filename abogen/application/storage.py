@@ -73,6 +73,7 @@ def request_to_dict(request: ConversionRequest) -> Dict[str, Any]:
         "silence_between_chapters": request.silence_between_chapters,
         "chapter_intro_delay": request.chapter_intro_delay,
         "replace_single_newlines": request.replace_single_newlines,
+        "use_spacy_segmentation": request.use_spacy_segmentation,
         "read_title_intro": request.read_title_intro,
         "read_closing_outro": request.read_closing_outro,
         "auto_prefix_chapter_titles": request.auto_prefix_chapter_titles,
@@ -82,6 +83,7 @@ def request_to_dict(request: ConversionRequest) -> Dict[str, Any]:
             "mode": _enum_val(request.subtitle.mode),
             "format": _enum_val(request.subtitle.format),
             "max_words": request.subtitle.max_words,
+            "style": request.subtitle.style,
         },
         "save": {
             "mode": _enum_val(request.save.mode),
@@ -174,8 +176,11 @@ def _parse_subtitle_mode(raw: Any) -> SubtitleMode:
 def _parse_subtitle_format(raw: Any) -> SubtitleFormat:
     if isinstance(raw, SubtitleFormat):
         return raw
+    text = str(raw or "srt").strip().lstrip(".").lower()
+    if text.startswith("ass"):
+        return SubtitleFormat.ASS
     try:
-        return SubtitleFormat.from_str(str(raw or "srt"))
+        return SubtitleFormat.from_str(text)
     except ValueError:
         return SubtitleFormat.SRT
 
@@ -209,6 +214,7 @@ def request_from_dict(data: Mapping[str, Any]) -> ConversionRequest:
         mode=_parse_subtitle_mode(sub_raw.get("mode", "Disabled")),
         format=_parse_subtitle_format(sub_raw.get("format", "srt")),
         max_words=int(sub_raw.get("max_words", 50)),
+        style=sub_raw.get("style"),
     )
     save = SaveConfig(
         mode=_parse_save_mode(save_raw.get("mode", SaveMode.SAVE_NEXT_TO_INPUT.value)),
@@ -287,6 +293,7 @@ def request_from_dict(data: Mapping[str, Any]) -> ConversionRequest:
         silence_between_chapters=float(data.get("silence_between_chapters", 2.0)),
         chapter_intro_delay=float(data.get("chapter_intro_delay", 0.0)),
         replace_single_newlines=bool(data.get("replace_single_newlines", False)),
+        use_spacy_segmentation=bool(data.get("use_spacy_segmentation", True)),
         read_title_intro=bool(data.get("read_title_intro", False)),
         read_closing_outro=bool(data.get("read_closing_outro", True)),
         auto_prefix_chapter_titles=bool(data.get("auto_prefix_chapter_titles", True)),

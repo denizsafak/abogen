@@ -1,8 +1,7 @@
 /**
- * Pure Apple-style continuous rounded corner (kCACornerCurveContinuous) geometry
- * and concentric nesting math.
+ * Continuous rounded corner geometry and concentric nesting math.
  *
- * Uses Apple's 3-cubic Bezier corner run-up starting at `1.528665 * r` from each
+ * Uses a 3-cubic Bezier corner run-up starting at `1.528665 * r` from each
  * corner vertex so curvature eases smoothly from 0 on straight edges instead of
  * jumping abruptly to `1/r`. Falls back to circular arcs when neighboring corners
  * exceed the available edge run-up budget (e.g., pills or small circular badges).
@@ -16,8 +15,8 @@ export const CORNER_RADIUS = {
   sm: 8,
   md: 12,
   lg: 16,
-  xl: 18,
-  "2xl": 20,
+  xl: 20,
+  "2xl": 24,
 } as const;
 
 export type CornerRadii =
@@ -138,8 +137,8 @@ function buildCornerSegments(
 }
 
 /**
- * Compute an SVG path for a rectangle with Apple continuous rounded corners
- * (`kCACornerCurveContinuous`), supporting both uniform and per-corner radii.
+ * Compute an SVG path for a rectangle with smooth continuous rounded corners,
+ * supporting both uniform and per-corner radii.
  */
 export function getContinuousRectPath(
   width: number,
@@ -225,7 +224,7 @@ export function getContinuousRectPath(
 }
 
 /**
- * Backwards-compatible helper delegating to Apple `kCACornerCurveContinuous`.
+ * Backwards-compatible helper delegating to `getContinuousRectPath`.
  */
 export function getSquirclePath(
   width: number,

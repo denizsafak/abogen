@@ -20,7 +20,7 @@ _VTT_TIME_RE = re.compile(
 _ASS_TIME_RE = re.compile(
     r"(\d+):(\d{2}):(\d{2})\.(\d{2})"
 )
-_ASS_KARAOKE_RE = re.compile(r"\{\\(?:kf|ko|K|k)(\d+)\}([^\{]*)")
+_ASS_KARAOKE_RE = re.compile(r"\{[^}]*\\(?:kf|ko|K|k)(\d+)[^}]*\}([^\{]*)")
 _ASS_TAG_RE = re.compile(r"\{[^}]*\}")
 
 
@@ -164,11 +164,17 @@ def _parse_ass_karaoke(raw_text: str, start: float, end: float) -> tuple[str, Op
 
 def _parse_ass(content: str) -> List[Dict[str, Any]]:
     cues: List[Dict[str, Any]] = []
+    start_field_index = 1
+    end_field_index = 2
     text_field_index = 9
     for raw_line in content.splitlines():
         line = raw_line.strip()
         if line.lower().startswith("format:") and "text" in line.lower():
             cols = [c.strip().lower() for c in line.split(":", 1)[1].split(",")]
+            if "start" in cols:
+                start_field_index = cols.index("start")
+            if "end" in cols:
+                end_field_index = cols.index("end")
             if "text" in cols:
                 text_field_index = cols.index("text")
             continue
@@ -176,10 +182,10 @@ def _parse_ass(content: str) -> List[Dict[str, Any]]:
             continue
         body = line[len("Dialogue:") :].strip()
         parts = body.split(",", text_field_index)
-        if len(parts) <= text_field_index:
+        if len(parts) <= max(start_field_index, end_field_index, text_field_index):
             continue
-        start = _parse_ass_timestamp(parts[1])
-        end = _parse_ass_timestamp(parts[2])
+        start = _parse_ass_timestamp(parts[start_field_index])
+        end = _parse_ass_timestamp(parts[end_field_index])
         if start is None or end is None:
             continue
         raw_text = parts[text_field_index]

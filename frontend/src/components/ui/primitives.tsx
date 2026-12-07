@@ -1,7 +1,7 @@
 import React from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { Squircle } from "../../lib/squircle";
+import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -16,7 +16,7 @@ export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
 export function Card({
   className,
   children,
-  radius = 16,
+  radius = CORNER_RADIUS.lg,
   borderColor = "var(--c-border)",
   borderWidth = 1,
   ...props
@@ -53,7 +53,7 @@ export function Button({
     accent:
       "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] border border-transparent shadow-sm",
     secondary:
-      "bg-[var(--c-surface)] text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-elevated)]",
+      "bg-transparent text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)]",
     ghost:
       "bg-transparent text-[var(--c-ink-2)] hover:text-[var(--c-ink)] hover:bg-[var(--c-hover)] border border-transparent",
     danger:
@@ -249,20 +249,26 @@ export function EmptyState({
   title,
   description,
   action,
+  framed = false,
 }: {
   icon: React.ReactNode;
   title: string;
   description: string;
   action?: React.ReactNode;
+  framed?: boolean;
 }) {
-  return (
-    <Card className="flex flex-col items-center justify-center p-12 text-center">
-      <div className="mb-3 rounded-2xl bg-[var(--c-elevated)] p-3.5 text-[var(--c-ink-2)]">
+  const content = (
+    <div className={cn("flex flex-col items-center justify-center text-center", framed ? "p-12" : "px-6 py-14")}>
+      <div className="mb-3 rounded-2xl border border-[var(--c-border)] p-3.5 text-[var(--c-ink-2)]">
         {icon}
       </div>
-      <h3 className="text-base font-semibold">{title}</h3>
+      <h3 className="text-base font-semibold text-[var(--c-ink)]">{title}</h3>
       <p className="mt-1 max-w-md text-sm text-[var(--c-ink-2)]">{description}</p>
       {action ? <div className="mt-5">{action}</div> : null}
-    </Card>
+    </div>
   );
+  if (framed) {
+    return <Card>{content}</Card>;
+  }
+  return content;
 }

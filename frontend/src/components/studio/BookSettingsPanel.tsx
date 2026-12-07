@@ -6,7 +6,7 @@ import { Squircle } from "../../lib/squircle";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { FolderPicker } from "../FolderPicker";
-import { Card, Select, Switch, cn } from "../ui";
+import { Select, Switch, cn } from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
 import {
   GenderIcon,
@@ -124,10 +124,11 @@ const SUBTITLE_MODES = [
 
 const SUBTITLE_FORMATS = [
   { value: "srt", label: "SRT (SubRip)" },
-  { value: "ass_centered", label: "ASS (Centered)" },
-  { value: "ass_narrow", label: "ASS (Narrow)" },
-  { value: "ass_wide", label: "ASS (Wide)" },
   { value: "vtt", label: "VTT (WebVTT)" },
+  { value: "ass_wide", label: "ASS (Standard Wide)" },
+  { value: "ass_narrow", label: "ASS (Compact Narrow)" },
+  { value: "ass_centered_wide", label: "ASS (Centered Wide)" },
+  { value: "ass_centered_narrow", label: "ASS (Centered Narrow)" },
 ];
 
 function formatLanguageOption(code: string): string {
@@ -287,13 +288,18 @@ export function BookSettingsPanel({
   };
 
   return (
-    <Card className="p-5 sm:p-6 space-y-6">
+    <section className="space-y-6 border-t border-[var(--c-border)] pt-6">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold text-[var(--c-ink)]">
-          Audio &amp; Output Settings
-        </h2>
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--c-ink)]">
+            Audiobook Creation Settings
+          </h2>
+          <p className="text-xs text-[var(--c-ink-3)]">
+            Customize how this book is narrated and saved.
+          </p>
+        </div>
         <span className="text-xs text-[var(--c-ink-3)]">
-          Defaults from Preferences
+          Defaults from Settings
         </span>
       </div>
 
@@ -386,6 +392,56 @@ export function BookSettingsPanel({
             ariaLabel="Language"
           />
         </div>
+
+        {(activeProvider?.models?.length ?? 0) > 1 && (
+          <div className="space-y-1.5">
+            <FieldHeader
+              label="Voice Model"
+              customized={isOptionCustomized(options.tts_model, defaults.tts_model)}
+              onReset={() => onResetField("tts_model")}
+            />
+            <Select
+              value={options.tts_model}
+              onChange={(e) => onChange("tts_model", e.target.value)}
+            >
+              {(activeProvider?.models ?? []).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name || m.id}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
+
+        {options.tts_provider === "supertonic" && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <FieldHeader
+                label="Supertonic Quality Steps"
+                customized={isOptionCustomized(
+                  options.supertonic_total_steps,
+                  defaults.supertonic_total_steps,
+                )}
+                onReset={() => onResetField("supertonic_total_steps")}
+              />
+              <span className="font-mono text-xs tabular-nums text-[var(--c-ink)]">
+                {options.supertonic_total_steps}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={2}
+              max={15}
+              step={1}
+              value={options.supertonic_total_steps}
+              onChange={(e) =>
+                onChange("supertonic_total_steps", parseInt(e.target.value, 10))
+              }
+              aria-label="Supertonic Quality Steps"
+              className="w-full cursor-pointer accent-[var(--c-accent)]"
+            />
+          </div>
+        )}
 
         {/* Speed */}
         <div className="space-y-1.5">
@@ -529,93 +585,135 @@ export function BookSettingsPanel({
         </button>
 
         {advancedOpen && (
-          <div className="mt-4 space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <FieldHeader
-                  label="Silence between chapters (sec)"
-                  customized={isOptionCustomized(
-                    options.silence_between_chapters,
-                    defaults.silence_between_chapters,
-                  )}
-                  onReset={() => onResetField("silence_between_chapters")}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  max={10}
-                  step={0.5}
-                  value={options.silence_between_chapters}
-                  onChange={(e) =>
-                    onChange(
-                      "silence_between_chapters",
-                      Math.max(0, Math.min(10, Number(e.target.value) || 0)),
-                    )
-                  }
-                  className="h-9 w-full rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3 text-sm text-[var(--c-ink)] focus:border-[var(--c-accent)] focus:outline-none"
-                />
+          <div className="mt-4 space-y-5">
+            <div className="space-y-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                Chapters &amp; Pauses
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <FieldHeader
+                    label="Silence between chapters (sec)"
+                    customized={isOptionCustomized(
+                      options.silence_between_chapters,
+                      defaults.silence_between_chapters,
+                    )}
+                    onReset={() => onResetField("silence_between_chapters")}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    value={options.silence_between_chapters}
+                    onChange={(e) =>
+                      onChange(
+                        "silence_between_chapters",
+                        Math.max(0, Math.min(10, Number(e.target.value) || 0)),
+                      )
+                    }
+                    className="h-9 w-full rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3 text-sm text-[var(--c-ink)] focus:border-[var(--c-accent)] focus:outline-none"
+                  />
+                </div>
               </div>
             </div>
 
-            <div className="divide-y divide-[var(--c-border)] border-t border-[var(--c-border)]">
-              <div className="flex items-center justify-between gap-4 py-2.5">
-                <span className="text-xs text-[var(--c-ink-2)]">
-                  Use GPU Acceleration
-                </span>
-                <Switch
-                  checked={options.use_gpu}
-                  onChange={(v) => onChange("use_gpu", v)}
-                  aria-label="Use GPU Acceleration"
-                />
+            <div className="space-y-1 border-t border-[var(--c-border)] pt-3">
+              <div className="pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                Text &amp; Subtitles
               </div>
+              <div className="divide-y divide-[var(--c-border)]">
+                <div className="flex items-center justify-between gap-4 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-[var(--c-ink)]">
+                      Replace single line breaks with spaces
+                    </div>
+                    <div className="text-[11px] text-[var(--c-ink-3)]">
+                      Prevents awkward pauses in PDFs or books with hard line wraps.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={options.replace_single_newlines}
+                    onChange={(v) => onChange("replace_single_newlines", v)}
+                    aria-label="Replace single line breaks with spaces"
+                  />
+                </div>
 
-              <div className="flex items-center justify-between gap-4 py-2.5">
-                <span className="text-xs text-[var(--c-ink-2)]">
-                  Create EPUB 3 with synchronized audio
-                </span>
-                <Switch
-                  checked={options.generate_epub3}
-                  onChange={(v) => onChange("generate_epub3", v)}
-                  aria-label="Create EPUB 3 with synchronized audio"
-                />
+                <div className="flex items-center justify-between gap-4 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-[var(--c-ink)]">
+                      Smart Sentence Detection (spaCy)
+                    </div>
+                    <div className="text-[11px] text-[var(--c-ink-3)]">
+                      Uses spaCy natural language sentence boundaries for smoother subtitles and pacing.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={options.use_spacy_segmentation}
+                    onChange={(v) => onChange("use_spacy_segmentation", v)}
+                    aria-label="Smart Sentence Detection (spaCy)"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-[var(--c-ink)]">
+                      Apply pronunciation replacements
+                    </div>
+                    <div className="text-[11px] text-[var(--c-ink-3)]">
+                      Use your saved custom word substitutions when reading this book.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={options.word_substitutions_enabled}
+                    onChange={(v) => onChange("word_substitutions_enabled", v)}
+                    aria-label="Apply pronunciation replacements"
+                  />
+                </div>
               </div>
+            </div>
 
-              <div className="flex items-center justify-between gap-4 py-2.5">
-                <span className="text-xs text-[var(--c-ink-2)]">
-                  Replace single newlines with spaces
-                </span>
-                <Switch
-                  checked={options.replace_single_newlines}
-                  onChange={(v) => onChange("replace_single_newlines", v)}
-                  aria-label="Replace single newlines with spaces"
-                />
+            <div className="space-y-1 border-t border-[var(--c-border)] pt-3">
+              <div className="pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                Output &amp; Performance
               </div>
+              <div className="divide-y divide-[var(--c-border)]">
+                <div className="flex items-center justify-between gap-4 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-[var(--c-ink)]">
+                      Also create synchronized EPUB 3
+                    </div>
+                    <div className="text-[11px] text-[var(--c-ink-3)]">
+                      Exports a read-along EPUB alongside your audiobook files.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={options.generate_epub3}
+                    onChange={(v) => onChange("generate_epub3", v)}
+                    aria-label="Also create synchronized EPUB 3"
+                  />
+                </div>
 
-              <div className="flex items-center justify-between gap-4 py-2.5">
-                <span className="text-xs text-[var(--c-ink-2)]">
-                  Use spaCy for sentence segmentation
-                </span>
-                <Switch
-                  checked={options.use_spacy_segmentation}
-                  onChange={(v) => onChange("use_spacy_segmentation", v)}
-                  aria-label="Use spaCy for sentence segmentation"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-4 py-2.5">
-                <span className="text-xs text-[var(--c-ink-2)]">
-                  Word Substitutions
-                </span>
-                <Switch
-                  checked={options.word_substitutions_enabled}
-                  onChange={(v) => onChange("word_substitutions_enabled", v)}
-                  aria-label="Word Substitutions"
-                />
+                <div className="flex items-center justify-between gap-4 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-[var(--c-ink)]">
+                      Use GPU acceleration
+                    </div>
+                    <div className="text-[11px] text-[var(--c-ink-3)]">
+                      Speeds up speech synthesis when a compatible GPU is available.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={options.use_gpu}
+                    onChange={(v) => onChange("use_gpu", v)}
+                    aria-label="Use GPU acceleration"
+                  />
+                </div>
               </div>
             </div>
           </div>
         )}
       </div>
-    </Card>
+    </section>
   );
 }

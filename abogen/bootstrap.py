@@ -1,7 +1,7 @@
 """Unified process-wide startup bootstrap for Abogen.
 
 Consolidates early environment setup (Windows PyTorch DLL preloading,
-Hugging Face Hub defaults / offline flag, AMD ROCm tuning, Apple MPS
+Hugging Face Hub defaults / offline flag, AMD ROCm tuning, macOS MPS
 fallback, and shutdown hook registration) so desktop, web, and CLI entry
 points behave identically.
 """
@@ -47,7 +47,9 @@ def _configure_huggingface_env() -> None:
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
     try:
-        from abogen.utils import get_huggingface_home, load_config
+        from pathlib import Path
+        from abogen.domain.model_paths import resolve_supertonic_cache_dir
+        from abogen.utils import get_huggingface_home, get_user_settings_dir, load_config
 
         hf_home = get_huggingface_home()
         hub_cache = os.path.join(hf_home, "hub")
@@ -56,10 +58,8 @@ def _configure_huggingface_env() -> None:
         os.environ["HUGGINGFACE_HUB_CACHE"] = hub_cache
         os.environ["TRANSFORMERS_CACHE"] = hub_cache
         os.environ.setdefault("HF_XET_CACHE", os.path.join(hf_home, "xet"))
-        # Keep Supertonic's own model files inside the app folder too.
-        os.environ.setdefault(
-            "SUPERTONIC_CACHE_DIR", os.path.join(hf_home, "supertonic")
-        )
+        supertonic_dir = resolve_supertonic_cache_dir(Path(get_user_settings_dir()))
+        os.environ.setdefault("SUPERTONIC_CACHE_DIR", str(supertonic_dir))
 
         cfg = load_config() or {}
         if cfg.get("disable_kokoro_internet", False):
@@ -80,7 +80,7 @@ def _configure_huggingface_env() -> None:
 
 
 def _configure_accelerator_env() -> None:
-    """Configure default environment variables for ROCm and Apple MPS."""
+    """Configure default environment variables for ROCm and macOS MPS."""
     os.environ.setdefault("MIOPEN_FIND_MODE", "FAST")
     os.environ.setdefault("MIOPEN_CONV_PRECISE_ROCM_TUNING", "0")
 

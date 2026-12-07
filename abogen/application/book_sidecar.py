@@ -5,12 +5,27 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 SIDECAR_SUFFIX = ".abogen.json"
 SIDECAR_SCHEMA_VERSION = 1
+
+_SIDECAR_LOCKS_GUARD = threading.Lock()
+_SIDECAR_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def _lock_for_path(path: Path) -> threading.RLock:
+    key = str(path.expanduser().resolve())
+    with _SIDECAR_LOCKS_GUARD:
+        lock = _SIDECAR_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SIDECAR_LOCKS[key] = lock
+        return lock
 
 
 def sidecar_path_for_audio(audio_path: Path) -> Path:
@@ -43,8 +58,11 @@ def _resolve_sibling(raw_value: Any, base_dir: Path) -> Optional[Path]:
     candidate = Path(str(raw_value))
     if not candidate.is_absolute():
         candidate = base_dir / candidate
-    if candidate.is_file():
-        return candidate
+    try:
+        if candidate.is_file():
+            return candidate
+    except OSError:
+        return None
     return None
 
 
@@ -72,6 +90,47 @@ def _normalize_chapters(chapters: Optional[Sequence[Mapping[str, Any]]]) -> List
     return out
 
 
+def normalize_progress_payload(raw: Mapping[str, Any]) -> Dict[str, Any]:
+    """Normalize playback/reading progress fields stored inside ``.abogen.json``."""
+    pos = max(0.0, float(raw.get("position_seconds") or 0.0))
+    dur = max(0.0, float(raw.get("duration_seconds") or 0.0))
+    raw_percent = raw.get("percent")
+    if dur > 0:
+        percent = max(0.0, min(100.0, (pos / dur) * 100.0))
+    elif raw_percent is not None:
+        percent = max(0.0, min(100.0, float(raw_percent)))
+    else:
+        percent = 0.0
+
+    cue_idx = raw.get("cue_index")
+    word_idx = raw.get("word_index")
+    last_played = str(raw.get("last_played_at") or "").strip() or datetime.now(timezone.utc).isoformat()
+    return {
+        "position_seconds": round(pos, 3),
+        "duration_seconds": round(dur, 3),
+        "chapter_index": max(0, int(raw.get("chapter_index") or 0)),
+        "chapter_title": str(raw.get("chapter_title") or ""),
+        "cue_index": int(cue_idx) if cue_idx is not None else None,
+        "word_index": int(word_idx) if word_idx is not None else None,
+        "percent": round(percent, 2),
+        "completed": bool(raw.get("completed", percent >= 99.0)),
+        "last_played_at": last_played,
+    }
+
+
+def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> None:
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def write_book_sidecar(
     audio_path: Path,
     *,
@@ -91,6 +150,7 @@ def write_book_sidecar(
     sample_rate: int = 24000,
     duration_seconds: Optional[float] = None,
     job_id: Optional[str] = None,
+    progress: Optional[Mapping[str, Any]] = None,
 ) -> Path:
     """Atomically write ``<stem>.abogen.json`` next to ``audio_path``."""
     audio = Path(audio_path)
@@ -98,64 +158,76 @@ def write_book_sidecar(
     base_dir.mkdir(parents=True, exist_ok=True)
     sidecar = sidecar_path_for_audio(audio)
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    created_at = now_iso
-    if sidecar.is_file():
-        try:
-            existing = json.loads(sidecar.read_text(encoding="utf-8"))
-            if isinstance(existing, dict) and existing.get("created_at"):
-                created_at = str(existing["created_at"])
-        except Exception:
-            pass
+    with _lock_for_path(sidecar):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        created_at = now_iso
+        existing_progress: Optional[Dict[str, Any]] = None
+        if sidecar.is_file():
+            try:
+                existing = json.loads(sidecar.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    if existing.get("created_at"):
+                        created_at = str(existing["created_at"])
+                    if isinstance(existing.get("progress"), Mapping):
+                        existing_progress = normalize_progress_payload(existing["progress"])
+            except Exception:
+                pass
 
-    norm_chapters = _normalize_chapters(chapters)
-    resolved_duration = duration_seconds
-    if resolved_duration is None and norm_chapters:
-        resolved_duration = norm_chapters[-1]["end"]
+        norm_chapters = _normalize_chapters(chapters)
+        resolved_duration = duration_seconds
+        if resolved_duration is None and norm_chapters:
+            resolved_duration = norm_chapters[-1]["end"]
 
-    payload: Dict[str, Any] = {
-        "schema_version": SIDECAR_SCHEMA_VERSION,
-        "book_id": stable_book_id_for_path(audio),
-        "job_id": job_id,
-        "title": title.strip() or audio.stem,
-        "author": author.strip(),
-        "source_filename": source_filename or audio.name,
-        "created_at": created_at,
-        "updated_at": now_iso,
-        "format": audio.suffix.lstrip(".").lower(),
-        "duration_seconds": round(float(resolved_duration), 3) if resolved_duration is not None else None,
-        "sample_rate": int(sample_rate),
-        "tts_provider": tts_provider,
-        "tts_model": tts_model,
-        "voice": voice,
-        "voice_profile": voice_profile,
-        "language": language,
-        "speed": float(speed),
-        "audio_file": audio.name,
-        "subtitle_file": _rel_or_str(subtitle_path, base_dir),
-        "epub_file": _rel_or_str(epub_path, base_dir),
-        "cover_file": _rel_or_str(cover_path, base_dir),
-        "chapters": norm_chapters,
-    }
+        payload: Dict[str, Any] = {
+            "schema_version": SIDECAR_SCHEMA_VERSION,
+            "book_id": stable_book_id_for_path(audio),
+            "job_id": job_id,
+            "title": title.strip() or audio.stem,
+            "author": author.strip(),
+            "source_filename": source_filename or audio.name,
+            "created_at": created_at,
+            "updated_at": now_iso,
+            "format": audio.suffix.lstrip(".").lower(),
+            "duration_seconds": round(float(resolved_duration), 3) if resolved_duration is not None else None,
+            "sample_rate": int(sample_rate),
+            "tts_provider": tts_provider,
+            "tts_model": tts_model,
+            "voice": voice,
+            "voice_profile": voice_profile,
+            "language": language,
+            "speed": float(speed),
+            "audio_file": audio.name,
+            "subtitle_file": _rel_or_str(subtitle_path, base_dir),
+            "epub_file": _rel_or_str(epub_path, base_dir),
+            "cover_file": _rel_or_str(cover_path, base_dir),
+            "chapters": norm_chapters,
+        }
+        if progress is not None:
+            payload["progress"] = normalize_progress_payload(progress)
+        elif existing_progress is not None:
+            payload["progress"] = existing_progress
 
-    tmp = sidecar.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, sidecar)
-    return sidecar
+        _atomic_write_json(sidecar, payload)
+        return sidecar
 
 
-def read_book_sidecar(audio_path: Path) -> Optional[Dict[str, Any]]:
-    """Read and validate the sidecar metadata for ``audio_path``, if present."""
+def read_book_sidecar_with_status(audio_path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Read ``.abogen.json`` safely, returning ``(data, warning_reason)``."""
     audio = Path(audio_path)
     sidecar = sidecar_path_for_audio(audio)
-    if not sidecar.is_file():
-        return None
     try:
-        raw = json.loads(sidecar.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+        exists = sidecar.is_file()
+    except OSError as exc:
+        return None, f"Could not access {sidecar.name}: {exc}"
+    if not exists:
+        return None, None
+    try:
+        raw_text = sidecar.read_text(encoding="utf-8")
+        raw = json.loads(raw_text)
+    except Exception as exc:
+        return None, f"Malformed metadata file {sidecar.name}: {exc}"
     if not isinstance(raw, dict):
-        return None
+        return None, f"Invalid metadata object in {sidecar.name}"
 
     base_dir = audio.parent
     result = dict(raw)
@@ -170,14 +242,92 @@ def read_book_sidecar(audio_path: Path) -> Optional[Dict[str, Any]]:
     result["subtitle_path"] = str(sub_p) if sub_p else None
     result["epub_path"] = str(epub_p) if epub_p else None
     result["cover_path"] = str(cover_p) if cover_p else None
-    return result
+
+    if isinstance(raw.get("progress"), Mapping):
+        try:
+            result["progress"] = normalize_progress_payload(raw["progress"])
+        except Exception:
+            result["progress"] = None
+    return result, None
+
+
+def read_book_sidecar(audio_path: Path) -> Optional[Dict[str, Any]]:
+    """Read and validate the sidecar metadata for ``audio_path``, if present."""
+    data, _ = read_book_sidecar_with_status(audio_path)
+    return data
+
+
+def update_book_sidecar_progress(
+    audio_path: Path,
+    progress: Mapping[str, Any],
+    *,
+    fallback_meta: Optional[Mapping[str, Any]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Update playback progress inside ``<stem>.abogen.json`` next to ``audio_path``.
+
+    Refuses to overwrite a malformed ``.abogen.json`` file so user data is
+    never silently destroyed.
+    """
+    audio = Path(audio_path)
+    if not audio.is_file():
+        return None, "Audio file not found"
+
+    sidecar = sidecar_path_for_audio(audio)
+    norm_prog = normalize_progress_payload(progress)
+
+    with _lock_for_path(sidecar):
+        if sidecar.is_file():
+            existing, warning = read_book_sidecar_with_status(audio)
+            if existing is None:
+                return None, warning or f"Could not read {sidecar.name}"
+            # Strip derived path helpers before persisting back to JSON
+            payload = {
+                k: v
+                for k, v in existing.items()
+                if k not in {"sidecar_path", "subtitle_path", "epub_path", "cover_path"}
+            }
+            payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+            payload["progress"] = norm_prog
+            _atomic_write_json(sidecar, payload)
+            return norm_prog, None
+
+        meta = dict(fallback_meta or {})
+        title = str(meta.get("title") or audio.stem).strip() or audio.stem
+        author = str(meta.get("author") or "").strip()
+        dur = meta.get("duration_seconds")
+        if dur is None and norm_prog.get("duration_seconds"):
+            dur = norm_prog["duration_seconds"]
+        write_book_sidecar(
+            audio,
+            title=title,
+            author=author,
+            source_filename=str(meta.get("source_filename") or audio.name),
+            subtitle_path=Path(meta["subtitle_path"]) if meta.get("subtitle_path") else None,
+            epub_path=Path(meta["epub_path"]) if meta.get("epub_path") else None,
+            cover_path=Path(meta["cover_path"]) if meta.get("cover_path") else None,
+            chapters=meta.get("chapters") if isinstance(meta.get("chapters"), Sequence) else None,
+            tts_provider=str(meta.get("tts_provider") or ""),
+            tts_model=str(meta.get("tts_model") or ""),
+            voice=str(meta.get("voice") or ""),
+            voice_profile=meta.get("voice_profile"),
+            language=str(meta.get("language") or ""),
+            speed=float(meta.get("speed") or 1.0),
+            sample_rate=int(meta.get("sample_rate") or 24000),
+            duration_seconds=float(dur) if dur is not None else None,
+            job_id=str(meta["job_id"]) if meta.get("job_id") else None,
+            progress=norm_prog,
+        )
+        return norm_prog, None
 
 
 __all__ = [
     "SIDECAR_SCHEMA_VERSION",
     "SIDECAR_SUFFIX",
+    "normalize_progress_payload",
     "read_book_sidecar",
+    "read_book_sidecar_with_status",
     "sidecar_path_for_audio",
     "stable_book_id_for_path",
+    "update_book_sidecar_progress",
     "write_book_sidecar",
 ]

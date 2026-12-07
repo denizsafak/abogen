@@ -1,20 +1,23 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   BookOpen,
   FolderOpen,
   FolderPlus,
   LayoutGrid,
   List,
+  Loader2,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   X,
 } from "lucide-react";
-import { api, type JobDTO } from "../api/client";
+import { api } from "../api/client";
 import { FolderPicker } from "../components/FolderPicker";
 import {
   BookCard,
@@ -23,16 +26,16 @@ import {
 } from "../components/books/BookCard";
 import { BookCover } from "../components/books/BookCover";
 import { Button, EmptyState, Input, Modal, cn } from "../components/ui";
-import { Squircle } from "../lib/squircle";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayer } from "../lib/bookPlayer";
 import { useToast } from "../lib/toast";
 
-type StatusFilter = "all" | "active" | "ready" | "failed";
+type StatusFilter = "all" | "active" | "ready" | "source";
 
 /**
- * Calm, file-backed Library workspace powered by disk sidecar scanning, active
- * jobs, and a backend-persisted Continue Listening shelf.
+ * Minimal, folder-backed Library workspace:
+ * - List view by default, scanned strictly from the user's Main Book Folders.
+ * - Loading indicator appears on a book only while it is actively processing.
  */
 export function LibraryPage() {
   const navigate = useNavigate();
@@ -44,42 +47,54 @@ export function LibraryPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [folderFilter, setFolderFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
-  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [foldersModalOpen, setFoldersModalOpen] = useState(false);
   const [newFolderPath, setNewFolderPath] = useState("");
   const [stagingPath, setStagingPath] = useState<string | null>(null);
 
-  const { data: jobsData, isLoading: jobsLoading } = useQuery({
+  const { data: jobsData } = useQuery({
     queryKey: ["jobs"],
     queryFn: () => api.listJobs(),
+    refetchOnWindowFocus: true,
   });
 
   const { data: foldersData } = useQuery({
     queryKey: ["book-folders"],
     queryFn: api.listBookFolders,
+    refetchOnMount: "always",
   });
 
-  const { data: libraryBooksData, isLoading: folderBooksLoading } = useQuery({
+  const {
+    data: libraryBooksData,
+    isLoading: folderBooksLoading,
+    isFetching: folderBooksFetching,
+    refetch: refetchBooks,
+  } = useQuery({
     queryKey: ["library-books", folderFilter],
     queryFn: () =>
       api.listLibraryBooks(
-        folderFilter !== "all" && folderFilter !== "jobs"
-          ? { folder: folderFilter }
-          : {},
+        folderFilter !== "all" ? { folder: folderFilter } : {},
       ),
-    enabled: folderFilter !== "jobs",
+    placeholderData: keepPreviousData,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
 
   const folders = foldersData?.folders ?? [];
   const jobs = jobsData?.jobs ?? [];
-  const folderBooks =
-    folderFilter === "jobs" ? [] : (libraryBooksData?.books ?? []);
+  const folderBooks = libraryBooksData?.books ?? [];
+  const scanWarnings = libraryBooksData?.warnings ?? [];
 
   const bookModels = useMemo<BookCardModel[]>(() => {
     const items: BookCardModel[] = [];
 
-    if (folderFilter === "all" || folderFilter === "jobs") {
-      for (const job of jobs) {
+    // Only overlay active in-flight jobs (pending, running, paused) as loading items.
+    // Completed/failed/cancelled items clear their loading indicator and come from folder scans.
+    const activeJobs = jobs.filter((j) =>
+      ["pending", "running", "paused"].includes(j.state.status),
+    );
+    if (folderFilter === "all") {
+      for (const job of activeJobs) {
         const meta = job.book_meta;
         const st = job.state.status;
         const title = meta?.title || job.original_filename || "Untitled Book";
@@ -87,33 +102,10 @@ export function LibraryPage() {
           ? meta.folder_path.split(/[\\/]/).filter(Boolean).pop()
           : undefined;
         const bookId = `job:${job.id}`;
-        const saved = getBookProgress(bookId, {
-          jobId: job.id,
-          audioPath: job.result.audio_path,
-        });
-        const hasPartial =
-          Boolean(saved) &&
-          (saved?.position_seconds ?? 0) > 2 &&
-          !saved?.completed;
-        const playbackRatio =
-          hasPartial && saved && saved.duration_seconds > 0
-            ? Math.min(0.99, Math.max(0.01, saved.position_seconds / saved.duration_seconds))
-            : hasPartial && saved && meta?.duration_seconds && meta.duration_seconds > 0
-              ? Math.min(0.99, Math.max(0.01, saved.position_seconds / meta.duration_seconds))
-              : undefined;
-        const remainingSeconds =
-          hasPartial && saved && saved.duration_seconds > saved.position_seconds
-            ? saved.duration_seconds - saved.position_seconds
-            : undefined;
-        const readable =
-          st === "completed" || st === "running" || st === "paused";
-
-        const isPlayingThis =
-          playing &&
-          (activeBook?.jobId === job.id ||
-            activeBook?.id === bookId ||
-            (Boolean(job.result.audio_path) &&
-              activeBook?.audioPath === job.result.audio_path));
+        const coverUrl = meta?.has_cover
+          ? `/api/jobs/${encodeURIComponent(job.id)}/cover`
+          : null;
+        const readable = st === "running" || st === "paused";
 
         items.push({
           id: bookId,
@@ -121,14 +113,9 @@ export function LibraryPage() {
           source: "job",
           title,
           author: meta?.author || "",
-          coverUrl: `/api/jobs/${encodeURIComponent(job.id)}/cover`,
+          coverUrl,
           status: st,
           progress: job.state.progress,
-          playbackProgress: playbackRatio,
-          lastPlayedAt: saved?.last_played_at,
-          savedChapterTitle: saved?.chapter_title,
-          remainingSeconds,
-          isPlayingThis,
           currentChapter: job.state.current_chapter,
           etrStr: job.state.etr_str,
           durationSeconds: meta?.duration_seconds,
@@ -141,58 +128,42 @@ export function LibraryPage() {
           readerUrl: readable
             ? `/books/${encodeURIComponent(job.id)}/reader`
             : undefined,
-          hasAudio: Boolean(job.result.audio_path),
-          onPlay: job.result.audio_path
-            ? () => {
-                if (isPlayingThis) {
-                  togglePlay();
-                } else {
-                  loadBook({
-                    id: bookId,
-                    bookId,
-                    jobId: job.id,
-                    audioPath: job.result.audio_path ?? undefined,
-                    readable,
-                    title,
-                    author: meta?.author || "",
-                    coverUrl: `/api/jobs/${encodeURIComponent(job.id)}/cover`,
-                    audioUrl: `/api/jobs/${encodeURIComponent(job.id)}/artifacts/audio`,
-                  });
-                }
-              }
-            : undefined,
-          onRetry:
-            st === "failed" || st === "cancelled"
-              ? async () => {
-                  try {
-                    await api.retryJob(job.id);
-                    await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-                    success(`Re-queued "${title}".`);
-                  } catch (err) {
-                    toastError(
-                      err instanceof Error ? err.message : "Failed to retry job",
-                    );
-                  }
-                }
-              : undefined,
+          hasAudio: false,
         });
       }
     }
 
-    const jobAudioPaths = new Set(
-      jobs.map((j: JobDTO) => j.result.audio_path).filter(Boolean),
+    const activeTitles = new Set(
+      activeJobs.map((j) => (j.result.audio_path ? j.result.audio_path : "")).filter(Boolean),
     );
 
     for (const fb of folderBooks) {
-      if (jobAudioPaths.has(fb.path)) continue;
+      if (activeTitles.has(fb.path)) continue;
       const folderName =
         fb.folder.split(/[\\/]/).filter(Boolean).pop() || fb.folder;
       const isAudio = fb.kind === "audiobook";
       const bookId = fb.book_id || `fs:${fb.path}`;
-      const saved = getBookProgress(bookId, {
-        jobId: fb.job_id,
-        audioPath: fb.path,
-      });
+
+      // Prefer progress read directly from adjacent .abogen.json sidecar, with player state fallback
+      const sidecarProg = fb.progress;
+      const saved = sidecarProg
+        ? {
+            position_seconds: Number(sidecarProg.position_seconds ?? 0),
+            duration_seconds: Number(sidecarProg.duration_seconds ?? fb.duration_seconds ?? 0),
+            chapter_title: sidecarProg.chapter_title ? String(sidecarProg.chapter_title) : "",
+            percent: Number(sidecarProg.percent ?? 0),
+            completed: Boolean(sidecarProg.completed),
+            last_played_at: Number(
+              typeof sidecarProg.last_played_at === "string"
+                ? Date.parse(sidecarProg.last_played_at) / 1000 || 0
+                : sidecarProg.last_played_at ?? 0,
+            ),
+          }
+        : getBookProgress(bookId, {
+            jobId: fb.job_id,
+            audioPath: fb.path,
+          });
+
       const hasPartial =
         Boolean(saved) &&
         (saved?.position_seconds ?? 0) > 2 &&
@@ -235,9 +206,11 @@ export function LibraryPage() {
         voiceLabel: fb.voice_label || fb.extension.toUpperCase(),
         folderName,
         createdAt: fb.modified_at,
+        warning: fb.sidecar_warning,
         detailUrl: fb.job_id ? `/books/${encodeURIComponent(fb.job_id)}` : undefined,
         readerUrl,
         hasAudio: isAudio,
+        isStaging: stagingPath === fb.path,
         onPlay: isAudio
           ? () => {
               if (isPlayingThis) {
@@ -265,7 +238,7 @@ export function LibraryPage() {
                 navigate(`/new/${encodeURIComponent(draft.id)}`);
               } catch (err) {
                 toastError(
-                  err instanceof Error ? err.message : "Could not stage book.",
+                  err instanceof Error ? err.message : "Could not open book.",
                 );
               } finally {
                 setStagingPath(null);
@@ -285,11 +258,10 @@ export function LibraryPage() {
     activeBook?.jobId,
     activeBook?.audioPath,
     playing,
+    stagingPath,
     togglePlay,
     loadBook,
     navigate,
-    queryClient,
-    success,
     toastError,
   ]);
 
@@ -315,8 +287,8 @@ export function LibraryPage() {
         if (!["pending", "running", "paused"].includes(b.status)) return false;
       } else if (statusFilter === "ready") {
         if (!["completed", "ready"].includes(b.status)) return false;
-      } else if (statusFilter === "failed") {
-        if (!["failed", "cancelled"].includes(b.status)) return false;
+      } else if (statusFilter === "source") {
+        if (b.status !== "folder_source") return false;
       }
       if (!q) return true;
       const hay =
@@ -332,7 +304,7 @@ export function LibraryPage() {
       setNewFolderPath("");
       await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
       await queryClient.invalidateQueries({ queryKey: ["library-books"] });
-      success("Book folder linked to Library.");
+      success("Book folder added to Library.");
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to add folder");
     }
@@ -343,13 +315,13 @@ export function LibraryPage() {
     if (folderFilter === path) setFolderFilter("all");
     await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
     await queryClient.invalidateQueries({ queryKey: ["library-books"] });
-    success("Book folder removed.");
+    success("Book folder removed from Library.");
   };
 
-  const isLoading = jobsLoading || folderBooksLoading;
+  const isLoading = folderBooksLoading && !libraryBooksData;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 animate-fade-up">
+    <div className="mx-auto max-w-5xl space-y-6 animate-fade-up">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -362,6 +334,15 @@ export function LibraryPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => void refetchBooks()}
+            title="Refresh folders"
+            aria-label="Refresh folders"
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", folderBooksFetching && "animate-spin")} />
+          </Button>
           <Button
             size="sm"
             variant="secondary"
@@ -384,10 +365,22 @@ export function LibraryPage() {
         </div>
       </div>
 
-      {/* Continue Listening Shelf */}
+      {/* Non-blocking folder notices */}
+      {scanWarnings.length > 0 && (
+        <div className="flex items-start gap-2.5 border-l-2 border-amber-500 pl-3 py-1 text-xs text-[var(--c-ink-2)]">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+          <div className="space-y-0.5">
+            {scanWarnings.slice(0, 3).map((w, i) => (
+              <p key={i}>{w}</p>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Lightweight Continue Listening Row */}
       {continueListening.length > 0 && !search.trim() && statusFilter === "all" && (
-        <section className="space-y-3">
-          <div className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+        <section className="space-y-2.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
             Continue Listening
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -395,12 +388,9 @@ export function LibraryPage() {
               const pct = Math.round((book.playbackProgress ?? 0) * 100);
               const leftLabel = formatDurationShort(book.remainingSeconds);
               return (
-                <Squircle
+                <div
                   key={`resume-${book.id}`}
-                  radius={16}
-                  borderWidth={1}
-                  borderColor="var(--c-border)"
-                  className="flex items-center gap-3.5 bg-[var(--c-surface)] p-3.5 transition-colors"
+                  className="flex items-center gap-3 rounded-xl border border-[var(--c-border)]/70 p-3 transition-colors hover:bg-[var(--c-hover)]"
                 >
                   {book.detailUrl ? (
                     <Link to={book.detailUrl} className="shrink-0">
@@ -419,34 +409,15 @@ export function LibraryPage() {
                       size="sm"
                     />
                   )}
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="min-w-0">
-                      {book.detailUrl ? (
-                        <Link
-                          to={book.detailUrl}
-                          className="block truncate text-[13.5px] font-semibold text-[var(--c-ink)] hover:underline"
-                        >
-                          {book.title}
-                        </Link>
-                      ) : (
-                        <div className="truncate text-[13.5px] font-semibold text-[var(--c-ink)]">
-                          {book.title}
-                        </div>
-                      )}
-                      <div className="truncate text-[11.5px] text-[var(--c-ink-3)]">
-                        {book.savedChapterTitle ? `${book.savedChapterTitle} · ` : ""}
-                        {pct}%{leftLabel ? ` · ${leftLabel} left` : ""}
-                      </div>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
+                      {book.title}
                     </div>
-
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--c-border-strong)]/60">
-                      <div
-                        className="h-full rounded-full bg-[var(--c-accent)]"
-                        style={{ width: `${pct}%` }}
-                      />
+                    <div className="truncate text-[11.5px] text-[var(--c-ink-3)]">
+                      {book.savedChapterTitle ? `${book.savedChapterTitle} · ` : ""}
+                      {pct}%{leftLabel ? ` · ${leftLabel} left` : ""}
                     </div>
-
-                    <div className="flex items-center gap-1.5 pt-0.5">
+                    <div className="flex items-center gap-2 pt-0.5">
                       {book.onPlay && (
                         <Button
                           size="sm"
@@ -481,7 +452,7 @@ export function LibraryPage() {
                       )}
                     </div>
                   </div>
-                </Squircle>
+                </div>
               );
             })}
           </div>
@@ -489,93 +460,85 @@ export function LibraryPage() {
       )}
 
       {/* Minimal Filter & View Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--c-border)] pb-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-64 max-w-full">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--c-border)] pb-3">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-1" role="tablist" aria-label="Filter library">
+            {(
+              [
+                ["all", STRINGS.library.filterAll],
+                ["ready", STRINGS.library.filterReady],
+                ["active", STRINGS.library.filterInProgress],
+                ["source", "Books"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === key}
+                onClick={() => setStatusFilter(key)}
+                className={cn(
+                  "relative px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  statusFilter === key
+                    ? "text-[var(--c-ink)]"
+                    : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
+                )}
+              >
+                {label}
+                {statusFilter === key && (
+                  <span className="absolute inset-x-2 -bottom-3 h-0.5 rounded-full bg-[var(--c-accent)]" />
+                )}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-56 max-w-full">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={STRINGS.library.searchPlaceholder}
               aria-label={STRINGS.library.searchPlaceholder}
-              className="h-9 rounded-xl border-[var(--c-border)] bg-[var(--c-surface)] pl-8 pr-8 text-xs"
+              className="h-8 rounded-lg border-[var(--c-border)] bg-transparent pl-8 pr-7 text-xs focus:bg-transparent"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch("")}
                 aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
-
-          <div className="inline-flex h-9 items-center rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] p-0.5">
-            {(
-              [
-                ["all", STRINGS.library.filterAll],
-                ["active", STRINGS.library.filterInProgress],
-                ["ready", STRINGS.library.filterReady],
-                ["failed", STRINGS.library.filterFailed],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setStatusFilter(key)}
-                className={cn(
-                  "h-full rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer",
-                  statusFilter === key
-                    ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
-                    : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <select
-            value={folderFilter}
-            onChange={(e) => setFolderFilter(e.target.value)}
-            aria-label="Filter by book folder"
-            className="h-9 rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] px-3 text-xs font-medium text-[var(--c-ink)] focus:outline-none"
-          >
-            <option value="all">{STRINGS.library.allSources}</option>
-            <option value="jobs">{STRINGS.library.abogenJobs}</option>
-            {folders.map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.name} ({f.book_count + f.audiobook_count})
-              </option>
-            ))}
-          </select>
-
-          <div className="inline-flex h-9 items-center rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode("grid")}
-              aria-label="Grid view"
-              title="Grid view"
-              className={cn(
-                "flex h-full items-center rounded-lg px-2 transition-colors cursor-pointer",
-                viewMode === "grid"
-                  ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
-                  : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
-              )}
+          {folders.length > 1 && (
+            <select
+              value={folderFilter}
+              onChange={(e) => setFolderFilter(e.target.value)}
+              aria-label="Filter by book folder"
+              className="h-8 rounded-lg border border-[var(--c-border)] bg-transparent px-2.5 text-xs font-medium text-[var(--c-ink)] focus:outline-none"
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
-            </button>
+              <option value="all">{STRINGS.library.allSources}</option>
+              {folders.map((f) => (
+                <option key={f.path} value={f.path}>
+                  {f.name} ({f.book_count + f.audiobook_count})
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-[var(--c-border)] p-0.5">
             <button
               type="button"
               onClick={() => setViewMode("list")}
               aria-label="List view"
               title="List view"
               className={cn(
-                "flex h-full items-center rounded-lg px-2 transition-colors cursor-pointer",
+                "flex h-full items-center rounded-md px-2 transition-colors cursor-pointer",
                 viewMode === "list"
                   ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
                   : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
@@ -583,20 +546,55 @@ export function LibraryPage() {
             >
               <List className="h-3.5 w-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("grid")}
+              aria-label="Grid view"
+              title="Grid view"
+              className={cn(
+                "flex h-full items-center rounded-md px-2 transition-colors cursor-pointer",
+                viewMode === "grid"
+                  ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
+                  : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
+              )}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Book Grid / List / Empty State */}
+      {/* Book List / Grid / Empty State */}
       {isLoading ? (
-        <div className="py-12 text-center text-sm text-[var(--c-ink-3)]">
-          Loading your library...
+        <div className="flex items-center justify-center gap-2 py-16 text-sm text-[var(--c-ink-3)]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>Scanning book folders...</span>
         </div>
-      ) : bookModels.length === 0 ? (
+      ) : folders.length === 0 && bookModels.length === 0 ? (
         <EmptyState
           icon={<FolderPlus className="h-6 w-6" />}
           title={STRINGS.library.emptyTitle}
           description={STRINGS.library.emptyDescription}
+          action={
+            <div className="flex flex-wrap justify-center gap-2.5">
+              <Button variant="accent" onClick={() => setFoldersModalOpen(true)}>
+                <FolderOpen className="h-4 w-4" />
+                {STRINGS.library.linkFolder}
+              </Button>
+              <Link to="/">
+                <Button variant="secondary">
+                  <Plus className="h-4 w-4" />
+                  {STRINGS.library.createFirst}
+                </Button>
+              </Link>
+            </div>
+          }
+        />
+      ) : bookModels.length === 0 ? (
+        <EmptyState
+          icon={<FolderOpen className="h-6 w-6" />}
+          title="No books found in your folders"
+          description="Add EPUB, PDF, text files, or saved audiobooks to your linked folders, or create a new audiobook."
           action={
             <div className="flex flex-wrap justify-center gap-2.5">
               <Link to="/">
@@ -607,7 +605,7 @@ export function LibraryPage() {
               </Link>
               <Button variant="secondary" onClick={() => setFoldersModalOpen(true)}>
                 <FolderOpen className="h-4 w-4" />
-                {STRINGS.library.linkFolder}
+                {STRINGS.library.foldersButton}
               </Button>
             </div>
           }
@@ -630,23 +628,17 @@ export function LibraryPage() {
             </Button>
           }
         />
-      ) : viewMode === "grid" ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredBooks.map((book) => (
-            <BookCard key={book.id} book={book} viewMode="grid" />
-          ))}
-        </div>
-      ) : (
-        <div className="divide-y divide-[var(--c-border)] border-b border-[var(--c-border)]">
+      ) : viewMode === "list" ? (
+        <div className="divide-y divide-[var(--c-border)]">
           {filteredBooks.map((book) => (
             <BookCard key={book.id} book={book} viewMode="list" />
           ))}
         </div>
-      )}
-
-      {stagingPath && (
-        <div className="fixed bottom-20 right-6 z-50 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-4 py-2 text-xs shadow-lg">
-          Opening book in Studio...
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredBooks.map((book) => (
+            <BookCard key={book.id} book={book} viewMode="grid" />
+          ))}
         </div>
       )}
 
@@ -655,7 +647,7 @@ export function LibraryPage() {
         open={foldersModalOpen}
         onClose={() => setFoldersModalOpen(false)}
         title="Main Book Folders"
-        subtitle="Link folders on disk to scan EPUB/PDF books and saved audiobooks."
+        subtitle="Abogen scans only these folders for your books and audiobooks. Nothing is copied into app storage."
         maxWidth="max-w-xl"
       >
         <div className="space-y-4">
@@ -669,16 +661,16 @@ export function LibraryPage() {
                 setNewFolderPath(path);
                 if (path) void handleAddFolder(path);
               }}
-              placeholder="Select a folder of EPUBs, PDFs, or audiobooks..."
+              placeholder="Choose a folder with books or audiobooks..."
               buttonLabel={STRINGS.library.addFolder}
-              modalTitle="Link Book Folder"
+              modalTitle="Choose Book Folder"
             />
           </div>
 
           <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
             {folders.length === 0 ? (
               <div className="py-6 text-center text-xs text-[var(--c-ink-3)]">
-                No book folders linked yet.
+                No book folders selected yet.
               </div>
             ) : (
               folders.map((folder) => (
@@ -692,9 +684,9 @@ export function LibraryPage() {
                       <span className="truncate font-medium text-[var(--c-ink)]">
                         {folder.name}
                       </span>
-                      {!folder.exists && (
+                      {(!folder.exists || folder.readable === false) && (
                         <span className="text-[11px] text-amber-500">
-                          (Unavailable)
+                          ({folder.error || "Unavailable"})
                         </span>
                       )}
                     </div>
@@ -703,6 +695,7 @@ export function LibraryPage() {
                     </div>
                     <div className="mt-0.5 text-[11px] text-[var(--c-ink-2)]">
                       {folder.book_count} books · {folder.audiobook_count} audiobooks
+                      {folder.truncated ? " (showing first 1,500 items)" : ""}
                     </div>
                   </div>
                   <Button

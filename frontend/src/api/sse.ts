@@ -33,6 +33,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
         if (!env.job_id) return;
         const pct = Number(env.data.percent ?? 0);
         const etr = String(env.data.etr ?? "");
+        const currentChapter = typeof env.data.current_chapter === "string" ? env.data.current_chapter : undefined;
         const progress = pct >= 100 ? 1 : Math.min(pct / 100, 0.999);
 
         const patchJob = (job: JobDTO): JobDTO =>
@@ -43,6 +44,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
                   ...job.state,
                   progress,
                   etr_str: etr,
+                  current_chapter: currentChapter ?? job.state.current_chapter,
                 },
               }
             : job;
@@ -66,12 +68,31 @@ export function useAbogenEvents(queryClient: QueryClient) {
         const env = JSON.parse(raw.data) as SseEnvelope;
         queryClient.invalidateQueries({ queryKey: ["jobs"] });
         queryClient.invalidateQueries({ queryKey: ["library-books"] });
+        queryClient.invalidateQueries({ queryKey: ["book-folders"] });
+        queryClient.invalidateQueries({ queryKey: ["progress"] });
         if (env.job_id) {
           queryClient.invalidateQueries({ queryKey: ["job", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["job-chapters", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["job-events", env.job_id] });
           queryClient.invalidateQueries({ queryKey: ["reader-manifest", env.job_id] });
         }
+      } catch {
+        // ignore
+      }
+    };
+
+    const handleLibraryChanged = () => {
+      queryClient.invalidateQueries({ queryKey: ["library-books"] });
+      queryClient.invalidateQueries({ queryKey: ["book-folders"] });
+      queryClient.invalidateQueries({ queryKey: ["progress"] });
+    };
+
+    const handleEphemeralSentence = (raw: MessageEvent) => {
+      try {
+        const env = JSON.parse(raw.data) as SseEnvelope;
+        window.dispatchEvent(
+          new CustomEvent("abogen:ephemeral-sentence", { detail: env.data })
+        );
       } catch {
         // ignore
       }
@@ -220,6 +241,8 @@ export function useAbogenEvents(queryClient: QueryClient) {
     es.addEventListener("job.artifact", handleArtifact);
     es.addEventListener("job.live_chunk", handleLiveChunk);
     es.addEventListener("model.progress", handleModelProgress);
+    es.addEventListener("library.changed", handleLibraryChanged);
+    es.addEventListener("ephemeral.sentence_state", handleEphemeralSentence);
 
     return () => {
       es.close();

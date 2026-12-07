@@ -1,7 +1,7 @@
 import React, {
   createContext,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -60,7 +60,7 @@ export interface SquircleProps extends React.HTMLAttributes<HTMLDivElement> {
   radii?: CornerRadii;
   /** Padding inside parent container used when deriving concentric radius. */
   concentricPadding?: number;
-  /** Corner smoothing factor (retained for API compatibility; uses Apple 60% curve). */
+  /** Corner smoothing factor (retained for API compatibility; uses continuous curvature). */
   smoothing?: number;
   /** Border width drawn via inset SVG stroke overlay (default 1px). */
   borderWidth?: number;
@@ -94,10 +94,10 @@ function getFallbackCssBorderRadius(radii: CornerRadii): string {
 }
 
 /**
- * Container rendering true Apple continuous corners (`kCACornerCurveContinuous`)
- * via CSS `clip-path`, with an inset SVG stroke overlay for crisp borders, an
- * optional non-clipped `filter: drop-shadow(...)` outer wrapper, and concentric
- * radius context for nested children.
+ * Container rendering smooth continuous corners via CSS `clip-path`, with an
+ * inset SVG stroke overlay for crisp borders, an optional non-clipped
+ * `filter: drop-shadow(...)` outer wrapper, and concentric radius context for
+ * nested children.
  */
 export function Squircle({
   radius,
@@ -133,22 +133,38 @@ export function Squircle({
     [resolvedRadii],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
     let rafId = 0;
 
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      const w = Math.round(rect.width * 10) / 10;
-      const h = Math.round(rect.height * 10) / 10;
-      setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    // Measure untransformed CSS layout dimensions (`offsetWidth`/`offsetHeight` or
+    // ResizeObserver `borderBoxSize`) so CSS scale() enter/exit animations never
+    // freeze `clip-path` at a shrunken bounding rect.
+    const measureFromLayout = () => {
+      const w = Math.round(el.offsetWidth * 10) / 10;
+      const h = Math.round(el.offsetHeight * 10) / 10;
+      if (w > 0 && h > 0) {
+        setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
     };
 
-    measure();
-    const ro = new ResizeObserver(() => {
+    measureFromLayout();
+    if (typeof ResizeObserver === "undefined") return;
+
+    const ro = new ResizeObserver((entries) => {
       if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(measure);
+      const entry = entries[0];
+      rafId = requestAnimationFrame(() => {
+        const box = entry?.borderBoxSize?.[0];
+        const rawW = box ? box.inlineSize : el.offsetWidth;
+        const rawH = box ? box.blockSize : el.offsetHeight;
+        const w = Math.round(rawW * 10) / 10;
+        const h = Math.round(rawH * 10) / 10;
+        if (w > 0 && h > 0) {
+          setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+        }
+      });
     });
     ro.observe(el);
     return () => {
@@ -173,7 +189,27 @@ export function Squircle({
   );
 
   const hasExplicitPosition =
-    Boolean(style?.position) || /\b(absolute|fixed|sticky)\b/.test(className || "");
+    Boolean(style?.position) || /\b(relative|absolute|fixed|sticky)\b/.test(className || "");
+  const isScrollable = /\boverflow-(?:[xy]-)?(?:auto|scroll)\b/.test(className || "");
+  const needsOuterWrapper = shadow !== "none" || isScrollable;
+  const wrapperHasPosition =
+    Boolean(wrapperStyle?.position) ||
+    /\b(relative|absolute|fixed|sticky)\b/.test(wrapperClassName || "");
+
+  const strokeOverlay =
+    borderWidth > 0 && strokePathStr ? (
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible"
+      >
+        <path
+          d={strokePathStr}
+          fill="none"
+          stroke={borderColor}
+          strokeWidth={borderWidth}
+        />
+      </svg>
+    ) : null;
 
   const inner = (
     <Tag
@@ -194,36 +230,25 @@ export function Squircle({
       {...props}
     >
       {children}
-      {borderWidth > 0 && strokePathStr && (
-        <svg
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-        >
-          <path
-            d={strokePathStr}
-            fill="none"
-            stroke={borderColor}
-            strokeWidth={borderWidth}
-          />
-        </svg>
-      )}
+      {!needsOuterWrapper && strokeOverlay}
     </Tag>
   );
 
-  const wrapped =
-    shadow !== "none" ? (
-      <div
-        className={wrapperClassName}
-        style={{
-          filter: DROP_SHADOW_MAP[shadow],
-          ...wrapperStyle,
-        }}
-      >
-        {inner}
-      </div>
-    ) : (
-      inner
-    );
+  const wrapped = needsOuterWrapper ? (
+    <div
+      className={wrapperClassName}
+      style={{
+        ...(wrapperHasPosition ? {} : { position: "relative" }),
+        ...(shadow !== "none" ? { filter: DROP_SHADOW_MAP[shadow] } : {}),
+        ...wrapperStyle,
+      }}
+    >
+      {inner}
+      {strokeOverlay}
+    </div>
+  ) : (
+    inner
+  );
 
   return <SquircleContext.Provider value={ctxValue}>{wrapped}</SquircleContext.Provider>;
 }

@@ -229,6 +229,7 @@ class DraftResponse(BaseModel):
     total_characters: int = 0
     cover_image_path: Optional[str] = None
     cover_image_mime: Optional[str] = None
+    has_cover: bool = False
     chunk_level: str = "paragraph"
     chunks: List[Dict[str, Any]] = Field(default_factory=list)
     speaker_mode: str = "single"

@@ -16,6 +16,7 @@ from abogen.adapters.http.routers import (
     integrations,
     jobs,
     library,
+    listen_only,
     models,
     overrides,
     progress,
@@ -37,7 +38,7 @@ _DEV_HELPER_HTML = """<!doctype html>
   <meta charset="utf-8" />
   <title>abogen · frontend not built</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 640px; margin: 4rem auto; padding: 0 1.5rem; color: #1e293b; line-height: 1.6; }
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 4rem auto; padding: 0 1.5rem; color: #1e293b; line-height: 1.6; }
     code, pre { background: #f1f5f9; padding: 0.2rem 0.4rem; border-radius: 6px; font-size: 0.9rem; }
     pre { padding: 1rem; overflow-x: auto; }
   </style>
@@ -117,6 +118,7 @@ def create_api_app(
     app.include_router(library.router)
     app.include_router(jobs.router)
     app.include_router(drafts.router)
+    app.include_router(listen_only.router)
     app.include_router(voices.router)
     app.include_router(overrides.router)
     app.include_router(integrations.router)

@@ -12,10 +12,11 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from abogen.application.conversion_ports import ConversionCancelled, ConversionEvents
 from abogen.application.conversion_request import ConversionRequest
@@ -24,6 +25,7 @@ from abogen.application.conversion_service import run_conversion
 from abogen.application.events import (
     ArtifactEvent,
     EventBus,
+    LibraryChangedEvent,
     LiveChunkEvent,
     LogEvent,
     ProgressEvent,
@@ -200,6 +202,18 @@ class _ManagedJobEvents:
         start_time: float,
         total_chapters: int = 1,
     ) -> None:
+        self._job.state.current_chapter = str(title or "")
+        pct_clamped = max(0, min(99, int(round(self._job.state.progress * 100))))
+        self._manager._bus.publish(
+            ProgressEvent(
+                job_id=self._job.id,
+                percent=pct_clamped,
+                etr=self._job.state.etr_str,
+                processed_chars=self._job.state.processed_chars,
+                total_chars=self._job.state.total_chars,
+                current_chapter=self._job.state.current_chapter,
+            )
+        )
         if self._live_recorder is not None:
             self._live_recorder.start_chapter(
                 chapter_index, title, start_time, total_chapters=total_chapters
@@ -213,10 +227,31 @@ class _ManagedJobEvents:
         tokens: List[Any],
         start_time: float,
         duration: float,
+        *,
+        is_heading: bool = False,
     ) -> None:
         if self._live_recorder is not None:
             self._live_recorder.add_segment(
-                chapter_index, text, audio, tokens, start_time, duration
+                chapter_index,
+                text,
+                audio,
+                tokens,
+                start_time,
+                duration,
+                is_heading=is_heading,
+            )
+
+    def on_live_silence(
+        self,
+        duration_sec: float,
+        chapter_index: Optional[int] = None,
+        start_time: Optional[float] = None,
+    ) -> None:
+        if self._live_recorder is not None:
+            self._live_recorder.add_silence(
+                duration_sec,
+                chapter_index=chapter_index,
+                start_time=start_time,
             )
 
     def on_live_flush(self, mark_complete: bool = False) -> None:
@@ -234,6 +269,7 @@ class _ManagedJobEvents:
                 etr=str(etr),
                 processed_chars=self._job.state.processed_chars,
                 total_chars=self._job.state.total_chars,
+                current_chapter=self._job.state.current_chapter,
             )
         )
 
@@ -276,7 +312,7 @@ class JobManager:
 
     def __init__(
         self,
-        store: SQLiteStore,
+        store: Optional[SQLiteStore],
         event_bus: EventBus,
         *,
         runner: Callable[[ConversionRequest, ConversionEvents], ConversionResult] = run_conversion,
@@ -284,8 +320,10 @@ class JobManager:
         auto_start: bool = True,
         register_shutdown: bool = True,
         live_dir: Optional[Path] = None,
+        persist_jobs: bool = True,
     ) -> None:
-        self._store = store
+        self._store = store if persist_jobs else None
+        self._persist_jobs = bool(persist_jobs and store is not None)
         self._bus = event_bus
         self._runner = runner
         self._poll_interval = poll_interval
@@ -293,17 +331,16 @@ class JobManager:
         self._jobs: Dict[str, ManagedJob] = {}
         self._queue: List[str] = []
         self._live_recorders: Dict[str, LiveStreamRecorder] = {}
-        if live_dir is not None:
-            self._live_root = Path(live_dir)
-        elif str(store.db_path) != ":memory:":
-            self._live_root = store.db_path.parent / "live_reader"
-        else:
-            self._live_root = Path(tempfile.gettempdir()) / "abogen_live_reader"
+        self._ephemeral_sources: Dict[str, Path] = {}
+        self._memory_events: Dict[str, Deque[Dict[str, Any]]] = {}
+        self._memory_event_seq = 0
+        self._live_root: Optional[Path] = Path(live_dir) if live_dir is not None else None
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
 
-        self._load_from_store()
+        if self._persist_jobs:
+            self._load_from_store()
 
         if register_shutdown:
             try:
@@ -341,8 +378,16 @@ class JobManager:
         self._wake_event.set()
         if worker is not None and worker.is_alive() and worker is not threading.current_thread():
             worker.join(timeout=timeout)
+        with self._lock:
+            for path in self._ephemeral_sources.values():
+                self._cleanup_ephemeral_file(path)
+            self._ephemeral_sources.clear()
+            for rec in self._live_recorders.values():
+                rec.clear_audio()
 
     def _load_from_store(self) -> None:
+        if not self._persist_jobs or self._store is None:
+            return
         rows = self._store.list_jobs(limit=10000, offset=0)
         pending_jobs: List[ManagedJob] = []
         with self._lock:
@@ -388,8 +433,17 @@ class JobManager:
 
     # ── Queue & CRUD Operations ──────────────────────────────────────
 
-    def enqueue(self, request: ConversionRequest) -> ManagedJob:
-        return self.enqueue_batch([request])[0]
+    def enqueue(
+        self,
+        request: ConversionRequest,
+        *,
+        ephemeral_source_path: Optional[Path] = None,
+    ) -> ManagedJob:
+        job = self.enqueue_batch([request])[0]
+        if ephemeral_source_path is not None:
+            with self._lock:
+                self._ephemeral_sources[job.id] = Path(ephemeral_source_path)
+        return job
 
     def enqueue_batch(self, requests: List[ConversionRequest]) -> List[ManagedJob]:
         if not requests:
@@ -443,6 +497,10 @@ class JobManager:
         since_seq: int = 0,
         limit: int = 500,
     ) -> List[Dict[str, Any]]:
+        if not self._persist_jobs or self._store is None:
+            with self._lock:
+                events = list(self._memory_events.get(job_id) or [])
+            return [e for e in events if int(e.get("seq", 0)) > since_seq][:limit]
         return self._store.get_events(job_id=job_id, since_seq=since_seq, limit=limit)
 
     def pause(self, job_id: str) -> bool:
@@ -554,6 +612,15 @@ class JobManager:
             cloned_request = request_from_dict(request_to_dict(req))
         return self.enqueue(cloned_request)
 
+    @staticmethod
+    def _cleanup_ephemeral_file(path: Optional[Path]) -> None:
+        if path is None:
+            return
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def delete(self, job_id: str) -> bool:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -567,9 +634,16 @@ class JobManager:
                 self._queue.remove(job_id)
                 self._update_queue_positions_locked()
             self._jobs.pop(job_id, None)
-            self._live_recorders.pop(job_id, None)
-            self._store.delete_job(job_id)
-            cleanup_live_dir(self._live_root / job_id)
+            rec = self._live_recorders.pop(job_id, None)
+            if rec is not None:
+                rec.clear_audio()
+            self._memory_events.pop(job_id, None)
+            ephemeral_path = self._ephemeral_sources.pop(job_id, None)
+            self._cleanup_ephemeral_file(ephemeral_path)
+            if self._persist_jobs and self._store is not None:
+                self._store.delete_job(job_id)
+            if self._live_root is not None:
+                cleanup_live_dir(self._live_root / job_id)
             return True
 
     def clear_finished(self) -> int:
@@ -580,9 +654,16 @@ class JobManager:
             ]
             for jid in finished_ids:
                 self._jobs.pop(jid, None)
-                self._live_recorders.pop(jid, None)
-                self._store.delete_job(jid)
-                cleanup_live_dir(self._live_root / jid)
+                rec = self._live_recorders.pop(jid, None)
+                if rec is not None:
+                    rec.clear_audio()
+                self._memory_events.pop(jid, None)
+                ephemeral_path = self._ephemeral_sources.pop(jid, None)
+                self._cleanup_ephemeral_file(ephemeral_path)
+                if self._persist_jobs and self._store is not None:
+                    self._store.delete_job(jid)
+                if self._live_root is not None:
+                    cleanup_live_dir(self._live_root / jid)
                 removed += 1
         return removed
 
@@ -606,18 +687,33 @@ class JobManager:
             rec = self._live_recorders.get(job_id)
         if rec is not None:
             return rec.get_manifest()
-        return load_live_manifest_from_disk(self._live_root / job_id)
+        if self._live_root is not None:
+            return load_live_manifest_from_disk(self._live_root / job_id)
+        return {"chapters": [], "chunks": [], "cues": []}
+
+    def get_live_chunk_bytes(self, job_id: str, chunk_index: int) -> Optional[bytes]:
+        with self._lock:
+            rec = self._live_recorders.get(job_id)
+        if rec is not None:
+            data = rec.get_chunk_bytes(chunk_index)
+            if data is not None:
+                return data
+        disk_path = self.get_live_chunk_path(job_id, chunk_index)
+        if disk_path is not None and disk_path.is_file():
+            return disk_path.read_bytes()
+        return None
 
     def get_live_chunk_path(self, job_id: str, chunk_index: int) -> Optional[Path]:
         with self._lock:
             rec = self._live_recorders.get(job_id)
         if rec is not None:
             return rec.get_chunk_path(chunk_index)
-        manifest = load_live_manifest_from_disk(self._live_root / job_id)
-        chunks = manifest.get("chunks") or []
-        if 0 <= chunk_index < len(chunks):
-            p = self._live_root / job_id / str(chunks[chunk_index].get("filename") or "")
-            return p if p.is_file() else None
+        if self._live_root is not None:
+            manifest = load_live_manifest_from_disk(self._live_root / job_id)
+            chunks = manifest.get("chunks") or []
+            if 0 <= chunk_index < len(chunks):
+                p = self._live_root / job_id / str(chunks[chunk_index].get("filename") or "")
+                return p if p.is_file() else None
         return None
 
     def has_active_jobs(self) -> bool:
@@ -687,9 +783,10 @@ class JobManager:
         live_sample_rate = (
             44100 if (job.request.tts_provider or "").strip().lower() == "supertonic" else 24000
         )
+        live_job_dir = (self._live_root / job.id) if self._live_root is not None else None
         recorder = LiveStreamRecorder(
             job.id,
-            self._live_root / job.id,
+            live_job_dir,
             sample_rate=live_sample_rate,
             on_chunk_flushed=_publish_live_chunk,
         )
@@ -740,8 +837,9 @@ class JobManager:
 
             if status == JobStatus.COMPLETED:
                 self._emit_artifacts(job)
-                self._bus.publish(ProgressEvent(job_id=job.id, percent=100, etr="00:00:00"))
+                self._bus.publish(ProgressEvent(job_id=job.id, percent=100, etr="00:00:00", current_chapter=job.state.current_chapter))
                 self._publish_status(job.id, JobStatus.COMPLETED)
+                self._bus.publish(LibraryChangedEvent(reason="job_completed"))
                 self._record_log(job.id, "Job completed", level="success")
             else:
                 self._publish_status(job.id, JobStatus.CANCELLED)
@@ -751,6 +849,8 @@ class JobManager:
                 recorder.flush(mark_complete=(job.state.status == JobStatus.COMPLETED))
             except Exception:
                 pass
+            if job.state.status in TERMINAL_STATUSES:
+                recorder.clear_audio()
             job.pause_event.set()
 
     # ── Internal Helpers ─────────────────────────────────────────────
@@ -765,23 +865,36 @@ class JobManager:
         for kind, path in job.result.artifacts.items():
             self._record_artifact(job.id, kind, str(path))
 
-    def _record_artifact(self, job_id: str, kind: str, path: str) -> None:
-        self._bus.publish(ArtifactEvent(job_id=job_id, kind=kind, path=path))
+    def _append_event(self, job_id: str, event_type: str, data: Dict[str, Any]) -> None:
+        ts = time.time()
+        if not self._persist_jobs or self._store is None:
+            with self._lock:
+                self._memory_event_seq += 1
+                buf = self._memory_events.setdefault(job_id, deque(maxlen=1000))
+                buf.append(
+                    {
+                        "seq": self._memory_event_seq,
+                        "job_id": job_id,
+                        "type": event_type,
+                        "timestamp": ts,
+                        "data": data,
+                    }
+                )
+            return
         self._store.append_event(
             job_id=job_id,
-            event_type=ArtifactEvent.EVENT_TYPE,
-            timestamp=time.time(),
-            data={"kind": kind, "path": path},
+            event_type=event_type,
+            timestamp=ts,
+            data=data,
         )
+
+    def _record_artifact(self, job_id: str, kind: str, path: str) -> None:
+        self._bus.publish(ArtifactEvent(job_id=job_id, kind=kind, path=path))
+        self._append_event(job_id, ArtifactEvent.EVENT_TYPE, {"kind": kind, "path": path})
 
     def _record_log(self, job_id: str, message: str, *, level: str = "info") -> None:
         self._bus.publish(LogEvent(job_id=job_id, message=message, level=level))
-        self._store.append_event(
-            job_id=job_id,
-            event_type=LogEvent.EVENT_TYPE,
-            timestamp=time.time(),
-            data={"message": message, "level": level},
-        )
+        self._append_event(job_id, LogEvent.EVENT_TYPE, {"message": message, "level": level})
 
     def _publish_status(
         self,
@@ -791,12 +904,7 @@ class JobManager:
         error: Optional[str] = None,
     ) -> None:
         self._bus.publish(StatusEvent(job_id=job_id, status=status.value, error=error))
-        self._store.append_event(
-            job_id=job_id,
-            event_type=StatusEvent.EVENT_TYPE,
-            timestamp=time.time(),
-            data={"status": status.value, "error": error},
-        )
+        self._append_event(job_id, StatusEvent.EVENT_TYPE, {"status": status.value, "error": error})
 
     def _update_queue_positions_locked(self) -> None:
         for pos, jid in enumerate(self._queue, start=1):
@@ -806,6 +914,8 @@ class JobManager:
                 self._persist_job_locked(job)
 
     def _persist_job_locked(self, job: ManagedJob) -> None:
+        if not self._persist_jobs or self._store is None:
+            return
         self._store.upsert_job(
             job.id,
             created_at=job.created_at,

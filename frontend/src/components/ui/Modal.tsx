@@ -6,12 +6,18 @@ import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { cn } from "./primitives";
 
+/**
+ * Unified modal container with continuous corners, consistent header/body/footer
+ * padding, Escape handling, and scrollbar-gutter compensation.
+ */
 export function Modal({
   open,
   onClose,
   title,
   subtitle,
   maxWidth = "max-w-2xl",
+  bodyClassName,
+  footer,
   children,
 }: {
   open: boolean;
@@ -19,13 +25,13 @@ export function Modal({
   title: string;
   subtitle?: string;
   maxWidth?: string;
+  bodyClassName?: string;
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const { mounted, visible } = usePresence(open, 200);
   const { ref: bodyRef, update } = useScrollbarPadding<HTMLDivElement>(20);
 
-  // A modal's content mounts (and starts/stop scrolling) after this render, so
-  // re-measure the scrollbar once the body actually exists.
   useEffect(() => {
     if (mounted) update();
   }, [open, mounted, children, update]);
@@ -69,7 +75,7 @@ export function Modal({
         )}
         className="flex max-h-[90vh] w-full flex-col bg-[var(--c-surface)]"
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--c-border)] px-5 py-3.5">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--c-border)] px-5 py-4">
           <div className="min-w-0">
             <h3 className="text-[15px] font-semibold text-[var(--c-ink)]">{title}</h3>
             {subtitle && (
@@ -87,10 +93,15 @@ export function Modal({
         </div>
         <div
           ref={bodyRef}
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-5"
+          className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-5", bodyClassName)}
         >
           {children}
         </div>
+        {footer && (
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--c-border)] px-5 py-3.5">
+            {footer}
+          </div>
+        )}
       </Squircle>
     </div>,
     document.body

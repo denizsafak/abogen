@@ -249,28 +249,28 @@ export function VoicesPage() {
           </div>
 
           <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-            {Object.entries(speakerConfigsData?.configs ?? {}).map(([name, cfg]) => (
-              <div key={name} className="flex items-center justify-between gap-3 py-3 text-sm">
+            {(speakerConfigsData?.configs ?? []).map((cfg) => (
+              <div key={cfg.name} className="flex items-center justify-between gap-3 py-3 text-sm">
                 <div>
-                  <div className="font-medium text-[var(--c-ink)]">{name}</div>
+                  <div className="font-medium text-[var(--c-ink)]">{cfg.name}</div>
                   <div className="text-xs text-[var(--c-ink-3)]">
-                    Language: {String((cfg as Record<string, unknown>).language ?? "en-US")}
+                    Language: {String(cfg.language || "en-US")}
                   </div>
                 </div>
                 <Button
                   size="sm"
                   variant="ghost"
                   onClick={async () => {
-                    await api.deleteSpeakerConfig(name);
+                    await api.deleteSpeakerConfig(cfg.name);
                     await queryClient.invalidateQueries({ queryKey: ["speaker-configs"] });
-                    success(`Removed cast preset "${name}".`);
+                    success(`Removed cast preset "${cfg.name}".`);
                   }}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-red-500" />
                 </Button>
               </div>
             ))}
-            {Object.keys(speakerConfigsData?.configs ?? {}).length === 0 && (
+            {(speakerConfigsData?.configs ?? []).length === 0 && (
               <div className="py-8 text-center text-xs text-[var(--c-ink-3)]">
                 No cast presets saved yet.
               </div>

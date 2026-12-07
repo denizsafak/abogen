@@ -1,11 +1,12 @@
-"""Library book folders configuration, scanning, and safe local audio streaming."""
+"""Library book folders configuration, dynamic scanning, and safe local audio streaming."""
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
@@ -16,11 +17,12 @@ from abogen.adapters.http.security import resolve_allowed_path
 from abogen.application.book_folders import (
     ALL_LIBRARY_EXTENSIONS,
     SUPPORTED_AUDIO_EXTENSIONS,
-    default_scan_folders,
-    scan_book_folders,
+    configured_book_folders,
+    scan_book_folders_detailed,
     summarize_book_folders,
 )
 from abogen.application.book_sidecar import read_book_sidecar, stable_book_id_for_path
+from abogen.application.events import LibraryChangedEvent
 
 router = APIRouter(prefix="/api/library", tags=["library"])
 
@@ -34,25 +36,28 @@ def _get_runtime(request: Request) -> AppRuntime:
 
 
 def _get_folders(runtime: AppRuntime) -> List[str]:
-    raw = runtime.settings_service.get_all().get("book_folders") or []
-    return [str(p).strip() for p in raw if str(p).strip()]
+    return configured_book_folders(runtime.settings_service.get_all())
 
 
 def _ensure_roots_include(runtime: AppRuntime, folder_path: Path) -> None:
-    resolved = folder_path.resolve()
+    try:
+        resolved = folder_path.resolve()
+    except OSError:
+        return
     if all(Path(r).resolve() != resolved for r in runtime.fs_roots):
         runtime.fs_roots.append(resolved)
 
 
 @router.get("/folders")
-def list_book_folders(request: Request) -> Dict[str, Any]:
+async def list_book_folders(request: Request) -> Dict[str, Any]:
     runtime = _get_runtime(request)
     folders = _get_folders(runtime)
-    return {"folders": [info.to_dict() for info in summarize_book_folders(folders)]}
+    infos = await asyncio.to_thread(summarize_book_folders, folders)
+    return {"folders": [info.to_dict() for info in infos]}
 
 
 @router.post("/folders", status_code=201)
-def add_book_folder(payload: AddBookFolderRequest, request: Request) -> Dict[str, Any]:
+async def add_book_folder(payload: AddBookFolderRequest, request: Request) -> Dict[str, Any]:
     runtime = _get_runtime(request)
     target = resolve_allowed_path(payload.path, runtime)
     if not target.exists():
@@ -66,11 +71,13 @@ def add_book_folder(payload: AddBookFolderRequest, request: Request) -> Dict[str
         current.append(resolved_str)
         runtime.settings_service.update({"book_folders": current})
     _ensure_roots_include(runtime, target)
-    return {"folders": [info.to_dict() for info in summarize_book_folders(current)]}
+    runtime.event_bus.publish(LibraryChangedEvent(reason="folders_updated"))
+    infos = await asyncio.to_thread(summarize_book_folders, current)
+    return {"folders": [info.to_dict() for info in infos]}
 
 
 @router.delete("/folders")
-def remove_book_folder(request: Request, path: str = Query(...)) -> Dict[str, Any]:
+async def remove_book_folder(request: Request, path: str = Query(...)) -> Dict[str, Any]:
     runtime = _get_runtime(request)
     target_norm = str(Path(path).expanduser().resolve())
     current = _get_folders(runtime)
@@ -80,11 +87,13 @@ def remove_book_folder(request: Request, path: str = Query(...)) -> Dict[str, An
         if item != path and str(Path(item).expanduser().resolve()) != target_norm
     ]
     runtime.settings_service.update({"book_folders": updated})
-    return {"folders": [info.to_dict() for info in summarize_book_folders(updated)]}
+    runtime.event_bus.publish(LibraryChangedEvent(reason="folders_updated"))
+    infos = await asyncio.to_thread(summarize_book_folders, updated)
+    return {"folders": [info.to_dict() for info in infos]}
 
 
 @router.get("/folders/books")
-def list_folder_books(
+async def list_folder_books(
     request: Request,
     folder: Optional[str] = Query(default=None),
     kind: Optional[str] = Query(default=None),
@@ -93,16 +102,33 @@ def list_folder_books(
     folders = _get_folders(runtime)
     for item in folders:
         p = Path(item).expanduser()
-        if p.is_dir():
-            _ensure_roots_include(runtime, p)
-    books = scan_book_folders(folders, selected_folder=folder, kind_filter=kind)
-    return {"books": [b.to_dict() for b in books]}
+        try:
+            if p.is_dir():
+                _ensure_roots_include(runtime, p)
+        except OSError:
+            pass
+    scan = await asyncio.to_thread(
+        scan_book_folders_detailed,
+        folders,
+        selected_folder=folder,
+        kind_filter=kind,
+    )
+    return {
+        "books": [b.to_dict() for b in scan.books],
+        "folder_statuses": [s.to_dict() for s in scan.folder_statuses],
+        "warnings": list(scan.warnings),
+    }
 
 
 def _get_allowed_library_roots(runtime: AppRuntime) -> List[Path]:
-    settings = runtime.settings_service.get_all()
-    raw_folders = default_scan_folders(settings, runtime.outputs_dir)
-    return [Path(f).expanduser().resolve() for f in raw_folders]
+    raw_folders = _get_folders(runtime)
+    roots: List[Path] = []
+    for f in raw_folders:
+        try:
+            roots.append(Path(f).expanduser().resolve())
+        except OSError:
+            continue
+    return roots
 
 
 def _assert_inside_library_roots(candidate: Path, runtime: AppRuntime) -> Path:
@@ -114,20 +140,29 @@ def _assert_inside_library_roots(candidate: Path, runtime: AppRuntime) -> Path:
 
 
 @router.get("/books")
-def list_library_books(
+async def list_library_books(
     request: Request,
     folder: Optional[str] = Query(default=None),
     kind: Optional[str] = Query(default=None),
 ) -> Dict[str, Any]:
-    """Scan configured book folders and output directories using sidecar metadata."""
+    """Dynamically scan ONLY the user's configured Main Book Folders using ``.abogen.json``."""
     runtime = _get_runtime(request)
-    settings = runtime.settings_service.get_all()
-    folders = default_scan_folders(settings, runtime.outputs_dir)
+    folders = _get_folders(runtime)
     for item in folders:
         p = Path(item).expanduser()
-        if p.is_dir():
-            _ensure_roots_include(runtime, p)
-    books = scan_book_folders(folders, selected_folder=folder, kind_filter=kind)
+        try:
+            if p.is_dir():
+                _ensure_roots_include(runtime, p)
+        except OSError:
+            pass
+
+    scan = await asyncio.to_thread(
+        scan_book_folders_detailed,
+        folders,
+        selected_folder=folder,
+        kind_filter=kind,
+    )
+
     jobs_by_audio: Dict[str, str] = {}
     for job in runtime.job_manager.list_jobs(limit=500):
         if job.result.audio_path:
@@ -137,7 +172,7 @@ def list_library_books(
                 pass
 
     out: List[Dict[str, Any]] = []
-    for item in books:
+    for item in scan.books:
         d = item.to_dict()
         if not d.get("job_id"):
             try:
@@ -158,7 +193,13 @@ def list_library_books(
             else None
         )
         out.append(d)
-    return {"books": out}
+
+    return {
+        "books": out,
+        "folders": folders,
+        "folder_statuses": [s.to_dict() for s in scan.folder_statuses],
+        "warnings": list(scan.warnings),
+    }
 
 
 @router.get("/folders/audio")
@@ -175,20 +216,31 @@ def stream_folder_audio(request: Request, path: str = Query(...)) -> FileRespons
     )
 
 
-@router.get("/folders/cover")
-def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
+@router.get("/folders/epub")
+def stream_folder_epub(request: Request, path: str = Query(...)) -> FileResponse:
     runtime = _get_runtime(request)
     candidate = _assert_inside_library_roots(Path(path), runtime)
-    if not candidate.is_file() or candidate.suffix.lower() not in ALL_LIBRARY_EXTENSIONS:
-        raise HTTPException(status_code=404, detail="Book not found")
+    if not candidate.is_file() or candidate.suffix.lower() != ".epub":
+        raise HTTPException(status_code=404, detail="EPUB file not found")
+    return FileResponse(
+        path=candidate,
+        filename=candidate.name,
+        media_type="application/epub+zip",
+    )
 
+
+def _locate_folder_cover(
+    candidate: Path,
+    sidecar: Optional[Dict[str, Any]] = None,
+) -> Optional[Tuple[Optional[Path], Optional[bytes], str]]:
+    """Return ``(file_path, image_bytes, media_type)`` when a book cover exists."""
     if candidate.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
-        sidecar = read_book_sidecar(candidate)
-        if sidecar and sidecar.get("cover_path"):
-            cp = Path(sidecar["cover_path"])
+        resolved_sidecar = sidecar if sidecar is not None else read_book_sidecar(candidate)
+        if resolved_sidecar and resolved_sidecar.get("cover_path"):
+            cp = Path(resolved_sidecar["cover_path"])
             if cp.is_file():
                 media_type, _ = mimetypes.guess_type(str(cp))
-                return FileResponse(cp, media_type=media_type or "image/jpeg")
+                return cp, None, media_type or "image/jpeg"
 
         for ext in (".jpg", ".jpeg", ".png", ".webp"):
             for sib in (
@@ -198,7 +250,7 @@ def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
             ):
                 if sib.is_file():
                     media_type, _ = mimetypes.guess_type(str(sib))
-                    return FileResponse(sib, media_type=media_type or "image/jpeg")
+                    return sib, None, media_type or "image/jpeg"
 
         try:
             from mutagen import File as MutagenFile  # type: ignore[import-untyped]
@@ -207,14 +259,14 @@ def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
             tags = getattr(mf, "tags", None)
             if tags:
                 if "covr" in tags and tags["covr"]:
-                    covr = tags["covr"][0]
-                    return Response(content=bytes(covr), media_type="image/jpeg")
+                    return None, bytes(tags["covr"][0]), "image/jpeg"
                 for k in tags.keys():
                     if str(k).startswith("APIC"):
                         apic = tags[k]
-                        return Response(
-                            content=bytes(getattr(apic, "data", b"")),
-                            media_type=getattr(apic, "mime", "image/jpeg") or "image/jpeg",
+                        return (
+                            None,
+                            bytes(getattr(apic, "data", b"")),
+                            getattr(apic, "mime", "image/jpeg") or "image/jpeg",
                         )
         except Exception:
             pass
@@ -228,11 +280,41 @@ def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
             meta = extract_book_metadata_epub(book)
             cover_bytes = meta.get("cover_image")
             if cover_bytes:
-                return Response(content=cover_bytes, media_type="image/jpeg")
+                return None, bytes(cover_bytes), "image/jpeg"
         except Exception:
             pass
 
-    raise HTTPException(status_code=404, detail="Cover image not found")
+    return None
+
+
+@router.get("/folders/cover")
+def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
+    runtime = _get_runtime(request)
+    candidate = _assert_inside_library_roots(Path(path), runtime)
+    if not candidate.is_file() or candidate.suffix.lower() not in ALL_LIBRARY_EXTENSIONS:
+        raise HTTPException(status_code=404, detail="Book not found")
+
+    cover = _locate_folder_cover(candidate)
+    if cover is None:
+        raise HTTPException(status_code=404, detail="Cover image not found")
+
+    file_path, image_bytes, media_type = cover
+    if file_path is not None:
+        return FileResponse(file_path, media_type=media_type)
+    return Response(content=image_bytes or b"", media_type=media_type)
+
+
+def _match_chapter_for_time(chapters: List[Dict[str, Any]], t: float) -> Dict[str, Any]:
+    """Match a cue timestamp ``t`` to its chapter using half-open intervals."""
+    for idx, ch in enumerate(chapters):
+        start = float(ch.get("start", 0.0))
+        end = float(ch.get("end", 1e12))
+        is_last = idx == len(chapters) - 1
+        if start <= t < end or (is_last and start <= t <= end):
+            return ch
+    if t >= float(chapters[-1].get("end", 0.0)):
+        return chapters[-1]
+    return chapters[0]
 
 
 @router.get("/folders/reader/manifest")
@@ -261,6 +343,16 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
                 subtitle_path = sib
                 break
 
+    epub_path: Optional[Path] = None
+    if sidecar.get("epub_path"):
+        ep = Path(sidecar["epub_path"])
+        if ep.is_file():
+            epub_path = ep
+    if epub_path is None:
+        sib_ep = candidate.with_suffix(".epub")
+        if sib_ep.is_file():
+            epub_path = sib_ep
+
     cues: List[Dict[str, Any]] = []
     if subtitle_path is not None:
         from abogen.domain.subtitle_parser import parse_subtitle_file
@@ -269,15 +361,8 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
         for cue in parsed:
             if chapters:
                 t = float(cue.get("start", 0.0))
-                ch_match = next(
-                    (
-                        ch
-                        for ch in chapters
-                        if float(ch.get("start", 0.0)) <= t <= float(ch.get("end", 1e12))
-                    ),
-                    chapters[0],
-                )
-                cue["chapter_index"] = max(0, int(ch_match.get("index", 0)))
+                ch_match = _match_chapter_for_time(chapters, t)
+                cue["chapter_index"] = max(0, int(ch_match.get("chapter_index", ch_match.get("index", 0))))
             else:
                 cue["chapter_index"] = 0
         cues = parsed
@@ -301,6 +386,12 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
             ch.setdefault("status", "ready")
 
     encoded_path = urllib.parse.quote(str(candidate), safe="")
+    has_cover = _locate_folder_cover(candidate, sidecar) is not None
+    epub_url = (
+        f"/api/library/folders/epub?path={urllib.parse.quote(str(epub_path), safe='')}"
+        if epub_path is not None
+        else None
+    )
     return {
         "job_id": str(sidecar.get("job_id") or ""),
         "book_id": book_id,
@@ -310,8 +401,8 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
         "progress": 1.0,
         "is_live": False,
         "audio_url": f"/api/library/folders/audio?path={encoded_path}",
-        "cover_url": f"/api/library/folders/cover?path={encoded_path}",
-        "epub_url": None,
+        "cover_url": f"/api/library/folders/cover?path={encoded_path}" if has_cover else None,
+        "epub_url": epub_url,
         "subtitle_urls": [],
         "chapters": chapters,
         "live_chunks": [],

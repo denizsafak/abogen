@@ -17,27 +17,59 @@ export interface FormattedWordToken {
 
 const ATTACHING_PUNCT_RE = /^[.,!?;:%)\]\}”’»›…]+$/;
 const CONTRACTION_RE = /^['’](?:s|t|re|ve|ll|d|m)|^n['’]t$/i;
-const OPENING_PUNCT_CHARS = new Set(["(", "[", "{", "“", "‘", "«", "‹", "$", "€", "£"]);
+const OPENING_PUNCT_CHARS = new Set(["(", "[", "{", "“", "‘", "«", "‹", "$", "€", "£", "¥"]);
+const CURRENCY_LEADING_CHARS = new Set(["$", "€", "£", "¥"]);
 
 /**
  * Compute natural inter-word spacing for word-level karaoke tokens so
- * trailing punctuation, contractions, and opening quotes never float with
- * awkward extra spaces.
+ * trailing punctuation, contractions, currency signs, and ASCII/curly quotes
+ * never float with awkward extra spaces.
  */
 export function formatWordSpacing(
   words: { text: string; start: number; end: number }[],
 ): FormattedWordToken[] {
   const out: FormattedWordToken[] = [];
+  let inAsciiDoubleQuote = false;
+  let inAsciiSingleQuote = false;
+
   for (let i = 0; i < words.length; i += 1) {
     const raw = words[i];
     const trimmed = raw.text.trim();
     if (!trimmed) continue;
 
     const prevText = out.length > 0 ? out[out.length - 1].text : "";
+    const prevLast = prevText.length > 0 ? prevText[prevText.length - 1] : "";
+    const prevWasOpeningAsciiDouble = prevLast === '"' && inAsciiDoubleQuote;
+    const prevWasOpeningAsciiSingle = prevLast === "'" && inAsciiSingleQuote;
     const prevEndsOpening =
-      prevText.length > 0 && OPENING_PUNCT_CHARS.has(prevText[prevText.length - 1]);
+      OPENING_PUNCT_CHARS.has(prevLast) ||
+      prevWasOpeningAsciiDouble ||
+      prevWasOpeningAsciiSingle;
+
+    let isClosingQuote = false;
+    if (trimmed === '"') {
+      if (inAsciiDoubleQuote) {
+        isClosingQuote = true;
+        inAsciiDoubleQuote = false;
+      } else {
+        inAsciiDoubleQuote = true;
+      }
+    } else if (trimmed === "'") {
+      if (inAsciiSingleQuote) {
+        isClosingQuote = true;
+        inAsciiSingleQuote = false;
+      } else {
+        inAsciiSingleQuote = true;
+      }
+    }
+
+    const isCurrencySuffix =
+      CURRENCY_LEADING_CHARS.has(trimmed) && /^\d/.test(prevText);
     const isAttaching =
-      ATTACHING_PUNCT_RE.test(trimmed) || CONTRACTION_RE.test(trimmed);
+      ATTACHING_PUNCT_RE.test(trimmed) ||
+      CONTRACTION_RE.test(trimmed) ||
+      isClosingQuote ||
+      isCurrencySuffix;
 
     const spaceBefore = out.length > 0 && !prevEndsOpening && !isAttaching;
     out.push({
@@ -48,6 +80,44 @@ export function formatWordSpacing(
     });
   }
   return out;
+}
+
+/**
+ * Compute per-word search match mask supporting multi-word phrases even when
+ * a cue is split into individual word tokens.
+ */
+export function wordSearchMatchMask(
+  formattedWords: FormattedWordToken[],
+  rawQuery: string,
+): boolean[] {
+  const mask = formattedWords.map(() => false);
+  const needle = rawQuery.trim().toLowerCase();
+  if (!needle || formattedWords.length === 0) return mask;
+
+  const ranges: { start: number; end: number }[] = [];
+  let joined = "";
+  for (let i = 0; i < formattedWords.length; i += 1) {
+    const w = formattedWords[i];
+    if (w.spaceBefore && joined.length > 0) joined += " ";
+    const s = joined.length;
+    joined += w.text;
+    ranges.push({ start: s, end: joined.length });
+  }
+
+  const lower = joined.toLowerCase();
+  let cursor = 0;
+  while (cursor < lower.length) {
+    const idx = lower.indexOf(needle, cursor);
+    if (idx === -1) break;
+    const matchEnd = idx + needle.length;
+    for (let i = 0; i < ranges.length; i += 1) {
+      if (ranges[i].end > idx && ranges[i].start < matchEnd) {
+        mask[i] = true;
+      }
+    }
+    cursor = idx + Math.max(1, needle.length);
+  }
+  return mask;
 }
 
 /**

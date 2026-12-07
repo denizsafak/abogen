@@ -7,7 +7,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from abogen.adapters.http.runtime import AppRuntime
@@ -91,7 +91,10 @@ def _build_book_meta(job: ManagedJob) -> Dict[str, Any]:
         speed = max(0.5, float(job.request.speed or 1.0))
         duration_seconds = round(job.state.total_chars / (15.0 * speed), 1)
 
-    has_cover = bool(job.request.cover.path and Path(job.request.cover.path).is_file())
+    has_cover = bool(
+        job.request.cover.data
+        or (job.request.cover.path and Path(job.request.cover.path).is_file())
+    )
     if not has_cover and job.request.source_path:
         has_cover = Path(job.request.source_path).suffix.lower() == ".epub"
 
@@ -328,27 +331,30 @@ def reorder_job(job_id: str, payload: ReorderJobRequest, request: Request) -> di
 
 
 @router.get("/{job_id}/cover")
-def get_job_cover(job_id: str, request: Request) -> FileResponse:
+def get_job_cover(job_id: str, request: Request) -> Response:
     runtime = _get_runtime(request)
     job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    if job.request.cover.path and Path(job.request.cover.path).is_file():
-        return FileResponse(
-            Path(job.request.cover.path),
+    if job.request.cover.data:
+        return Response(
+            content=job.request.cover.data,
             media_type=job.request.cover.mime or "image/jpeg",
+            headers={"Cache-Control": "no-store"},
         )
 
-    cover_cache = runtime.uploads_dir / "covers" / f"job_{job_id}.jpg"
-    if cover_cache.is_file():
-        return FileResponse(cover_cache, media_type="image/jpeg")
+    if job.request.cover.path and Path(job.request.cover.path).is_file():
+        return Response(
+            content=Path(job.request.cover.path).read_bytes(),
+            media_type=job.request.cover.mime or "image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
 
     if job.request.source_path and Path(job.request.source_path).is_file():
         src = Path(job.request.source_path)
         if src.suffix.lower() == ".epub":
             try:
-                import ebooklib
                 from ebooklib import epub
                 from abogen.domain.metadata_extraction import extract_book_metadata_epub
 
@@ -356,9 +362,11 @@ def get_job_cover(job_id: str, request: Request) -> FileResponse:
                 meta = extract_book_metadata_epub(book)
                 cover_bytes = meta.get("cover_image")
                 if cover_bytes:
-                    cover_cache.parent.mkdir(parents=True, exist_ok=True)
-                    cover_cache.write_bytes(cover_bytes)
-                    return FileResponse(cover_cache, media_type="image/jpeg")
+                    return Response(
+                        content=cover_bytes,
+                        media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store"},
+                    )
             except Exception:
                 pass
 
@@ -401,7 +409,11 @@ def _merge_job_chapters(job: ManagedJob, meta_json: Dict[str, Any], live_data: D
     for idx in range(count):
         req_ch = req_chapters[idx] if idx < len(req_chapters) else {}
         comp_ch = next(
-            (c for c in completed_chapters if int(c.get("chapter_index", int(c.get("index", 1)) - 1)) == idx),
+            (
+                c
+                for c in completed_chapters
+                if int(c.get("chapter_index", c.get("index", 0))) == idx
+            ),
             completed_chapters[idx] if idx < len(completed_chapters) else None,
         )
         live_ch = next((c for c in live_chapters if int(c.get("index", -1)) == idx), None)
@@ -546,7 +558,39 @@ def reader_manifest(job_id: str, request: Request) -> dict:
     live_data = runtime.job_manager.get_live_manifest(job_id)
     live_chunks = list(live_data.get("chunks") or [])
     chapters = _merge_job_chapters(job, metadata_payload, live_data)
-    cues = list(live_data.get("cues") or [])
+    cues: List[Dict[str, Any]] = []
+
+    # For completed jobs, prefer final parsed subtitle cues over live chunk cues.
+    if job.state.status == JobStatus.COMPLETED and job.result.subtitle_paths:
+        sub_path = Path(job.result.subtitle_paths[0])
+        if sub_path.is_file():
+            from abogen.domain.subtitle_parser import parse_subtitle_file
+
+            parsed_cues = parse_subtitle_file(sub_path)
+            if chapters:
+                for cue in parsed_cues:
+                    t = float(cue.get("start", 0.0))
+                    ch_match = next(
+                        (
+                            ch
+                            for ch in chapters
+                            if float(ch.get("start") if ch.get("start") is not None else 0.0)
+                            <= t
+                            <= float(ch.get("end") if ch.get("end") is not None else 1e12)
+                        ),
+                        chapters[0],
+                    )
+                    cue["chapter_index"] = max(
+                        0,
+                        int(ch_match.get("chapter_index", ch_match.get("index", 0))),
+                    )
+            else:
+                for cue in parsed_cues:
+                    cue["chapter_index"] = 0
+            cues = parsed_cues
+
+    if not cues:
+        cues = list(live_data.get("cues") or [])
 
     if not cues and job.result.subtitle_paths:
         sub_path = Path(job.result.subtitle_paths[0])
@@ -561,12 +605,15 @@ def reader_manifest(job_id: str, request: Request) -> dict:
                         (
                             ch
                             for ch in chapters
-                            if float(ch.get("start", 0.0)) <= t <= float(ch.get("end", 1e12))
+                            if float(ch.get("start") if ch.get("start") is not None else 0.0)
+                            <= t
+                            <= float(ch.get("end") if ch.get("end") is not None else 1e12)
                         ),
                         chapters[0],
                     )
                     cue["chapter_index"] = max(
-                        0, int(ch_match.get("chapter_index", int(ch_match.get("index", 1)) - 1))
+                        0,
+                        int(ch_match.get("chapter_index", ch_match.get("index", 0))),
                     )
             else:
                 for cue in parsed_cues:
@@ -604,19 +651,18 @@ def reader_manifest(job_id: str, request: Request) -> dict:
 
 
 @router.get("/{job_id}/reader/chunks/{chunk_index}")
-def reader_live_chunk(job_id: str, chunk_index: int, request: Request) -> FileResponse:
+def reader_live_chunk(job_id: str, chunk_index: int, request: Request) -> Response:
     runtime = _get_runtime(request)
     job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    chunk_path = runtime.job_manager.get_live_chunk_path(job_id, chunk_index)
-    if chunk_path is None or not chunk_path.is_file():
+    chunk_bytes = runtime.job_manager.get_live_chunk_bytes(job_id, chunk_index)
+    if chunk_bytes is None:
         raise HTTPException(status_code=404, detail=f"Live chunk {chunk_index} not found")
-    return FileResponse(
-        path=chunk_path,
-        filename=chunk_path.name,
+    return Response(
+        content=chunk_bytes,
         media_type="audio/wav",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "no-store"},
     )
 
 

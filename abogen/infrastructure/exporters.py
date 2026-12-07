@@ -130,9 +130,17 @@ class ExportService:
     ) -> None:
         """Embed metadata and chapters into M4B file using FFmpeg + Mutagen."""
         from abogen.domain.config_types import CoverConfig
+        temp_cover_file: Optional[Path] = None
         if isinstance(cover, CoverConfig):
             cover_path = cover.path
             cover_mime = cover.mime
+            if (cover_path is None or not cover_path.exists()) and cover.data:
+                import tempfile
+                ext = ".png" if (cover_mime or "").endswith("png") else ".jpg"
+                with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+                    tf.write(cover.data)
+                    temp_cover_file = Path(tf.name)
+                cover_path = temp_cover_file
         ffmetadata_path = self.write_ffmetadata_file(audio_path, metadata, chapters)
         
         metadata_args = self._metadata_to_ffmpeg_args(metadata)
@@ -184,6 +192,11 @@ class ExportService:
         if ffmetadata_path and ffmetadata_path.exists():
             try:
                 ffmetadata_path.unlink()
+            except OSError:
+                pass
+        if temp_cover_file and temp_cover_file.exists():
+            try:
+                temp_cover_file.unlink()
             except OSError:
                 pass
         

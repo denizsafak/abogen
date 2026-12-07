@@ -44,6 +44,7 @@ export function ApiProviderModal({
   const [modelsText, setModelsText] = useState("");
   const [voicesText, setVoicesText] = useState("alloy");
   const [timeoutSec, setTimeoutSec] = useState("60");
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [presetKey, setPresetKey] = useState("");
 
@@ -473,6 +474,43 @@ export function ApiProviderModal({
                 </div>
               </div>
               <Switch checked={enabled} onChange={setEnabled} />
+            </div>
+
+            <div className="border-t border-[var(--c-border)] pt-3">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="text-xs font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
+              >
+                {showAdvanced ? "Hide Advanced Options" : "Show Advanced Options (Description & Timeout)"}
+              </button>
+              {showAdvanced && (
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-xs font-medium text-[var(--c-ink-2)]">
+                      Description (optional)
+                    </span>
+                    <Input
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Short note shown in provider details"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs font-medium text-[var(--c-ink-2)]">
+                      Request Timeout (seconds)
+                    </span>
+                    <Input
+                      type="number"
+                      min={5}
+                      max={300}
+                      value={timeoutSec}
+                      onChange={(e) => setTimeoutSec(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

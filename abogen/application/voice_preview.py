@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import threading
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import numpy as np
-import soundfile as sf
+
+from abogen.application.memory_audio import encode_pcm_to_wav_bytes
 
 from abogen.domain.audio_helpers import to_float32
 from abogen.domain.device import select_device as _select_device
@@ -220,9 +220,7 @@ def generate_preview_wav(
         raise RuntimeError("Preview could not be generated")
 
     audio_data = np.concatenate(audio_chunks)
-    buffer = io.BytesIO()
-    sf.write(buffer, audio_data, output_rate, format="WAV")
-    return buffer.getvalue()
+    return encode_pcm_to_wav_bytes(audio_data, output_rate)
 
 
 __all__ = [

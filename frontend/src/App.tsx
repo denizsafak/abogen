@@ -45,6 +45,7 @@ function AppRoutes() {
         <Route path="/new/:draftId" element={<NewAudiobookPage />} />
         <Route path="/library" element={<LibraryPage />} />
         <Route path="/library/reader" element={<ReaderPage />} />
+        <Route path="/listen/:sessionId" element={<ReaderPage mode="listen-only" />} />
         <Route path="/books/:jobId" element={<BookDetailPage />} />
         <Route path="/books/:jobId/reader" element={<ReaderPage />} />
         <Route path="/voices" element={<VoicesPage />} />

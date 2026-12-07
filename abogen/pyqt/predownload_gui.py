@@ -21,7 +21,15 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import QThread, pyqtSignal
 
+try:
+    from abogen.bootstrap import bootstrap_process
+
+    bootstrap_process(register_shutdown=False)
+except Exception:
+    pass
+
 from abogen.constants import COLORS
+from abogen.domain.model_paths import find_cached_hf_file
 from abogen.tts_plugin.utils import get_voices
 from abogen.spacy_utils import SPACY_MODELS
 import abogen.hf_tracker
@@ -107,7 +115,7 @@ class PreDownloadWorker(QThread):
     def _download_kokoro_voices(self) -> None:
         self._voices_success = True
         try:
-            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+            from huggingface_hub import hf_hub_download
         except Exception:
             self.progress.emit(
                 "voice", "warning", "huggingface_hub not installed, skipping voices..."
@@ -121,7 +129,7 @@ class PreDownloadWorker(QThread):
                 self._voices_success = False
                 return
             filename = f"voices/{voice}.pt"
-            if try_to_load_from_cache(repo_id=self._repo_id, filename=filename):
+            if find_cached_hf_file(self._repo_id, filename) is not None:
                 self.progress.emit(
                     "voice",
                     "installed",
@@ -144,7 +152,7 @@ class PreDownloadWorker(QThread):
     def _download_kokoro_model(self) -> None:
         self._model_success = True
         try:
-            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+            from huggingface_hub import hf_hub_download
         except Exception:
             self.progress.emit(
                 "model", "warning", "huggingface_hub not installed, skipping model..."
@@ -156,7 +164,7 @@ class PreDownloadWorker(QThread):
                 self._model_success = False
                 return
             category = "config" if fname == "config.json" else "model"
-            if try_to_load_from_cache(repo_id=self._repo_id, filename=fname):
+            if find_cached_hf_file(self._repo_id, fname) is not None:
                 self.progress.emit(
                     category, "installed", f"file {fname} already present"
                 )
@@ -460,44 +468,16 @@ class PreDownloadDialog(QDialog):
     def _check_kokoro_voices(self) -> Tuple[bool, List[str]]:
         """Return (ok, missing_list) for Kokoro voices check."""
         missing = []
-        try:
-            from huggingface_hub import try_to_load_from_cache
-
-            for voice in get_voices("kokoro"):
-                if not try_to_load_from_cache(
-                    repo_id="hexgrad/Kokoro-82M", filename=f"voices/{voice}.pt"
-                ):
-                    missing.append(voice)
-        except Exception:
-            # If HF missing, report all as missing
-            return False, list(get_voices("kokoro"))
+        for voice in get_voices("kokoro"):
+            if find_cached_hf_file("hexgrad/Kokoro-82M", f"voices/{voice}.pt") is None:
+                missing.append(voice)
         return (len(missing) == 0), missing
 
     def _check_kokoro_model(self) -> bool:
-        try:
-            from huggingface_hub import try_to_load_from_cache
-
-            return (
-                try_to_load_from_cache(
-                    repo_id="hexgrad/Kokoro-82M", filename="kokoro-v1_0.pth"
-                )
-                is not None
-            )
-        except Exception:
-            return False
+        return find_cached_hf_file("hexgrad/Kokoro-82M", "kokoro-v1_0.pth") is not None
 
     def _check_kokoro_config(self) -> bool:
-        try:
-            from huggingface_hub import try_to_load_from_cache
-
-            return (
-                try_to_load_from_cache(
-                    repo_id="hexgrad/Kokoro-82M", filename="config.json"
-                )
-                is not None
-            )
-        except Exception:
-            return False
+        return find_cached_hf_file("hexgrad/Kokoro-82M", "config.json") is not None
 
     def _check_spacy_models(self) -> bool:
         unique = _unique_sorted_models()

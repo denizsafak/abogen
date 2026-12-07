@@ -210,36 +210,75 @@ def remove_profile(name: str) -> None:
     delete_profile(name)
 
 
+def import_profiles_detailed(
+    data: Any,
+    *,
+    replace_existing: bool = False,
+) -> Dict[str, Any]:
+    """Validate and merge profiles from wrapped, flat, or single-profile JSON payloads.
+
+    Returns ``{"imported": [...], "skipped": [...], "conflicts": [...], "errors": [...]}``.
+    Raises ``ValueError`` when the payload is malformed or contains zero valid profiles.
+    """
+    if not isinstance(data, dict):
+        raise ValueError("Voice mix file must contain a JSON object.")
+
+    raw_map: Any = data
+    if "abogen_voice_profiles" in data:
+        raw_map = data["abogen_voice_profiles"]
+    elif "voices" in data and ("name" in data or "language" in data or "provider" in data):
+        # Single-profile object form: {"name": "...", "language": "a", "voices": [...]}
+        single_name = str(data.get("name") or "Imported Mix").strip()
+        raw_map = {single_name: data}
+
+    if not isinstance(raw_map, dict) or not raw_map:
+        raise ValueError("No voice mixes found in this file.")
+
+    current = load_profiles()
+    imported: List[str] = []
+    skipped: List[str] = []
+    conflicts: List[str] = []
+    errors: List[str] = []
+    candidates: Dict[str, Dict[str, Any]] = {}
+
+    for raw_name, entry in raw_map.items():
+        name = str(raw_name or "").strip()
+        if not name:
+            errors.append("Skipped an entry with an empty mix name.")
+            continue
+        normalized = normalize_profile_entry(entry)
+        if not normalized:
+            errors.append(f"Mix '{name}' has no valid voice weights.")
+            continue
+        if name in current and not replace_existing:
+            conflicts.append(name)
+            skipped.append(name)
+            continue
+        candidates[name] = normalized
+
+    if not candidates and not conflicts:
+        raise ValueError(errors[0] if errors else "No valid Kokoro voice mixes were found.")
+
+    if candidates:
+        current.update(candidates)
+        save_profiles(current)
+        imported.extend(candidates.keys())
+
+    return {
+        "imported": imported,
+        "skipped": skipped,
+        "conflicts": conflicts,
+        "errors": errors,
+    }
+
+
 def import_profiles_data(data: Dict, *, replace_existing: bool = False) -> List[str]:
     """Merge profiles from a dictionary structure and persist them.
 
     Returns the list of profile names that were added or updated.
     """
-
-    if not isinstance(data, dict):
-        raise ValueError("Invalid profile payload")
-
-    if "abogen_voice_profiles" in data:
-        data = data["abogen_voice_profiles"]
-
-    if not isinstance(data, dict):
-        raise ValueError("Invalid profile payload")
-
-    current = load_profiles()
-    updated: List[str] = []
-    for name, entry in data.items():
-        normalized = normalize_profile_entry(entry)
-        if not normalized:
-            continue
-        if name in current and not replace_existing:
-            # skip duplicates unless explicit replacement is requested
-            continue
-        current[name] = normalized
-        updated.append(name)
-
-    if updated:
-        save_profiles(current)
-    return updated
+    result = import_profiles_detailed(data, replace_existing=replace_existing)
+    return list(result["imported"])
 
 
 def export_profiles_payload(names: Iterable[str] | None = None) -> Dict[str, Dict]:

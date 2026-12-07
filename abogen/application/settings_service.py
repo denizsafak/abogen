@@ -32,6 +32,22 @@ _INTEGRATION_SECRETS: Dict[str, tuple[str, ...]] = {
 }
 
 
+def mask_secret_value(value: Any) -> str:
+    """Mask literal secret strings while preserving env-var references or blanks."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.startswith("{env:") or text.startswith("$"):
+        return text
+    if len(text) <= 4:
+        return "••••"
+    return f"{text[:2]}••••{text[-2:]}"
+
+
+def _is_masked_placeholder(value: Any) -> bool:
+    return isinstance(value, str) and "•" in value
+
+
 def _default_load() -> Dict[str, Any]:
     from abogen.utils import load_config
 
@@ -57,6 +73,8 @@ def _apply_legacy_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
         merged["default_voice"] = merged["selected_voice"]
     if "output_format" not in merged and "selected_format" in merged:
         merged["output_format"] = merged["selected_format"]
+    if merged.get("subtitle_format") == "ass_centered":
+        merged["subtitle_format"] = "ass_centered_wide"
     return merged
 
 
@@ -112,11 +130,32 @@ class SettingsService:
         result["integrations"] = integrations
         return result
 
+    def get_public_all(self) -> Dict[str, Any]:
+        """Return settings safe for HTTP responses with secrets masked."""
+        data = self.get_all()
+        llm_key = str(data.get("llm_api_key") or "").strip()
+        data["llm_api_key_set"] = bool(llm_key)
+        data["llm_api_key"] = mask_secret_value(llm_key)
+
+        integrations = dict(data.get("integrations") or {})
+        for name, secret_fields in _INTEGRATION_SECRETS.items():
+            if name not in integrations or not isinstance(integrations[name], Mapping):
+                continue
+            entry = dict(integrations[name])
+            for secret_key in secret_fields:
+                raw_secret = str(entry.get(secret_key) or "").strip()
+                entry[f"{secret_key}_set"] = bool(raw_secret)
+                entry[secret_key] = mask_secret_value(raw_secret)
+            integrations[name] = entry
+        data["integrations"] = integrations
+        return data
+
     def update(self, patch: Mapping[str, Any]) -> Dict[str, Any]:
         errors: Dict[str, str] = {}
+        clear_llm = bool(patch.get("clear_llm_api_key", False))
         for key, value in patch.items():
-            if key == "integrations":
-                if not isinstance(value, Mapping):
+            if key in {"integrations", "clear_llm_api_key", "llm_api_key_set"}:
+                if key == "integrations" and not isinstance(value, Mapping):
                     errors["integrations"] = "integrations must be an object"
                 continue
             if get_setting(key) is None:
@@ -135,9 +174,20 @@ class SettingsService:
 
         # Apply validated top-level settings
         for key, value in patch.items():
-            if key == "integrations":
+            if key in {"integrations", "clear_llm_api_key", "llm_api_key_set"}:
+                continue
+            if key == "llm_api_key":
+                if clear_llm:
+                    raw_cfg["llm_api_key"] = ""
+                elif value is None or str(value).strip() == "" or _is_masked_placeholder(value):
+                    raw_cfg["llm_api_key"] = current_all.get("llm_api_key", "")
+                else:
+                    raw_cfg["llm_api_key"] = normalize_setting_value(key, value, defaults)
                 continue
             raw_cfg[key] = normalize_setting_value(key, value, defaults)
+
+        if clear_llm and "llm_api_key" not in patch:
+            raw_cfg["llm_api_key"] = ""
 
         # Merge integrations safely (preserving secrets unless explicitly cleared)
         if "integrations" in patch:
@@ -148,9 +198,11 @@ class SettingsService:
                 merged = dict(existing_integrations.get(name) or {})
                 secret_fields = _INTEGRATION_SECRETS.get(str(name), ())
                 for sub_k, sub_v in incoming.items():
-                    if sub_k.startswith("clear_"):
+                    if sub_k.startswith("clear_") or sub_k.endswith("_set"):
                         continue
-                    if sub_k in secret_fields and (sub_v is None or sub_v == ""):
+                    if sub_k in secret_fields and (
+                        sub_v is None or sub_v == "" or _is_masked_placeholder(sub_v)
+                    ):
                         clear_flag = incoming.get(f"clear_{sub_k}", False)
                         if clear_flag:
                             merged[sub_k] = ""
@@ -186,4 +238,5 @@ class SettingsService:
 __all__ = [
     "SettingsService",
     "SettingsValidationError",
+    "mask_secret_value",
 ]

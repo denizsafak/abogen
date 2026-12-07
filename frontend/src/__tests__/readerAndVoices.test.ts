@@ -6,6 +6,7 @@ import {
   formatWordSpacing,
   groupCuesIntoParagraphs,
   splitTextHighlightSegments,
+  wordSearchMatchMask,
   type SearchableChapterGroup,
 } from "../components/reader/readerSearch.ts";
 import {
@@ -179,7 +180,7 @@ test("isVoiceSelected matches custom Kokoro mixes across profile:, speaker:, bar
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart"), false);
 });
 
-test("squircleMath computes exact Apple continuous curves, per-corner radii, pill clamping, and concentric nesting", () => {
+test("squircleMath computes exact continuous curves, per-corner radii, pill clamping, and concentric nesting", () => {
   // Unclamped: edge run-up starts at 1.528665 * r and emits 3 cubic Beziers per corner (12 total)
   const path = getContinuousRectPath(200, 100, 20);
   const expectedLead = (20 * CONTINUOUS_RUNUP).toFixed(2);
@@ -212,4 +213,25 @@ test("squircleMath computes exact Apple continuous curves, per-corner radii, pil
   const se = getSuperellipsePath(100, 100, 4.5, 32);
   assert.ok(se.startsWith("M "));
   assert.ok(se.endsWith(" Z"));
+});
+
+test("readerSearch handles multi-word phrase matches and ASCII quote/currency spacing", () => {
+  const words = formatWordSpacing([
+    { text: '"', start: 0, end: 0.1 },
+    { text: "Twenty", start: 0.1, end: 0.4 },
+    { text: "dollars", start: 0.4, end: 0.8 },
+    { text: '"', start: 0.8, end: 0.9 },
+    { text: ",", start: 0.9, end: 1.0 },
+    { text: "$", start: 1.0, end: 1.1 },
+    { text: "20", start: 1.1, end: 1.4 },
+    { text: ".", start: 1.4, end: 1.5 },
+  ]);
+
+  const reconstructed = words
+    .map((w, idx) => (idx > 0 && w.spaceBefore ? ` ${w.text}` : w.text))
+    .join("");
+  assert.equal(reconstructed, '"Twenty dollars", $20.');
+
+  const mask = wordSearchMatchMask(words, "twenty dollars");
+  assert.deepEqual(mask, [false, true, true, false, false, false, false, false]);
 });

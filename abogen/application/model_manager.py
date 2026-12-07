@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from abogen.application.events import EventBus, ModelDownloadEvent
+from abogen.domain.model_paths import find_cached_hf_file
 from abogen.spacy_utils import SPACY_MODELS
 from abogen.tts_plugin.utils import get_voices
 
@@ -94,17 +95,19 @@ class ModelManager:
         if self._hf_cache_check is not None and self._hf_download is not None:
             return self._hf_cache_check, self._hf_download
         try:
-            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+            from huggingface_hub import hf_hub_download
 
             cache_fn = self._hf_cache_check or (
-                lambda repo_id, filename: try_to_load_from_cache(repo_id=repo_id, filename=filename)
+                lambda repo_id, filename: find_cached_hf_file(repo_id, filename) is not None
             )
             dl_fn = self._hf_download or (
                 lambda repo_id, filename: hf_hub_download(repo_id=repo_id, filename=filename)
             )
             return cache_fn, dl_fn
         except Exception:
-            return None, None
+            if self._hf_cache_check is not None:
+                return self._hf_cache_check, self._hf_download
+            return (lambda repo_id, filename: find_cached_hf_file(repo_id, filename) is not None), None
 
     def get_status(self) -> ModelsStatusSummary:
         cache_fn, _ = self._resolve_hf_helpers()
@@ -113,7 +116,10 @@ class ModelManager:
             if cache_fn is None:
                 return False
             try:
-                return bool(cache_fn(KOKORO_REPO_ID, filename))
+                res = cache_fn(KOKORO_REPO_ID, filename)
+                if isinstance(res, bool):
+                    return res
+                return isinstance(res, str) and bool(res)
             except Exception:
                 return False
 

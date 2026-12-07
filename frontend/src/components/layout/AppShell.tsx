@@ -54,7 +54,7 @@ const NAV_ITEMS = [
 
 function getHeaderTitle(pathname: string): string {
   if (pathname === "/" || pathname.startsWith("/new")) return STRINGS.nav.newAudiobook;
-  if (pathname.includes("/reader")) return "Reader";
+  if (pathname.includes("/reader") || pathname.startsWith("/listen/")) return "Reader";
   if (pathname.startsWith("/library")) return STRINGS.nav.library;
   if (pathname.startsWith("/voices")) return STRINGS.nav.voices;
   if (pathname.startsWith("/settings")) return STRINGS.nav.settings;
@@ -98,6 +98,7 @@ export function AppShell({
   const activeJobs = jobs.filter((j) =>
     ["pending", "running", "paused"].includes(j.state.status)
   );
+  const actuallyRunning = activeJobs.some((j) => j.state.status === "running");
   const runningJob = activeJobs.find((j) => j.state.status === "running") ?? activeJobs[0];
   const failedCount = jobs.filter((j) => j.state.status === "failed").length;
   const ringProgress = runningJob ? Math.max(0.05, Math.min(1, runningJob.state.progress)) : 0;
@@ -126,7 +127,8 @@ export function AppShell({
   }, []);
 
   const sectionTitle = getHeaderTitle(location.pathname);
-  const isReaderRoute = location.pathname.includes("/reader");
+  const isReaderRoute =
+    location.pathname.includes("/reader") || location.pathname.startsWith("/listen/");
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
@@ -199,8 +201,8 @@ export function AppShell({
         })}
       </nav>
 
-      {/* Footer Status & Utilities */}
-      <div className="border-t border-[var(--c-border)] p-2 space-y-1">
+      {/* Footer Status & Utilities (no top border per design) */}
+      <div className="px-2 pb-2.5 pt-1 space-y-1">
         <div className={cn("flex items-center gap-1", collapsed && "flex-col")}>
           {!collapsed && (
             <div className="flex flex-1 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] text-[var(--c-ink-3)]">
@@ -346,7 +348,7 @@ export function AppShell({
                     ? `${failedCount} failed`
                     : STRINGS.nav.activity}
               </span>
-              {activeJobs.length > 0 && (
+              {actuallyRunning && (
                 <span className="h-1.5 w-1.5 rounded-full bg-[var(--c-accent)] live-pulse-dot" />
               )}
             </button>

@@ -3,6 +3,7 @@ import type { SettingSchemaItem } from "../../api/types";
 import { useTheme, type ThemeMode } from "../../lib/theme";
 import { FolderPicker } from "../FolderPicker";
 import { Badge, Button, Input, Select, Switch, Textarea, cn } from "../ui";
+import { LanguageSelect } from "../voices/LanguageSelect";
 import { LanguageFlagIcon } from "../voices/VoiceIcons";
 
 const SEGMENTED_KEYS = new Set([
@@ -61,16 +62,17 @@ function ThemeSegmentedControl({
   );
 }
 
-const KOKORO_LANGUAGES = [
-  { code: "a", label: "English (US)" },
-  { code: "b", label: "English (UK)" },
-  { code: "e", label: "Spanish" },
-  { code: "f", label: "French" },
-  { code: "h", label: "Hindi" },
-  { code: "i", label: "Italian" },
-  { code: "j", label: "Japanese" },
-  { code: "p", label: "Portuguese" },
-  { code: "z", label: "Chinese" },
+const DEFAULT_LANGUAGE_OPTIONS = [
+  { code: "en-US", label: "English (US)" },
+  { code: "en-GB", label: "English (UK)" },
+  { code: "es", label: "Spanish" },
+  { code: "fr", label: "French" },
+  { code: "de", label: "German" },
+  { code: "hi", label: "Hindi" },
+  { code: "it", label: "Italian" },
+  { code: "ja", label: "Japanese" },
+  { code: "pt-BR", label: "Portuguese (BR)" },
+  { code: "zh", label: "Chinese" },
 ];
 
 interface NumericSliderSpec {
@@ -164,12 +166,34 @@ export function SettingsField({
       );
     }
 
+    // 3b. Default language dropdown with flag icons
+    if (item.key === "default_language") {
+      return (
+        <LanguageSelect
+          value={String(value ?? item.default ?? "en-US")}
+          onChange={(val) => onChange(val)}
+          options={DEFAULT_LANGUAGE_OPTIONS}
+          ariaLabel={title}
+        />
+      );
+    }
+
     // 4. Random cast languages -> Multi-select chips
     if (item.key === "speaker_random_languages") {
       const selected = new Set(Array.isArray(value) ? value.map(String) : []);
       return (
         <div className="flex flex-wrap gap-1.5">
-          {KOKORO_LANGUAGES.map((lang) => {
+          {[
+            { code: "a", label: "English (US)" },
+            { code: "b", label: "English (UK)" },
+            { code: "e", label: "Spanish" },
+            { code: "f", label: "French" },
+            { code: "h", label: "Hindi" },
+            { code: "i", label: "Italian" },
+            { code: "j", label: "Japanese" },
+            { code: "p", label: "Portuguese" },
+            { code: "z", label: "Chinese" },
+          ].map((lang) => {
             const active = selected.has(lang.code);
             return (
               <button

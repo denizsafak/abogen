@@ -20,11 +20,12 @@ import {
 } from "../components/studio/BookSettingsPanel";
 import { ChapterEditorModal } from "../components/studio/ChapterEditorModal";
 import { StagedBookCard } from "../components/studio/StagedBookCard";
-import { Badge, Button, Card, Input, Modal, Select, Switch, Textarea, cn } from "../components/ui";
+import { Badge, Button, Input, Modal, Select, Switch, Textarea, cn } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
 import { getPlatformBridge } from "../lib/bridge";
 import { CORNER_RADIUS, Squircle } from "../lib/squircle";
+import { clearStudioDraft, getStudioSession, updateStudioSession } from "../lib/studioSession";
 import { useToast } from "../lib/toast";
 
 type IntakeTab = "upload" | "calibre" | "paste";
@@ -72,7 +73,10 @@ function optionsFromSettings(settings?: Record<string, unknown>): StudioOptionsS
       typeof settings.default_voice === "string" && settings.default_voice
         ? settings.default_voice
         : DEFAULT_STUDIO_OPTIONS.voice,
-    language: DEFAULT_STUDIO_OPTIONS.language,
+    language:
+      typeof settings.default_language === "string" && settings.default_language
+        ? settings.default_language
+        : DEFAULT_STUDIO_OPTIONS.language,
     speed: typeof settings.speed === "number" ? settings.speed : DEFAULT_STUDIO_OPTIONS.speed,
     supertonic_total_steps:
       typeof settings.supertonic_total_steps === "number"
@@ -137,15 +141,17 @@ export function NewAudiobookPage() {
   const { success, error: toastError } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const initialTabParam = searchParams.get("source") === "calibre" ? "calibre" : "upload";
+  const savedSession = useMemo(() => getStudioSession(), []);
+  const initialTabParam =
+    searchParams.get("source") === "calibre" ? "calibre" : savedSession.intakeTab;
   const [intakeTab, setIntakeTab] = useState<IntakeTab>(initialTabParam);
   const [dragOver, setDragOver] = useState(false);
-  const [stagedDraft, setStagedDraft] = useState<DraftDTO | null>(null);
+  const [stagedDraft, setStagedDraft] = useState<DraftDTO | null>(savedSession.stagedDraft);
   const [stagingBusy, setStagingBusy] = useState(false);
-  const [submitting, setSubmitting] = useState<"live" | "queue" | null>(null);
+  const [submitting, setSubmitting] = useState<"listen" | "live" | "queue" | null>(null);
 
-  const [pasteTitle, setPasteTitle] = useState("");
-  const [pasteText, setPasteText] = useState("");
+  const [pasteTitle, setPasteTitle] = useState(savedSession.pasteTitle);
+  const [pasteText, setPasteText] = useState(savedSession.pasteText);
 
   const [chapterModalOpen, setChapterModalOpen] = useState(false);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
@@ -154,8 +160,8 @@ export function NewAudiobookPage() {
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   // Calibre state
-  const [calibreQuery, setCalibreQuery] = useState("");
-  const [calibreHref, setCalibreHref] = useState<string | undefined>(undefined);
+  const [calibreQuery, setCalibreQuery] = useState(savedSession.calibreQuery);
+  const [calibreHref, setCalibreHref] = useState<string | undefined>(savedSession.calibreHref);
   const [importingCalibreHref, setImportingCalibreHref] = useState<string | null>(null);
 
   // Speakers / Pronunciations modal state for staged draft
@@ -202,8 +208,12 @@ export function NewAudiobookPage() {
     () => optionsFromSettings(settingsData?.settings),
     [settingsData]
   );
-  const [options, setOptions] = useState<StudioOptionsState>(DEFAULT_STUDIO_OPTIONS);
-  const [optionsInitialized, setOptionsInitialized] = useState(false);
+  const [options, setOptions] = useState<StudioOptionsState>(
+    () => savedSession.options ?? DEFAULT_STUDIO_OPTIONS
+  );
+  const [optionsInitialized, setOptionsInitialized] = useState(
+    () => savedSession.options !== null || savedSession.optionsCustomized
+  );
 
   useEffect(() => {
     if (settingsData?.settings && !optionsInitialized) {
@@ -211,6 +221,19 @@ export function NewAudiobookPage() {
       setOptionsInitialized(true);
     }
   }, [settingsData, optionsInitialized]);
+
+  // Keep New view session state intact across tab navigation
+  useEffect(() => {
+    updateStudioSession({
+      intakeTab,
+      stagedDraft,
+      pasteTitle,
+      pasteText,
+      options,
+      calibreQuery,
+      calibreHref,
+    });
+  }, [intakeTab, stagedDraft, pasteTitle, pasteText, options, calibreQuery, calibreHref]);
 
   // Load draft from route param if present
   useEffect(() => {
@@ -256,6 +279,7 @@ export function NewAudiobookPage() {
     key: K,
     value: StudioOptionsState[K]
   ) => {
+    updateStudioSession({ optionsCustomized: true });
     setOptions((prev) => ({ ...prev, [key]: value }));
   };
 
@@ -342,6 +366,48 @@ export function NewAudiobookPage() {
         : null,
   });
 
+  const handleListenOnly = async () => {
+    if (!stagedDraft) return;
+    setSubmitting("listen");
+    try {
+      const enabled = stagedDraft.chapters.filter((c) => c.enabled);
+      const sourceChapters = enabled.length > 0 ? enabled : stagedDraft.chapters;
+      const title = String(
+        stagedDraft.metadata_tags?.title ||
+          stagedDraft.original_filename.replace(/\.[^.]+$/, "") ||
+          "Listen Only"
+      );
+      const author = String(
+        stagedDraft.metadata_tags?.artist ||
+          stagedDraft.metadata_tags?.album_artist ||
+          ""
+      );
+      const session = await api.createListenOnlySession({
+        title,
+        author,
+        chapters: sourceChapters.map((c, idx) => ({
+          title: c.title || `Chapter ${idx + 1}`,
+          text: c.text,
+        })),
+        tts_provider: options.tts_provider,
+        tts_model: options.tts_model,
+        voice: options.voice,
+        language: options.language,
+        speed: options.speed,
+        supertonic_total_steps: options.supertonic_total_steps,
+        auto_start: true,
+      });
+      await api.deleteDraft(stagedDraft.id).catch(() => {});
+      clearStudioDraft();
+      setStagedDraft(null);
+      navigate(`/listen/${encodeURIComponent(session.session_id)}`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to start Listen Only");
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
   const handleCommit = async (mode: "live" | "queue") => {
     if (!stagedDraft) return;
     setSubmitting(mode);
@@ -365,13 +431,14 @@ export function NewAudiobookPage() {
 
       const job = await api.commitDraft(stagedDraft.id, buildOverridesPayload());
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      clearStudioDraft();
+      setStagedDraft(null);
+      setPasteText("");
+      setPasteTitle("");
 
       if (mode === "live") {
         navigate(`/books/${encodeURIComponent(job.id)}/reader`);
       } else {
-        setStagedDraft(null);
-        setPasteText("");
-        setPasteTitle("");
         success(STRINGS.studio.addedToQueue, {
           action: {
             label: "View Activity",
@@ -391,6 +458,7 @@ export function NewAudiobookPage() {
     if (stagedDraft) {
       await api.deleteDraft(stagedDraft.id).catch(() => {});
     }
+    clearStudioDraft();
     setStagedDraft(null);
     if (draftId) navigate("/", { replace: true });
   };
@@ -439,6 +507,7 @@ export function NewAudiobookPage() {
               activeVoiceLabel={activeVoiceLabel}
               speed={options.speed}
               submitting={submitting}
+              onListenOnly={() => void handleListenOnly()}
               onStartLive={() => void handleCommit("live")}
               onAddToQueue={() => void handleCommit("queue")}
               onOpenChapters={() => setChapterModalOpen(true)}
@@ -451,36 +520,50 @@ export function NewAudiobookPage() {
               onDraftUpdated={setStagedDraft}
             />
           ) : (
-            <Card className="p-5 space-y-4">
-              {/* Source Intake Tabs */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--c-border)] pb-3">
-                <div className="inline-flex rounded-full border border-[var(--c-border)] bg-[var(--c-elevated)]/65 p-0.5">
-                  {(
-                    [
-                      ["upload", STRINGS.studio.tabUpload],
-                      ["calibre", STRINGS.studio.tabCalibre],
-                      ["paste", STRINGS.studio.tabPaste],
-                    ] as const
-                  ).map(([tabId, label]) => (
-                    <button
-                      key={tabId}
-                      type="button"
-                      onClick={() => setIntakeTab(tabId)}
-                      className={cn(
-                        "rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                        intakeTab === tabId
-                          ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                          : "text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+            <section className="space-y-4">
+              {/* Source Intake Underline Tabs */}
+              <div className="flex items-center gap-5 border-b border-[var(--c-border)]">
+                {(
+                  [
+                    ["upload", STRINGS.studio.tabUpload],
+                    ["calibre", STRINGS.studio.tabCalibre],
+                    ["paste", STRINGS.studio.tabPaste],
+                  ] as const
+                ).map(([tabId, label]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    onClick={() => setIntakeTab(tabId)}
+                    className={cn(
+                      "relative pb-2.5 text-[13px] font-medium transition-colors cursor-pointer",
+                      intakeTab === tabId
+                        ? "text-[var(--c-ink)]"
+                        : "text-[var(--c-ink-3)] hover:text-[var(--c-ink-2)]"
+                    )}
+                  >
+                    {label}
+                    {intakeTab === tabId && (
+                      <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[var(--c-accent)]" />
+                    )}
+                  </button>
+                ))}
               </div>
 
               {intakeTab === "upload" && (
                 <div
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Choose or drop a book file"
+                  onClick={() => {
+                    if (!stagingBusy) void handlePickFile();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if ((e.key === "Enter" || e.key === " ") && !stagingBusy) {
+                      e.preventDefault();
+                      void handlePickFile();
+                    }
+                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     setDragOver(true);
@@ -493,24 +576,26 @@ export function NewAudiobookPage() {
                     if (file) void handleStageFile(file);
                   }}
                   className={cn(
-                    "flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-14 text-center transition-all",
+                    "abogen-shimmer-layer group flex flex-col items-center justify-center rounded-2xl border border-dashed px-6 py-14 text-center transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--c-accent)]",
                     dragOver
-                      ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/40"
-                      : "border-[var(--c-border-strong)] bg-[var(--c-canvas)]/45"
+                      ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/35"
+                      : "border-[var(--c-border-strong)] hover:border-[var(--c-accent)]/60 hover:bg-[var(--c-hover)]"
                   )}
                 >
+                  <span className="abogen-shimmer-sweep" aria-hidden="true" />
                   <input
                     ref={fileInputRef}
                     type="file"
                     accept=".epub,.pdf,.txt,.md,.markdown,.srt,.ass,.vtt"
                     className="hidden"
+                    onClick={(e) => e.stopPropagation()}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) void handleStageFile(file);
                       e.target.value = "";
                     }}
                   />
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--c-elevated)] text-[var(--c-accent)]">
+                  <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--c-border)] text-[var(--c-accent)] transition-transform group-hover:scale-105">
                     {stagingBusy ? (
                       <Sparkles className="h-5 w-5 animate-spin" />
                     ) : (
@@ -527,7 +612,11 @@ export function NewAudiobookPage() {
                     <Button
                       variant="accent"
                       disabled={stagingBusy}
-                      onClick={() => void handlePickFile()}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePickFile();
+                      }}
                     >
                       <FileText className="h-4 w-4" />
                       {STRINGS.studio.chooseFile}
@@ -536,7 +625,11 @@ export function NewAudiobookPage() {
                       <Button
                         variant="secondary"
                         disabled={stagingBusy}
-                        onClick={() => setFileBrowserOpen(true)}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFileBrowserOpen(true);
+                        }}
                       >
                         <FolderOpen className="h-4 w-4" />
                         {STRINGS.studio.browseFolders}
@@ -701,7 +794,36 @@ export function NewAudiobookPage() {
                     onChange={(e) => setPasteText(e.target.value)}
                     placeholder={STRINGS.studio.pasteTextPlaceholder}
                   />
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      variant="secondary"
+                      disabled={stagingBusy || submitting !== null || !pasteText.trim()}
+                      onClick={async () => {
+                        setSubmitting("listen");
+                        try {
+                          const session = await api.createListenOnlySession({
+                            title: pasteTitle.trim() || "Listen Only",
+                            chapters: [{ title: pasteTitle.trim() || "Section 1", text: pasteText }],
+                            tts_provider: options.tts_provider,
+                            tts_model: options.tts_model,
+                            voice: options.voice,
+                            language: options.language,
+                            speed: options.speed,
+                            supertonic_total_steps: options.supertonic_total_steps,
+                            auto_start: true,
+                          });
+                          navigate(`/listen/${encodeURIComponent(session.session_id)}`);
+                        } catch (err) {
+                          toastError(
+                            err instanceof Error ? err.message : "Failed to start Listen Only"
+                          );
+                        } finally {
+                          setSubmitting(null);
+                        }
+                      }}
+                    >
+                      {submitting === "listen" ? "Opening..." : "Listen Only"}
+                    </Button>
                     <Button
                       variant="accent"
                       disabled={stagingBusy || !pasteText.trim()}
@@ -712,7 +834,7 @@ export function NewAudiobookPage() {
                   </div>
                 </div>
               )}
-            </Card>
+            </section>
           )}
         </div>
 

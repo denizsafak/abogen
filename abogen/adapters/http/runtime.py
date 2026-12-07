@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from abogen.application.conversion_ports import ConversionEvents
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_result import ConversionResult
 from abogen.application.conversion_service import run_conversion
 from abogen.application.draft_service import DraftService
+from abogen.application.ephemeral_reader import EphemeralReaderManager
 from abogen.application.events import EventBus
 from abogen.application.job_manager import JobManager
 from abogen.application.model_manager import ModelManager
 from abogen.application.playback_progress import PlaybackProgressStore
 from abogen.application.settings_service import SettingsService
-from abogen.application.storage import SQLiteStore, migrate_legacy_json_state
+from abogen.application.storage import SQLiteStore
 from abogen.utils import (
     get_internal_cache_path,
     get_user_cache_path,
@@ -86,9 +88,14 @@ class AppRuntime:
     auth_token: Optional[str] = None
     allowed_hosts: Set[str] = field(default_factory=lambda: {"127.0.0.1", "localhost", "testserver"})
     shutdown_callback: Optional[Callable[[], None]] = None
+    ephemeral_progress: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    ephemeral_progress_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    ephemeral_reader: Optional[EphemeralReaderManager] = None
 
     def close(self) -> None:
         try:
+            if self.ephemeral_reader is not None:
+                self.ephemeral_reader.close_all()
             self.job_manager.shutdown()
         finally:
             self.store.close()
@@ -109,7 +116,7 @@ def create_default_runtime(
     register_shutdown: bool = True,
     shutdown_callback: Optional[Callable[[], None]] = None,
 ) -> AppRuntime:
-    """Build a wired :class:`AppRuntime` with SQLite persistence and legacy migration."""
+    """Build a wired :class:`AppRuntime` with a dynamic folder-based library."""
     settings_dir = _default_settings_dir()
     resolved_db = Path(db_path) if db_path is not None else (settings_dir / "abogen.db")
 
@@ -127,20 +134,28 @@ def create_default_runtime(
             if item:
                 resolved_roots.append(Path(item).expanduser().resolve())
 
-    store = SQLiteStore(resolved_db)
-    migrate_legacy_json_state(store, _legacy_queue_state_path(settings_dir))
+    # Keep SQLiteStore purely in-memory for the runtime so books, text, metadata,
+    # and library state are never persisted inside app storage.
+    store = SQLiteStore(":memory:")
 
     event_bus = EventBus()
+    settings_service = SettingsService()
     job_manager = JobManager(
         store,
         event_bus,
         runner=runner,
         auto_start=auto_start_worker,
         register_shutdown=register_shutdown,
+        persist_jobs=False,
     )
-    draft_service = DraftService(store, cover_dir=resolved_uploads / "covers")
+    draft_service = DraftService(
+        store,
+        cover_dir=None,
+        persist=False,
+        settings_provider=settings_service.get_all,
+    )
     model_manager = ModelManager(event_bus)
-    settings_service = SettingsService()
+    ephemeral_reader = EphemeralReaderManager(event_bus)
     progress_store = PlaybackProgressStore(resolved_db.parent / "playback_progress.json")
 
     return AppRuntime(
@@ -161,6 +176,7 @@ def create_default_runtime(
         if allowed_hosts is not None
         else {"127.0.0.1", "localhost", "testserver"},
         shutdown_callback=shutdown_callback,
+        ephemeral_reader=ephemeral_reader,
     )
 
 

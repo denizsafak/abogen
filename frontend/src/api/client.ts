@@ -4,12 +4,14 @@ import type {
   BookFolderInfo,
   Capabilities,
   DraftDTO,
+  EphemeralSessionManifest,
   FolderBookItem,
   FsEntry,
   FsListResponse,
   JobChapterDTO,
   JobDTO,
   JobEventDTO,
+  LibraryBooksResponse,
   ModelsStatusResponse,
   PlaybackProgressItem,
   PlaybackProgressResponse,
@@ -17,6 +19,7 @@ import type {
   ProvidersResponse,
   ReaderManifest,
   SettingSchemaItem,
+  SpeakerConfigEntry,
   VoiceCatalogItem,
 } from "./types";
 
@@ -136,7 +139,7 @@ export const api = {
     if (params.folder) qs.set("folder", params.folder);
     if (params.kind) qs.set("kind", params.kind);
     const query = qs.toString();
-    return apiFetch<{ books: FolderBookItem[] }>(
+    return apiFetch<LibraryBooksResponse>(
       query ? `/api/library/books?${query}` : "/api/library/books"
     );
   },
@@ -304,10 +307,20 @@ export const api = {
       { method: "POST", body: JSON.stringify({ name: newName }) }
     ),
   importVoiceProfiles: (data: Record<string, unknown>, replaceExisting = false) =>
-    apiFetch<{ imported: number; profiles: Record<string, Record<string, unknown>> }>(
-      "/api/voices/profiles/import",
-      { method: "POST", body: JSON.stringify({ data, replace_existing: replaceExisting }) }
-    ),
+    apiFetch<{
+      imported: string[];
+      skipped: string[];
+      conflicts: string[];
+      errors: string[];
+      profiles: Record<string, Record<string, unknown>>;
+    }>("/api/voices/profiles/import", {
+      method: "POST",
+      body: JSON.stringify({ data, replace_existing: replaceExisting }),
+    }),
+  exportVoiceProfilesBlob: (names?: string[]) => {
+    const qs = names && names.length > 0 ? `?names=${encodeURIComponent(names.join(","))}` : "";
+    return apiBlob(`/api/voices/profiles/export${qs}`);
+  },
   previewVoice: (payload: {
     text: string;
     voice: string;
@@ -323,14 +336,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getSpeakerConfigs: () =>
-    apiFetch<{ configs: Record<string, Record<string, unknown>> }>("/api/speakers/configs"),
+    apiFetch<{ configs: SpeakerConfigEntry[] }>("/api/speakers/configs"),
   saveSpeakerConfig: (name: string, config: Record<string, unknown>) =>
-    apiFetch<{ status: string; configs: Record<string, Record<string, unknown>> }>(
+    apiFetch<{ status: string; configs: SpeakerConfigEntry[] }>(
       "/api/speakers/configs",
       { method: "POST", body: JSON.stringify({ name, config }) }
     ),
   deleteSpeakerConfig: (name: string) =>
-    apiFetch<{ status: string; configs: Record<string, Record<string, unknown>> }>(
+    apiFetch<{ status: string; configs: SpeakerConfigEntry[] }>(
       `/api/speakers/configs/${encodeURIComponent(name)}`,
       { method: "DELETE" }
     ),
@@ -430,4 +443,64 @@ export const api = {
   resetSettings: () =>
     apiFetch<{ settings: Record<string, unknown> }>("/api/settings/reset", { method: "POST" }),
   getSettingsSchema: () => apiFetch<{ schema: SettingSchemaItem[] }>("/api/settings/schema"),
+  exportSettingsBackup: () => apiBlob("/api/settings/export"),
+  importSettingsBackup: (payload: Record<string, unknown>) =>
+    apiFetch<{
+      ok: boolean;
+      imported_sections: string[];
+      warnings: string[];
+      migrated_from_version: number;
+      secrets_preserved: boolean;
+      settings: Record<string, unknown>;
+    }>("/api/settings/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // Ephemeral Listen-Only Sessions (zero disk/cache storage)
+  createListenOnlySession: (payload: Record<string, unknown>) =>
+    apiFetch<EphemeralSessionManifest>("/api/listen-only/sessions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getListenOnlySession: (sessionId: string) =>
+    apiFetch<EphemeralSessionManifest>(
+      `/api/listen-only/sessions/${encodeURIComponent(sessionId)}`
+    ),
+  updateListenOnlyCursor: (
+    sessionId: string,
+    payload: { chapter_index?: number; sentence_id?: number; paused?: boolean }
+  ) =>
+    apiFetch<EphemeralSessionManifest>(
+      `/api/listen-only/sessions/${encodeURIComponent(sessionId)}/cursor`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  pauseListenOnlySession: (sessionId: string, paused: boolean) =>
+    apiFetch<EphemeralSessionManifest>(
+      `/api/listen-only/sessions/${encodeURIComponent(sessionId)}/pause`,
+      { method: "POST", body: JSON.stringify({ paused }) }
+    ),
+  updateListenOnlyConfig: (
+    sessionId: string,
+    payload: {
+      voice?: string;
+      tts_provider?: string;
+      tts_model?: string;
+      language?: string;
+      speed?: number;
+    }
+  ) =>
+    apiFetch<EphemeralSessionManifest>(
+      `/api/listen-only/sessions/${encodeURIComponent(sessionId)}/config`,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    ),
+  closeListenOnlySession: (sessionId: string) =>
+    apiFetch<{ closed: boolean }>(
+      `/api/listen-only/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    ),
+  fetchListenOnlySentenceAudio: (sessionId: string, sentenceId: number) =>
+    apiBlob(
+      `/api/listen-only/sessions/${encodeURIComponent(sessionId)}/audio/${sentenceId}`
+    ),
 };

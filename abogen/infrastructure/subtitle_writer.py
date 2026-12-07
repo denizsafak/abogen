@@ -312,7 +312,7 @@ def resolve_subtitle_format(
     from abogen.domain.config_types import SubtitleConfig
 
     if isinstance(subtitle, SubtitleConfig):
-        fmt = subtitle.format.value.lower()
+        fmt = (subtitle.style or subtitle.format.value).lower()
         mode_str = subtitle.mode.value
     else:
         fmt = (subtitle or "srt").lower()

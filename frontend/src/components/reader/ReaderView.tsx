@@ -18,14 +18,15 @@ import {
   Minimize2,
   Pause,
   Play,
+  Radio,
   RefreshCw,
   RotateCcw,
   RotateCw,
   Search,
-  Sparkles,
   Volume2,
   X,
 } from "lucide-react";
+import { api } from "../../api/client";
 import type {
   JobChapterDTO,
   ProviderDescriptor,
@@ -33,27 +34,46 @@ import type {
   ReaderCue,
   ReaderManifest,
 } from "../../api/types";
-import { usePresence } from "../../hooks/usePresence";
 import { STRINGS } from "../../i18n/strings";
 import { Squircle } from "../../lib/squircle";
-import { Button, Card, Input, Switch, cn } from "../ui";
+import { Button, Input, Modal, Switch, cn } from "../ui";
 import {
   findChapterCueMatches,
   formatWordSpacing,
   groupCuesIntoParagraphs,
   splitTextHighlightSegments,
+  wordSearchMatchMask,
+  type FormattedWordToken,
 } from "./readerSearch";
 
-export type ReaderPaperTheme = "app" | "paper" | "sepia" | "contrast" | "amoled";
+export type ReaderPaperTheme =
+  | "app"
+  | "paper"
+  | "sepia"
+  | "night"
+  | "contrast"
+  | "amoled";
 export type ReaderFontFamily = "serif" | "sans" | "mono";
 export type ReaderWidth = "compact" | "comfortable" | "wide";
+export type ReaderTextAlign = "left" | "justify";
+export type ReaderHighlightStyle = "fill" | "underline" | "pill" | "focus";
 
 const THEME_CLASSES: Record<ReaderPaperTheme, string> = {
   app: "bg-[var(--c-canvas)] text-[var(--c-ink)]",
   paper: "bg-[#fcfbf8] text-[#1c1917]",
   sepia: "bg-[#f4ecd8] text-[#3d3020]",
+  night: "bg-[#1a1d24] text-[#e5e7eb]",
   contrast: "bg-white text-black",
   amoled: "bg-black text-[#f4f4f5]",
+};
+
+const EPUB_THEME_COLORS: Record<ReaderPaperTheme, { bg: string; fg: string } | null> = {
+  app: null,
+  paper: { bg: "#fcfbf8", fg: "#1c1917" },
+  sepia: { bg: "#f4ecd8", fg: "#3d3020" },
+  night: { bg: "#1a1d24", fg: "#e5e7eb" },
+  contrast: { bg: "#ffffff", fg: "#000000" },
+  amoled: { bg: "#000000", fg: "#f4f4f5" },
 };
 
 const WIDTH_CLASSES: Record<ReaderWidth, string> = {
@@ -65,20 +85,31 @@ const WIDTH_CLASSES: Record<ReaderWidth, string> = {
 const FONT_CLASSES: Record<ReaderFontFamily, string> = {
   serif: "reader-prose",
   sans: "reader-sans",
-  mono: "font-mono",
+  mono: "reader-mono font-mono",
 };
+
+const SPEED_PRESETS = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0];
 
 export interface ReaderViewProps {
   manifest: ReaderManifest;
   jobChapters: JobChapterDTO[];
   providers: ProviderDescriptor[];
   canEditChapters?: boolean;
+  isListenOnly?: boolean;
+  listenOnlyActiveCueId?: number | null;
+  listenOnlyVoiceLabel?: string;
   playing: boolean;
   waitingForChunk: boolean;
   currentTime: number;
   duration: number;
+  playbackRate?: number;
+  initialReaderSettings?: Record<string, unknown>;
+  onChangePlaybackRate?: (rate: number) => void;
+  onChangeListenOnlyVoice?: () => void;
   onTogglePlay: () => void;
   onSeek: (seconds: number) => void;
+  onSelectCue?: (cueId: number) => void;
+  onSelectChapter?: (chapterIndex: number) => void;
   onSkipBy: (delta: number) => void;
   onOpenChapterVoicePicker: (chapterIndex: number) => void;
   onRegenerateChapter: (chapterIndex: number) => void;
@@ -97,6 +128,7 @@ function scrollElementInContainer(
   container: HTMLDivElement | null,
   el: HTMLElement | null | undefined,
   behavior: ScrollBehavior,
+  onProgrammaticScroll?: () => void,
 ) {
   if (!container || !el) return;
   const cRect = container.getBoundingClientRect();
@@ -106,10 +138,36 @@ function scrollElementInContainer(
     (eRect.top - cRect.top) -
     cRect.height / 2 +
     eRect.height / 2;
+  onProgrammaticScroll?.();
   container.scrollTo({
     top: Math.max(0, targetTop),
     behavior,
   });
+}
+
+/**
+ * Determine a single non-flickering active word index inside an active cue.
+ * Holds the most recently spoken word across tiny inter-word pauses instead
+ * of flashing off between words.
+ */
+function findActiveWordIndex(
+  words: FormattedWordToken[],
+  currentTime: number,
+): number {
+  if (words.length === 0) return -1;
+  let lastPassed = -1;
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    if (currentTime >= w.start && currentTime <= w.end) {
+      return i;
+    }
+    if (w.start <= currentTime) {
+      lastPassed = i;
+    } else {
+      break;
+    }
+  }
+  return lastPassed;
 }
 
 interface ChapterGroupData {
@@ -126,8 +184,12 @@ const ChapterSection = memo(function ChapterSection({
   normalizedSearch,
   currentTime,
   lineSpacing,
+  textAlign,
+  highlightStyle,
+  wordHighlight,
   canEditChapters,
-  onSeek,
+  isListenOnly,
+  onSeekCue,
   onResetScrollAway,
   onOpenFixModal,
   onRegisterCue,
@@ -139,19 +201,30 @@ const ChapterSection = memo(function ChapterSection({
   normalizedSearch: string;
   currentTime: number;
   lineSpacing: number;
+  textAlign: ReaderTextAlign;
+  highlightStyle: ReaderHighlightStyle;
+  wordHighlight: boolean;
   canEditChapters: boolean;
-  onSeek: (sec: number) => void;
+  isListenOnly: boolean;
+  onSeekCue: (cue: ReaderCue) => void;
   onResetScrollAway: () => void;
   onOpenFixModal: (word: string, chapterIndex: number) => void;
   onRegisterCue: (id: number, node: HTMLSpanElement | null) => void;
 }) {
-  const paragraphs = useMemo(
-    () => groupCuesIntoParagraphs(group.cues),
+  const visibleCues = useMemo(
+    () => group.cues.filter((c) => !c.is_heading),
     [group.cues],
+  );
+  const paragraphs = useMemo(
+    () => groupCuesIntoParagraphs(visibleCues),
+    [visibleCues],
   );
 
   return (
-    <section className="space-y-6">
+    <section
+      data-chapter-index={group.chapterIndex}
+      className="space-y-6"
+    >
       <div className="border-b border-current/12 pb-3 space-y-1">
         <div className="font-sans text-[10.5px] font-semibold uppercase tracking-[0.14em] opacity-45">
           Chapter {orderNumber}
@@ -165,19 +238,38 @@ const ChapterSection = memo(function ChapterSection({
         {paragraphs.map((para, pIdx) => (
           <p
             key={para[0]?.id ?? pIdx}
-            style={{ lineHeight: lineSpacing }}
+            style={{ lineHeight: lineSpacing, textAlign }}
             className="text-pretty"
           >
             {para.map((cue, cIdx) => {
               const isActive = cue.id === activeCueId;
+              const isGenerating = isListenOnly && cue.status === "generating";
               const isMatch =
                 normalizedSearch.length > 0 &&
                 cue.text.toLowerCase().includes(normalizedSearch);
               const isFocusedMatch = cue.id === activeMatchCueId;
               const formattedWords =
-                cue.words && cue.words.length > 0
+                wordHighlight && cue.words && cue.words.length > 0
                   ? formatWordSpacing(cue.words)
                   : null;
+              const activeWordIdx =
+                isActive && formattedWords
+                  ? findActiveWordIndex(formattedWords, currentTime)
+                  : -1;
+              const wordSearchMask =
+                formattedWords && normalizedSearch
+                  ? wordSearchMatchMask(formattedWords, normalizedSearch)
+                  : null;
+
+              const dimFocus =
+                highlightStyle === "focus" && activeCueId !== null && !isActive && !isGenerating;
+
+              const activeCueClass =
+                highlightStyle === "underline"
+                  ? "underline decoration-2 decoration-[var(--c-accent)] underline-offset-4"
+                  : highlightStyle === "pill"
+                    ? "rounded-md bg-[var(--c-accent)]/16 px-1 -mx-0.5"
+                    : "rounded-[3px] bg-[var(--c-accent)]/10";
 
               return (
                 <span key={cue.id}>
@@ -197,25 +289,26 @@ const ChapterSection = memo(function ChapterSection({
                       const sel = window.getSelection()?.toString().trim();
                       if (sel) return;
                       onResetScrollAway();
-                      onSeek(cue.start);
+                      onSeekCue(cue);
                     }}
-                    title="Click to listen from here"
+                    title={
+                      isGenerating
+                        ? "Preparing audio for this sentence..."
+                        : "Click to listen from here"
+                    }
                     className={cn(
-                      "rounded-[3px] transition-colors duration-150 cursor-pointer hover:bg-current/[0.06]",
-                      isActive && "bg-[var(--c-accent)]/10",
+                      "rounded-[3px] transition-all duration-150 cursor-pointer hover:bg-current/[0.06]",
+                      isActive && activeCueClass,
+                      isGenerating && "abogen-sentence-loading",
+                      dimFocus && "opacity-55",
                       isMatch && !isActive && "bg-amber-400/20",
                       isFocusedMatch && "ring-1 ring-[var(--c-accent)]",
                     )}
                   >
                     {formattedWords
                       ? formattedWords.map((w, wi) => {
-                          const wActive =
-                            isActive &&
-                            currentTime >= w.start &&
-                            currentTime <= w.end;
-                          const wSearchMatch =
-                            normalizedSearch.length > 0 &&
-                            w.text.toLowerCase().includes(normalizedSearch);
+                          const wActive = isActive && wi === activeWordIdx;
+                          const wSearchMatch = Boolean(wordSearchMask?.[wi]);
 
                           return (
                             <span key={wi}>
@@ -234,7 +327,10 @@ const ChapterSection = memo(function ChapterSection({
                                 }}
                                 className={cn(
                                   "rounded-[3px] transition-colors duration-100",
-                                  wActive && "bg-[var(--c-accent)]/28",
+                                  wActive &&
+                                    (highlightStyle === "underline"
+                                      ? "bg-[var(--c-accent)]/18"
+                                      : "bg-[var(--c-accent)]/28"),
                                   !wActive && wSearchMatch && "bg-amber-400/30",
                                 )}
                               >
@@ -272,20 +368,30 @@ const ChapterSection = memo(function ChapterSection({
 });
 
 /**
- * Serene, distraction-free Book Reader & Synchronized Player studio with a
- * fixed viewport shell, left collapsible chapters sidebar, independently
- * scrollable editorial prose, non-shifting active word highlights that preserve
- * text color, and smooth animated popovers.
+ * Minimal, customizable Book Reader and Synchronized Player view.
+ * Places the Chapters button on the right side of the top bar while keeping
+ * the collapsible Chapters drawer on the left. Supports standard/live books
+ * and zero-storage Listen Only sessions.
  */
 export function ReaderView({
   manifest,
   jobChapters,
   canEditChapters = true,
+  isListenOnly = false,
+  listenOnlyActiveCueId = null,
+  listenOnlyVoiceLabel,
   playing,
+  waitingForChunk,
   currentTime,
   duration,
+  playbackRate = 1.0,
+  initialReaderSettings,
+  onChangePlaybackRate,
+  onChangeListenOnlyVoice,
   onTogglePlay,
   onSeek,
+  onSelectCue,
+  onSelectChapter,
   onSkipBy,
   onOpenChapterVoicePicker,
   onRegenerateChapter,
@@ -298,6 +404,8 @@ export function ReaderView({
   const renditionRef = useRef<Rendition | null>(null);
   const cueRefs = useRef<Map<number, HTMLSpanElement>>(new Map());
   const controlsRef = useRef<HTMLDivElement | null>(null);
+  const programmaticScrollAtRef = useRef(0);
+  const persistTimerRef = useRef<number | null>(null);
 
   const [fullScreen, setFullScreen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(() =>
@@ -313,8 +421,13 @@ export function ReaderView({
   const [fontSizePx, setFontSizePx] = useState(19);
   const [lineSpacing, setLineSpacing] = useState(1.85);
   const [widthMode, setWidthMode] = useState<ReaderWidth>("comfortable");
+  const [textAlign, setTextAlign] = useState<ReaderTextAlign>("left");
+  const [highlightStyle, setHighlightStyle] =
+    useState<ReaderHighlightStyle>("fill");
+  const [wordHighlight, setWordHighlight] = useState(true);
   const [followAlong, setFollowAlong] = useState(true);
   const [userScrolledAway, setUserScrolledAway] = useState(false);
+  const hydratedPrefsRef = useRef(false);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [matchIdx, setMatchIdx] = useState(0);
@@ -322,7 +435,7 @@ export function ReaderView({
     null,
   );
 
-  // Contextual pronunciation fix popover
+  // Contextual pronunciation fix dialog
   const [selectionWord, setSelectionWord] = useState<{
     word: string;
     chapterIndex: number;
@@ -335,10 +448,76 @@ export function ReaderView({
   } | null>(null);
   const [fixPronunciation, setFixPronunciation] = useState("");
   const [savingPron, setSavingPron] = useState(false);
-  const { mounted: fixModalMounted, visible: fixModalVisible } = usePresence(
-    fixModalWord !== null,
-    180,
+
+  // Hydrate Reader settings once from Settings API response
+  useEffect(() => {
+    if (!initialReaderSettings || hydratedPrefsRef.current) return;
+    hydratedPrefsRef.current = true;
+    const s = initialReaderSettings;
+    if (
+      typeof s.reader_theme === "string" &&
+      s.reader_theme in THEME_CLASSES
+    ) {
+      setPaperTheme(s.reader_theme as ReaderPaperTheme);
+    }
+    if (
+      typeof s.reader_font_family === "string" &&
+      s.reader_font_family in FONT_CLASSES
+    ) {
+      setFontFamily(s.reader_font_family as ReaderFontFamily);
+    }
+    if (typeof s.reader_font_size === "number") {
+      setFontSizePx(Math.min(30, Math.max(14, s.reader_font_size)));
+    }
+    if (typeof s.reader_line_spacing === "number") {
+      setLineSpacing(Math.min(2.3, Math.max(1.4, s.reader_line_spacing)));
+    }
+    if (
+      typeof s.reader_width === "string" &&
+      s.reader_width in WIDTH_CLASSES
+    ) {
+      setWidthMode(s.reader_width as ReaderWidth);
+    }
+    if (s.reader_text_align === "left" || s.reader_text_align === "justify") {
+      setTextAlign(s.reader_text_align);
+    }
+    if (
+      s.reader_highlight_style === "fill" ||
+      s.reader_highlight_style === "underline" ||
+      s.reader_highlight_style === "pill" ||
+      s.reader_highlight_style === "focus"
+    ) {
+      setHighlightStyle(s.reader_highlight_style);
+    }
+    if (typeof s.reader_word_highlight === "boolean") {
+      setWordHighlight(s.reader_word_highlight);
+    }
+    if (typeof s.reader_auto_scroll === "boolean") {
+      setFollowAlong(s.reader_auto_scroll);
+    }
+  }, [initialReaderSettings]);
+
+  const persistReaderPref = useCallback(
+    (patch: Record<string, unknown>) => {
+      if (isListenOnly) return;
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+      persistTimerRef.current = window.setTimeout(() => {
+        persistTimerRef.current = null;
+        void api.patchSettings(patch).catch(() => {});
+      }, 300);
+    },
+    [isListenOnly],
   );
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+    };
+  }, []);
 
   const cues = manifest.cues ?? [];
   const chapters: ReaderChapter[] =
@@ -352,6 +531,12 @@ export function ReaderView({
 
   const activeCue = useMemo(() => {
     if (cues.length === 0) return null;
+    if (isListenOnly && listenOnlyActiveCueId !== null) {
+      return cues.find((c) => c.id === listenOnlyActiveCueId) ?? null;
+    }
+    if (!playing && currentTime <= 0.05) {
+      return null;
+    }
     const hit = cues.find((c) => currentTime >= c.start && currentTime <= c.end);
     if (hit) return hit;
     let lastPassed: ReaderCue | null = null;
@@ -360,20 +545,29 @@ export function ReaderView({
       else break;
     }
     return lastPassed ?? cues[0];
-  }, [cues, currentTime]);
+  }, [cues, isListenOnly, listenOnlyActiveCueId, playing, currentTime]);
 
   const activeCueId = activeCue?.id ?? null;
   const activeCueChapterIndex = activeCue?.chapter_index ?? null;
 
   const activeChapterIdx = useMemo(() => {
     if (chapters.length === 0) return 0;
+    if (isListenOnly && activeCueChapterIndex !== null) {
+      const matched = chapters.findIndex((c) => c.index === activeCueChapterIndex);
+      if (matched !== -1) return matched;
+    }
     const hit = chapters.findIndex(
       (c) =>
         currentTime >= c.start &&
         currentTime < (c.end > c.start ? c.end : Number.POSITIVE_INFINITY),
     );
-    return hit === -1 ? 0 : hit;
-  }, [chapters, currentTime]);
+    if (hit !== -1) return hit;
+    let lastPassed = 0;
+    for (let i = 0; i < chapters.length; i += 1) {
+      if ((chapters[i].start ?? 0) <= currentTime) lastPassed = i;
+    }
+    return lastPassed;
+  }, [chapters, currentTime, isListenOnly, activeCueChapterIndex]);
 
   // Fullscreen API + Keyboard shortcuts
   useEffect(() => {
@@ -431,7 +625,6 @@ export function ReaderView({
     }
   };
 
-  // Close Aa & Search popovers on outside click
   useEffect(() => {
     if (!appearanceOpen && !searchOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -454,8 +647,37 @@ export function ReaderView({
       scrollContainerRef.current,
       el,
       playing ? "smooth" : "auto",
+      () => {
+        programmaticScrollAtRef.current = Date.now();
+      },
     );
   }, [activeCueId, followAlong, userScrolledAway, playing]);
+
+  const applyEpubPreferences = useCallback(
+    (rendition: Rendition | null) => {
+      if (!rendition) return;
+      rendition.themes.fontSize(`${Math.round((fontSizePx / 18) * 100)}%`);
+      const palette = EPUB_THEME_COLORS[paperTheme];
+      const fontStack =
+        fontFamily === "mono"
+          ? "'IBM Plex Mono', ui-monospace, monospace"
+          : fontFamily === "sans"
+            ? "'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif"
+            : "'Source Serif 4', ui-serif, Georgia, serif";
+      try {
+        rendition.themes.override("font-family", fontStack);
+        rendition.themes.override("line-height", String(lineSpacing));
+        rendition.themes.override("text-align", textAlign);
+        if (palette) {
+          rendition.themes.override("background", palette.bg);
+          rendition.themes.override("color", palette.fg);
+        }
+      } catch {
+        // ignore if rendition has not finished attaching
+      }
+    },
+    [fontSizePx, paperTheme, fontFamily, lineSpacing, textAlign],
+  );
 
   // EPUB 3 render when selected
   useEffect(() => {
@@ -468,7 +690,7 @@ export function ReaderView({
       spread: "none",
     });
     renditionRef.current = rendition;
-    void rendition.display();
+    void rendition.display().then(() => applyEpubPreferences(rendition));
     book.loaded.navigation
       .then((nav) => setEpubToc(nav.toc ?? []))
       .catch(() => setEpubToc([]));
@@ -480,15 +702,11 @@ export function ReaderView({
         // ignore
       }
     };
-  }, [viewMode, manifest.epub_url]);
+  }, [viewMode, manifest.epub_url, applyEpubPreferences]);
 
   useEffect(() => {
-    if (renditionRef.current) {
-      renditionRef.current.themes.fontSize(
-        `${Math.round((fontSizePx / 18) * 100)}%`,
-      );
-    }
-  }, [fontSizePx]);
+    applyEpubPreferences(renditionRef.current);
+  }, [applyEpubPreferences]);
 
   const groupedChapters = useMemo<ChapterGroupData[]>(() => {
     if (cues.length === 0) return [];
@@ -533,62 +751,73 @@ export function ReaderView({
       scrollContainerRef.current,
       cueRefs.current.get(activeMatchCueId),
       "smooth",
+      () => {
+        programmaticScrollAtRef.current = Date.now();
+      },
     );
   }, [activeMatchCueId]);
 
   const sidebarChapters = useMemo(() => {
     const source = jobChapters.length > 0 ? jobChapters : chapters;
-    return source.map((ch, idx) => {
-      const jobCh = ch as JobChapterDTO;
-      const rawStatus = jobCh.status;
-      const inferredReady =
-        rawStatus === "ready" ||
-        (rawStatus === undefined &&
-          (!manifest.is_live || groupedChapters.some((g) => g.chapterIndex === idx)));
-      const normalizedStatus: "ready" | "generating" | "pending" =
-        inferredReady
+    return source.map((c, idx) => {
+      const baseReady = "ready" in c ? (c.ready ?? true) : c.status === "ready";
+      const ready =
+        isListenOnly ||
+        (baseReady &&
+          (!manifest.is_live ||
+            groupedChapters.some((g) => g.chapterIndex === idx)));
+      const status = isListenOnly
+        ? "ready"
+        : ready
           ? "ready"
-          : rawStatus === "generating"
+          : c.status === "generating"
             ? "generating"
-            : manifest.is_live
-              ? "pending"
-              : "ready";
+            : "pending";
       return {
-        index: typeof ch.index === "number" ? ch.index : idx,
-        title: ch.title || `Chapter ${idx + 1}`,
-        start: ch.start ?? 0,
-        status: normalizedStatus,
+        index: c.index ?? idx,
+        title: c.title || `Chapter ${idx + 1}`,
+        start: Number(c.start ?? 0),
+        end: Number(c.end ?? 0),
+        ready,
+        status,
       };
     });
-  }, [jobChapters, chapters, manifest.is_live, groupedChapters]);
+  }, [jobChapters, chapters, manifest.is_live, groupedChapters, isListenOnly]);
 
   const pendingChapters = useMemo(
     () => sidebarChapters.filter((ch) => ch.status !== "ready"),
     [sidebarChapters],
   );
 
-  const handleTextSelection = useCallback(
-    (chapterIndex: number) => {
-      if (!canEditChapters) {
-        setSelectionWord(null);
-        return;
-      }
-      const sel = window.getSelection();
-      const selected = sel?.toString().trim() ?? "";
-      if (!selected || selected.length > 48 || !sel || sel.rangeCount === 0) {
-        setSelectionWord(null);
-        return;
-      }
-      const rect = sel.getRangeAt(0).getBoundingClientRect();
-      setSelectionWord({
-        word: selected.replace(/^[.,!?;:"'()]+|[.,!?;:"'()]+$/g, ""),
-        chapterIndex,
-        x: Math.min(window.innerWidth - 180, Math.max(16, rect.left)),
-        y: Math.max(16, rect.top - 42),
-      });
-    },
-    [canEditChapters],
-  );
+  const handleTextSelection = useCallback(() => {
+    if (!canEditChapters) {
+      setSelectionWord(null);
+      return;
+    }
+    const sel = window.getSelection();
+    const selected = sel?.toString().trim() ?? "";
+    if (!selected || selected.length > 48 || !sel || sel.rangeCount === 0) {
+      setSelectionWord(null);
+      return;
+    }
+    const anchor = sel.anchorNode;
+    const anchorEl =
+      anchor instanceof Element ? anchor : anchor?.parentElement ?? null;
+    const sectionEl = anchorEl?.closest("[data-chapter-index]");
+    const rawChapterAttr = sectionEl?.getAttribute("data-chapter-index");
+    const chapterIndex =
+      rawChapterAttr !== null && rawChapterAttr !== undefined
+        ? Number(rawChapterAttr) || 0
+        : activeChapterIdx;
+
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    setSelectionWord({
+      word: selected.replace(/^[.,!?;:"'()]+|[.,!?;:"'()]+$/g, ""),
+      chapterIndex,
+      x: Math.min(window.innerWidth - 180, Math.max(16, rect.left)),
+      y: Math.max(16, rect.top - 42),
+    });
+  }, [canEditChapters, activeChapterIdx]);
 
   const openFixModal = useCallback((word: string, chapterIndex: number) => {
     setSelectionWord(null);
@@ -605,22 +834,37 @@ export function ReaderView({
     else cueRefs.current.delete(id);
   }, []);
 
+  const handleSeekCue = useCallback(
+    (cue: ReaderCue) => {
+      if (isListenOnly && onSelectCue) {
+        onSelectCue(cue.id);
+      } else {
+        onSeek(cue.start);
+      }
+    },
+    [isListenOnly, onSelectCue, onSeek],
+  );
+
   const scrollToPendingState = (chapterTitle?: string) => {
     if (chapterTitle) setPendingNoticeChapter(chapterTitle);
-    setFollowAlong(false);
     setUserScrolledAway(true);
     if (pendingSectionRef.current) {
       scrollElementInContainer(
         scrollContainerRef.current,
         pendingSectionRef.current,
         "smooth",
+        () => {
+          programmaticScrollAtRef.current = Date.now();
+        },
       );
     }
   };
 
-  const backTarget = manifest.job_id
-    ? `/books/${encodeURIComponent(manifest.job_id)}`
-    : "/library";
+  const backTarget = isListenOnly
+    ? "/new"
+    : manifest.job_id
+      ? `/books/${encodeURIComponent(manifest.job_id)}`
+      : "/library";
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const readPercent =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
@@ -633,25 +877,14 @@ export function ReaderView({
         fullScreen ? "fixed inset-0 z-[70] h-screen w-screen" : "h-full min-h-0 flex-1",
       )}
     >
-      {/* Fixed Studio Reader Header */}
+      {/* Minimal Top Reader Bar (Chapters button on RIGHT, panel stays on LEFT) */}
       <header
         className={cn(
-          "relative flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--c-border)] bg-[var(--c-surface)] px-3 sm:px-5 transition-opacity",
+          "relative z-40 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--c-border)] bg-[var(--c-surface)] px-3 sm:px-5 transition-opacity",
           fullScreen && "opacity-85 hover:opacity-100 focus-within:opacity-100",
         )}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Button
-            size="sm"
-            variant={chaptersOpen ? "secondary" : "ghost"}
-            onClick={() => setChaptersOpen((o) => !o)}
-            title={STRINGS.reader.chapters}
-            aria-label={STRINGS.reader.chapters}
-          >
-            <List className="h-4 w-4" />
-            <span className="hidden md:inline">{STRINGS.reader.chapters}</span>
-          </Button>
-
           {!fullScreen && (
             <Link
               to={backTarget}
@@ -674,15 +907,35 @@ export function ReaderView({
             )}
           </div>
 
-          {manifest.is_live && (
+          {isListenOnly ? (
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--c-accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--c-accent)]">
+              <Radio className="h-3 w-3" />
+              Listen Only
+            </span>
+          ) : manifest.is_live ? (
             <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--c-accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--c-accent)]">
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--c-accent)] live-pulse-dot" />
               Live · {Math.round(manifest.progress * 100)}%
             </span>
-          )}
+          ) : null}
         </div>
 
         <div ref={controlsRef} className="relative flex items-center gap-1">
+          {onChangeListenOnlyVoice && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={onChangeListenOnlyVoice}
+              title="Change narrator voice"
+              aria-label="Change narrator voice"
+            >
+              <Mic2 className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+              <span className="hidden sm:inline max-w-28 truncate">
+                {listenOnlyVoiceLabel || "Voice"}
+              </span>
+            </Button>
+          )}
+
           {manifest.epub_url && (
             <Button
               size="sm"
@@ -690,7 +943,7 @@ export function ReaderView({
               onClick={() =>
                 setViewMode((m) => (m === "synced" ? "epub" : "synced"))
               }
-              title="Switch between synced transcript and EPUB layout"
+              title="Switch between synced text and original EPUB pages"
             >
               <BookOpen className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">
@@ -700,38 +953,36 @@ export function ReaderView({
           )}
 
           {viewMode === "synced" && (
-            <>
-              <Button
-                size="sm"
-                variant={appearanceOpen ? "secondary" : "ghost"}
-                onClick={() => {
-                  setSearchOpen(false);
-                  setAppearanceOpen((o) => !o);
-                }}
-                title={STRINGS.reader.appearance}
-                aria-label={STRINGS.reader.appearance}
-              >
-                <span className="font-serif text-sm font-semibold">Aa</span>
-              </Button>
-
-              <Button
-                size="sm"
-                variant={searchOpen || Boolean(normalizedSearch) ? "secondary" : "ghost"}
-                onClick={() => {
-                  setAppearanceOpen(false);
-                  if (searchOpen) {
-                    clearSearch();
-                  } else {
-                    setSearchOpen(true);
-                  }
-                }}
-                title={STRINGS.reader.searchInBook}
-                aria-label={STRINGS.reader.searchInBook}
-              >
-                <Search className="h-4 w-4" />
-              </Button>
-            </>
+            <Button
+              size="sm"
+              variant={searchOpen || Boolean(normalizedSearch) ? "secondary" : "ghost"}
+              onClick={() => {
+                setAppearanceOpen(false);
+                if (searchOpen) {
+                  clearSearch();
+                } else {
+                  setSearchOpen(true);
+                }
+              }}
+              title={STRINGS.reader.searchInBook}
+              aria-label={STRINGS.reader.searchInBook}
+            >
+              <Search className="h-4 w-4" />
+            </Button>
           )}
+
+          <Button
+            size="sm"
+            variant={appearanceOpen ? "secondary" : "ghost"}
+            onClick={() => {
+              setSearchOpen(false);
+              setAppearanceOpen((o) => !o);
+            }}
+            title={STRINGS.reader.appearance}
+            aria-label={STRINGS.reader.appearance}
+          >
+            <span className="font-serif text-sm font-semibold">Aa</span>
+          </Button>
 
           <Button
             size="sm"
@@ -751,7 +1002,18 @@ export function ReaderView({
             )}
           </Button>
 
-          {/* Compact Search Popover */}
+          <Button
+            size="sm"
+            variant={chaptersOpen ? "secondary" : "ghost"}
+            onClick={() => setChaptersOpen((o) => !o)}
+            title={STRINGS.reader.chapters}
+            aria-label={STRINGS.reader.chapters}
+          >
+            <List className="h-4 w-4" />
+            <span className="hidden md:inline">{STRINGS.reader.chapters}</span>
+          </Button>
+
+          {/* Search Popover */}
           {searchOpen && viewMode === "synced" && (
             <Squircle
               radius={14}
@@ -841,26 +1103,27 @@ export function ReaderView({
             </Squircle>
           )}
 
-          {/* Appearance (Aa) Popover */}
+          {/* Rich Appearance & Playback Popover */}
           {appearanceOpen && (
             <Squircle
-              radius={14}
+              radius={16}
               borderWidth={1}
               borderColor="var(--c-border-strong)"
               shadow="2xl"
-              wrapperClassName="animate-popover-in absolute right-0 top-11 z-50 w-72"
-              className="w-full bg-[var(--c-surface)] p-4 space-y-4 text-xs"
+              wrapperClassName="animate-popover-in absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-1.5rem)]"
+              className="w-full max-h-[min(32rem,calc(100dvh-18rem))] overflow-y-auto bg-[var(--c-surface)] p-4 space-y-4 text-xs"
             >
               <div className="space-y-1.5">
                 <div className="font-medium text-[var(--c-ink-2)]">
                   {STRINGS.reader.readingTheme}
                 </div>
-                <div className="grid grid-cols-5 gap-1">
+                <div className="grid grid-cols-3 gap-1">
                   {(
                     [
                       ["app", "Auto"],
                       ["paper", "Paper"],
                       ["sepia", "Sepia"],
+                      ["night", "Night"],
                       ["contrast", "Light"],
                       ["amoled", "Black"],
                     ] as const
@@ -868,7 +1131,10 @@ export function ReaderView({
                     <button
                       key={id}
                       type="button"
-                      onClick={() => setPaperTheme(id)}
+                      onClick={() => {
+                        setPaperTheme(id);
+                        persistReaderPref({ reader_theme: id });
+                      }}
                       className={cn(
                         "rounded-lg border py-1.5 text-[11px] font-medium cursor-pointer",
                         paperTheme === id
@@ -897,7 +1163,10 @@ export function ReaderView({
                     <button
                       key={id}
                       type="button"
-                      onClick={() => setFontFamily(id)}
+                      onClick={() => {
+                        setFontFamily(id);
+                        persistReaderPref({ reader_font_family: id });
+                      }}
                       className={cn(
                         "rounded-lg py-1.5 text-xs font-medium cursor-pointer",
                         fontFamily === id
@@ -921,10 +1190,14 @@ export function ReaderView({
                 <input
                   type="range"
                   min={14}
-                  max={28}
+                  max={30}
                   step={1}
                   value={fontSizePx}
-                  onChange={(e) => setFontSizePx(Number(e.target.value))}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setFontSizePx(next);
+                    persistReaderPref({ reader_font_size: next });
+                  }}
                   className="w-full accent-[var(--c-accent)]"
                 />
               </div>
@@ -942,30 +1215,101 @@ export function ReaderView({
                   max={2.3}
                   step={0.05}
                   value={lineSpacing}
-                  onChange={(e) => setLineSpacing(Number(e.target.value))}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setLineSpacing(next);
+                    persistReaderPref({ reader_line_spacing: next });
+                  }}
                   className="w-full accent-[var(--c-accent)]"
                 />
               </div>
 
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1.5">
+                  <div className="font-medium text-[var(--c-ink-2)]">
+                    {STRINGS.reader.textWidth}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ["compact", "S"],
+                        ["comfortable", "M"],
+                        ["wide", "L"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setWidthMode(id);
+                          persistReaderPref({ reader_width: id });
+                        }}
+                        className={cn(
+                          "rounded-lg py-1 text-[11px] font-medium cursor-pointer",
+                          widthMode === id
+                            ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                            : "bg-[var(--c-elevated)] text-[var(--c-ink-2)]",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="font-medium text-[var(--c-ink-2)]">Align</div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        ["left", "Left"],
+                        ["justify", "Justify"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setTextAlign(id);
+                          persistReaderPref({ reader_text_align: id });
+                        }}
+                        className={cn(
+                          "rounded-lg py-1 text-[11px] font-medium cursor-pointer",
+                          textAlign === id
+                            ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                            : "bg-[var(--c-elevated)] text-[var(--c-ink-2)]",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               <div className="space-y-1.5">
                 <div className="font-medium text-[var(--c-ink-2)]">
-                  {STRINGS.reader.textWidth}
+                  Highlight Style
                 </div>
-                <div className="grid grid-cols-3 gap-1">
+                <div className="grid grid-cols-4 gap-1">
                   {(
                     [
-                      ["compact", "Narrow"],
-                      ["comfortable", "Medium"],
-                      ["wide", "Wide"],
+                      ["fill", "Fill"],
+                      ["underline", "Line"],
+                      ["pill", "Pill"],
+                      ["focus", "Focus"],
                     ] as const
                   ).map(([id, label]) => (
                     <button
                       key={id}
                       type="button"
-                      onClick={() => setWidthMode(id)}
+                      onClick={() => {
+                        setHighlightStyle(id);
+                        persistReaderPref({ reader_highlight_style: id });
+                      }}
                       className={cn(
                         "rounded-lg py-1 text-[11px] font-medium cursor-pointer",
-                        widthMode === id
+                        highlightStyle === id
                           ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
                           : "bg-[var(--c-elevated)] text-[var(--c-ink-2)]",
                       )}
@@ -976,18 +1320,73 @@ export function ReaderView({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-[var(--c-ink-2)]">
-                  {STRINGS.reader.autoScroll}
-                </span>
-                <Switch
-                  checked={followAlong}
-                  onChange={(v) => {
-                    setFollowAlong(v);
-                    setUserScrolledAway(false);
-                  }}
-                  label={STRINGS.reader.autoScroll}
-                />
+              {onChangePlaybackRate && (
+                <div className="space-y-1.5 border-t border-[var(--c-border)] pt-3">
+                  <div className="flex justify-between">
+                    <span className="font-medium text-[var(--c-ink-2)]">
+                      Playback Speed
+                    </span>
+                    <span className="font-mono">{playbackRate.toFixed(2)}x</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {SPEED_PRESETS.map((spd) => (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() => onChangePlaybackRate(spd)}
+                        className={cn(
+                          "rounded-md px-2 py-0.5 font-mono text-[11px] cursor-pointer",
+                          Math.abs(playbackRate - spd) < 0.02
+                            ? "bg-[var(--c-accent)] text-white"
+                            : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]",
+                        )}
+                      >
+                        {spd}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {onChangeListenOnlyVoice && (
+                <div className="flex items-center justify-between border-t border-[var(--c-border)] pt-3">
+                  <span className="truncate text-[var(--c-ink-2)]">
+                    Voice: <strong className="text-[var(--c-ink)]">{listenOnlyVoiceLabel}</strong>
+                  </span>
+                  <Button size="sm" variant="secondary" onClick={onChangeListenOnlyVoice}>
+                    Change
+                  </Button>
+                </div>
+              )}
+
+              <div className="space-y-2 border-t border-[var(--c-border)] pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--c-ink-2)]">
+                    Word-by-word highlight
+                  </span>
+                  <Switch
+                    checked={wordHighlight}
+                    onChange={(v) => {
+                      setWordHighlight(v);
+                      persistReaderPref({ reader_word_highlight: v });
+                    }}
+                    label="Word-by-word highlight"
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--c-ink-2)]">
+                    {STRINGS.reader.autoScroll}
+                  </span>
+                  <Switch
+                    checked={followAlong}
+                    onChange={(v) => {
+                      setFollowAlong(v);
+                      setUserScrolledAway(false);
+                      persistReaderPref({ reader_auto_scroll: v });
+                    }}
+                    label={STRINGS.reader.autoScroll}
+                  />
+                </div>
               </div>
             </Squircle>
           )}
@@ -1006,7 +1405,7 @@ export function ReaderView({
 
       {/* Main Split Studio: Left Collapsible Chapters + Independently Scrollable Canvas */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Chapters Sidebar (Desktop docked, Mobile slide-over) */}
+        {/* Left Chapters Sidebar */}
         {chaptersOpen && (
           <>
             <div
@@ -1060,7 +1459,10 @@ export function ReaderView({
                         <button
                           type="button"
                           onClick={() => {
-                            if (ch.status === "ready") {
+                            if (isListenOnly && onSelectChapter) {
+                              setUserScrolledAway(false);
+                              onSelectChapter(ch.index);
+                            } else if (ch.status === "ready") {
                               setPendingNoticeChapter(null);
                               onSeek(ch.start);
                             } else {
@@ -1096,7 +1498,7 @@ export function ReaderView({
                           )}
                         </button>
 
-                        {canEditChapters && ch.status === "ready" && (
+                        {canEditChapters && !isListenOnly && ch.status === "ready" && (
                           <div className="flex shrink-0 items-center gap-0.5">
                             <button
                               type="button"
@@ -1127,7 +1529,12 @@ export function ReaderView({
 
         {/* Independently Scrollable Reading Content */}
         {viewMode === "epub" && manifest.epub_url ? (
-          <div className="relative flex-1 overflow-hidden bg-white dark:bg-[#171819]">
+          <div
+            className={cn(
+              "relative flex-1 overflow-hidden",
+              THEME_CLASSES[paperTheme],
+            )}
+          >
             <div ref={epubViewerRef} className="h-full w-full" />
             <div className="absolute bottom-3 right-3 flex gap-1.5">
               <Button
@@ -1149,13 +1556,17 @@ export function ReaderView({
         ) : (
           <div
             ref={scrollContainerRef}
+            onScroll={() => {
+              if (Date.now() - programmaticScrollAtRef.current < 350) return;
+              if (followAlong && playing) setUserScrolledAway(true);
+            }}
             onWheel={() => {
               if (followAlong && playing) setUserScrolledAway(true);
             }}
             onTouchMove={() => {
               if (followAlong && playing) setUserScrolledAway(true);
             }}
-            onMouseUp={() => handleTextSelection(activeChapterIdx)}
+            onMouseUp={handleTextSelection}
             className={cn(
               "relative flex-1 overflow-y-auto px-6 py-12 sm:px-14 sm:py-16 transition-colors",
               THEME_CLASSES[paperTheme],
@@ -1181,7 +1592,7 @@ export function ReaderView({
                   <h2 className="text-lg font-semibold">{manifest.title}</h2>
                   <p className="max-w-md text-sm opacity-75">
                     {manifest.is_live
-                      ? "Still generating the opening passage. Audio and synced text will appear here automatically."
+                      ? "Preparing the opening passage. Audio and synced text will appear here automatically."
                       : "Audio is ready in the player bar below. Subtitles are required for synchronized reading."}
                   </p>
                 </div>
@@ -1193,13 +1604,19 @@ export function ReaderView({
                       key={group.chapterIndex}
                       group={group}
                       orderNumber={gi + 1}
-                      activeCueId={isChapterActive ? activeCueId : null}
+                      activeCueId={
+                        isChapterActive || isListenOnly ? activeCueId : null
+                      }
                       activeMatchCueId={activeMatchCueId}
                       normalizedSearch={normalizedSearch}
                       currentTime={isChapterActive ? currentTime : -1}
                       lineSpacing={lineSpacing}
-                      canEditChapters={canEditChapters}
-                      onSeek={onSeek}
+                      textAlign={textAlign}
+                      highlightStyle={highlightStyle}
+                      wordHighlight={wordHighlight}
+                      canEditChapters={canEditChapters && !isListenOnly}
+                      isListenOnly={isListenOnly}
+                      onSeekCue={handleSeekCue}
                       onResetScrollAway={resetScrollAway}
                       onOpenFixModal={openFixModal}
                       onRegisterCue={registerCue}
@@ -1208,8 +1625,7 @@ export function ReaderView({
                 })
               )}
 
-              {/* Live-processing indicator when upcoming chapters are still generating */}
-              {manifest.is_live && (pendingChapters.length > 0 || groupedChapters.length > 0) && (
+              {manifest.is_live && !isListenOnly && (pendingChapters.length > 0 || groupedChapters.length > 0) && (
                 <div
                   ref={pendingSectionRef}
                   className="border-t border-current/15 pt-8 pb-12 text-center space-y-2"
@@ -1241,6 +1657,9 @@ export function ReaderView({
                       scrollContainerRef.current,
                       cueRefs.current.get(activeCueId),
                       "smooth",
+                      () => {
+                        programmaticScrollAtRef.current = Date.now();
+                      },
                     );
                   }}
                   className="pointer-events-auto shadow-lg rounded-full animate-popover-in"
@@ -1254,8 +1673,8 @@ export function ReaderView({
         )}
       </div>
 
-      {/* Floating Compact Transport in Full-Screen Focus Mode */}
-      {fullScreen && (
+      {/* Compact Transport in Full-Screen Focus Mode (non-listen-only) */}
+      {fullScreen && !isListenOnly && (
         <div className="animate-popover-in fixed bottom-5 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)]/95 px-4 py-2 shadow-2xl backdrop-blur-md">
           <Button size="sm" variant="ghost" onClick={() => onSkipBy(-15)}>
             <RotateCcw className="h-3.5 w-3.5" />
@@ -1266,7 +1685,9 @@ export function ReaderView({
             onClick={onTogglePlay}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-accent)] text-white transition-colors hover:bg-[var(--c-accent-hover)] cursor-pointer"
           >
-            {playing ? (
+            {waitingForChunk ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : playing ? (
               <Pause className="h-4 w-4" />
             ) : (
               <Play className="h-4 w-4 ml-0.5 fill-current" />
@@ -1280,7 +1701,7 @@ export function ReaderView({
       )}
 
       {/* Selection Floating Pill for Quick Pronunciation Fix */}
-      {canEditChapters && selectionWord && selectionWord.word && (
+      {canEditChapters && !isListenOnly && selectionWord && selectionWord.word && (
         <button
           type="button"
           style={{ left: selectionWord.x, top: selectionWord.y }}
@@ -1294,69 +1715,15 @@ export function ReaderView({
         </button>
       )}
 
-      {/* Contextual Pronunciation Fix Dialog */}
-      {fixModalMounted && fixModalWord && (
-        <div
-          className={cn(
-            "fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px] transition-opacity duration-180 ease-out",
-            fixModalVisible ? "opacity-100" : "opacity-0 pointer-events-none",
-          )}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setFixModalWord(null);
-          }}
-        >
-          <Card
-            className={cn(
-              "w-full max-w-md p-5 space-y-4 shadow-2xl transition-all duration-180 ease-out",
-              fixModalVisible
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-2 scale-[0.97] opacity-0",
-            )}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-[var(--c-accent)]" />
-                <h3 className="text-sm font-semibold">
-                  {STRINGS.reader.fixPronunciation}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFixModalWord(null)}
-                className="rounded p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--c-ink-2)]">
-                  {STRINGS.reader.wordLabel}
-                </span>
-                <Input
-                  value={fixModalWord.word}
-                  onChange={(e) =>
-                    setFixModalWord((prev) =>
-                      prev ? { ...prev, word: e.target.value } : null,
-                    )
-                  }
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-[var(--c-ink-2)]">
-                  {STRINGS.reader.spokenAsLabel}
-                </span>
-                <Input
-                  autoFocus
-                  value={fixPronunciation}
-                  onChange={(e) => setFixPronunciation(e.target.value)}
-                  placeholder="Phonetic spelling (e.g. Ack-uh-ron)"
-                />
-              </label>
-            </div>
-
+      {/* Contextual Pronunciation Fix Dialog on Unified Modal */}
+      <Modal
+        open={fixModalWord !== null}
+        onClose={() => setFixModalWord(null)}
+        title={STRINGS.reader.fixPronunciation}
+        subtitle="Teach Abogen how to pronounce this word in future chapters or audiobooks."
+        maxWidth="max-w-md"
+        footer={
+          fixModalWord && (
             <div className="flex flex-wrap justify-end gap-2">
               <Button
                 size="sm"
@@ -1398,9 +1765,39 @@ export function ReaderView({
                 {STRINGS.reader.saveAndRegenerate}
               </Button>
             </div>
-          </Card>
-        </div>
-      )}
+          )
+        }
+      >
+        {fixModalWord && (
+          <div className="space-y-3">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">
+                {STRINGS.reader.wordLabel}
+              </span>
+              <Input
+                value={fixModalWord.word}
+                onChange={(e) =>
+                  setFixModalWord((prev) =>
+                    prev ? { ...prev, word: e.target.value } : null,
+                  )
+                }
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[var(--c-ink-2)]">
+                {STRINGS.reader.spokenAsLabel}
+              </span>
+              <Input
+                autoFocus
+                value={fixPronunciation}
+                onChange={(e) => setFixPronunciation(e.target.value)}
+                placeholder="Phonetic spelling (e.g. Ack-uh-ron)"
+              />
+            </label>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

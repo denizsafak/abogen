@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Squircle, useConcentricRadius } from "../../lib/squircle";
 import { cn } from "../ui";
 
@@ -64,6 +64,11 @@ export function BookCover({
   className,
 }: BookCoverProps) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [coverUrl]);
+
   const showImage = Boolean(coverUrl) && !imgFailed;
   const palette = COVER_PALETTES[hashTitle(title || "Book") % COVER_PALETTES.length];
   const initials = getInitials(title || "Book");

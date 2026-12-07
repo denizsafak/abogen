@@ -11,6 +11,13 @@ from abogen.pyqt.queued_item import QueuedItem
 
 _log = logging.getLogger("abogen.gui")
 
+try:
+    from abogen.bootstrap import bootstrap_process
+
+    bootstrap_process(register_shutdown=False)
+except Exception:
+    pass
+
 import abogen.hf_tracker as hf_tracker
 import hashlib  # Added for cache path generation
 from PyQt6.QtWidgets import (

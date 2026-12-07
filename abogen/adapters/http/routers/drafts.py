@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import tempfile
 import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 
 from abogen.adapters.http.routers.jobs import _to_job_response
 from abogen.adapters.http.runtime import AppRuntime
@@ -43,11 +43,17 @@ async def create_draft_from_upload(
 ) -> DraftResponse:
     runtime = _get_runtime(request)
     raw_name = Path(file.filename or "upload.txt").name
-    dest = runtime.uploads_dir / f"{uuid.uuid4().hex}_{raw_name}"
+    tmp_dir = Path(tempfile.gettempdir()) / "abogen_ephemeral_uploads"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    dest = tmp_dir / f"{uuid.uuid4().hex}_{raw_name}"
     content = await file.read()
     dest.write_bytes(content)
     try:
-        draft = runtime.draft_service.create_from_path(dest, original_filename=raw_name)
+        draft = runtime.draft_service.create_from_path(
+            dest,
+            original_filename=raw_name,
+            ephemeral_source=True,
+        )
     except ValueError as exc:
         dest.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -167,14 +173,25 @@ def analyze_draft_entities(draft_id: str, request: Request) -> DraftResponse:
 
 
 @router.get("/{draft_id}/cover")
-def get_draft_cover(draft_id: str, request: Request) -> FileResponse:
+def get_draft_cover(draft_id: str, request: Request) -> Response:
     draft = _get_runtime(request).draft_service.get(draft_id)
-    if draft is None or not draft.cover_image_path:
+    if draft is None:
         raise HTTPException(status_code=404, detail="Cover image not found")
-    cover_path = Path(draft.cover_image_path)
-    if not cover_path.is_file():
-        raise HTTPException(status_code=404, detail="Cover file missing on disk")
-    return FileResponse(cover_path, media_type=draft.cover_image_mime or "image/jpeg")
+    if draft.cover_bytes:
+        return Response(
+            content=draft.cover_bytes,
+            media_type=draft.cover_image_mime or "image/jpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+    if draft.cover_image_path:
+        cover_path = Path(draft.cover_image_path)
+        if cover_path.is_file():
+            return Response(
+                content=cover_path.read_bytes(),
+                media_type=draft.cover_image_mime or "image/jpeg",
+                headers={"Cache-Control": "no-store"},
+            )
+    raise HTTPException(status_code=404, detail="Cover image not found")
 
 
 @router.post("/{draft_id}/cover", response_model=DraftResponse)
@@ -192,14 +209,11 @@ async def upload_draft_cover(
     if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
         raise HTTPException(status_code=400, detail="Unsupported cover format (use JPG, PNG, or WebP)")
 
-    cover_dir = runtime.uploads_dir / "covers"
-    cover_dir.mkdir(parents=True, exist_ok=True)
-    target = cover_dir / f"{draft_id}_{uuid.uuid4().hex[:8]}{ext}"
-    target.write_bytes(await file.read())
+    cover_bytes = await file.read()
     mime = file.content_type or ("image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg"))
     updated = runtime.draft_service.update(
         draft_id,
-        {"cover_image_path": str(target), "cover_image_mime": mime},
+        {"cover_bytes": cover_bytes, "cover_image_path": None, "cover_image_mime": mime},
     )
     return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
 
@@ -278,10 +292,20 @@ def commit_draft(
 ) -> JobResponse:
     runtime = _get_runtime(request)
     try:
+        overrides = dict(payload.overrides or {})
+        base_settings = runtime.settings_service.get_all()
+        if not overrides.get("output_folder") and overrides.get("save_mode", base_settings.get("save_mode")) == "save_next_to_input":
+            # Ensure browser uploads also respect runtime.outputs_dir when user has no output/book folder configured
+            if not base_settings.get("default_output_folder") and not (base_settings.get("book_folders") or []):
+                draft_check = runtime.draft_service.get(draft_id)
+                if draft_check is not None and draft_check.ephemeral_source_path is not None:
+                    overrides["save_mode"] = "choose_output_folder"
+                    overrides["output_folder"] = str(runtime.outputs_dir)
         job = runtime.draft_service.commit(
             draft_id,
             runtime.job_manager,
-            request_overrides=payload.overrides,
+            request_overrides=overrides,
+            base_settings=base_settings,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

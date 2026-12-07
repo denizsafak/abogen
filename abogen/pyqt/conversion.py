@@ -49,6 +49,13 @@ from abogen.domain.metadata_extraction import (
 )
 from abogen.domain.text_chapters import parse_chapters_from_text
 from abogen.infrastructure.exporters import ExportService
+try:
+    from abogen.bootstrap import bootstrap_process
+
+    bootstrap_process(register_shutdown=False)
+except Exception:
+    pass
+
 import abogen.hf_tracker as hf_tracker
 import threading  # for efficient waiting
 

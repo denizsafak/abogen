@@ -262,6 +262,16 @@ class SupertonicPipeline:
         _configure_supertonic_model_source()
         _configure_supertonic_gpu()
 
+        # Reuse any already-installed Supertonic model directory (canonical or legacy)
+        try:
+            from abogen.domain.model_paths import find_cached_supertonic_dir
+
+            existing_dir = find_cached_supertonic_dir()
+            if existing_dir is not None and not os.environ.get("SUPERTONIC_CACHE_DIR"):
+                os.environ["SUPERTONIC_CACHE_DIR"] = str(existing_dir)
+        except Exception:
+            pass
+
         try:
             from supertonic import TTS  # type: ignore[import-not-found]
         except Exception as exc:  # pragma: no cover

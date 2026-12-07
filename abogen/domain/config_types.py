@@ -40,6 +40,7 @@ class SubtitleConfig:
     mode: SubtitleMode = SubtitleMode.DISABLED
     format: SubtitleFormat = SubtitleFormat.SRT
     max_words: int = 50
+    style: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -50,3 +51,4 @@ class CoverConfig:
     """
     path: Optional[Path] = None
     mime: Optional[str] = None
+    data: Optional[bytes] = None

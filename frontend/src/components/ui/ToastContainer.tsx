@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { AlertCircle, Check, CheckCircle2, Copy, Info, X } from "lucide-react";
-import { Squircle } from "../../lib/squircle";
+import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { useToast, type ToastRecord } from "../../lib/toast";
 import { cn } from "./primitives";
 
@@ -131,7 +131,7 @@ function ToastItem({
       )}
     >
       <Squircle
-        radius={14}
+        radius={CORNER_RADIUS.lg}
         borderWidth={1}
         borderColor={borderColor}
         shadow="xl"

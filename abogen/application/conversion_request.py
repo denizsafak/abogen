@@ -81,6 +81,7 @@ class ConversionRequest:
 
     # --- Content Processing ---
     replace_single_newlines: bool = False
+    use_spacy_segmentation: bool = True
     read_title_intro: bool = False
     read_closing_outro: bool = True
     auto_prefix_chapter_titles: bool = True

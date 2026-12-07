@@ -22,7 +22,6 @@ import { BookCover } from "../components/books/BookCover";
 import {
   Badge,
   Button,
-  Card,
   ProgressBar,
   StatusBadge,
   cn,
@@ -210,8 +209,8 @@ export function BookDetailPage() {
         </Link>
       </div>
 
-      {/* Editorial Book Header */}
-      <Card className="p-5 sm:p-6 space-y-5">
+      {/* Book Summary Header */}
+      <section className="space-y-5">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
           <BookCover
             title={title}
@@ -497,10 +496,10 @@ export function BookDetailPage() {
             {job.state.error}
           </div>
         )}
-      </Card>
+      </section>
 
       {/* Chapters Section */}
-      <Card className="p-5 sm:p-6 space-y-3">
+      <section className="border-t border-[var(--c-border)] pt-6 space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--c-ink)]">
             Chapters ({chapters.length})
@@ -568,18 +567,18 @@ export function BookDetailPage() {
                     variant="ghost"
                     disabled={busyChapter !== null}
                     onClick={() => void handleRegenerateChapter(ch.index)}
-                    title="Regenerate with this chapter configuration"
+                    title="Re-record this chapter with updated settings"
                     className="opacity-70 group-hover:opacity-100"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Regenerate</span>
+                    <span className="hidden sm:inline">Rebuild</span>
                   </Button>
                 </div>
               </div>
             );
           })}
         </div>
-      </Card>
+      </section>
 
       <VoicePickerModal
         open={voiceTargetChapter !== null}

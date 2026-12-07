@@ -259,6 +259,13 @@ def _finalize(
                 if not target_cover.exists():
                     shutil.copy2(src_cover, target_cover)
                 sibling_cover = target_cover
+            elif request.cover.data:
+                mime = (request.cover.mime or "").lower()
+                ext = ".png" if "png" in mime else (".webp" if "webp" in mime else ".jpg")
+                target_cover = audio_file.with_name(f"{audio_file.stem}.cover{ext}")
+                if not target_cover.exists():
+                    target_cover.write_bytes(request.cover.data)
+                sibling_cover = target_cover
 
             meta_tags = dict(result.metadata or request.metadata_tags or {})
             title = str(

@@ -8,8 +8,9 @@
 
 /*
  * Abogen Editorial Design System
- * - Content canvas is deeper/darker than the left navigation panel.
+ * - Left navigation panel is noticeably brighter than the main canvas.
  * - Warm terracotta accent (#d97757 / #c96442) for reading highlights & focus.
+ * - Bundled offline-first fonts: Inter and JetBrains Mono.
  */
 
 :root {
@@ -23,7 +24,7 @@
   --c-border-strong: rgba(15, 15, 15, 0.16);
   --c-ink: #171717;
   --c-ink-2: #525252;
-  --c-ink-3: #7a7a7a;
+  --c-ink-3: #767676;
   --c-accent: #c96442;
   --c-accent-hover: #b55636;
   --c-accent-soft: rgba(201, 100, 66, 0.12);
@@ -50,24 +51,24 @@
 }
 
 html.dark {
-  --c-canvas: #0b0c0e;
-  --c-sidebar: #101114;
-  --c-surface: #131519;
-  --c-elevated: #1b1e24;
-  --c-hover: rgba(255, 255, 255, 0.05);
-  --c-active: #22262e;
-  --c-border: rgba(255, 255, 255, 0.075);
-  --c-border-strong: rgba(255, 255, 255, 0.14);
+  --c-canvas: #14161a;
+  --c-sidebar: #1f2229;
+  --c-surface: #1b1e24;
+  --c-elevated: #252932;
+  --c-hover: rgba(255, 255, 255, 0.06);
+  --c-active: #2e333f;
+  --c-border: rgba(255, 255, 255, 0.09);
+  --c-border-strong: rgba(255, 255, 255, 0.17);
   --c-ink: #f3f4f6;
-  --c-ink-2: #9ba1ad;
-  --c-ink-3: #666c78;
+  --c-ink-2: #abb1bd;
+  --c-ink-3: #7e8594;
   --c-accent: #d97757;
   --c-accent-hover: #e58768;
-  --c-accent-soft: rgba(217, 119, 87, 0.14);
+  --c-accent-soft: rgba(217, 119, 87, 0.16);
   --c-primary: #f3f4f6;
   --c-primary-hover: #e2e4e9;
-  --c-primary-ink: #0b0c0e;
-  --composer-shadow: 0 12px 36px rgba(0, 0, 0, 0.48);
+  --c-primary-ink: #14161a;
+  --composer-shadow: 0 12px 36px rgba(0, 0, 0, 0.44);
 
   /* Backward-compatible aliases */
   --bg: var(--c-canvas);
@@ -118,6 +119,37 @@ html.dark {
   }
 }
 
+@keyframes abogen-shimmer {
+  0% {
+    transform: translate3d(-135%, -18%, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  44% {
+    opacity: 1;
+  }
+  56% {
+    transform: translate3d(135%, 18%, 0);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(135%, 18%, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes abogen-text-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.36;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
@@ -132,7 +164,7 @@ body,
 body {
   background-color: var(--c-canvas);
   color: var(--c-ink);
-  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Inter", system-ui, BlinkMacSystemFont, sans-serif;
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -199,6 +231,42 @@ pre,
   animation: pulse-dot 1.3s ease-in-out infinite;
 }
 
+.abogen-shimmer-layer {
+  position: relative;
+  overflow: hidden;
+}
+
+.abogen-shimmer-sweep {
+  position: absolute;
+  inset: -40% -25%;
+  pointer-events: none;
+  background: linear-gradient(
+    126deg,
+    transparent 38%,
+    rgba(255, 255, 255, 0.22) 48%,
+    rgba(201, 100, 66, 0.06) 51%,
+    rgba(255, 255, 255, 0.14) 54%,
+    transparent 64%
+  );
+  animation: abogen-shimmer 7.6s cubic-bezier(0.25, 0.1, 0.25, 1) infinite;
+  will-change: transform, opacity;
+}
+
+html.dark .abogen-shimmer-sweep {
+  background: linear-gradient(
+    126deg,
+    transparent 38%,
+    rgba(255, 255, 255, 0.045) 48%,
+    rgba(217, 119, 87, 0.055) 51%,
+    rgba(255, 255, 255, 0.03) 54%,
+    transparent 64%
+  );
+}
+
+.abogen-sentence-loading {
+  animation: abogen-text-blink 2.2s ease-in-out infinite;
+}
+
 .reader-prose {
   font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
   line-height: 1.85;
@@ -207,7 +275,13 @@ pre,
 }
 
 .reader-sans {
-  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  font-family: "Inter", system-ui, sans-serif;
+  line-height: 1.78;
+  overflow-wrap: break-word;
+}
+
+.reader-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   line-height: 1.78;
   overflow-wrap: break-word;
 }
@@ -239,8 +313,16 @@ pre,
   .animate-fade-in,
   .live-pulse-dot,
   .animate-toast-in,
-  .animate-popover-in {
+  .animate-popover-in,
+  .abogen-shimmer-sweep,
+  .abogen-sentence-loading {
     animation: none !important;
+  }
+  .abogen-shimmer-sweep {
+    display: none;
+  }
+  .abogen-sentence-loading {
+    opacity: 0.72;
   }
 }
 

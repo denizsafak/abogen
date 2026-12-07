@@ -522,23 +522,35 @@ def build_epub3_package(
     cover_image_mime: Optional[str] = None,
 ) -> Path:
     from abogen.domain.config_types import CoverConfig
+    temp_cover_file: Optional[Path] = None
     if isinstance(cover, CoverConfig):
         cover_image_path = cover.path
         cover_image_mime = cover.mime
-    builder = EPUB3PackageBuilder(
-        output_path=output_path,
-        book_id=book_id,
-        extraction=extraction,
-        metadata_tags=metadata_tags,
-        chapter_markers=chapter_markers,
-        chunk_markers=chunk_markers,
-        chunks=chunks,
-        audio_path=audio_path,
-        speaker_mode=speaker_mode,
-        cover_image_path=cover_image_path,
-        cover_image_mime=cover_image_mime,
-    )
-    return builder.build()
+        if (cover_image_path is None or not cover_image_path.exists()) and cover.data:
+            import tempfile
+            ext = ".png" if (cover_image_mime or "").endswith("png") else ".jpg"
+            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
+                tf.write(cover.data)
+                temp_cover_file = Path(tf.name)
+            cover_image_path = temp_cover_file
+    try:
+        builder = EPUB3PackageBuilder(
+            output_path=output_path,
+            book_id=book_id,
+            extraction=extraction,
+            metadata_tags=metadata_tags,
+            chapter_markers=chapter_markers,
+            chunk_markers=chunk_markers,
+            chunks=chunks,
+            audio_path=audio_path,
+            speaker_mode=speaker_mode,
+            cover_image_path=cover_image_path,
+            cover_image_mime=cover_image_mime,
+        )
+        return builder.build()
+    finally:
+        if temp_cover_file and temp_cover_file.exists():
+            temp_cover_file.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------

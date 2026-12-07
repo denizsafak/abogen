@@ -26,7 +26,7 @@ from abogen.voice_profiles import (
     delete_profile,
     duplicate_profile,
     export_profiles_payload,
-    import_profiles_data,
+    import_profiles_detailed,
     load_profiles,
     normalize_profile_entry,
     save_profiles,
@@ -143,10 +143,16 @@ def duplicate_voice_profile(name: str, payload: VoiceProfileDuplicateRequest) ->
 @router.post("/api/voices/profiles/import")
 def import_voice_profiles(payload: VoiceProfileImportRequest) -> dict:
     try:
-        imported = import_profiles_data(payload.data, replace_existing=payload.replace_existing)
+        res = import_profiles_detailed(payload.data, replace_existing=payload.replace_existing)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"imported": imported, "profiles": serialize_profiles()}
+    return {
+        "imported": res["imported"],
+        "skipped": res["skipped"],
+        "conflicts": res["conflicts"],
+        "errors": res["errors"],
+        "profiles": serialize_profiles(),
+    }
 
 
 @router.get("/api/voices/profiles/export")
@@ -158,7 +164,10 @@ def export_voice_profiles(names: str | None = Query(default=None)) -> Response:
     return Response(
         content=data,
         media_type="application/json",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

@@ -89,6 +89,21 @@ export interface BookFolderInfo {
   exists: boolean;
   book_count: number;
   audiobook_count: number;
+  readable?: boolean;
+  error?: string | null;
+  truncated?: boolean;
+}
+
+export interface FolderScanStatus {
+  path: string;
+  name: string;
+  exists: boolean;
+  readable: boolean;
+  item_count: number;
+  book_count: number;
+  audiobook_count: number;
+  truncated: boolean;
+  error?: string | null;
 }
 
 export interface FolderBookItem {
@@ -118,6 +133,15 @@ export interface FolderBookItem {
   created_at?: string | null;
   audio_url?: string | null;
   cover_url?: string | null;
+  progress?: Partial<PlaybackProgressItem> | null;
+  sidecar_warning?: string | null;
+}
+
+export interface LibraryBooksResponse {
+  books: FolderBookItem[];
+  folders?: string[];
+  folder_statuses?: FolderScanStatus[];
+  warnings?: string[];
 }
 
 export interface PlaybackProgressItem {
@@ -188,6 +212,7 @@ export interface DraftDTO {
   total_characters: number;
   cover_image_path: string | null;
   cover_image_mime: string | null;
+  has_cover?: boolean;
   chunk_level: string;
   chunks: Record<string, unknown>[];
   speaker_mode: string;
@@ -346,6 +371,8 @@ export interface ReaderCue {
   chunk_end?: number;
   text: string;
   words?: ReaderWordTiming[] | null;
+  is_heading?: boolean;
+  status?: "pending" | "generating" | "ready" | "error" | string;
 }
 
 export interface ReaderLiveChunk {
@@ -386,9 +413,35 @@ export interface ReaderManifest {
   chapters: ReaderChapter[];
   live_chunks: ReaderLiveChunk[];
   cues: ReaderCue[];
-  metadata: {
-    chapters?: ReaderChapter[];
-    chunks?: { id: string; chapter_index: number; start: number; end: number }[];
-    [key: string]: unknown;
-  };
+  metadata?: { chapters?: ReaderChapter[] };
+}
+
+export interface EphemeralSentenceDTO {
+  id: number;
+  chapter_index: number;
+  text: string;
+  status: "pending" | "generating" | "ready" | "error";
+  duration?: number | null;
+  words?: ReaderWordTiming[] | null;
+  error?: string | null;
+}
+
+export interface EphemeralSessionManifest {
+  session_id: string;
+  title: string;
+  author?: string;
+  tts_provider: string;
+  tts_model?: string;
+  voice: string;
+  language: string;
+  speed: number;
+  cursor_index: number;
+  paused: boolean;
+  chapters: ReaderChapter[];
+  sentences: EphemeralSentenceDTO[];
+}
+
+export interface SpeakerConfigEntry {
+  name: string;
+  [key: string]: unknown;
 }

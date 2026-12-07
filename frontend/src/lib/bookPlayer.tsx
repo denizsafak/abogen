@@ -9,7 +9,12 @@ import React, {
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { PlaybackProgressItem, ReaderChapter, ReaderLiveChunk } from "../api/types";
+import type {
+  EphemeralSessionManifest,
+  PlaybackProgressItem,
+  ReaderChapter,
+  ReaderLiveChunk,
+} from "../api/types";
 import { voicePreviewController } from "./voicePreviewPlayer";
 
 export type SleepTimerState =
@@ -22,6 +27,7 @@ export interface ActiveBookTrack {
   bookId?: string;
   jobId?: string;
   audioPath?: string;
+  listenSessionId?: string;
   readable?: boolean;
   title: string;
   author?: string;
@@ -47,11 +53,22 @@ interface BookPlayerContextValue {
   sleepTimer: SleepTimerState;
   sleepRemainingSec: number | null;
   progressMap: Record<string, PlaybackProgressItem>;
+  listenSession: EphemeralSessionManifest | null;
+  listenCursor: number;
+  listenSentenceTime: number;
   getBookProgress: (
     bookId: string,
     hints?: { jobId?: string | null; audioPath?: string | null }
   ) => PlaybackProgressItem | undefined;
   loadBook: (book: ActiveBookTrack, options?: { autoPlay?: boolean; startTime?: number }) => void;
+  loadListenOnlySession: (session: EphemeralSessionManifest) => void;
+  selectListenOnlySentence: (sentenceId: number) => void;
+  selectListenOnlyChapter: (chapterIndex: number) => void;
+  updateListenOnlyVoice: (cfg: {
+    tts_provider: string;
+    tts_model: string;
+    voice: string;
+  }) => Promise<EphemeralSessionManifest | null>;
   play: () => Promise<void>;
   pause: () => void;
   togglePlay: () => void;
@@ -87,6 +104,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   const manualSeekedRef = useRef(false);
   const resumeAppliedBookRef = useRef<string | null>(null);
   const lastRafEmitRef = useRef(0);
+  const scrubSaveTimerRef = useRef<number | null>(null);
 
   const [activeBook, setActiveBook] = useState<ActiveBookTrack | null>(null);
   const [activeChunkIdx, setActiveChunkIdx] = useState(0);
@@ -103,6 +121,39 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   const [muted, setMuted] = useState(false);
   const [sleepTimer, setSleepTimer] = useState<SleepTimerState>({ mode: "off" });
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+
+  // Ephemeral Zero-Storage Listen Only playback state
+  const [listenSession, setListenSession] = useState<EphemeralSessionManifest | null>(null);
+  const [listenCursor, setListenCursor] = useState(0);
+  const [listenPaused, setListenPaused] = useState(false);
+  const [listenSentenceTime, setListenSentenceTime] = useState(0);
+  const listenAudioRef = useRef<HTMLAudioElement | null>(null);
+  const listenBlobUrlRef = useRef<string | null>(null);
+  const listenFetchAbortRef = useRef<AbortController | null>(null);
+  const loadedSentenceIdRef = useRef<number | null>(null);
+  const listenSessionRef = useRef<EphemeralSessionManifest | null>(null);
+  listenSessionRef.current = listenSession;
+
+  const cleanupListenAudio = useCallback(() => {
+    listenFetchAbortRef.current?.abort();
+    listenFetchAbortRef.current = null;
+    const el = listenAudioRef.current;
+    if (el) {
+      try {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      } catch {
+        // ignore
+      }
+    }
+    if (listenBlobUrlRef.current) {
+      URL.revokeObjectURL(listenBlobUrlRef.current);
+      listenBlobUrlRef.current = null;
+    }
+    loadedSentenceIdRef.current = null;
+    setListenSentenceTime(0);
+  }, []);
 
   const { data: progressData } = useQuery({
     queryKey: ["playback-progress"],
@@ -140,7 +191,18 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     refetchInterval: (query) => (query.state.data?.is_live ? 4000 : false),
   });
 
-  const isLive = Boolean(manifest?.is_live ?? activeBook?.isLive);
+  const isListenOnly = Boolean(
+    listenSession && activeBook?.listenSessionId === listenSession.session_id
+  );
+  const activeListenSentence = useMemo(() => {
+    if (!isListenOnly || !listenSession) return null;
+    return listenSession.sentences[listenCursor] ?? null;
+  }, [isListenOnly, listenSession, listenCursor]);
+  const listenWaiting = Boolean(
+    isListenOnly && !listenPaused && activeListenSentence && activeListenSentence.status !== "ready"
+  );
+
+  const isLive = isListenOnly || Boolean(manifest?.is_live ?? activeBook?.isLive);
   const resolvedAudioUrl = manifest?.audio_url ?? activeBook?.audioUrl ?? null;
   const liveChunks: ReaderLiveChunk[] = useMemo(
     () => manifest?.live_chunks ?? [],
@@ -162,6 +224,9 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   }, [usingFullAudio, currentTime]);
 
   const duration = useMemo(() => {
+    if (isListenOnly && listenSession) {
+      return Math.max(1, listenSession.sentences.length);
+    }
     if (usingFullAudio && fullDuration > 0) return fullDuration;
     if (liveChunks.length > 0) return liveChunks[liveChunks.length - 1].end;
     if (chapters.length > 0) {
@@ -169,15 +234,18 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       if (typeof lastEnd === "number" && lastEnd > 0) return lastEnd;
     }
     return fullDuration;
-  }, [usingFullAudio, fullDuration, liveChunks, chapters]);
+  }, [isListenOnly, listenSession, usingFullAudio, fullDuration, liveChunks, chapters]);
 
   const activeSrc = useMemo(() => {
-    if (!activeBook) return null;
+    if (!activeBook || isListenOnly) return null;
     if (resolvedAudioUrl) return resolvedAudioUrl;
     return liveChunks[activeChunkIdx]?.url ?? null;
-  }, [activeBook, resolvedAudioUrl, liveChunks, activeChunkIdx]);
+  }, [activeBook, isListenOnly, resolvedAudioUrl, liveChunks, activeChunkIdx]);
 
   const currentChapterIndex = useMemo(() => {
+    if (isListenOnly && listenSession) {
+      return activeListenSentence?.chapter_index ?? 0;
+    }
     if (chapters.length === 0) return 0;
     const hit = chapters.findIndex(
       (ch) =>
@@ -190,7 +258,113 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       if ((chapters[i].start ?? 0) <= currentTime) passed = i;
     }
     return passed;
-  }, [chapters, currentTime]);
+  }, [isListenOnly, listenSession, activeListenSentence, chapters, currentTime]);
+
+  // Ephemeral SSE listener & tab-close cleanup while Listen Only session is active
+  useEffect(() => {
+    const sid = listenSession?.session_id;
+    if (!sid || !isListenOnly) return;
+
+    const onSentenceEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent).detail as
+        | {
+            session_id?: string;
+            sentence_id?: number;
+            status?: "pending" | "generating" | "ready" | "error";
+            duration?: number | null;
+            words?: { text: string; start: number; end: number }[] | null;
+            error?: string | null;
+          }
+        | undefined;
+      if (!detail || detail.session_id !== sid) return;
+      setListenSession((prev) => {
+        if (!prev || prev.session_id !== sid) return prev;
+        return {
+          ...prev,
+          sentences: prev.sentences.map((s) =>
+            s.id === detail.sentence_id
+              ? {
+                  ...s,
+                  status: detail.status ?? s.status,
+                  duration: detail.duration !== undefined ? detail.duration : s.duration,
+                  words: detail.words !== undefined ? detail.words : s.words,
+                  error: detail.error !== undefined ? detail.error : s.error,
+                }
+              : s
+          ),
+        };
+      });
+    };
+
+    const onPageHide = () => {
+      try {
+        void fetch(`/api/listen-only/sessions/${encodeURIComponent(sid)}`, {
+          method: "DELETE",
+          keepalive: true,
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener("abogen:ephemeral-sentence", onSentenceEvent);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("abogen:ephemeral-sentence", onSentenceEvent);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [listenSession?.session_id, isListenOnly]);
+
+  // Auto-play active Listen Only sentence when ready
+  useEffect(() => {
+    const sid = listenSession?.session_id;
+    if (!isListenOnly || !sid || !activeListenSentence) return;
+    if (listenPaused) {
+      listenAudioRef.current?.pause();
+      return;
+    }
+    if (activeListenSentence.status !== "ready") {
+      return;
+    }
+    if (loadedSentenceIdRef.current === activeListenSentence.id && listenAudioRef.current) {
+      if (listenAudioRef.current.paused) {
+        listenAudioRef.current.playbackRate = playbackRate;
+        listenAudioRef.current.volume = muted ? 0 : volume;
+        void listenAudioRef.current.play().catch(() => {});
+      }
+      return;
+    }
+
+    cleanupListenAudio();
+    loadedSentenceIdRef.current = activeListenSentence.id;
+    const ctrl = new AbortController();
+    listenFetchAbortRef.current = ctrl;
+
+    api
+      .fetchListenOnlySentenceAudio(sid, activeListenSentence.id)
+      .then((blob) => {
+        if (ctrl.signal.aborted || !listenAudioRef.current) return;
+        const url = URL.createObjectURL(blob);
+        listenBlobUrlRef.current = url;
+        const el = listenAudioRef.current;
+        el.src = url;
+        el.playbackRate = playbackRate;
+        el.volume = muted ? 0 : volume;
+        void el.play().catch(() => {});
+      })
+      .catch(() => {
+        // aborted or missing
+      });
+  }, [
+    isListenOnly,
+    listenSession?.session_id,
+    activeListenSentence,
+    listenPaused,
+    playbackRate,
+    volume,
+    muted,
+    cleanupListenAudio,
+  ]);
 
   const buildProgressPayload = useCallback(
     (posSeconds: number, completed = false): (Partial<PlaybackProgressItem> & { book_id: string }) | null => {
@@ -219,7 +393,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
 
   const persistProgress = useCallback(
     (force = false, explicitPos?: number, completed = false) => {
-      if (!activeBook) return;
+      if (!activeBook || activeBook.listenSessionId) return;
       const now = Date.now();
       if (!force && now - lastSavedAtRef.current < 5000) return;
       const payload = buildProgressPayload(
@@ -262,7 +436,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
 
   // Flush progress on pagehide / tab hide using sendBeacon
   useEffect(() => {
-    if (!activeBook) return;
+    if (!activeBook || activeBook.listenSessionId) return;
     const flushBeacon = () => {
       const payload = buildProgressPayload(currentTimeRef.current, false);
       if (!payload || (payload.position_seconds ?? 0) <= 0.2) return;
@@ -289,17 +463,30 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   }, [activeBook, buildProgressPayload]);
 
   const pause = useCallback(() => {
+    if (isListenOnly && listenSession) {
+      setListenPaused(true);
+      listenAudioRef.current?.pause();
+      setPlaying(false);
+      void api
+        .pauseListenOnlySession(listenSession.session_id, true)
+        .then((next) => setListenSession(next))
+        .catch(() => {});
+      return;
+    }
     wantsPlayRef.current = false;
     setWaitingForChunk(false);
     setPlaying(false);
     audioRef.current?.pause();
     persistProgress(true);
-  }, [persistProgress]);
+  }, [isListenOnly, listenSession, persistProgress]);
 
   // Ensure inline voice previews pause an actively playing audiobook without closing it
   useEffect(() => {
     voicePreviewController.setBeforePlayHook(() => {
-      if (audioRef.current && !audioRef.current.paused) {
+      if (
+        (audioRef.current && !audioRef.current.paused) ||
+        (listenAudioRef.current && !listenAudioRef.current.paused)
+      ) {
         pause();
       }
     });
@@ -320,24 +507,51 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     };
   }, [usingFullAudio, activeBook, liveChunks, activeChunkIdx]);
 
-  // Auto-advance live chunk when waiting at frontier
+  // Resume live playback once missing or newly arriving chunk loads
   useEffect(() => {
-    if (usingFullAudio || !waitingForChunk) return;
+    if (usingFullAudio) {
+      if (waitingForChunk) {
+        setWaitingForChunk(false);
+        const el = audioRef.current;
+        if (el && wantsPlayRef.current) {
+          void el.play().then(() => setPlaying(true)).catch(() => {});
+        }
+      }
+      return;
+    }
+    if (!waitingForChunk) return;
+    if (liveChunks.length > 0 && activeChunkIdx === 0 && wantsPlayRef.current && audioRef.current) {
+      setWaitingForChunk(false);
+      void audioRef.current.play().then(() => setPlaying(true)).catch(() => {});
+      return;
+    }
     if (activeChunkIdx + 1 < liveChunks.length) {
       setWaitingForChunk(false);
       wantsPlayRef.current = true;
       pendingOffsetRef.current = 0;
       setActiveChunkIdx((idx) => idx + 1);
+      return;
     }
-  }, [usingFullAudio, waitingForChunk, activeChunkIdx, liveChunks.length]);
+    if (!isLive) {
+      setWaitingForChunk(false);
+      wantsPlayRef.current = false;
+      setPlaying(false);
+    }
+  }, [usingFullAudio, waitingForChunk, activeChunkIdx, liveChunks.length, isLive]);
 
   // Sync element playbackRate, volume, and muted state
   useEffect(() => {
     const el = audioRef.current;
-    if (!el) return;
-    el.playbackRate = playbackRate;
-    el.volume = muted ? 0 : volume;
-  }, [playbackRate, volume, muted, activeSrc]);
+    if (el) {
+      el.playbackRate = playbackRate;
+      el.volume = muted ? 0 : volume;
+    }
+    const listenEl = listenAudioRef.current;
+    if (listenEl) {
+      listenEl.playbackRate = playbackRate;
+      listenEl.volume = muted ? 0 : volume;
+    }
+  }, [playbackRate, volume, muted, activeSrc, listenSession?.session_id]);
 
   // Throttled RAF progress updates while playing so navigation clicks stay responsive
   useEffect(() => {
@@ -400,8 +614,123 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     return () => window.clearInterval(timer);
   }, [sleepTimer, pause]);
 
+  const selectListenOnlySentence = useCallback(
+    (sentenceId: number) => {
+      const sess = listenSessionRef.current;
+      if (!sess) return;
+      const clamped = Math.max(
+        0,
+        Math.min(Math.round(sentenceId), Math.max(0, sess.sentences.length - 1))
+      );
+      cleanupListenAudio();
+      setListenCursor(clamped);
+      setCurrentTime(clamped);
+      setListenPaused(false);
+      setPlaying(true);
+      void api
+        .updateListenOnlyCursor(sess.session_id, {
+          sentence_id: clamped,
+          paused: false,
+        })
+        .then((next) => setListenSession(next))
+        .catch(() => {});
+    },
+    [cleanupListenAudio]
+  );
+
+  const selectListenOnlyChapter = useCallback(
+    (chapterIndex: number) => {
+      const sess = listenSessionRef.current;
+      if (!sess) return;
+      const hit = sess.sentences.find((s) => s.chapter_index === chapterIndex);
+      const targetId = hit ? hit.id : 0;
+      cleanupListenAudio();
+      setListenCursor(targetId);
+      setCurrentTime(targetId);
+      setListenPaused(false);
+      setPlaying(true);
+      void api
+        .updateListenOnlyCursor(sess.session_id, {
+          chapter_index: chapterIndex,
+          sentence_id: targetId,
+          paused: false,
+        })
+        .then((next) => setListenSession(next))
+        .catch(() => {});
+    },
+    [cleanupListenAudio]
+  );
+
+  const updateListenOnlyVoice = useCallback(
+    async (cfg: { tts_provider: string; tts_model: string; voice: string }) => {
+      const sess = listenSessionRef.current;
+      if (!sess) return null;
+      cleanupListenAudio();
+      const next = await api.updateListenOnlyConfig(sess.session_id, cfg);
+      setListenSession(next);
+      return next;
+    },
+    [cleanupListenAudio]
+  );
+
+  const loadListenOnlySession = useCallback(
+    (session: EphemeralSessionManifest) => {
+      if (listenSessionRef.current && listenSessionRef.current.session_id !== session.session_id) {
+        cleanupListenAudio();
+        void api.closeListenOnlySession(listenSessionRef.current.session_id).catch(() => {});
+      }
+      audioRef.current?.pause();
+      wantsPlayRef.current = false;
+      setWaitingForChunk(false);
+      setFullDuration(0);
+      setActiveChunkIdx(0);
+      if (!session.paused) {
+        voicePreviewController.stop();
+      }
+      const cursor = session.cursor_index || 0;
+      setListenSession(session);
+      setListenCursor(cursor);
+      setListenPaused(Boolean(session.paused));
+      setListenSentenceTime(0);
+      setCurrentTime(cursor);
+      currentTimeRef.current = cursor;
+      setPlaybackRate(session.speed || 1.0);
+      setPlaying(!session.paused);
+      setActiveBook({
+        id: `listen:${session.session_id}`,
+        listenSessionId: session.session_id,
+        title: session.title,
+        author: session.author,
+        isLive: true,
+        readable: true,
+        chapters: session.chapters.map((ch) => ({
+          index: ch.index,
+          chapter_index: ch.index,
+          title: ch.title,
+          start: 0,
+          end: 0,
+          ready: true,
+          status: "ready",
+        })),
+      });
+    },
+    [cleanupListenAudio]
+  );
+
   const play = useCallback(async () => {
     voicePreviewController.stop();
+    if (isListenOnly && listenSession) {
+      setListenPaused(false);
+      setPlaying(true);
+      void api
+        .pauseListenOnlySession(listenSession.session_id, false)
+        .then((next) => setListenSession(next))
+        .catch(() => {});
+      if (listenAudioRef.current && loadedSentenceIdRef.current === listenCursor) {
+        void listenAudioRef.current.play().catch(() => {});
+      }
+      return;
+    }
     wantsPlayRef.current = true;
     setWaitingForChunk(false);
     const el = audioRef.current;
@@ -419,24 +748,60 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       setPlaying(false);
       wantsPlayRef.current = false;
     }
-  }, [activeSrc, isLive]);
+  }, [isListenOnly, listenSession, listenCursor, activeSrc, isLive]);
 
   const togglePlay = useCallback(() => {
+    if (isListenOnly) {
+      if (listenPaused) void play();
+      else pause();
+      return;
+    }
     if (playing) pause();
     else void play();
-  }, [playing, pause, play]);
+  }, [isListenOnly, listenPaused, playing, pause, play]);
 
   const seek = useCallback(
     (targetSeconds: number, autoPlay = true) => {
+      if (isListenOnly && listenSession) {
+        const clamped = Math.max(
+          0,
+          Math.min(Math.round(targetSeconds), Math.max(0, listenSession.sentences.length - 1))
+        );
+        cleanupListenAudio();
+        setListenCursor(clamped);
+        setCurrentTime(clamped);
+        currentTimeRef.current = clamped;
+        const nextPaused = !autoPlay;
+        setListenPaused(nextPaused);
+        setPlaying(autoPlay);
+        void api
+          .updateListenOnlyCursor(listenSession.session_id, {
+            sentence_id: clamped,
+            paused: nextPaused,
+          })
+          .then((next) => setListenSession(next))
+          .catch(() => {});
+        return;
+      }
       manualSeekedRef.current = true;
       const clamped = Math.max(0, targetSeconds);
+      const scheduleScrubSave = (pos: number) => {
+        if (scrubSaveTimerRef.current !== null) {
+          window.clearTimeout(scrubSaveTimerRef.current);
+        }
+        scrubSaveTimerRef.current = window.setTimeout(() => {
+          scrubSaveTimerRef.current = null;
+          persistProgress(true, pos);
+        }, 450);
+      };
+
       if (usingFullAudio) {
         const el = audioRef.current;
         if (el) {
           el.currentTime = Math.min(clamped, el.duration || clamped);
           currentTimeRef.current = el.currentTime;
           setCurrentTime(el.currentTime);
-          persistProgress(true, el.currentTime);
+          scheduleScrubSave(el.currentTime);
           if (autoPlay) {
             voicePreviewController.stop();
             wantsPlayRef.current = true;
@@ -446,7 +811,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
           pendingOffsetRef.current = clamped;
           currentTimeRef.current = clamped;
           setCurrentTime(clamped);
-          persistProgress(true, clamped);
+          scheduleScrubSave(clamped);
           if (autoPlay) wantsPlayRef.current = true;
         }
         return;
@@ -455,7 +820,18 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       if (liveChunks.length === 0) return;
       let targetIdx = liveChunks.findIndex((c) => clamped >= c.start && clamped <= c.end);
       if (targetIdx === -1) {
-        targetIdx = clamped > liveChunks[liveChunks.length - 1].end ? liveChunks.length - 1 : 0;
+        // Snap into nearest chunk rather than jumping back to chunk 0 when seeking in a gap.
+        let bestIdx = 0;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < liveChunks.length; i += 1) {
+          const c = liveChunks[i];
+          const d = clamped < c.start ? c.start - clamped : clamped - c.end;
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        targetIdx = bestIdx;
       }
       const chunk = liveChunks[targetIdx];
       const offset = Math.max(0, Math.min(clamped - chunk.start, chunk.duration));
@@ -463,7 +839,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       const nextPos = chunk.start + offset;
       currentTimeRef.current = nextPos;
       setCurrentTime(nextPos);
-      persistProgress(true, nextPos);
+      scheduleScrubSave(nextPos);
 
       if (targetIdx === activeChunkIdx && audioRef.current) {
         audioRef.current.currentTime = offset;
@@ -479,23 +855,37 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
         if (autoPlay) setPlaying(true);
       }
     },
-    [usingFullAudio, liveChunks, activeChunkIdx, playing, persistProgress]
+    [isListenOnly, listenSession, cleanupListenAudio, usingFullAudio, liveChunks, activeChunkIdx, playing, persistProgress]
   );
 
   const skipBy = useCallback(
     (deltaSeconds: number) => {
+      if (isListenOnly) {
+        selectListenOnlySentence(listenCursor + (deltaSeconds >= 0 ? 1 : -1));
+        return;
+      }
       seek(currentTimeRef.current + deltaSeconds, playing);
     },
-    [seek, playing]
+    [isListenOnly, listenCursor, selectListenOnlySentence, seek, playing]
   );
 
   const nextChapter = useCallback(() => {
+    if (isListenOnly && listenSession) {
+      const nextIdx = Math.min(listenSession.chapters.length - 1, currentChapterIndex + 1);
+      selectListenOnlyChapter(nextIdx);
+      return;
+    }
     if (chapters.length === 0) return;
     const nextIdx = Math.min(chapters.length - 1, currentChapterIndex + 1);
     seek(chapters[nextIdx]?.start ?? 0, true);
-  }, [chapters, currentChapterIndex, seek]);
+  }, [isListenOnly, listenSession, selectListenOnlyChapter, chapters, currentChapterIndex, seek]);
 
   const prevChapter = useCallback(() => {
+    if (isListenOnly && listenSession) {
+      const prevIdx = Math.max(0, currentChapterIndex - 1);
+      selectListenOnlyChapter(prevIdx);
+      return;
+    }
     if (chapters.length === 0) {
       seek(0, playing);
       return;
@@ -507,10 +897,18 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     }
     const prevIdx = Math.max(0, currentChapterIndex - 1);
     seek(chapters[prevIdx]?.start ?? 0, playing);
-  }, [chapters, currentChapterIndex, playing, seek]);
+  }, [isListenOnly, listenSession, selectListenOnlyChapter, chapters, currentChapterIndex, playing, seek]);
 
   const loadBook = useCallback(
     (book: ActiveBookTrack, options?: { autoPlay?: boolean; startTime?: number }) => {
+      if (listenSessionRef.current) {
+        const oldSid = listenSessionRef.current.session_id;
+        cleanupListenAudio();
+        setListenSession(null);
+        setListenPaused(false);
+        setListenCursor(0);
+        void api.closeListenOnlySession(oldSid).catch(() => {});
+      }
       const autoPlay = options?.autoPlay ?? true;
       let startTime = options?.startTime;
 
@@ -572,7 +970,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       prevUsingFullAudioRef.current = Boolean(book.audioUrl);
       setActiveBook(book);
     },
-    [activeBook, getBookProgress, persistProgress, play, playing, seek]
+    [activeBook, getBookProgress, persistProgress, play, playing, seek, cleanupListenAudio]
   );
 
   // Deferred resume hydration if book loaded before /api/progress resolved
@@ -604,6 +1002,22 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   }, [activeBook, getBookProgress, usingFullAudio]);
 
   const closePlayer = useCallback(() => {
+    if (listenSessionRef.current) {
+      const sid = listenSessionRef.current.session_id;
+      cleanupListenAudio();
+      setListenSession(null);
+      setListenPaused(false);
+      setListenCursor(0);
+      setPlaying(false);
+      setActiveBook(null);
+      setCurrentTime(0);
+      setFullDuration(0);
+      setActiveChunkIdx(0);
+      setSleepTimer({ mode: "off" });
+      void api.closeListenOnlySession(sid).catch(() => {});
+      window.dispatchEvent(new CustomEvent("abogen:listen-closed", { detail: { session_id: sid } }));
+      return;
+    }
     persistProgress(true);
     pause();
     setActiveBook(null);
@@ -611,7 +1025,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     setFullDuration(0);
     setActiveChunkIdx(0);
     setSleepTimer({ mode: "off" });
-  }, [pause, persistProgress]);
+  }, [pause, persistProgress, cleanupListenAudio]);
 
   const toggleMute = useCallback(() => setMuted((m) => !m), []);
 
@@ -632,6 +1046,14 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     setSleepTimer({ mode: "chapter_end" });
   }, [currentChapterIndex]);
 
+  useEffect(() => {
+    return () => {
+      if (scrubSaveTimerRef.current !== null) {
+        window.clearTimeout(scrubSaveTimerRef.current);
+      }
+    };
+  }, []);
+
   // Global keyboard shortcuts when an audiobook is loaded and user is not typing
   useEffect(() => {
     if (!activeBook) return;
@@ -639,8 +1061,13 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
-          target.isContentEditable)
+        (["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY"].includes(target.tagName) ||
+          target.isContentEditable ||
+          Boolean(
+            target.closest(
+              "button, a, input, textarea, select, summary, [role='button'], [role='slider'], [contenteditable]"
+            )
+          ))
       ) {
         return;
       }
@@ -731,16 +1158,39 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     };
   }, [activeBook, manifest?.title, manifest?.cover_url]);
 
+  const handleListenSentenceEnded = useCallback(() => {
+    const sess = listenSessionRef.current;
+    if (!sess) return;
+    const nextIdx = listenCursor + 1;
+    if (nextIdx >= sess.sentences.length) {
+      setListenPaused(true);
+      setPlaying(false);
+      cleanupListenAudio();
+      void api.pauseListenOnlySession(sess.session_id, true).catch(() => {});
+      return;
+    }
+    cleanupListenAudio();
+    setListenCursor(nextIdx);
+    setCurrentTime(nextIdx);
+    void api
+      .updateListenOnlyCursor(sess.session_id, {
+        sentence_id: nextIdx,
+        paused: false,
+      })
+      .then((next) => setListenSession(next))
+      .catch(() => {});
+  }, [listenCursor, cleanupListenAudio]);
+
   const contextValue = useMemo<BookPlayerContextValue>(
     () => ({
       activeBook: resolvedBook,
       chapters,
       currentChapterIndex,
-      playing,
-      waitingForChunk,
+      playing: isListenOnly ? !listenPaused : playing,
+      waitingForChunk: isListenOnly ? listenWaiting : waitingForChunk,
       isLive,
       usingFullAudio,
-      currentTime,
+      currentTime: isListenOnly ? listenCursor : currentTime,
       duration,
       playbackRate,
       volume,
@@ -748,8 +1198,15 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       sleepTimer,
       sleepRemainingSec,
       progressMap,
+      listenSession: isListenOnly ? listenSession : null,
+      listenCursor,
+      listenSentenceTime,
       getBookProgress,
       loadBook,
+      loadListenOnlySession,
+      selectListenOnlySentence,
+      selectListenOnlyChapter,
+      updateListenOnlyVoice,
       play,
       pause,
       togglePlay,
@@ -768,10 +1225,16 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       resolvedBook,
       chapters,
       currentChapterIndex,
+      isListenOnly,
+      listenPaused,
+      listenWaiting,
       playing,
       waitingForChunk,
       isLive,
       usingFullAudio,
+      listenCursor,
+      listenSession,
+      listenSentenceTime,
       currentTime,
       duration,
       playbackRate,
@@ -782,6 +1245,10 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       progressMap,
       getBookProgress,
       loadBook,
+      loadListenOnlySession,
+      selectListenOnlySentence,
+      selectListenOnlyChapter,
+      updateListenOnlyVoice,
       play,
       pause,
       togglePlay,
@@ -799,6 +1266,14 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   return (
     <BookPlayerContext.Provider value={contextValue}>
       {children}
+      {isListenOnly && (
+        <audio
+          ref={listenAudioRef}
+          className="hidden"
+          onTimeUpdate={(e) => setListenSentenceTime(e.currentTarget.currentTime || 0)}
+          onEnded={handleListenSentenceEnded}
+        />
+      )}
       {activeSrc && (
         <audio
           ref={audioRef}

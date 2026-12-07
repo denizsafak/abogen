@@ -344,7 +344,9 @@ def execute_conversion(
     )
 
     # Compute subtitle flag once (used in every synthesize_text call)
-    use_spacy = request.subtitle.mode not in (SubtitleMode.DISABLED, SubtitleMode.LINE)
+    use_spacy = bool(getattr(request, "use_spacy_segmentation", True)) and (
+        request.subtitle.mode not in (SubtitleMode.DISABLED, SubtitleMode.LINE)
+    )
 
     # Output paths
     output_layout = plan.output_layout
@@ -466,6 +468,7 @@ def execute_conversion(
         on_live_plan = getattr(events, "on_live_plan", None)
         on_live_chapter = getattr(events, "on_live_chapter", None)
         on_live_segment = getattr(events, "on_live_segment", None)
+        on_live_silence = getattr(events, "on_live_silence", None)
         on_live_flush = getattr(events, "on_live_flush", None)
 
         if callable(on_live_plan):
@@ -481,19 +484,31 @@ def execute_conversion(
             prefix: str,
             chapter_sink: Optional[AudioSink],
             live_chapter_idx: int = 0,
+            is_heading: bool = False,
         ) -> List[Dict[str, Any]]:
-            emitted_cb = (
-                (lambda info: on_live_segment(
-                    live_chapter_idx,
-                    info.graphemes,
-                    info.audio,
-                    info.tokens,
-                    info.chunk_start,
-                    info.duration,
-                ))
-                if callable(on_live_segment)
-                else None
-            )
+            if callable(on_live_segment):
+                def emitted_cb(info: Any) -> None:
+                    try:
+                        on_live_segment(
+                            live_chapter_idx,
+                            info.graphemes,
+                            info.audio,
+                            info.tokens,
+                            info.chunk_start,
+                            info.duration,
+                            is_heading=is_heading,
+                        )
+                    except TypeError:
+                        on_live_segment(
+                            live_chapter_idx,
+                            info.graphemes,
+                            info.audio,
+                            info.tokens,
+                            info.chunk_start,
+                            info.duration,
+                        )
+            else:
+                emitted_cb = None
             _, tokens = run_tts_segment_loop(
                 text=job.text,
                 params=synth,
@@ -582,6 +597,7 @@ def execute_conversion(
                 )
                 intro_emitted = True
                 if request.chapter_intro_delay > 0:
+                    silence_start = stats.current_time
                     _append_silence(
                         request.chapter_intro_delay,
                         chapter_sink=chapter_sink,
@@ -589,11 +605,20 @@ def execute_conversion(
                         stats=stats,
                         sample_rate=target_sample_rate,
                     )
+                    if audio_sink and callable(on_live_silence):
+                        on_live_silence(request.chapter_intro_delay, chapter_idx - 1, silence_start)
 
             # Process heading
             if work.heading:
-                speak(work.heading, "Title: ", chapter_sink, live_chapter_idx=chapter_idx - 1)
+                speak(
+                    work.heading,
+                    "Title: ",
+                    chapter_sink,
+                    live_chapter_idx=chapter_idx - 1,
+                    is_heading=True,
+                )
                 if request.chapter_intro_delay > 0:
+                    silence_start = stats.current_time
                     _append_silence(
                         request.chapter_intro_delay,
                         chapter_sink=chapter_sink,
@@ -601,6 +626,8 @@ def execute_conversion(
                         stats=stats,
                         sample_rate=target_sample_rate,
                     )
+                    if audio_sink and callable(on_live_silence):
+                        on_live_silence(request.chapter_intro_delay, chapter_idx - 1, silence_start)
 
             # Process body segments
             for seg_work in work.segments:
@@ -655,6 +682,7 @@ def execute_conversion(
 
             # Silence between chapters
             if chapter_idx < len(plan.chapters) and request.silence_between_chapters > 0:
+                silence_start = stats.current_time
                 _append_silence(
                     request.silence_between_chapters,
                     chapter_sink=chapter_sink,
@@ -662,6 +690,8 @@ def execute_conversion(
                     stats=stats,
                     sample_rate=target_sample_rate,
                 )
+                if audio_sink and callable(on_live_silence):
+                    on_live_silence(request.silence_between_chapters, chapter_idx - 1, silence_start)
 
             # Close chapter sink
             if chapter_sink:

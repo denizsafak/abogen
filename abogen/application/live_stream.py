@@ -14,12 +14,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
-import soundfile as sf
 
+from abogen.application.memory_audio import encode_pcm_to_wav_bytes
 from abogen.domain.audio_buffer import SAMPLE_RATE
 
 FIRST_CHUNK_SECONDS = 1.5
 SUBSEQUENT_CHUNK_SECONDS = 5.0
+MAX_MEMORY_BYTES = 128 * 1024 * 1024
 
 
 def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
@@ -92,25 +93,35 @@ def _extract_words(
 
 
 class LiveStreamRecorder:
-    """Thread-safe incremental WAV chunk recorder for active conversion jobs."""
+    """Thread-safe incremental WAV chunk recorder for active conversion jobs.
+
+    Stores WAV chunks directly in memory so live listening never writes cache
+    files to app storage. An optional ``live_dir`` may still be passed for tests
+    that inspect on-disk manifests.
+    """
 
     def __init__(
         self,
         job_id: str,
-        live_dir: Path,
+        live_dir: Optional[Path] = None,
         *,
         sample_rate: int = SAMPLE_RATE,
+        max_memory_bytes: int = MAX_MEMORY_BYTES,
         on_chunk_flushed: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         self._job_id = job_id
-        self._dir = Path(live_dir)
-        self._dir.mkdir(parents=True, exist_ok=True)
+        self._dir: Optional[Path] = Path(live_dir) if live_dir is not None else None
+        if self._dir is not None:
+            self._dir.mkdir(parents=True, exist_ok=True)
         self._sample_rate = int(sample_rate or SAMPLE_RATE)
+        self._max_memory_bytes = max(0, int(max_memory_bytes))
         self._on_chunk_flushed = on_chunk_flushed
         self._lock = threading.RLock()
 
         self._chapters: List[Dict[str, Any]] = []
         self._chunks: List[Dict[str, Any]] = []
+        self._chunk_bytes: Dict[int, bytes] = {}
+        self._chunk_bytes_total = 0
         self._cues: List[Dict[str, Any]] = []
 
         self._pending_audio: List[np.ndarray] = []
@@ -122,7 +133,7 @@ class LiveStreamRecorder:
         self._total_chapters = 1
 
     @property
-    def directory(self) -> Path:
+    def directory(self) -> Optional[Path]:
         return self._dir
 
     def set_planned_chapters(self, chapters: List[Dict[str, Any]]) -> None:
@@ -196,6 +207,8 @@ class LiveStreamRecorder:
         tokens: Optional[List[Any]],
         start_time: float,
         duration: float,
+        *,
+        is_heading: bool = False,
     ) -> None:
         arr = np.asarray(audio, dtype=np.float32).reshape(-1)
         if arr.size == 0:
@@ -232,7 +245,7 @@ class LiveStreamRecorder:
 
             clean_text = " ".join((text or "").split())
             if clean_text:
-                cue = {
+                cue: Dict[str, Any] = {
                     "id": len(self._cues) + len(self._pending_cues),
                     "chapter_index": int(chapter_index),
                     "chunk_index": len(self._chunks),
@@ -241,7 +254,42 @@ class LiveStreamRecorder:
                     "text": clean_text,
                     "words": _extract_words(tokens or [], global_start=start_val, global_end=end_val),
                 }
+                if is_heading:
+                    cue["is_heading"] = True
                 self._pending_cues.append(cue)
+
+            threshold_sec = FIRST_CHUNK_SECONDS if not self._chunks else SUBSEQUENT_CHUNK_SECONDS
+            if (self._pending_samples / float(self._sample_rate)) >= threshold_sec:
+                self._flush_locked()
+
+    def add_silence(
+        self,
+        duration_sec: float,
+        *,
+        chapter_index: Optional[int] = None,
+        start_time: Optional[float] = None,
+    ) -> None:
+        """Append silence samples to keep live chunk timing aligned with master audio."""
+        dur = float(duration_sec)
+        if dur <= 0:
+            return
+        n_samples = int(round(dur * self._sample_rate))
+        if n_samples <= 0:
+            return
+        silence = np.zeros(n_samples, dtype=np.float32)
+        with self._lock:
+            if self._pending_samples == 0:
+                self._pending_start = (
+                    float(start_time)
+                    if start_time is not None
+                    else float(self._chunks[-1]["end"] if self._chunks else 0.0)
+                )
+            self._pending_audio.append(silence)
+            self._pending_samples += n_samples
+            ch_idx = self._current_chapter_index if chapter_index is None else int(chapter_index)
+            target_ch = next((c for c in self._chapters if c["index"] == ch_idx), None)
+            if target_ch is not None and start_time is not None:
+                target_ch["end"] = round(float(start_time) + dur, 3)
 
             threshold_sec = FIRST_CHUNK_SECONDS if not self._chunks else SUBSEQUENT_CHUNK_SECONDS
             if (self._pending_samples / float(self._sample_rate)) >= threshold_sec:
@@ -264,16 +312,22 @@ class LiveStreamRecorder:
 
         chunk_index = len(self._chunks)
         filename = f"chunk_{chunk_index:06d}.wav"
-        target = self._dir / filename
-        tmp = self._dir / f"{filename}.tmp"
 
         samples = (
             self._pending_audio[0]
             if len(self._pending_audio) == 1
             else np.concatenate(self._pending_audio)
         )
-        sf.write(str(tmp), samples, self._sample_rate, format="WAV")
-        os.replace(tmp, target)
+        wav_bytes = encode_pcm_to_wav_bytes(samples, self._sample_rate)
+        self._chunk_bytes[chunk_index] = wav_bytes
+        self._chunk_bytes_total += len(wav_bytes)
+        self._evict_old_chunk_bytes_locked()
+
+        if self._dir is not None:
+            target = self._dir / filename
+            tmp = self._dir / f"{filename}.tmp"
+            tmp.write_bytes(wav_bytes)
+            os.replace(tmp, target)
 
         duration = samples.shape[0] / float(self._sample_rate)
         chunk_start = self._pending_start
@@ -331,6 +385,8 @@ class LiveStreamRecorder:
         return event_payload
 
     def _write_manifest_locked(self) -> None:
+        if self._dir is None:
+            return
         _atomic_write_json(
             self._dir / "live_manifest.json",
             {
@@ -349,9 +405,42 @@ class LiveStreamRecorder:
                 "cues": [dict(c) for c in self._cues],
             }
 
+    def get_chunk_bytes(self, chunk_index: int) -> Optional[bytes]:
+        with self._lock:
+            data = self._chunk_bytes.get(chunk_index)
+            if data is not None:
+                return data
+            if self._dir is not None and 0 <= chunk_index < len(self._chunks):
+                p = self._dir / self._chunks[chunk_index]["filename"]
+                if p.is_file():
+                    return p.read_bytes()
+            return None
+
+    def _evict_old_chunk_bytes_locked(self) -> None:
+        """Keep at most ``_max_memory_bytes`` of WAV chunks in RAM (oldest first)."""
+        if self._max_memory_bytes <= 0:
+            return
+        if self._chunk_bytes_total <= self._max_memory_bytes:
+            return
+        for idx in sorted(self._chunk_bytes.keys()):
+            if self._chunk_bytes_total <= self._max_memory_bytes or len(self._chunk_bytes) <= 1:
+                break
+            removed = self._chunk_bytes.pop(idx, None)
+            if removed is not None:
+                self._chunk_bytes_total -= len(removed)
+
+    def clear_audio(self) -> None:
+        """Drop all buffered PCM and encoded WAV chunks from memory."""
+        with self._lock:
+            self._chunk_bytes.clear()
+            self._chunk_bytes_total = 0
+            self._pending_audio.clear()
+            self._pending_cues.clear()
+            self._pending_samples = 0
+
     def get_chunk_path(self, chunk_index: int) -> Optional[Path]:
         with self._lock:
-            if chunk_index < 0 or chunk_index >= len(self._chunks):
+            if self._dir is None or chunk_index < 0 or chunk_index >= len(self._chunks):
                 return None
             p = self._dir / self._chunks[chunk_index]["filename"]
             return p if p.is_file() else None
@@ -385,6 +474,7 @@ def cleanup_live_dir(live_dir: Path) -> None:
 __all__ = [
     "FIRST_CHUNK_SECONDS",
     "LiveStreamRecorder",
+    "MAX_MEMORY_BYTES",
     "SUBSEQUENT_CHUNK_SECONDS",
     "cleanup_live_dir",
     "load_live_manifest_from_disk",

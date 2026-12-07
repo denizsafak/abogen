@@ -200,15 +200,44 @@ def tts_segments(
             tokens_list = [FakeToken(graphemes, 0, duration)]
             was_fallback = True
 
-        tokens = [
-            {
-                "start": chunk_start + (tok.start_ts or 0),
-                "end": chunk_start + (tok.end_ts or 0),
-                "text": tok.text,
-                "whitespace": tok.whitespace,
-            }
-            for tok in tokens_list
-        ]
+        tokens: List[Dict[str, Any]] = []
+        raw_count = len(tokens_list)
+        if raw_count > 0:
+            # Estimate start/end times smoothly for tokens whose timings are None
+            prev_end = 0.0
+            for idx, tok in enumerate(tokens_list):
+                raw_start = getattr(tok, "start_ts", None)
+                raw_end = getattr(tok, "end_ts", None)
+                rel_start = float(raw_start) if raw_start is not None else prev_end
+                if raw_end is not None:
+                    rel_end = max(rel_start, float(raw_end))
+                else:
+                    # Look ahead to next known start_ts, or interpolate across remaining duration
+                    remaining_tokens = max(1, raw_count - idx)
+                    next_known_start = next(
+                        (
+                            float(getattr(nxt, "start_ts", 0.0))
+                            for nxt in tokens_list[idx + 1 :]
+                            if getattr(nxt, "start_ts", None) is not None
+                        ),
+                        None,
+                    )
+                    if next_known_start is not None and next_known_start >= rel_start:
+                        rel_end = next_known_start
+                    else:
+                        rel_end = min(
+                            duration,
+                            rel_start + max(0.0, duration - rel_start) / remaining_tokens,
+                        )
+                prev_end = rel_end
+                tokens.append(
+                    {
+                        "start": chunk_start + rel_start,
+                        "end": chunk_start + rel_end,
+                        "text": tok.text,
+                        "whitespace": tok.whitespace,
+                    }
+                )
 
         # When the engine splits text on a punctuation pattern, the
         # whitespace between segments is consumed by the split. Restore a
