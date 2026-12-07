@@ -128,7 +128,9 @@ SUFFIX_CONTRACTION_BASES: Dict[str, Tuple[str, ...]] = {
 }
 
 # For ambiguous 'd and 's we handle separately
-_NUMBER_WITH_GROUP_RE = re.compile(r"(?<![\w\d])(-?\d{1,3}(?:,\d{3})+)(?![\w\d])")
+_NUMBER_WITH_GROUP_RE = re.compile(
+    r"(?<![\w\d])(-?\d{1,3}(?:,\d{3})+)(?P<ordinal>(?i:st|nd|rd|th))?(?![\w\d])"
+)
 _NUMBER_RANGE_SEPARATORS = "-‐‑–—−"
 _NUMBER_RANGE_CLASS = re.escape(_NUMBER_RANGE_SEPARATORS)
 _NUMBER_CORE_PATTERN = r"-?(?:\d{1,3}(?:,\d{3})+|\d+)"
@@ -1785,10 +1787,17 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
 
     def _replace_grouped(match: re.Match[str]) -> str:
         token = match.group(1)
+        ordinal = match.group("ordinal") or ""
         value = _coerce_int_token(token)
         if value is None:
             cleaned = token.replace(",", "")
-            return cleaned
+            return cleaned + ordinal
+        if ordinal:
+            # 100,000th -> one hundred thousandth
+            ordinal_words = _int_to_ordinal_words(abs(value), language)
+            if ordinal_words is None:
+                return f"{value}{ordinal}"
+            return f"minus {ordinal_words}" if value < 0 else ordinal_words
         if num2words is None:
             return str(value)
         words = _int_to_words(value, language)

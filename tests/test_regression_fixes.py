@@ -58,6 +58,23 @@ def test_whole_pound_amounts_drop_zero_pence(text: str, expected: str) -> None:
     assert "zero pence" not in normalized
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("100,000th", "one hundred thousandth"),
+        ("1,000,000th", "one millionth"),
+        ("1,001st", "one thousand and first"),
+        ("2,342nd", "two thousand, three hundred and forty-second"),
+        ("100,000TH", "one hundred thousandth"),
+        ("-1,000th", "minus one thousandth"),
+    ],
+)
+def test_grouped_ordinals_are_spoken_as_one_number(text: str, expected: str) -> None:
+    normalized = normalize(f"The {text} visitor won.").lower()
+    assert expected in normalized
+    assert "000" not in normalized
+
+
 def test_url_pronunciation():
     # https://www.amazon.com -> amazon dot com
     normalized = normalize("https://www.amazon.com")
