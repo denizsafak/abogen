@@ -20,7 +20,7 @@ import { useBookPlayer } from "../../lib/bookPlayer";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { Squircle } from "../../lib/squircle";
 import { BookCover } from "../books/BookCover";
-import { cn } from "../ui";
+import { Slider, ToggleChip, cn } from "../ui";
 
 function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -201,7 +201,7 @@ export function BookPlayerBar() {
               disabled={duration <= 0 && !isLive}
               title={playing ? "Pause (Space)" : "Play (Space)"}
               aria-label={playing ? "Pause" : "Play"}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-accent)] text-white shadow-sm transition-all hover:scale-105 hover:bg-[var(--c-accent-hover)] disabled:opacity-40 cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-accent)] text-white transition-all hover:scale-105 hover:bg-[var(--c-accent-hover)] disabled:opacity-40 cursor-pointer"
             >
               {waitingForChunk ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -240,15 +240,14 @@ export function BookPlayerBar() {
             <span className="w-11 text-right font-mono text-[10.5px] text-[var(--c-ink-3)]">
               {isListenOnly ? String(listenCursor + 1) : formatClock(currentTime)}
             </span>
-            <input
-              type="range"
+            <Slider
               min={0}
               max={safeDuration}
               step={isListenOnly ? 1 : 0.25}
               value={Math.min(isListenOnly ? listenCursor : currentTime, safeDuration)}
               onChange={(e) => seek(Number(e.target.value), playing)}
               aria-label="Playback position"
-              className="h-1 flex-1 accent-[var(--c-accent)] cursor-pointer"
+              className="h-1 flex-1 cursor-pointer"
             />
             <span className="w-12 font-mono text-[10.5px] text-[var(--c-ink-3)]">
               {isListenOnly
@@ -328,15 +327,14 @@ export function BookPlayerBar() {
                 <Volume2 className="h-3.5 w-3.5" />
               )}
             </button>
-            <input
-              type="range"
+            <Slider
               min={0}
               max={1}
               step={0.05}
               value={muted ? 0 : volume}
               onChange={(e) => setVolume(Number(e.target.value))}
               aria-label="Volume"
-              className="w-16 accent-[var(--c-accent)] cursor-pointer"
+              className="w-16 cursor-pointer"
             />
           </div>
 
@@ -368,7 +366,6 @@ export function BookPlayerBar() {
               radius={14}
               borderWidth={1}
               borderColor="var(--c-border-strong)"
-              shadow="2xl"
               wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-56"
               className="w-full bg-[var(--c-surface)] p-3 space-y-2.5"
             >
@@ -378,30 +375,24 @@ export function BookPlayerBar() {
                   {playbackRate.toFixed(2)}x
                 </span>
               </div>
-              <input
-                type="range"
+              <Slider
                 min={0.5}
                 max={2.5}
                 step={0.05}
                 value={playbackRate}
                 onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                className="w-full accent-[var(--c-accent)]"
+                className="w-full"
               />
               <div className="grid grid-cols-4 gap-1">
                 {SPEED_OPTIONS.map((rate) => (
-                  <button
+                  <ToggleChip
                     key={rate}
-                    type="button"
+                    className="justify-center font-mono"
+                    active={Math.abs(playbackRate - rate) < 0.01}
                     onClick={() => setPlaybackRate(rate)}
-                    className={cn(
-                      "rounded-lg py-1 font-mono text-[11px] transition-colors cursor-pointer",
-                      Math.abs(playbackRate - rate) < 0.01
-                        ? "bg-[var(--c-accent)] text-white"
-                        : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                    )}
                   >
                     {rate}x
-                  </button>
+                  </ToggleChip>
                 ))}
               </div>
             </Squircle>
@@ -412,7 +403,6 @@ export function BookPlayerBar() {
               radius={14}
               borderWidth={1}
               borderColor="var(--c-border-strong)"
-              shadow="2xl"
               wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-48"
               className="w-full bg-[var(--c-surface)] p-1.5 space-y-0.5"
             >
@@ -437,7 +427,7 @@ export function BookPlayerBar() {
                   className={cn(
                     "flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                     opt.active
-                      ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)] font-medium"
+                      ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
                       : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                   )}
                 >
@@ -452,7 +442,6 @@ export function BookPlayerBar() {
               radius={14}
               borderWidth={1}
               borderColor="var(--c-border-strong)"
-              shadow="2xl"
               wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-72"
               innerRef={chaptersRef}
               className="max-h-72 w-full overflow-x-hidden overflow-y-auto bg-[var(--c-surface)] p-1.5 space-y-0.5"
@@ -477,7 +466,7 @@ export function BookPlayerBar() {
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                       isCurrent
-                        ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)] font-medium"
+                        ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
                         : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                     )}
                   >

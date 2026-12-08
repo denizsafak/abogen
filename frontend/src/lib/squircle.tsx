@@ -24,16 +24,6 @@ export {
   type CornerRadii,
 } from "./squircleMath";
 
-export type SquircleShadow = "none" | "sm" | "md" | "lg" | "xl" | "2xl";
-
-const DROP_SHADOW_MAP: Record<Exclude<SquircleShadow, "none">, string> = {
-  sm: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.24))",
-  md: "drop-shadow(0 4px 10px rgba(0, 0, 0, 0.28))",
-  lg: "drop-shadow(0 10px 18px rgba(0, 0, 0, 0.34))",
-  xl: "drop-shadow(0 16px 28px rgba(0, 0, 0, 0.42))",
-  "2xl": "drop-shadow(0 24px 44px rgba(0, 0, 0, 0.54))",
-};
-
 export interface SquircleContextValue {
   radius: number;
   borderWidth: number;
@@ -66,11 +56,9 @@ export interface SquircleProps extends React.HTMLAttributes<HTMLDivElement> {
   borderWidth?: number;
   /** Border stroke color (CSS color or variable). */
   borderColor?: string;
-  /** Non-clipped elevation drop-shadow applied on an outer wrapper. */
-  shadow?: SquircleShadow;
-  /** Extra classes applied to the outer non-clipped shadow wrapper when `shadow !== "none"`. */
+  /** Extra classes applied to the outer wrapper used for scrollable containers. */
   wrapperClassName?: string;
-  /** Extra inline styles applied to the outer non-clipped shadow wrapper. */
+  /** Extra inline styles applied to the outer wrapper. */
   wrapperStyle?: React.CSSProperties;
   /** Semantic HTML tag rendered for the clipped container. */
   as?: "div" | "article" | "section" | "aside";
@@ -95,9 +83,9 @@ function getFallbackCssBorderRadius(radii: CornerRadii): string {
 
 /**
  * Container rendering smooth continuous corners via CSS `clip-path`, with an
- * inset SVG stroke overlay for crisp borders, an optional non-clipped
- * `filter: drop-shadow(...)` outer wrapper, and concentric radius context for
- * nested children.
+ * inset SVG stroke overlay for crisp borders, an outer wrapper for
+ * scrollable containers, and concentric radius context for nested children.
+ * Flat by design: no shadow/elevation effects.
  */
 export function Squircle({
   radius,
@@ -105,7 +93,6 @@ export function Squircle({
   concentricPadding = 0,
   borderWidth = 1,
   borderColor = "var(--c-border)",
-  shadow = "none",
   wrapperClassName,
   wrapperStyle,
   as: Tag = "div",
@@ -191,7 +178,12 @@ export function Squircle({
   const hasExplicitPosition =
     Boolean(style?.position) || /\b(relative|absolute|fixed|sticky)\b/.test(className || "");
   const isScrollable = /\boverflow-(?:[xy]-)?(?:auto|scroll)\b/.test(className || "");
-  const needsOuterWrapper = shadow !== "none" || isScrollable;
+  // The outer wrapper carries sizing/positioning classes (modal max-width,
+  // popover absolute positioning and width). It must render whenever the
+  // caller provides wrapper classes/styles - previously this was tied to
+  // the removed shadow prop, which silently dropped modal max-widths.
+  const needsOuterWrapper =
+    isScrollable || Boolean(wrapperClassName) || Boolean(wrapperStyle);
   const wrapperHasPosition =
     Boolean(wrapperStyle?.position) ||
     /\b(relative|absolute|fixed|sticky)\b/.test(wrapperClassName || "");
@@ -239,7 +231,6 @@ export function Squircle({
       className={wrapperClassName}
       style={{
         ...(wrapperHasPosition ? {} : { position: "relative" }),
-        ...(shadow !== "none" ? { filter: DROP_SHADOW_MAP[shadow] } : {}),
         ...wrapperStyle,
       }}
     >

@@ -12,7 +12,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, type ApiProviderPreset, type ProviderDescriptor } from "../../api/client";
-import { Badge, Button, Input, Modal, Switch, Textarea, cn } from "../ui";
+import { Badge, Button, Checkbox, Input, Modal, SegmentedControl, Switch, Textarea, ToggleChip, cn } from "../ui";
 
 interface ApiProviderModalProps {
   open: boolean;
@@ -243,34 +243,16 @@ export function ApiProviderModal({
       <div className="space-y-4">
         {/* Mode Tabs */}
         <div className="flex items-center justify-between gap-2 border-b border-[var(--c-border)] pb-3">
-          <div className="inline-flex rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-0.5">
-            <button
-              type="button"
-              onClick={() => setTab("visual")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                tab === "visual"
-                  ? "bg-[var(--c-surface)] text-[var(--c-ink)] shadow-sm"
-                  : "text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-              )}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Visual Setup
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("json")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                tab === "json"
-                  ? "bg-[var(--c-surface)] text-[var(--c-ink)] shadow-sm"
-                  : "text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-              )}
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              JSON Config
-            </button>
-          </div>
+          <SegmentedControl
+            ariaLabel="Provider setup mode"
+            className="w-auto shrink-0"
+            value={tab}
+            onChange={(v) => setTab(v as typeof tab)}
+            options={[
+              { value: "visual", label: "Visual Setup", icon: <Sparkles className="h-3.5 w-3.5" /> },
+              { value: "json", label: "JSON Config", icon: <Code2 className="h-3.5 w-3.5" /> },
+            ]}
+          />
 
           {editingProvider && (
             <Button
@@ -305,19 +287,13 @@ export function ApiProviderModal({
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {presets.map((p) => (
-                    <button
+                    <ToggleChip
                       key={p.id}
-                      type="button"
+                      active={presetKey === p.id}
                       onClick={() => applyPreset(p)}
-                      className={cn(
-                        "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
-                        presetKey === p.id
-                          ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                          : "border-[var(--c-border-strong)] bg-[var(--c-elevated)]/50 text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                      )}
                     >
                       {p.name}
-                    </button>
+                    </ToggleChip>
                   ))}
                 </div>
               </div>
@@ -543,8 +519,7 @@ export function ApiProviderModal({
             />
             <div className="flex items-center justify-between gap-3">
               <label className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={jsonReplace}
                   onChange={(e) => setJsonReplace(e.target.checked)}
                 />

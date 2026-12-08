@@ -20,7 +20,7 @@ import {
 } from "../components/studio/BookSettingsPanel";
 import { ChapterEditorModal } from "../components/studio/ChapterEditorModal";
 import { StagedBookCard } from "../components/studio/StagedBookCard";
-import { Badge, Button, Input, Modal, Select, Switch, Textarea, cn } from "../components/ui";
+import { Badge, Button, Input, Modal, Select, Switch, Textarea, UnderlineTabs, cn } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
 import { getPlatformBridge } from "../lib/bridge";
@@ -522,32 +522,16 @@ export function NewAudiobookPage() {
           ) : (
             <section className="space-y-4">
               {/* Source Intake Underline Tabs */}
-              <div className="flex items-center gap-5 border-b border-[var(--c-border)]">
-                {(
-                  [
-                    ["upload", STRINGS.studio.tabUpload],
-                    ["calibre", STRINGS.studio.tabCalibre],
-                    ["paste", STRINGS.studio.tabPaste],
-                  ] as const
-                ).map(([tabId, label]) => (
-                  <button
-                    key={tabId}
-                    type="button"
-                    onClick={() => setIntakeTab(tabId)}
-                    className={cn(
-                      "relative pb-2.5 text-[13px] font-medium transition-colors cursor-pointer",
-                      intakeTab === tabId
-                        ? "text-[var(--c-ink)]"
-                        : "text-[var(--c-ink-3)] hover:text-[var(--c-ink-2)]"
-                    )}
-                  >
-                    {label}
-                    {intakeTab === tabId && (
-                      <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[var(--c-accent)]" />
-                    )}
-                  </button>
-                ))}
-              </div>
+              <UnderlineTabs
+                ariaLabel="Book source"
+                value={intakeTab}
+                onChange={(v) => setIntakeTab(v as IntakeTab)}
+                options={[
+                  { value: "upload", label: STRINGS.studio.tabUpload },
+                  { value: "calibre", label: STRINGS.studio.tabCalibre },
+                  { value: "paste", label: STRINGS.studio.tabPaste },
+                ]}
+              />
 
               {intakeTab === "upload" && (
                 <div
@@ -566,9 +550,14 @@ export function NewAudiobookPage() {
                   }}
                   onDragOver={(e) => {
                     e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
                     setDragOver(true);
                   }}
-                  onDragLeave={() => setDragOver(false)}
+                  onDragLeave={(e) => {
+                    // Only clear when the pointer truly leaves the box, not
+                    // when it moves onto a child element.
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
+                  }}
                   onDrop={(e) => {
                     e.preventDefault();
                     setDragOver(false);
@@ -576,13 +565,12 @@ export function NewAudiobookPage() {
                     if (file) void handleStageFile(file);
                   }}
                   className={cn(
-                    "abogen-shimmer-layer group flex flex-col items-center justify-center rounded-2xl border border-dashed px-6 py-14 text-center transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--c-accent)]",
+                    "group flex flex-col items-center justify-center rounded-[var(--radius-lg)] border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] cursor-pointer ds-focus motion-reduce:transition-none",
                     dragOver
-                      ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/35"
-                      : "border-[var(--c-border-strong)] hover:border-[var(--c-accent)]/60 hover:bg-[var(--c-hover)]"
+                      ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/40"
+                      : "border-[var(--c-border-strong)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-surface-hover)]"
                   )}
                 >
-                  <span className="abogen-shimmer-sweep" aria-hidden="true" />
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -595,17 +583,22 @@ export function NewAudiobookPage() {
                       e.target.value = "";
                     }}
                   />
-                  <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--c-border)] text-[var(--c-accent)] transition-transform group-hover:scale-105">
+                  <div
+                    className={cn(
+                      "mb-4 flex h-12 w-12 items-center justify-center rounded-[var(--radius-md)] border border-[var(--c-border)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                      dragOver && "bg-[var(--c-accent)] text-white"
+                    )}
+                  >
                     {stagingBusy ? (
-                      <Sparkles className="h-5 w-5 animate-spin" />
+                      <Sparkles className="h-5 w-5 animate-spin motion-reduce:animate-none" />
                     ) : (
                       <Upload className="h-5 w-5" />
                     )}
                   </div>
-                  <h2 className="text-base font-semibold text-[var(--c-ink)]">
+                  <h2 className="text-[15px] font-semibold text-[var(--c-ink)]">
                     {stagingBusy ? "Analyzing chapters and text..." : STRINGS.studio.dropTitle}
                   </h2>
-                  <p className="mt-1 max-w-md text-xs text-[var(--c-ink-2)]">
+                  <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-[var(--c-ink-2)]">
                     {STRINGS.studio.dropSubtitle}
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
@@ -963,7 +956,7 @@ export function NewAudiobookPage() {
                           [sid]: { ...info, voice: e.target.value },
                         }))
                       }
-                      className="h-8 w-52 text-xs"
+                      className="w-52"
                     >
                       <option value="">Default narrator voice</option>
                       {providers.flatMap((p) =>

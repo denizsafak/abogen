@@ -6,7 +6,7 @@ import { Squircle } from "../../lib/squircle";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { FolderPicker } from "../FolderPicker";
-import { Select, Switch, cn } from "../ui";
+import { Input, Select, Slider, Switch, cn } from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
 import {
   GenderIcon,
@@ -428,8 +428,7 @@ export function BookSettingsPanel({
                 {options.supertonic_total_steps}
               </span>
             </div>
-            <input
-              type="range"
+            <Slider
               min={2}
               max={15}
               step={1}
@@ -438,7 +437,7 @@ export function BookSettingsPanel({
                 onChange("supertonic_total_steps", parseInt(e.target.value, 10))
               }
               aria-label="Supertonic Quality Steps"
-              className="w-full cursor-pointer accent-[var(--c-accent)]"
+              className="w-full"
             />
           </div>
         )}
@@ -456,14 +455,13 @@ export function BookSettingsPanel({
             </span>
           </div>
           <div className="pt-1.5">
-            <input
-              type="range"
+            <Slider
               min={0.5}
               max={2.0}
               step={0.05}
               value={options.speed}
               onChange={(e) => onChange("speed", Number(e.target.value))}
-              className="w-full cursor-pointer accent-[var(--c-accent)]"
+              className="w-full"
             />
             <div className="mt-1 flex justify-between text-[10px] text-[var(--c-ink-3)]">
               <span>0.5x</span>
@@ -600,7 +598,7 @@ export function BookSettingsPanel({
                     )}
                     onReset={() => onResetField("silence_between_chapters")}
                   />
-                  <input
+                  <Input
                     type="number"
                     min={0}
                     max={10}
@@ -612,7 +610,6 @@ export function BookSettingsPanel({
                         Math.max(0, Math.min(10, Number(e.target.value) || 0)),
                       )
                     }
-                    className="h-9 w-full rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3 text-sm text-[var(--c-ink)] focus:border-[var(--c-accent)] focus:outline-none"
                   />
                 </div>
               </div>

@@ -82,7 +82,7 @@ export function BookCover({
         borderWidth={1}
         borderColor="var(--c-border-strong)"
         className={cn(
-          "relative shrink-0 bg-[var(--c-elevated)] shadow-sm",
+          "relative shrink-0 bg-[var(--c-elevated)]",
           SIZE_CLASSES[size],
           className
         )}
@@ -104,7 +104,7 @@ export function BookCover({
       borderWidth={1}
       borderColor="rgba(255, 255, 255, 0.1)"
       className={cn(
-        "relative flex shrink-0 flex-col justify-between bg-gradient-to-br p-2 shadow-sm select-none",
+        "relative flex shrink-0 flex-col justify-between bg-gradient-to-br p-2 select-none",
         palette,
         SIZE_CLASSES[size],
         className

@@ -151,6 +151,8 @@ def write_book_sidecar(
     duration_seconds: Optional[float] = None,
     job_id: Optional[str] = None,
     progress: Optional[Mapping[str, Any]] = None,
+    finished: Optional[bool] = None,
+    finished_at: Optional[str] = None,
 ) -> Path:
     """Atomically write ``<stem>.abogen.json`` next to ``audio_path``."""
     audio = Path(audio_path)
@@ -162,6 +164,8 @@ def write_book_sidecar(
         now_iso = datetime.now(timezone.utc).isoformat()
         created_at = now_iso
         existing_progress: Optional[Dict[str, Any]] = None
+        existing_finished = False
+        existing_finished_at: Optional[str] = None
         if sidecar.is_file():
             try:
                 existing = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -170,6 +174,12 @@ def write_book_sidecar(
                         created_at = str(existing["created_at"])
                     if isinstance(existing.get("progress"), Mapping):
                         existing_progress = normalize_progress_payload(existing["progress"])
+                    # Preserve a user-set finished mark across rewrites.
+                    existing_finished = bool(existing.get("finished", False))
+                    raw_finished_at = existing.get("finished_at")
+                    existing_finished_at = (
+                        str(raw_finished_at) if raw_finished_at else None
+                    )
             except Exception:
                 pass
 
@@ -201,6 +211,14 @@ def write_book_sidecar(
             "epub_file": _rel_or_str(epub_path, base_dir),
             "cover_file": _rel_or_str(cover_path, base_dir),
             "chapters": norm_chapters,
+            "finished": bool(finished) if finished is not None else existing_finished,
+            "finished_at": (
+                (finished_at or (now_iso if finished else None))
+                if finished is not None
+                else existing_finished_at
+            )
+            if (finished if finished is not None else existing_finished)
+            else None,
         }
         if progress is not None:
             payload["progress"] = normalize_progress_payload(progress)
@@ -235,6 +253,14 @@ def read_book_sidecar_with_status(audio_path: Path) -> Tuple[Optional[Dict[str, 
     result.setdefault("title", audio.stem)
     result.setdefault("author", "")
     result["sidecar_path"] = str(sidecar)
+    # User-set finished mark (distinct from playback progress.completed).
+    result["finished"] = bool(raw.get("finished", False))
+    raw_finished_at = raw.get("finished_at")
+    result["finished_at"] = (
+        str(raw_finished_at)
+        if result["finished"] and raw_finished_at
+        else None
+    )
 
     sub_p = _resolve_sibling(raw.get("subtitle_file"), base_dir)
     epub_p = _resolve_sibling(raw.get("epub_file"), base_dir)
@@ -320,6 +346,71 @@ def update_book_sidecar_progress(
         return norm_prog, None
 
 
+def update_book_sidecar_finished(
+    audio_path: Path,
+    finished: bool,
+    *,
+    fallback_meta: Optional[Mapping[str, Any]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Mark or unmark a book as finished in ``<stem>.abogen.json``.
+
+    Existing sidecar data (title, chapters, progress, ...) is preserved.
+    Refuses to overwrite a malformed ``.abogen.json`` file so user data is
+    never silently destroyed, mirroring ``update_book_sidecar_progress``.
+    Returns ``({"finished": ..., "finished_at": ...}, None)`` on success.
+    """
+    audio = Path(audio_path)
+    if not audio.is_file():
+        return None, "Book file not found"
+
+    sidecar = sidecar_path_for_audio(audio)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    finished_at = now_iso if finished else None
+
+    with _lock_for_path(sidecar):
+        if sidecar.is_file():
+            existing, warning = read_book_sidecar_with_status(audio)
+            if existing is None:
+                return None, warning or f"Could not read {sidecar.name}"
+            payload = {
+                k: v
+                for k, v in existing.items()
+                if k not in {"sidecar_path", "subtitle_path", "epub_path", "cover_path"}
+            }
+            payload["updated_at"] = now_iso
+            payload["finished"] = bool(finished)
+            payload["finished_at"] = finished_at
+            _atomic_write_json(sidecar, payload)
+            return {"finished": bool(finished), "finished_at": finished_at}, None
+
+        meta = dict(fallback_meta or {})
+        title = str(meta.get("title") or audio.stem).strip() or audio.stem
+        author = str(meta.get("author") or "").strip()
+        dur = meta.get("duration_seconds")
+        write_book_sidecar(
+            audio,
+            title=title,
+            author=author,
+            source_filename=str(meta.get("source_filename") or audio.name),
+            subtitle_path=Path(meta["subtitle_path"]) if meta.get("subtitle_path") else None,
+            epub_path=Path(meta["epub_path"]) if meta.get("epub_path") else None,
+            cover_path=Path(meta["cover_path"]) if meta.get("cover_path") else None,
+            chapters=meta.get("chapters") if isinstance(meta.get("chapters"), Sequence) else None,
+            tts_provider=str(meta.get("tts_provider") or ""),
+            tts_model=str(meta.get("tts_model") or ""),
+            voice=str(meta.get("voice") or ""),
+            voice_profile=meta.get("voice_profile"),
+            language=str(meta.get("language") or ""),
+            speed=float(meta.get("speed") or 1.0),
+            sample_rate=int(meta.get("sample_rate") or 24000),
+            duration_seconds=float(dur) if dur is not None else None,
+            job_id=str(meta["job_id"]) if meta.get("job_id") else None,
+            finished=bool(finished),
+            finished_at=finished_at,
+        )
+        return {"finished": bool(finished), "finished_at": finished_at}, None
+
+
 __all__ = [
     "SIDECAR_SCHEMA_VERSION",
     "SIDECAR_SUFFIX",
@@ -328,6 +419,7 @@ __all__ = [
     "read_book_sidecar_with_status",
     "sidecar_path_for_audio",
     "stable_book_id_for_path",
+    "update_book_sidecar_finished",
     "update_book_sidecar_progress",
     "write_book_sidecar",
 ]

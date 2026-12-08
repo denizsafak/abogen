@@ -321,13 +321,13 @@ function MetaInlineEditor({
         value={tVal}
         onChange={(e) => setTVal(e.target.value)}
         placeholder="Book title"
-        className="h-8 text-sm font-semibold"
+        className="text-sm font-semibold"
       />
       <Input
         value={aVal}
         onChange={(e) => setAVal(e.target.value)}
         placeholder="Author"
-        className="h-8 text-xs"
+        className="text-xs"
       />
       <div className="flex gap-1.5">
         <Button

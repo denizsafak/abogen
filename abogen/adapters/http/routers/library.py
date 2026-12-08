@@ -21,7 +21,11 @@ from abogen.application.book_folders import (
     scan_book_folders_detailed,
     summarize_book_folders,
 )
-from abogen.application.book_sidecar import read_book_sidecar, stable_book_id_for_path
+from abogen.application.book_sidecar import (
+    read_book_sidecar,
+    stable_book_id_for_path,
+    update_book_sidecar_finished,
+)
 from abogen.application.events import LibraryChangedEvent
 
 router = APIRouter(prefix="/api/library", tags=["library"])
@@ -29,6 +33,11 @@ router = APIRouter(prefix="/api/library", tags=["library"])
 
 class AddBookFolderRequest(BaseModel):
     path: str
+
+
+class BookFinishedRequest(BaseModel):
+    path: str
+    finished: bool
 
 
 def _get_runtime(request: Request) -> AppRuntime:
@@ -199,6 +208,36 @@ async def list_library_books(
         "folders": folders,
         "folder_statuses": [s.to_dict() for s in scan.folder_statuses],
         "warnings": list(scan.warnings),
+    }
+
+
+@router.put("/books/finished")
+@router.post("/books/finished")
+async def set_book_finished(payload: BookFinishedRequest, request: Request) -> Dict[str, Any]:
+    """Mark/unmark a Library book as finished in its ``.abogen.json`` sidecar.
+
+    The mark lives next to the book's audio (never in app storage) and
+    existing sidecar data is preserved; a malformed sidecar is refused.
+    """
+    runtime = _get_runtime(request)
+    candidate = _assert_inside_library_roots(Path(payload.path), runtime)
+    if not candidate.is_file() or candidate.suffix.lower() not in ALL_LIBRARY_EXTENSIONS:
+        raise HTTPException(status_code=404, detail="Book not found")
+
+    result, warning = await asyncio.to_thread(
+        update_book_sidecar_finished,
+        candidate,
+        bool(payload.finished),
+        fallback_meta={"title": candidate.stem},
+    )
+    if result is None:
+        raise HTTPException(status_code=400, detail=warning or "Could not update book")
+    runtime.event_bus.publish(LibraryChangedEvent(reason="book_finished_updated"))
+    return {
+        "path": str(candidate),
+        "finished": bool(payload.finished),
+        "finished_at": result.get("finished_at"),
+        "book_id": stable_book_id_for_path(candidate),
     }
 
 

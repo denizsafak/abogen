@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -24,6 +24,36 @@ import { BookPlayerBar } from "../player/BookPlayerBar";
 import { Button, cn } from "../ui";
 import { ActivityDrawer } from "./ActivityDrawer";
 import { CommandPalette } from "./CommandPalette";
+
+/** Sidebar width limits (Task D3): sensible bounds so content never breaks. */
+const SIDEBAR_DEFAULT_WIDTH = 232;
+const SIDEBAR_MIN_WIDTH = 208;
+const SIDEBAR_MAX_WIDTH = 320;
+const SIDEBAR_COLLAPSED_WIDTH = 56;
+const SIDEBAR_WIDTH_STORAGE_KEY = "abogen.sidebarWidth";
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "abogen.sidebarCollapsed";
+
+function clampSidebarWidth(width: number): number {
+  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(width)));
+}
+
+function readStoredSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) ? clampSidebarWidth(parsed) : SIDEBAR_DEFAULT_WIDTH;
+  } catch {
+    return SIDEBAR_DEFAULT_WIDTH;
+  }
+}
+
+function readStoredCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 const NAV_ITEMS = [
   {
@@ -76,8 +106,75 @@ export function AppShell({
   const navigate = useNavigate();
   const location = useLocation();
   const { resolvedTheme, setTheme } = useTheme();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() => readStoredCollapsed());
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
+  const [resizing, setResizing] = useState(false);
+  const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(collapsed));
+    } catch {
+      // Storage unavailable (private mode); sidebar still works in-memory.
+    }
+  }, [collapsed]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+    } catch {
+      // Storage unavailable; keep the in-memory width.
+    }
+  }, [sidebarWidth]);
+
+  /** Drag the sidebar edge to resize it (Task D3), with keyboard support. */
+  const onResizePointerDown = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (collapsed) return;
+      event.preventDefault();
+      resizeStartRef.current = { x: event.clientX, width: sidebarWidth };
+      setResizing(true);
+      const handle = event.currentTarget;
+      handle.setPointerCapture(event.pointerId);
+      const previousCursor = document.body.style.cursor;
+      const previousSelect = document.body.style.userSelect;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+      const onMove = (moveEvent: PointerEvent) => {
+        const start = resizeStartRef.current;
+        if (!start) return;
+        setSidebarWidth(clampSidebarWidth(start.width + (moveEvent.clientX - start.x)));
+      };
+      const onUp = () => {
+        resizeStartRef.current = null;
+        setResizing(false);
+        document.body.style.cursor = previousCursor;
+        document.body.style.userSelect = previousSelect;
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onUp);
+      };
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onUp);
+    },
+    [collapsed, sidebarWidth],
+  );
+
+  const onResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 24 : 8);
+      setSidebarWidth((width) => clampSidebarWidth(width + delta));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setSidebarWidth(SIDEBAR_MIN_WIDTH);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setSidebarWidth(SIDEBAR_MAX_WIDTH);
+    }
+  };
   const { mounted: mobileDrawerMounted, visible: mobileDrawerVisible } = usePresence(mobileOpen, 200);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
@@ -132,17 +229,23 @@ export function AppShell({
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
-      {/* Brand & Collapse */}
-      <div className="flex h-13 items-center justify-between px-3">
+      {/* Brand & Collapse. The subtitle (Task D1) sits under the app name
+          and is hidden cleanly while the panel is minimized. */}
+      <div className="flex items-start justify-between px-3 pb-2 pt-3">
         {!collapsed ? (
-          <Link to="/" className="flex items-center gap-2.5 text-sm font-semibold tracking-tight">
+          <Link to="/" className="flex min-w-0 items-center gap-2.5 text-sm font-semibold tracking-tight">
             <img
               src="/icon.png"
               alt="abogen"
               className="h-7 w-7 shrink-0 rounded-lg object-contain"
             />
-            <span className="text-[15px] font-semibold text-[var(--c-ink)]">
-              {STRINGS.appName}
+            <span className="flex min-w-0 flex-col leading-tight">
+              <span className="truncate text-[15px] font-semibold text-[var(--c-ink)]">
+                {STRINGS.appName}
+              </span>
+              <span className="truncate text-[11px] font-normal text-[var(--c-ink-3)]">
+                Audiobook generator
+              </span>
             </span>
           </Link>
         ) : (
@@ -154,16 +257,18 @@ export function AppShell({
             />
           </Link>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => setCollapsed((c) => !c)}
-          className="hidden md:inline-flex rounded-lg px-2"
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        >
-          {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-        </Button>
+        {!collapsed && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setCollapsed(true)}
+            className="hidden md:inline-flex rounded-lg px-2"
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </Button>
+        )}
         <Button
           size="sm"
           variant="ghost"
@@ -177,6 +282,19 @@ export function AppShell({
 
       {/* Primary Workflow Destinations */}
       <nav className="flex-1 overflow-y-auto px-2 py-2 space-y-1" aria-label="Main navigation">
+        {/* Task D2: when minimized, the expand button sits above "New",
+            aligned with the other panel items. */}
+        {collapsed && (
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            className="flex w-full items-center justify-center rounded-xl px-3 py-2 text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus cursor-pointer"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+        )}
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = item.match(location.pathname);
@@ -250,14 +368,41 @@ export function AppShell({
 
   return (
     <div className="flex h-full overflow-hidden bg-[var(--c-canvas)] text-[var(--c-ink)]">
-      {/* Desktop Sidebar */}
+      {/* Desktop Sidebar (Task D3: resizable by dragging its edge) */}
       <aside
         className={cn(
-          "hidden md:flex shrink-0 flex-col border-r border-[var(--c-border)] bg-[var(--c-sidebar)] transition-all duration-150",
-          collapsed ? "w-14" : "w-58"
+          "relative hidden shrink-0 flex-col border-r border-[var(--c-border)] bg-[var(--c-sidebar)] md:flex",
+          !resizing && "transition-[width] duration-150"
         )}
+        style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth }}
       >
         {sidebarContent}
+        {!collapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            title="Drag to resize sidebar"
+            tabIndex={0}
+            aria-valuenow={sidebarWidth}
+            aria-valuemin={SIDEBAR_MIN_WIDTH}
+            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            onPointerDown={onResizePointerDown}
+            onKeyDown={onResizeKeyDown}
+            onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+            className={cn(
+              "group absolute inset-y-0 right-0 z-20 hidden w-2 translate-x-1/2 cursor-col-resize touch-none md:block focus-visible:outline-none",
+              resizing && "cursor-col-resize"
+            )}
+          >
+            <span
+              className={cn(
+                "absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover:bg-[var(--c-accent)] group-focus-visible:bg-[var(--c-accent)]",
+                resizing && "bg-[var(--c-accent)]"
+              )}
+            />
+          </div>
+        )}
       </aside>
 
       {/* Mobile Drawer */}

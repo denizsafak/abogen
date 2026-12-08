@@ -326,8 +326,7 @@ export function BookDetailPage() {
                       radius={CORNER_RADIUS.md}
                       borderWidth={1}
                       borderColor="var(--c-border-strong)"
-                      shadow="2xl"
-                      wrapperClassName="animate-popover-in absolute left-0 top-11 z-30 w-56"
+                                    wrapperClassName="animate-popover-in absolute left-0 top-11 z-30 w-56"
                       className="w-full bg-[var(--c-surface)] p-1.5 space-y-0.5 text-xs"
                     >
                       {job.result.audio_path && (

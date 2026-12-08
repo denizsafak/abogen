@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowUp,
   Check,
   ChevronRight,
   Edit3,
   FileText,
   Folder,
+  FolderOpen,
   FolderPlus,
   HardDrive,
+  Loader2,
   Search,
 } from "lucide-react";
 import { api } from "../api/client";
 import { useToast } from "../lib/toast";
-import { Button, Modal, cn } from "./ui";
+import { Button, IconButton, Input, Modal, ToggleChip, cn } from "./ui";
 
 export interface FileBrowserModalProps {
   open: boolean;
@@ -49,10 +52,22 @@ function splitPathSegments(fullPath: string): { label: string; path: string }[] 
   return out;
 }
 
+function rootLabel(root: string): string {
+  if (root === "/") return "Computer";
+  if (/^[a-zA-Z]:[\\/]?$/.test(root)) return `${root.replace(/[\\/]?$/, "")} drive`;
+  return root.split(/[\\/]/).filter(Boolean).pop() || root;
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() || path;
+}
+
 /**
- * Clean interactive server-side file and folder selector modal with
- * clickable breadcrumb navigation, quick roots, inline folder creation,
- * search filtering, and full keyboard/mouse navigation.
+ * Minimal, familiar file/folder browser (Task C3), built from the shared
+ * controls: a Places sidebar for quick jumps, a breadcrumb path bar with
+ * up/edit, a filter box, a keyboard-navigable list, and a footer that
+ * always shows exactly what will be selected before confirming.
+ * Empty, missing and unreadable folders get clear, recoverable states.
  */
 export function FileBrowserModal({
   open,
@@ -87,6 +102,7 @@ export function FileBrowserModal({
     data: listing,
     isLoading,
     error,
+    refetch,
   } = useQuery({
     queryKey: ["fs-list", currentPath ?? "home"],
     queryFn: () => api.listFs(currentPath),
@@ -100,13 +116,12 @@ export function FileBrowserModal({
       setEditingPath(false);
       setFilterText("");
       setHighlightedIdx(-1);
+      setSelectedFile(null);
     }
   }, [open]);
 
   useEffect(() => {
-    if (listing?.path) {
-      setPathDraft(listing.path);
-    }
+    if (listing?.path) setPathDraft(listing.path);
   }, [listing?.path]);
 
   const rawEntries = listing?.entries ?? [];
@@ -118,9 +133,7 @@ export function FileBrowserModal({
         if (mode === "folder") return false;
         if (acceptExtensions?.length) {
           const lower = entry.name.toLowerCase();
-          if (!acceptExtensions.some((ext) => lower.endsWith(ext.toLowerCase()))) {
-            return false;
-          }
+          if (!acceptExtensions.some((ext) => lower.endsWith(ext.toLowerCase()))) return false;
         }
       }
       if (!q) return true;
@@ -167,6 +180,12 @@ export function FileBrowserModal({
       e.preventDefault();
       if (entries.length === 0) return;
       setHighlightedIdx((prev) => Math.max(0, prev - 1));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      if (entries.length) setHighlightedIdx(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      if (entries.length) setHighlightedIdx(entries.length - 1);
     } else if (e.key === "Backspace" && listing?.parent) {
       e.preventDefault();
       navigateTo(listing.parent);
@@ -182,299 +201,340 @@ export function FileBrowserModal({
     }
   };
 
-  const breadcrumbs = useMemo(
-    () => splitPathSegments(listing?.path ?? ""),
-    [listing?.path],
+  const breadcrumbs = useMemo(() => splitPathSegments(listing?.path ?? ""), [listing?.path]);
+
+  const modalTitle = title || (mode === "folder" ? "Choose Folder" : "Browse Files");
+
+  const selectedPath = mode === "folder" ? listing?.path ?? null : selectedFile;
+  const confirmDisabled = !selectedPath;
+  const confirm = () => {
+    if (!selectedPath) return;
+    onSelect(selectedPath);
+    onClose();
+  };
+
+  const footer = (
+    <>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-xs font-medium text-[var(--c-ink)]">
+          {mode === "folder"
+            ? selectedPath
+              ? `Folder: ${baseName(selectedPath)}`
+              : "No folder selected"
+            : selectedFile
+              ? `File: ${baseName(selectedFile)}`
+              : "No file selected"}
+        </div>
+        <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]" title={selectedPath ?? undefined}>
+          {selectedPath ?? "Open a folder to choose where to look"}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant="primary" disabled={confirmDisabled} onClick={confirm}>
+          <Check className="h-3.5 w-3.5" />
+          {mode === "folder" ? "Select This Folder" : "Open File"}
+        </Button>
+      </div>
+    </>
   );
 
-  const modalTitle =
-    title || (mode === "folder" ? "Choose Folder" : "Browse Files");
+  const emptyMessage = filterText
+    ? "No matching items in this folder. Try a different filter."
+    : mode === "folder"
+      ? "This folder has no subfolders. You can select this folder with the button below."
+      : "No matching files in this folder.";
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={modalTitle}
-      maxWidth="max-w-2xl"
-    >
-      <div className="space-y-3">
-        {/* Quick Roots Row */}
+    <Modal open={open} onClose={onClose} title={modalTitle} maxWidth="max-w-3xl" footer={footer}>
+      <div className="flex gap-4">
+        {/* Places sidebar: quick jumps to common locations */}
         {rootsData?.roots && rootsData.roots.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="hidden w-44 shrink-0 space-y-1 sm:block" aria-label="Places">
+            <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+              Places
+            </div>
             {rootsData.roots.map((root) => {
               const active = listing?.path === root;
-              const label =
-                root === "/"
-                  ? "/"
-                  : root.split(/[\\/]/).filter(Boolean).pop() || root;
               return (
                 <button
                   key={root}
                   type="button"
                   onClick={() => navigateTo(root)}
+                  title={root}
+                  aria-current={active ? "true" : undefined}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer",
+                    "flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer ds-focus",
                     active
-                      ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                      : "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
+                      ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
+                      : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
                   )}
                 >
-                  <HardDrive className="h-3 w-3 opacity-75" />
-                  {label}
+                  <HardDrive className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                  <span className="truncate">{rootLabel(root)}</span>
                 </button>
               );
             })}
-          </div>
-        )}
-
-        {/* Breadcrumb / Direct Path Bar */}
-        <div className="flex items-center gap-1.5 rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-2.5 py-1.5">
-          {listing?.parent && (
-            <button
-              type="button"
-              onClick={() => navigateTo(listing.parent ?? undefined)}
-              title="Up one folder"
-              aria-label="Up one folder"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
-            >
-              <ArrowUp className="h-3.5 w-3.5" />
-            </button>
-          )}
-
-          {editingPath ? (
-            <form
-              className="flex flex-1 items-center gap-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (pathDraft.trim()) navigateTo(pathDraft.trim());
-              }}
-            >
-              <input
-                autoFocus
-                type="text"
-                value={pathDraft}
-                onChange={(e) => setPathDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setEditingPath(false);
-                }}
-                className="h-7 flex-1 rounded-md border border-[var(--c-accent)] bg-[var(--c-surface)] px-2 font-mono text-xs text-[var(--c-ink)] focus:outline-none"
-              />
-              <Button type="submit" size="sm" variant="primary" className="h-7 px-2.5 text-xs">
-                Go
-              </Button>
-            </form>
-          ) : (
-            <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto text-xs">
-                {breadcrumbs.length === 0 ? (
-                  <span className="truncate font-mono text-[var(--c-ink-3)]">
-                    Loading...
-                  </span>
-                ) : (
-                  breadcrumbs.map((seg, i) => (
-                    <span key={seg.path} className="inline-flex shrink-0 items-center">
-                      {i > 0 && (
-                        <ChevronRight className="mx-0.5 h-3 w-3 text-[var(--c-ink-3)]" />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => navigateTo(seg.path)}
-                        className={cn(
-                          "rounded px-1.5 py-0.5 transition cursor-pointer",
-                          i === breadcrumbs.length - 1
-                            ? "font-medium text-[var(--c-ink)]"
-                            : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
-                        )}
-                      >
-                        {seg.label}
-                      </button>
-                    </span>
-                  ))
-                )}
-              </div>
+            {listing?.parent && (
               <button
                 type="button"
-                onClick={() => setEditingPath(true)}
-                title="Type a path"
-                aria-label="Edit path"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+                onClick={() => navigateTo(listing.parent ?? undefined)}
+                className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
               >
-                <Edit3 className="h-3.5 w-3.5" />
+                <ArrowUp className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                <span className="truncate">Up one level</span>
               </button>
-            </div>
-          )}
-        </div>
-
-        {/* Search & New Folder Toolbar */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[180px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
-            <input
-              type="text"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Filter items in this folder..."
-              className="h-8 w-full rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] pl-8 pr-3 text-xs text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:border-[var(--c-accent)] focus:outline-none"
-            />
+            )}
           </div>
-
-          {mode === "folder" && listing?.path && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => setCreatingFolder((v) => !v)}
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-              New Folder
-            </Button>
-          )}
-        </div>
-
-        {creatingFolder && (
-          <form
-            className="flex items-center gap-2 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleCreateFolder();
-            }}
-          >
-            <input
-              autoFocus
-              type="text"
-              value={newFolderName}
-              onChange={(e) => setNewFolderName(e.target.value)}
-              placeholder="Folder name..."
-              className="h-8 flex-1 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-2.5 text-xs text-[var(--c-ink)] focus:border-[var(--c-accent)] focus:outline-none"
-            />
-            <Button
-              type="submit"
-              size="sm"
-              variant="primary"
-              disabled={mkdirBusy || !newFolderName.trim()}
-            >
-              {mkdirBusy ? "Creating..." : "Create"}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setCreatingFolder(false);
-                setNewFolderName("");
-              }}
-            >
-              Cancel
-            </Button>
-          </form>
         )}
 
-        {/* Directory Listing */}
-        <div
-          ref={listRef}
-          tabIndex={0}
-          onKeyDown={handleListKeyDown}
-          className="h-72 overflow-y-auto divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] focus:outline-none"
-        >
-          {isLoading ? (
-            <div className="p-6 text-center text-xs text-[var(--c-ink-3)]">
-              Loading directory...
-            </div>
-          ) : error ? (
-            <div className="p-6 text-center text-xs text-red-500">
-              {error instanceof Error ? error.message : "Failed to list directory"}
-            </div>
-          ) : entries.length === 0 ? (
-            <div className="p-8 text-center text-xs text-[var(--c-ink-3)]">
-              {filterText
-                ? "No matching items in this folder."
-                : mode === "folder"
-                  ? "No subfolders here. You can select this folder below."
-                  : "No matching files in this folder."}
-            </div>
-          ) : (
-            entries.map((entry, idx) => {
-              const selected = !entry.is_dir && selectedFile === entry.path;
-              const focused = idx === highlightedIdx;
-              return (
-                <button
-                  key={entry.path}
-                  type="button"
-                  onClick={() => {
-                    setHighlightedIdx(idx);
-                    if (entry.is_dir) {
-                      navigateTo(entry.path);
-                    } else {
-                      setSelectedFile(entry.path);
-                    }
-                  }}
-                  onDoubleClick={() => {
-                    if (!entry.is_dir) {
-                      onSelect(entry.path);
-                      onClose();
-                    }
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition cursor-pointer",
-                    selected
-                      ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)] font-medium"
-                      : focused
-                        ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
-                        : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {entry.is_dir ? (
-                      <Folder className="h-4 w-4 shrink-0 text-[var(--c-accent)]" />
-                    ) : (
-                      <FileText className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
-                    )}
-                    <span className="truncate">{entry.name}</span>
-                  </div>
-                  {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
-                </button>
-              );
-            })
-          )}
-        </div>
+        <div className="min-w-0 flex-1 space-y-3">
+          {/* Breadcrumb / direct path bar */}
+          <div className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-1.5 py-1.5">
+            {listing?.parent && (
+              <IconButton
+                onClick={() => navigateTo(listing.parent ?? undefined)}
+                title="Up one folder"
+                aria-label="Up one folder"
+                className="rounded-[var(--radius-sm)]"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </IconButton>
+            )}
 
-        {/* Selected / Current Path Footer */}
-        <div className="flex items-center justify-between gap-3 pt-1">
-          <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--c-ink-3)]">
-            {mode === "folder"
-              ? listing?.path || ""
-              : selectedFile || listing?.path || ""}
-          </p>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            {mode === "folder" ? (
-              <Button
-                variant="primary"
-                disabled={!listing?.path}
-                onClick={() => {
-                  if (listing?.path) {
-                    onSelect(listing.path);
-                    onClose();
-                  }
+            {editingPath ? (
+              <form
+                className="flex flex-1 items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (pathDraft.trim()) navigateTo(pathDraft.trim());
                 }}
               >
-                <Check className="h-3.5 w-3.5" />
-                Select Folder
-              </Button>
+                <Input
+                  autoFocus
+                  type="text"
+                  value={pathDraft}
+                  onChange={(e) => setPathDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setEditingPath(false);
+                  }}
+                  aria-label="Folder path"
+                  className="flex-1 font-mono text-xs"
+                />
+                <Button type="submit" variant="primary">
+                  Go
+                </Button>
+              </form>
             ) : (
+              <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto text-[13px]" aria-label="Breadcrumb">
+                  {breadcrumbs.length === 0 ? (
+                    <span className="truncate text-[var(--c-ink-3)]">
+                      {isLoading ? "Loading..." : "Unknown location"}
+                    </span>
+                  ) : (
+                    breadcrumbs.map((seg, i) => (
+                      <span key={seg.path} className="inline-flex shrink-0 items-center">
+                        {i > 0 && <ChevronRight className="mx-0.5 h-3 w-3 text-[var(--c-ink-3)]" aria-hidden="true" />}
+                        <button
+                          type="button"
+                          onClick={() => navigateTo(seg.path)}
+                          aria-current={i === breadcrumbs.length - 1 ? "page" : undefined}
+                          className={cn(
+                            "rounded-[var(--radius-sm)] px-1.5 py-1 transition-colors cursor-pointer ds-focus",
+                            i === breadcrumbs.length - 1
+                              ? "font-medium text-[var(--c-ink)]"
+                              : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+                          )}
+                        >
+                          {seg.label}
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </nav>
+                <IconButton
+                  onClick={() => setEditingPath(true)}
+                  title="Type a path"
+                  aria-label="Edit path"
+                  className="rounded-[var(--radius-sm)]"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </IconButton>
+              </div>
+            )}
+          </div>
+
+          {/* Mobile places (the sidebar is hidden on small screens) */}
+          {rootsData?.roots && rootsData.roots.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:hidden">
+              {rootsData.roots.map((root) => (
+                <ToggleChip
+                  key={root}
+                  active={listing?.path === root}
+                  onClick={() => navigateTo(root)}
+                  icon={<HardDrive className="h-3 w-3 opacity-75" />}
+                >
+                  {rootLabel(root)}
+                </ToggleChip>
+              ))}
+            </div>
+          )}
+
+          {/* Filter & new folder */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[180px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
+              <Input
+                type="text"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Filter items in this folder..."
+                aria-label="Filter items in this folder"
+                className="pl-9"
+              />
+            </div>
+            {mode === "folder" && listing?.path && (
+              <Button variant="secondary" onClick={() => setCreatingFolder((v) => !v)}>
+                <FolderPlus className="h-3.5 w-3.5" />
+                New Folder
+              </Button>
+            )}
+          </div>
+
+          {creatingFolder && (
+            <form
+              className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleCreateFolder();
+              }}
+            >
+              <Input
+                autoFocus
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="Folder name..."
+                aria-label="New folder name"
+                className="flex-1"
+              />
+              <Button type="submit" variant="primary" disabled={mkdirBusy || !newFolderName.trim()}>
+                {mkdirBusy ? "Creating..." : "Create"}
+              </Button>
               <Button
-                variant="primary"
-                disabled={!selectedFile}
+                type="button"
+                variant="ghost"
                 onClick={() => {
-                  if (selectedFile) {
-                    onSelect(selectedFile);
-                    onClose();
-                  }
+                  setCreatingFolder(false);
+                  setNewFolderName("");
                 }}
               >
-                Open File
+                Cancel
               </Button>
+            </form>
+          )}
+
+          {/* Directory listing */}
+          <div
+            ref={listRef}
+            tabIndex={0}
+            onKeyDown={handleListKeyDown}
+            role="listbox"
+            aria-label={mode === "folder" ? "Folders" : "Files and folders"}
+            className="h-72 overflow-y-auto rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-surface)] outline-none ds-focus"
+          >
+            {isLoading ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-[13px] text-[var(--c-ink-3)]">
+                <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" />
+                Loading directory...
+              </div>
+            ) : error ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                <AlertTriangle className="h-5 w-5 text-amber-500" aria-hidden="true" />
+                <p className="text-[13px] font-medium text-[var(--c-ink)]">
+                  This folder cannot be opened
+                </p>
+                <p className="max-w-sm text-xs text-[var(--c-ink-2)]">
+                  {error instanceof Error ? error.message : "Failed to list directory"}
+                </p>
+                <div className="mt-1 flex gap-2">
+                  <Button variant="secondary" onClick={() => void refetch()}>
+                    Retry
+                  </Button>
+                  {listing?.parent && (
+                    <Button variant="ghost" onClick={() => navigateTo(listing.parent ?? undefined)}>
+                      Go up
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : entries.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
+                <FolderOpen className="h-6 w-6 text-[var(--c-ink-3)]" aria-hidden="true" />
+                <p className="max-w-sm text-[13px] text-[var(--c-ink-2)]">{emptyMessage}</p>
+                {filterText && (
+                  <Button variant="secondary" onClick={() => setFilterText("")}>
+                    Clear filter
+                  </Button>
+                )}
+              </div>
+            ) : (
+              entries.map((entry, idx) => {
+                const selected = !entry.is_dir && selectedFile === entry.path;
+                const focused = idx === highlightedIdx;
+                return (
+                  <button
+                    key={entry.path}
+                    type="button"
+                    role="option"
+                    aria-selected={selected || focused}
+                    onClick={() => {
+                      setHighlightedIdx(idx);
+                      if (entry.is_dir) {
+                        navigateTo(entry.path);
+                      } else {
+                        setSelectedFile(entry.path);
+                      }
+                    }}
+                    onDoubleClick={() => {
+                      if (!entry.is_dir) {
+                        onSelect(entry.path);
+                        onClose();
+                      }
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-[13px] transition-colors cursor-pointer focus-visible:outline-none",
+                      selected
+                        ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
+                        : focused
+                          ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
+                          : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={cn(
+                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)]",
+                          entry.is_dir
+                            ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
+                            : "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",
+                        )}
+                      >
+                        {entry.is_dir ? <Folder className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+                      </span>
+                      <span className="truncate">{entry.name}</span>
+                    </span>
+                    {entry.is_dir ? (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+                    ) : (
+                      selected && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
         </div>

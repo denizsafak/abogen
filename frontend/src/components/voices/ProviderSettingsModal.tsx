@@ -4,7 +4,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { api } from "../../api/client";
 import type { ProviderDescriptor } from "../../api/types";
 import { useToast } from "../../lib/toast";
-import { Button, Input, Modal, Select, Switch, cn } from "../ui";
+import { Button, Input, Modal, SegmentedControl, Select, Slider, Switch } from "../ui";
 import { formatProviderName } from "./voiceUtils";
 
 export interface ProviderSettingsModalProps {
@@ -127,32 +127,24 @@ export function ProviderSettingsModal({
                 <span className="font-medium text-[var(--c-ink)]">Quality Steps</span>
                 <span className="font-mono text-[var(--c-accent)]">{supertonicSteps} steps</span>
               </div>
-              <input
-                type="range"
+              <Slider
                 min={2}
                 max={15}
                 step={1}
                 value={supertonicSteps}
                 onChange={(e) => setSupertonicSteps(Number(e.target.value))}
-                className="w-full accent-[var(--c-accent)]"
+                className="w-full"
               />
-              <div className="flex gap-1.5">
-                {[4, 6, 8, 12].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setSupertonicSteps(preset)}
-                    className={cn(
-                      "flex-1 rounded-lg py-1 font-mono text-[11px] transition-colors cursor-pointer",
-                      supertonicSteps === preset
-                        ? "bg-[var(--c-accent)] text-white"
-                        : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                    )}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl
+                ariaLabel="Quality steps presets"
+                size="sm"
+                value={String(supertonicSteps)}
+                onChange={(v) => setSupertonicSteps(Number(v))}
+                options={[4, 6, 8, 12].map((preset) => ({
+                  value: String(preset),
+                  label: <span className="font-mono">{preset}</span>,
+                }))}
+              />
               <p className="text-xs text-[var(--c-ink-3)]">
                 Denoising steps for Supertonic 3 (8 is recommended for natural 44.1 kHz speech).
               </p>
@@ -165,14 +157,13 @@ export function ProviderSettingsModal({
                   {supertonicSpeed.toFixed(2)}x
                 </span>
               </div>
-              <input
-                type="range"
+              <Slider
                 min={0.7}
                 max={2.0}
                 step={0.05}
                 value={supertonicSpeed}
                 onChange={(e) => setSupertonicSpeed(Number(e.target.value))}
-                className="w-full accent-[var(--c-accent)]"
+                className="w-full"
               />
               <p className="text-xs text-[var(--c-ink-3)]">
                 Recommended range is 0.90x to 1.50x. Supports 31 languages plus language-agnostic mode.
@@ -206,14 +197,13 @@ export function ProviderSettingsModal({
                   {kokoroSpeed.toFixed(2)}x
                 </span>
               </div>
-              <input
-                type="range"
+              <Slider
                 min={0.5}
                 max={2.5}
                 step={0.05}
                 value={kokoroSpeed}
                 onChange={(e) => setKokoroSpeed(Number(e.target.value))}
-                className="w-full accent-[var(--c-accent)]"
+                className="w-full"
               />
             </div>
 

@@ -15,7 +15,7 @@ import { api, type ChapterEntry, type ProviderDescriptor } from "../../api/clien
 import { STRINGS } from "../../i18n/strings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Input, Modal, Textarea, cn } from "../ui";
+import { Button, Checkbox, Input, Modal, Textarea, UnderlineTabs, cn } from "../ui";
 import { VoicePickerModal } from "../voices/VoicePickerModal";
 import {
   bulkToggleChapters,
@@ -204,7 +204,7 @@ export function ChapterEditorModal({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter chapters..."
-                className="h-8 pl-8 text-xs"
+                className="pl-8 text-xs"
               />
             </div>
             <div className="flex gap-1">
@@ -254,8 +254,7 @@ export function ChapterEditorModal({
                       !ch.enabled && "opacity-50"
                     )}
                   >
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={ch.enabled}
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) =>
@@ -336,7 +335,7 @@ export function ChapterEditorModal({
                     )
                   }
                   aria-label="Chapter title"
-                  className="h-8 flex-1 min-w-44 text-xs font-medium"
+                  className="flex-1 min-w-44 font-medium"
                 />
                 <button
                   type="button"
@@ -403,36 +402,24 @@ export function ChapterEditorModal({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--c-border)] pb-2">
-                <div className="flex items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={() => setTextViewMode("source")}
-                    className={cn(
-                      "pb-1 text-xs font-medium transition-colors cursor-pointer",
-                      textViewMode === "source"
-                        ? "text-[var(--c-ink)] underline underline-offset-8 decoration-2 decoration-[var(--c-accent)]"
-                        : "text-[var(--c-ink-3)] hover:text-[var(--c-ink-2)]"
-                    )}
-                  >
-                    {STRINGS.studio.sourceTextMode}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTextViewMode("processed")}
-                    className={cn(
-                      "inline-flex items-center gap-1 pb-1 text-xs font-medium transition-colors cursor-pointer",
-                      textViewMode === "processed"
-                        ? "text-[var(--c-ink)] underline underline-offset-8 decoration-2 decoration-[var(--c-accent)]"
-                        : "text-[var(--c-ink-3)] hover:text-[var(--c-ink-2)]"
-                    )}
-                  >
-                    <Sparkles className="h-3 w-3 text-[var(--c-accent)]" />
-                    {STRINGS.studio.processedPreviewMode}
-                  </button>
-                </div>
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[var(--c-border)]">
+                <UnderlineTabs
+                  ariaLabel="Chapter text view"
+                  bordered={false}
+                  buttonClassName="pb-2 text-xs"
+                  value={textViewMode}
+                  onChange={(v) => setTextViewMode(v as "source" | "processed")}
+                  options={[
+                    { value: "source", label: STRINGS.studio.sourceTextMode },
+                    {
+                      value: "processed",
+                      label: STRINGS.studio.processedPreviewMode,
+                      icon: <Sparkles className="h-3 w-3 text-[var(--c-accent)]" />,
+                    },
+                  ]}
+                />
 
-                <div className="flex items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
+                <div className="flex items-center gap-2 pb-2 text-[11px] text-[var(--c-ink-3)]">
                   <span>{countWords(activeChapter.text).toLocaleString()} words</span>
                   <span>
                     ~

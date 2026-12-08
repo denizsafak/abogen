@@ -14,11 +14,40 @@
  */
 
 :root {
+  /* Shared design tokens. Pages and components must reference these instead
+     of hardcoding spacing, radius, heights or animation timings.
+     Flat design rule: no glow or shadow effects on any element - hover and
+     focus states use background/border/outline changes only.
+     See docs/design-system.md. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-control: 12px;
+  --control-height: 36px;
+  --control-height-icon: 36px;
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-md: 13.5px;
+  --font-lg: 15px;
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --c-canvas: #f5f5f3;
   --c-sidebar: #ffffff;
   --c-surface: #ffffff;
   --c-elevated: #efefec;
   --c-hover: rgba(15, 15, 15, 0.045);
+  /* Opaque hover surface that brightens (never darkens) the base surface:
+     white on white in light mode, the elevated tone in dark mode. */
+  --c-surface-hover: #ffffff;
   --c-active: #e7e7e3;
   --c-border: rgba(15, 15, 15, 0.085);
   --c-border-strong: rgba(15, 15, 15, 0.16);
@@ -31,7 +60,9 @@
   --c-primary: #171717;
   --c-primary-hover: #2d2d2d;
   --c-primary-ink: #ffffff;
-  --composer-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
+  /* Neutral focus (never the orange accent): inputs use only this thin
+     neutral border; buttons use the .ds-focus outline. No glow/shadow. */
+  --c-focus-border: #8a8a8a;
 
   /* Backward-compatible aliases */
   --bg: var(--c-canvas);
@@ -56,6 +87,7 @@ html.dark {
   --c-surface: #1b1e24;
   --c-elevated: #252932;
   --c-hover: rgba(255, 255, 255, 0.06);
+  --c-surface-hover: #252932;
   --c-active: #2e333f;
   --c-border: rgba(255, 255, 255, 0.09);
   --c-border-strong: rgba(255, 255, 255, 0.17);
@@ -68,7 +100,7 @@ html.dark {
   --c-primary: #f3f4f6;
   --c-primary-hover: #e2e4e9;
   --c-primary-ink: #14161a;
-  --composer-shadow: 0 12px 36px rgba(0, 0, 0, 0.44);
+  --c-focus-border: #9aa3b2;
 
   /* Backward-compatible aliases */
   --bg: var(--c-canvas);
@@ -219,6 +251,89 @@ pre,
   background-clip: padding-box;
 }
 
+/*
+ * Shared slider styling (Task B1/B2). Every range input uses this look and
+ * has no focus outline. Prefer the <Slider> component, which also adds
+ * mouse-wheel handling; these rules cover any remaining native range.
+ */
+input[type="range"].ds-slider,
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"].ds-slider:focus,
+input[type="range"].ds-slider:focus-visible,
+input[type="range"]:focus,
+input[type="range"]:focus-visible {
+  outline: none;
+}
+input[type="range"].ds-slider::-webkit-slider-runnable-track,
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--c-border-strong);
+}
+input[type="range"].ds-slider::-webkit-slider-thumb,
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -6px;
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  border: 2px solid var(--c-surface);
+  background: var(--c-accent);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+input[type="range"].ds-slider:hover::-webkit-slider-thumb,
+input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+input[type="range"].ds-slider::-moz-range-track,
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--c-border-strong);
+}
+input[type="range"].ds-slider::-moz-range-thumb,
+input[type="range"]::-moz-range-thumb {
+  height: 12px;
+  width: 12px;
+  border-radius: 9999px;
+  border: 2px solid var(--c-surface);
+  background: var(--c-accent);
+}
+input[type="range"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* Shared keyboard-focus treatment for buttons and controls: a thin neutral
+   outline only - no glow, no shadow ring. */
+.ds-focus:focus-visible {
+  outline: 1px solid var(--c-focus-border);
+  outline-offset: 2px;
+}
+
+@keyframes dropdown-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-dropdown-in {
+  animation: dropdown-in var(--duration-fast) var(--ease-out) both;
+  transform-origin: top center;
+}
+
 .animate-fade-up {
   animation: fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -315,7 +430,8 @@ html.dark .abogen-shimmer-sweep {
   .animate-toast-in,
   .animate-popover-in,
   .abogen-shimmer-sweep,
-  .abogen-sentence-loading {
+  .abogen-sentence-loading,
+  .animate-dropdown-in {
     animation: none !important;
   }
   .abogen-shimmer-sweep {

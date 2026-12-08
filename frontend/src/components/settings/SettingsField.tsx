@@ -2,7 +2,7 @@ import { Monitor, Moon, RotateCcw, Sun } from "lucide-react";
 import type { SettingSchemaItem } from "../../api/types";
 import { useTheme, type ThemeMode } from "../../lib/theme";
 import { FolderPicker } from "../FolderPicker";
-import { Badge, Button, Input, Select, Switch, Textarea, cn } from "../ui";
+import { Badge, Button, Input, SegmentedControl, Select, Slider, Switch, Textarea, ToggleChip, cn } from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
 import { LanguageFlagIcon } from "../voices/VoiceIcons";
 
@@ -14,53 +14,6 @@ const SEGMENTED_KEYS = new Set([
   "normalization_numbers_year_style",
 ]);
 
-function ThemeSegmentedControl({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (next: string) => void;
-}) {
-  const { setTheme } = useTheme();
-  const choices: { id: ThemeMode; label: string; Icon: typeof Monitor }[] = [
-    { id: "system", label: "System", Icon: Monitor },
-    { id: "dark", label: "Dark", Icon: Moon },
-    { id: "light", label: "Light", Icon: Sun },
-  ];
-
-  return (
-    <div
-      role="radiogroup"
-      aria-label="Appearance theme"
-      className="inline-flex w-full rounded-xl border border-[var(--c-border)] bg-[var(--c-canvas)] p-1 gap-1"
-    >
-      {choices.map(({ id, label, Icon }) => {
-        const active = value === id;
-        return (
-          <button
-            key={id}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            onClick={() => {
-              onChange(id);
-              setTheme(id);
-            }}
-            className={cn(
-              "flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer",
-              active
-                ? "bg-[var(--c-elevated)] text-[var(--c-ink)] ring-1 ring-[var(--c-border-strong)]"
-                : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
-            )}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            <span>{label}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 const DEFAULT_LANGUAGE_OPTIONS = [
   { code: "en-US", label: "English (US)" },
@@ -117,6 +70,7 @@ export function SettingsField({
   speakerPresetNames = [],
   llmModelChoices = [],
 }: SettingsFieldProps) {
+  const { setTheme } = useTheme();
   const title = item.label || item.description || item.key;
   const help =
     item.help_text ||
@@ -126,7 +80,7 @@ export function SettingsField({
     // 1. Boolean -> Switch
     if (item.widget === "toggle" || item.type === "bool") {
       return (
-        <div className="flex justify-start sm:justify-end">
+        <div className="flex justify-end">
           <Switch checked={Boolean(value)} onChange={(v) => onChange(v)} label={title} />
         </div>
       );
@@ -196,25 +150,19 @@ export function SettingsField({
           ].map((lang) => {
             const active = selected.has(lang.code);
             return (
-              <button
+              <ToggleChip
                 key={lang.code}
-                type="button"
+                active={active}
+                icon={<LanguageFlagIcon code={lang.code} label={lang.label} />}
                 onClick={() => {
                   const next = new Set(selected);
                   if (active) next.delete(lang.code);
                   else next.add(lang.code);
                   onChange(Array.from(next));
                 }}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                  active
-                    ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                    : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                )}
               >
-                <LanguageFlagIcon code={lang.code} label={lang.label} />
                 {lang.label}
-              </button>
+              </ToggleChip>
             );
           })}
         </div>
@@ -223,7 +171,21 @@ export function SettingsField({
 
     // 4.5. Icon segmented control for Appearance / Theme
     if (item.key === "theme") {
-      return <ThemeSegmentedControl value={String(value ?? item.default ?? "system")} onChange={(v) => onChange(v)} />;
+      return (
+        <SegmentedControl
+          ariaLabel="Appearance theme"
+          value={String(value ?? item.default ?? "system")}
+          onChange={(v) => {
+            onChange(v);
+            setTheme(v as ThemeMode);
+          }}
+          options={[
+            { value: "system", label: "System", icon: <Monitor className="h-3.5 w-3.5" /> },
+            { value: "dark", label: "Dark", icon: <Moon className="h-3.5 w-3.5" /> },
+            { value: "light", label: "Light", icon: <Sun className="h-3.5 w-3.5" /> },
+          ]}
+        />
+      );
     }
 
     // 5. Segmented control for compact 2-3 choice enums
@@ -231,23 +193,15 @@ export function SettingsField({
     if (SEGMENTED_KEYS.has(item.key) && optionKeys && optionKeys.length <= 3) {
       const current = String(value ?? item.default ?? optionKeys[0]);
       return (
-        <div className="inline-flex w-full rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/65 p-0.5">
-          {optionKeys.map((opt) => (
-            <button
-              key={opt}
-              type="button"
-              onClick={() => onChange(opt)}
-              className={cn(
-                "flex-1 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium transition-colors cursor-pointer",
-                current === opt
-                  ? "bg-[var(--c-surface)] text-[var(--c-ink)] shadow-xs"
-                  : "text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-              )}
-            >
-              {item.option_labels?.[opt]?.split("(")[0]?.trim() ?? opt}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          ariaLabel={title}
+          value={current}
+          onChange={(v) => onChange(v)}
+          options={optionKeys.map((opt) => ({
+            value: opt,
+            label: item.option_labels?.[opt]?.split("(")[0]?.trim() ?? opt,
+          }))}
+        />
       );
     }
 
@@ -312,8 +266,7 @@ export function SettingsField({
       return (
         <div className="space-y-1.5">
           <div className="flex items-center gap-2.5">
-            <input
-              type="range"
+            <Slider
               min={spec.min}
               max={spec.max}
               step={spec.step}
@@ -322,7 +275,7 @@ export function SettingsField({
                 onChange(item.type === "int" ? parseInt(e.target.value, 10) : Number(e.target.value))
               }
               aria-label={title}
-              className="flex-1 accent-[var(--c-accent)]"
+              className="flex-1"
             />
             <span className="min-w-16 text-right font-mono text-xs text-[var(--c-ink)]">
               {formatted}
@@ -330,24 +283,21 @@ export function SettingsField({
             </span>
           </div>
           {spec.presets && (
-            <div className="flex gap-1">
-              {spec.presets.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => onChange(p)}
-                  className={cn(
-                    "flex-1 rounded-lg py-0.5 font-mono text-[10.5px] transition-colors cursor-pointer",
-                    Math.abs(numVal - p) < 0.01
-                      ? "bg-[var(--c-accent)] text-white"
-                      : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                  )}
-                >
-                  {p}
-                  {spec.unit === "x" || spec.unit === "s" ? spec.unit : ""}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              ariaLabel={`${title} presets`}
+              size="sm"
+              value={String(spec.presets.find((p) => Math.abs(numVal - p) < 0.01) ?? "")}
+              onChange={(v) => onChange(Number(v))}
+              options={spec.presets.map((p) => ({
+                value: String(p),
+                label: (
+                  <span className="font-mono">
+                    {p}
+                    {spec.unit === "x" || spec.unit === "s" ? spec.unit : ""}
+                  </span>
+                ),
+              }))}
+            />
           )}
         </div>
       );
@@ -395,8 +345,19 @@ export function SettingsField({
     );
   };
 
+  const isToggle = item.widget === "toggle" || item.type === "bool";
+
   return (
-    <div className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-start sm:justify-between">
+    <div
+      className={cn(
+        "flex gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0",
+        // Toggles stay on the title row at every width (switch right-aligned);
+        // other controls stack below the label on mobile for full width.
+        isToggle
+          ? "flex-row items-center justify-between"
+          : "flex-col sm:flex-row sm:items-start sm:justify-between",
+      )}
+    >
       <div className="min-w-0 flex-1 sm:pr-6">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[13.5px] font-medium text-[var(--c-ink)]">{title}</span>
@@ -407,7 +368,9 @@ export function SettingsField({
         )}
       </div>
 
-      <div className="shrink-0 sm:w-72 sm:pt-0.5">{renderControl()}</div>
+      <div className={isToggle ? "shrink-0" : "w-full shrink-0 sm:w-72 sm:pt-0.5"}>
+        {renderControl()}
+      </div>
     </div>
   );
 }

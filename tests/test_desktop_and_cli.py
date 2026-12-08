@@ -400,3 +400,30 @@ def test_pyproject_entrypoints_and_optional_extras() -> None:
     assert "desktop" in extras
     assert any("pywebview" in item for item in extras["desktop"])
 
+
+
+def test_desktop_auth_token_is_persistent_across_launches(tmp_path: Path) -> None:
+    """The launch token must survive restarts (0600 file in settings dir)
+    so a browser session cookie stays valid instead of every restart
+    locking the user out with 401s."""
+    import os
+    import stat
+
+    from abogen.adapters.desktop.launcher import load_or_create_auth_token
+
+    first = load_or_create_auth_token(tmp_path)
+    assert len(first) >= 32
+
+    second = load_or_create_auth_token(tmp_path)
+    assert second == first
+
+    token_path = tmp_path / "auth_token"
+    assert token_path.is_file()
+    if os.name == "posix":
+        assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+
+    # A damaged/empty token file is regenerated, then stable again.
+    token_path.write_text("short\n", encoding="utf-8")
+    third = load_or_create_auth_token(tmp_path)
+    assert len(third) >= 32
+    assert load_or_create_auth_token(tmp_path) == third

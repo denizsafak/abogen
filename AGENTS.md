@@ -10,6 +10,10 @@
 - **Never use em dashes (U+2014) in user-facing text, UI copy, documentation, comments, or commit messages.** Use ASCII hyphens (`-`), colons (`:`), or commas instead. Book-parsing, text-extraction, and TTS text-normalization logic that processes punctuation inside user books is exempt.
 - **Never mention third-party AI chat/CLI product names** (`opencode`, `chatgpt`, `gemini`) anywhere in code, UI copy, comments, documentation, or commit messages.
 
+## Frontend Build Policy
+
+- **After editing any file under `frontend/`, ALWAYS run `npm run build` in `frontend/` before finishing the task.** The Python server serves the built assets from `abogen/adapters/http/static/`, so unbuilt frontend changes are invisible when testing in the browser. Fix any build failure before reporting the work as done, and do not leave stale built assets behind.
+
 This document is the source of truth for how text is split for **voice
 processing** (TTS engine segmentation) and **subtitle processing**, across
 languages, TTS engines, and subtitle modes. It was written after a bug where

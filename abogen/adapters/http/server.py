@@ -13,6 +13,7 @@ from typing import Optional, Sequence, Set
 import uvicorn
 
 from abogen.adapters.http.app import create_api_app
+from abogen.adapters.http.sse import signal_sse_shutdown
 from abogen.adapters.http.console_log import (
     ScrubTokenAccessFilter,
     attach_event_bus_logger,
@@ -88,6 +89,28 @@ def resolve_server_port(
             f"Pass --port <port> or set ABOGEN_PORT to choose a different port."
         )
     return port
+
+
+class _AbogenServer(uvicorn.Server):
+    """Uvicorn server that ends live SSE streams cleanly on shutdown.
+
+    Uvicorn's graceful shutdown waits ``timeout_graceful_shutdown`` for
+    connections to finish, then cancels remaining tasks. An SSE stream
+    never finishes on its own, so every Ctrl+C with a browser connected
+    timed out and the cancelled task escaped as a full
+    "Exception in ASGI application" traceback. Signalling the SSE
+    generators first lets each response complete normally - no timeout,
+    no cancellation, no traceback.
+    """
+
+    async def shutdown(self, sockets=None) -> None:
+        try:
+            runtime = getattr(getattr(self.config.app, "state", None), "runtime", None)
+            if runtime is not None:
+                signal_sse_shutdown(runtime)
+        except Exception:
+            pass
+        await super().shutdown(sockets)
 
 
 def run_http_server(
@@ -174,7 +197,7 @@ def run_http_server(
             access_log=verbose,
             timeout_graceful_shutdown=2.0,
         )
-        server = uvicorn.Server(config)
+        server = _AbogenServer(config)
         server.run()
     finally:
         unsubscribe()
@@ -200,7 +223,7 @@ def start_background_server(
         access_log=verbose,
         timeout_graceful_shutdown=2.0,
     )
-    server = uvicorn.Server(config)
+    server = _AbogenServer(config)
     thread = threading.Thread(target=server.run, name="abogen-http", daemon=True)
     thread.start()
     return server, thread

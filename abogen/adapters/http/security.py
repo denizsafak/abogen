@@ -9,9 +9,8 @@ from typing import Optional, Set
 from urllib.parse import urlparse
 
 from fastapi import HTTPException
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import JSONResponse, RedirectResponse
 
 from abogen.adapters.http.runtime import AppRuntime
 
@@ -41,6 +40,17 @@ class SecurityConfig:
     cookie_name: str = "abogen_session"
 
 
+def _is_loopback_client(scope) -> bool:
+    """True when the ASGI client address is this machine's loopback."""
+    client = scope.get("client") or []
+    host = str(client[0]).lower() if client else ""
+    return (
+        host in {"127.0.0.1", "::1", "localhost"}
+        or host.startswith("127.")
+        or host.startswith("::ffff:127.")
+    )
+
+
 def _is_host_allowed(host_header: str, allowed_hosts: Set[str]) -> bool:
     if not host_header:
         return False
@@ -51,18 +61,55 @@ def _is_host_allowed(host_header: str, allowed_hosts: Set[str]) -> bool:
     return bare_host in allowed_hosts
 
 
-class AbogenSecurityMiddleware(BaseHTTPMiddleware):
-    """Enforces Host validation, token-to-cookie auth, and CSRF protections."""
+class AbogenSecurityMiddleware:
+    """Enforces Host validation, token-to-cookie auth, and CSRF protections.
+
+    On local-machine servers, a loopback browser loading the app entry
+    page is automatically (re-)issued the session cookie, so clearing
+    cookies never locks the user out; remote clients always need the
+    token exchange.
+
+    Pure ASGI middleware (not ``BaseHTTPMiddleware``): the SSE stream is
+    long-lived and streaming, and ``BaseHTTPMiddleware`` wraps response
+    bodies in a memory-stream task group that mishandles cancellation -
+    on Ctrl+C the cancelled stream surfaced as a full ASGI traceback
+    ("timeout graceful shutdown exceeded"). Pure ASGI pass-through lets
+    cancellation and disconnects propagate cleanly.
+    """
 
     def __init__(self, app, config: SecurityConfig) -> None:
-        super().__init__(app)
+        self.app = app
         self._config = config
 
-    async def dispatch(self, request: Request, call_next) -> Response:
+    def _session_cookie_header(self) -> str:
+        """Set-Cookie value matching the token-exchange cookie attributes."""
+        from http.cookies import SimpleCookie
+
+        cookie = SimpleCookie()
+        cookie[self._config.cookie_name] = self._config.auth_token or ""
+        morsel = cookie[self._config.cookie_name]
+        morsel["httponly"] = ""
+        morsel["max-age"] = str(365 * 24 * 3600)
+        morsel["path"] = "/"
+        morsel["samesite"] = "Lax"
+        header = cookie.output(header="").strip()
+        # SimpleCookie omits valueless flags in some Python versions.
+        if "httponly" not in header.lower():
+            header += "; HttpOnly"
+        return header
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        # Read-only request parsing from the scope; the body is never read.
+        request = Request(scope)
         host_header = (request.headers.get("host") or "").strip()
 
         if self._config.enforce_host and not _is_host_allowed(host_header, self._config.allowed_hosts):
-            return JSONResponse({"detail": "Invalid Host header"}, status_code=400)
+            await JSONResponse({"detail": "Invalid Host header"}, status_code=400)(scope, receive, send)
+            return
 
         # Exchange ?t=<token> query parameter on / for an HttpOnly SameSite=Lax cookie
         token_param = request.query_params.get("t")
@@ -73,18 +120,21 @@ class AbogenSecurityMiddleware(BaseHTTPMiddleware):
             and token_param is not None
         ):
             if not hmac.compare_digest(token_param, self._config.auth_token):
-                return JSONResponse({"detail": "Invalid launch token"}, status_code=401)
+                await JSONResponse({"detail": "Invalid launch token"}, status_code=401)(scope, receive, send)
+                return
             target = _safe_next_redirect(request.query_params.get("next"))
             redirect = RedirectResponse(url=target, status_code=303)
             redirect.set_cookie(
                 key=self._config.cookie_name,
                 value=self._config.auth_token,
+                max_age=365 * 24 * 3600,
                 httponly=True,
                 samesite="lax",
                 path="/",
             )
             redirect.headers["Referrer-Policy"] = "no-referrer"
-            return redirect
+            await redirect(scope, receive, send)
+            return
 
         path = request.url.path
         is_api = path.startswith("/api/")
@@ -101,25 +151,57 @@ class AbogenSecurityMiddleware(BaseHTTPMiddleware):
             elif cookie_val and hmac.compare_digest(cookie_val, self._config.auth_token):
                 used_cookie_auth = True
             else:
-                return JSONResponse({"detail": "Authentication required"}, status_code=401)
+                await JSONResponse({"detail": "Authentication required"}, status_code=401)(scope, receive, send)
+                return
 
         if is_api and request.method in _MUTATING_METHODS:
             origin = (request.headers.get("origin") or "").strip()
             if origin:
                 if origin.lower() == "null":
-                    return JSONResponse({"detail": "Origin rejected"}, status_code=403)
+                    await JSONResponse({"detail": "Origin rejected"}, status_code=403)(scope, receive, send)
+                    return
                 origin_netloc = urlparse(origin).netloc.lower()
                 if origin_netloc != host_header.lower():
-                    return JSONResponse({"detail": "Origin mismatch"}, status_code=403)
+                    await JSONResponse({"detail": "Origin mismatch"}, status_code=403)(scope, receive, send)
+                    return
 
             if self._config.auth_token and used_cookie_auth:
                 if request.headers.get("x-abogen-client") != "1":
-                    return JSONResponse({"detail": "Missing X-Abogen-Client header"}, status_code=403)
+                    await JSONResponse({"detail": "Missing X-Abogen-Client header"}, status_code=403)(scope, receive, send)
+                    return
 
-        response = await call_next(request)
-        if "Referrer-Policy" not in response.headers:
-            response.headers["Referrer-Policy"] = "no-referrer"
-        return response
+        # Loopback auto-login: on a local-machine server, simply loading the
+        # app from this machine re-issues the session cookie when it is
+        # missing or stale (cookies cleared, token rotated). Without this,
+        # clearing cookies left the UI loaded but every API call at 401
+        # with no way back in. Remote/LAN clients still need the token
+        # exchange above; direct API calls still require the cookie.
+        auto_login_cookie: Optional[str] = None
+        if (
+            self._config.auth_token
+            and self._config.local_machine
+            and request.method in ("GET", "HEAD")
+            and not is_api
+            and not path.startswith("/assets/")
+            and _is_loopback_client(scope)
+            and not hmac.compare_digest(
+                request.cookies.get(self._config.cookie_name, ""),
+                self._config.auth_token,
+            )
+        ):
+            auto_login_cookie = self._session_cookie_header()
+
+        async def send_with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                if not any(k.lower() == b"referrer-policy" for k, _v in headers):
+                    headers.append((b"referrer-policy", b"no-referrer"))
+                if auto_login_cookie:
+                    headers.append((b"set-cookie", auto_login_cookie.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 def resolve_allowed_path(raw_path: str, runtime: AppRuntime) -> Path:

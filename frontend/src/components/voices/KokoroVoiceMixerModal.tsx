@@ -18,7 +18,7 @@ import { api } from "../../api/client";
 import type { VoiceCatalogItem } from "../../api/types";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Input, Modal, cn } from "../ui";
+import { Button, Checkbox, Input, Modal, Slider, cn } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import { buildKokoroFormula, type KokoroProfileEntry } from "./voiceUtils";
 
@@ -428,7 +428,7 @@ export function KokoroVoiceMixerModal({
                   setWeights({ af_heart: 0.5, af_bella: 0.5 });
                   setDirty(true);
                 }}
-                className="h-7 px-2 text-xs"
+                className="px-2 text-xs"
               >
                 <Plus className="h-3.5 w-3.5" />
                 New
@@ -721,7 +721,7 @@ export function KokoroVoiceMixerModal({
                 value={voiceFilter}
                 onChange={(e) => setVoiceFilter(e.target.value)}
                 placeholder="Search Kokoro voices by name or accent..."
-                className="h-8 pl-8 text-xs"
+                className="pl-8 text-xs"
               />
             </div>
 
@@ -735,12 +735,10 @@ export function KokoroVoiceMixerModal({
                     key={v.id}
                     className="flex items-center gap-3 py-2 text-xs"
                   >
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={enabled}
                       onChange={(e) => setVoiceWeight(v.id, e.target.checked ? 0.5 : 0)}
                       aria-label={`Include ${v.display_name || v.id}`}
-                      className="h-3.5 w-3.5 accent-[var(--c-accent)]"
                     />
                     <div className="min-w-0 w-36 sm:w-44">
                       <div className="truncate font-medium text-[var(--c-ink)]">
@@ -750,14 +748,13 @@ export function KokoroVoiceMixerModal({
                         {v.language_label}
                       </div>
                     </div>
-                    <input
-                      type="range"
+                    <Slider
                       min={0}
                       max={1}
                       step={0.01}
                       value={w}
                       onChange={(e) => setVoiceWeight(v.id, Number(e.target.value))}
-                      className="flex-1 accent-[var(--c-accent)]"
+                      className="flex-1"
                     />
                     <span className="w-12 text-right font-mono text-[11px] tabular-nums text-[var(--c-ink-2)]">
                       {enabled ? `${share}%` : "0%"}

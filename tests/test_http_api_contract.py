@@ -134,6 +134,9 @@ def test_security_host_token_cookie_csrf_and_fs_jailing(tmp_path: Path) -> None:
             assert exchanged.headers["location"] == "/"
             assert exchanged.headers["referrer-policy"] == "no-referrer"
             assert "abogen_session" in exchanged.cookies
+            # Long-lived cookie: survives browser/app restarts so users are
+            # not locked out with 401s after clearing transient state.
+            assert "Max-Age=31536000" in exchanged.headers["set-cookie"]
 
             # 4. Cookie works for GET
             assert client.get("/api/jobs").status_code == 200
@@ -321,6 +324,47 @@ def test_sse_replay_and_token_scrub_filter(tmp_path: Path) -> None:
     assert flt.filter(rec) is True
     assert "supersecret123" not in rec.getMessage()
     assert "?t=<redacted>" in rec.getMessage()
+
+
+def test_spa_cache_headers_revalidate_html_and_immutably_cache_assets(tmp_path: Path) -> None:
+    """Standard split: HTML must revalidate so a rebuild is picked up
+    immediately (no clearing cookies/data, no hard refresh), while
+    Vite-hashed assets may be cached forever."""
+    import re
+
+    from abogen.adapters.http.app import DEFAULT_STATIC_DIR
+
+    index_file = DEFAULT_STATIC_DIR / "index.html"
+    assert index_file.exists(), "Run `cd frontend && npm run build` before testing built SPA"
+
+    runtime, _ = _make_test_runtime(tmp_path)
+    app = create_api_app(runtime)
+    try:
+        with TestClient(app) as client:
+            html = client.get("/")
+            assert html.status_code == 200
+            assert html.headers.get("cache-control") == "no-cache"
+
+            spa_route = client.get("/library")
+            assert spa_route.status_code == 200
+            assert spa_route.headers.get("cache-control") == "no-cache"
+
+            asset_match = re.search(r"/assets/index-[^\"]+\.js", html.text)
+            assert asset_match is not None
+            asset = client.get(asset_match.group(0))
+            assert asset.status_code == 200
+            assert asset.headers.get("cache-control") == "public, max-age=31536000, immutable"
+
+            icon = client.get("/icon.png")
+            assert icon.status_code == 200
+            assert icon.headers.get("cache-control") == "public, max-age=3600"
+
+            # API responses keep their own caching (none set by default here).
+            health = client.get("/api/health")
+            assert health.status_code == 200
+            assert "immutable" not in health.headers.get("cache-control", "")
+    finally:
+        runtime.close()
 
 
 def test_built_frontend_assets_served_when_present(tmp_path: Path) -> None:

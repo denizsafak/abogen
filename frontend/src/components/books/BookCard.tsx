@@ -1,6 +1,8 @@
 import { Link } from "react-router-dom";
 import {
   BookOpen,
+  Check,
+  CheckCheck,
   Headphones,
   Loader2,
   Pause,
@@ -10,7 +12,7 @@ import {
 } from "lucide-react";
 import { STRINGS, t } from "../../i18n/strings";
 import { BookCover } from "./BookCover";
-import { Button, ProgressBar, StatusBadge, cn } from "../ui";
+import { Badge, Button, ProgressBar, StatusBadge, cn } from "../ui";
 
 export interface BookCardModel {
   id: string;
@@ -39,6 +41,9 @@ export interface BookCardModel {
   readerUrl?: string;
   hasAudio?: boolean;
   isStaging?: boolean;
+  finished?: boolean;
+  finishedBusy?: boolean;
+  onToggleFinished?: () => void;
   onPlay?: () => void;
   onStage?: () => void;
   onRetry?: () => void;
@@ -135,6 +140,31 @@ export function BookCard({
     return <span className={className}>{book.title}</span>;
   };
 
+  const renderFinishedToggle = (fullWidth = false) => {
+    if (!book.onToggleFinished) return null;
+    return (
+      <Button
+        size="sm"
+        variant={book.finished ? "secondary" : "ghost"}
+        className={cn(fullWidth && "flex-1")}
+        disabled={book.finishedBusy}
+        aria-pressed={Boolean(book.finished)}
+        aria-label={book.finished ? STRINGS.library.unmarkFinished : STRINGS.library.markFinished}
+        title={book.finished ? STRINGS.library.unmarkFinished : STRINGS.library.markFinished}
+        onClick={book.onToggleFinished}
+      >
+        {book.finishedBusy ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+        ) : book.finished ? (
+          <CheckCheck className="h-3.5 w-3.5" />
+        ) : (
+          <Check className="h-3.5 w-3.5" />
+        )}
+        {book.finished ? STRINGS.library.finished : STRINGS.library.markFinished}
+      </Button>
+    );
+  };
+
   const renderPrimaryPlayButton = (fullWidth = false) => {
     if (!book.hasAudio || !book.onPlay) return null;
     if (book.isPlayingThis) {
@@ -171,6 +201,12 @@ export function BookCard({
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               {titleLink("truncate text-[14px] font-medium text-[var(--c-ink)]")}
+              {book.finished && (
+                <Badge tone="success">
+                  <CheckCheck className="h-3 w-3" aria-hidden="true" />
+                  {STRINGS.library.finished}
+                </Badge>
+              )}
               {isProcessing && (
                 <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--c-accent)]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -244,6 +280,7 @@ export function BookCard({
             </Link>
           )}
           {renderPrimaryPlayButton(false)}
+          {renderFinishedToggle(false)}
           {isReady && book.readerUrl && (
             <Link to={book.readerUrl}>
               <Button size="sm" variant="secondary">
@@ -286,7 +323,15 @@ export function BookCard({
 
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-start justify-between gap-2">
-              {titleLink("line-clamp-2 text-[14.5px] font-semibold leading-snug text-[var(--c-ink)]")}
+              <div className="min-w-0 space-y-1">
+                {titleLink("line-clamp-2 text-[14.5px] font-semibold leading-snug text-[var(--c-ink)]")}
+                {book.finished && (
+                  <Badge tone="success">
+                    <CheckCheck className="h-3 w-3" aria-hidden="true" />
+                    {STRINGS.library.finished}
+                  </Badge>
+                )}
+              </div>
               {isProcessing && (
                 <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[var(--c-accent)]" />
               )}
@@ -358,6 +403,7 @@ export function BookCard({
           </Link>
         )}
         {renderPrimaryPlayButton(true)}
+        {renderFinishedToggle(true)}
         {isReady && book.readerUrl && (
           <Link to={book.readerUrl}>
             <Button size="sm" variant="secondary">

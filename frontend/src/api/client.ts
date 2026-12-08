@@ -143,6 +143,11 @@ export const api = {
       query ? `/api/library/books?${query}` : "/api/library/books"
     );
   },
+  setBookFinished: (path: string, finished: boolean) =>
+    apiFetch<{ path: string; finished: boolean; finished_at: string | null; book_id: string }>(
+      "/api/library/books/finished",
+      { method: "PUT", body: JSON.stringify({ path, finished }) }
+    ),
   getFolderReaderManifest: (path: string) =>
     apiFetch<ReaderManifest>(
       `/api/library/folders/reader/manifest?path=${encodeURIComponent(path)}`

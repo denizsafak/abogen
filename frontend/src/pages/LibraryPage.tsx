@@ -25,7 +25,7 @@ import {
   type BookCardModel,
 } from "../components/books/BookCard";
 import { BookCover } from "../components/books/BookCover";
-import { Button, EmptyState, Input, Modal, cn } from "../components/ui";
+import { Button, EmptyState, Input, Modal, SegmentedControl, Select, UnderlineTabs, cn } from "../components/ui";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayer } from "../lib/bookPlayer";
 import { useToast } from "../lib/toast";
@@ -51,6 +51,7 @@ export function LibraryPage() {
   const [foldersModalOpen, setFoldersModalOpen] = useState(false);
   const [newFolderPath, setNewFolderPath] = useState("");
   const [stagingPath, setStagingPath] = useState<string | null>(null);
+  const [finishedBusyPath, setFinishedBusyPath] = useState<string | null>(null);
 
   const { data: jobsData } = useQuery({
     queryKey: ["jobs"],
@@ -210,6 +211,37 @@ export function LibraryPage() {
         detailUrl: fb.job_id ? `/books/${encodeURIComponent(fb.job_id)}` : undefined,
         readerUrl,
         hasAudio: isAudio,
+        finished: Boolean(fb.finished),
+        finishedBusy: finishedBusyPath === fb.path,
+        onToggleFinished: async () => {
+          const next = !fb.finished;
+          setFinishedBusyPath(fb.path);
+          // Optimistic update across every cached library query.
+          queryClient.setQueriesData(
+            { queryKey: ["library-books"] },
+            (old: unknown) => {
+              const prev = old as { books?: typeof folderBooks } | undefined;
+              if (!prev?.books) return old;
+              return {
+                ...prev,
+                books: prev.books.map((b) =>
+                  b.path === fb.path ? { ...b, finished: next } : b,
+                ),
+              };
+            },
+          );
+          try {
+            await api.setBookFinished(fb.path, next);
+            success(next ? "Marked as finished." : "Marked as not finished.");
+          } catch (err) {
+            toastError(
+              err instanceof Error ? err.message : "Could not update finished state.",
+            );
+            await queryClient.invalidateQueries({ queryKey: ["library-books"] });
+          } finally {
+            setFinishedBusyPath(null);
+          }
+        },
         isStaging: stagingPath === fb.path,
         onPlay: isAudio
           ? () => {
@@ -259,10 +291,13 @@ export function LibraryPage() {
     activeBook?.audioPath,
     playing,
     stagingPath,
+    finishedBusyPath,
     togglePlay,
     loadBook,
     navigate,
     toastError,
+    queryClient,
+    success,
   ]);
 
   const continueListening = useMemo(
@@ -271,6 +306,7 @@ export function LibraryPage() {
         .filter(
           (b) =>
             b.hasAudio &&
+            !b.finished &&
             typeof b.playbackProgress === "number" &&
             b.playbackProgress > 0 &&
             !["running", "pending", "paused"].includes(b.status),
@@ -423,7 +459,7 @@ export function LibraryPage() {
                           size="sm"
                           variant={book.isPlayingThis ? "primary" : "accent"}
                           onClick={book.onPlay}
-                          className="h-7 rounded-lg px-2.5 text-xs"
+                          className="rounded-[var(--radius-control)] px-2.5 text-xs"
                         >
                           {book.isPlayingThis ? (
                             <>
@@ -443,7 +479,7 @@ export function LibraryPage() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="h-7 rounded-lg px-2 text-xs"
+                            className="rounded-[var(--radius-control)] px-2 text-xs"
                           >
                             <BookOpen className="h-3 w-3" />
                             Read
@@ -460,46 +496,31 @@ export function LibraryPage() {
       )}
 
       {/* Minimal Filter & View Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--c-border)] pb-3">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-1" role="tablist" aria-label="Filter library">
-            {(
-              [
-                ["all", STRINGS.library.filterAll],
-                ["ready", STRINGS.library.filterReady],
-                ["active", STRINGS.library.filterInProgress],
-                ["source", "Books"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === key}
-                onClick={() => setStatusFilter(key)}
-                className={cn(
-                  "relative px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                  statusFilter === key
-                    ? "text-[var(--c-ink)]"
-                    : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
-                )}
-              >
-                {label}
-                {statusFilter === key && (
-                  <span className="absolute inset-x-2 -bottom-3 h-0.5 rounded-full bg-[var(--c-accent)]" />
-                )}
-              </button>
-            ))}
-          </div>
+      <div className="flex flex-wrap items-stretch justify-between gap-3 border-b border-[var(--c-border)]">
+        <div className="flex flex-wrap items-stretch gap-4">
+          <UnderlineTabs
+            ariaLabel="Filter library"
+            bordered={false}
+            className="gap-1 self-stretch"
+            buttonClassName="flex items-center self-stretch px-2.5 pb-3 text-xs"
+            value={statusFilter}
+            onChange={(v) => setStatusFilter(v as StatusFilter)}
+            options={[
+              { value: "all", label: STRINGS.library.filterAll },
+              { value: "ready", label: STRINGS.library.filterReady },
+              { value: "active", label: STRINGS.library.filterInProgress },
+              { value: "source", label: "Books" },
+            ]}
+          />
 
-          <div className="relative w-56 max-w-full">
+          <div className="relative my-3 w-56 max-w-full self-center">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={STRINGS.library.searchPlaceholder}
               aria-label={STRINGS.library.searchPlaceholder}
-              className="h-8 rounded-lg border-[var(--c-border)] bg-transparent pl-8 pr-7 text-xs focus:bg-transparent"
+              className="border-[var(--c-border)] bg-transparent pl-8 pr-7 focus:bg-transparent"
             />
             {search && (
               <button
@@ -514,13 +535,13 @@ export function LibraryPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 py-3">
           {folders.length > 1 && (
-            <select
+            <Select
               value={folderFilter}
               onChange={(e) => setFolderFilter(e.target.value)}
               aria-label="Filter by book folder"
-              className="h-8 rounded-lg border border-[var(--c-border)] bg-transparent px-2.5 text-xs font-medium text-[var(--c-ink)] focus:outline-none"
+              className="w-56 shrink-0"
             >
               <option value="all">{STRINGS.library.allSources}</option>
               {folders.map((f) => (
@@ -528,39 +549,21 @@ export function LibraryPage() {
                   {f.name} ({f.book_count + f.audiobook_count})
                 </option>
               ))}
-            </select>
+            </Select>
           )}
 
-          <div className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-[var(--c-border)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode("list")}
-              aria-label="List view"
-              title="List view"
-              className={cn(
-                "flex h-full items-center rounded-md px-2 transition-colors cursor-pointer",
-                viewMode === "list"
-                  ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
-                  : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
-              )}
-            >
-              <List className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("grid")}
-              aria-label="Grid view"
-              title="Grid view"
-              className={cn(
-                "flex h-full items-center rounded-md px-2 transition-colors cursor-pointer",
-                viewMode === "grid"
-                  ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
-                  : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
-              )}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <SegmentedControl
+            ariaLabel="Library view"
+            size="sm"
+            className="w-auto shrink-0"
+            buttonClassName="px-2"
+            value={viewMode}
+            onChange={(v) => setViewMode(v as "list" | "grid")}
+            options={[
+              { value: "list", icon: <List className="h-3.5 w-3.5" />, ariaLabel: "List view", title: "List view" },
+              { value: "grid", icon: <LayoutGrid className="h-3.5 w-3.5" />, ariaLabel: "Grid view", title: "Grid view" },
+            ]}
+          />
         </div>
       </div>
 

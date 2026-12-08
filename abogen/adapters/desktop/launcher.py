@@ -63,6 +63,38 @@ def wait_for_server_ready(
     return False
 
 
+def load_or_create_auth_token(settings_dir: Optional[Path] = None) -> str:
+    """Return the persistent desktop launch token, creating it once.
+
+    Stored owner-only (0600) in the user settings directory so the
+    browser's session cookie survives app restarts. Previously a fresh
+    random token per launch meant clearing cookies (or restarting)
+    locked every browser out with 401s and no way to sign back in.
+    """
+    directory = Path(settings_dir) if settings_dir is not None else Path(get_user_settings_dir())
+    token_path = directory / "auth_token"
+    try:
+        existing = token_path.read_text(encoding="utf-8").strip()
+        if len(existing) >= 32:
+            return existing
+    except OSError:
+        pass
+
+    token = secrets.token_urlsafe(32)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+        try:
+            os.chmod(token_path, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        _log.warning("Could not persist the auth token (%s); using a one-time token", exc)
+    return token
+
+
 def build_launch_url(
     host: str,
     port: int,
@@ -129,7 +161,7 @@ def launch_desktop(
 
     own_runtime = runtime is None
     if runtime is None:
-        token = secrets.token_urlsafe(32)
+        token = load_or_create_auth_token()
         runtime = create_default_runtime(
             local_machine=True,
             host_mode="desktop",
@@ -177,6 +209,10 @@ def launch_desktop(
             )
         else:
             launch_url = f"http://{resolved_host}:{resolved_port}{next_path or '/'}"
+
+        # Printed so the user can sign in from a regular browser (or recover
+        # after clearing cookies) by opening this URL once.
+        _log.info("Launch URL: %s", launch_url)
 
         try:
             device = select_device().upper()

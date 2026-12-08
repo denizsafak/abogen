@@ -632,7 +632,7 @@ export function SettingsPage({
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={STRINGS.settings.searchPlaceholder}
           aria-label="Search settings"
-          className="h-10 rounded-2xl pl-10 pr-10 text-sm"
+          className="pl-10 pr-10"
         />
         {searchQuery && (
           <button

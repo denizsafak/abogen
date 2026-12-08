@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 import { usePresence } from "../../hooks/usePresence";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
-import { cn } from "./primitives";
+import { IconButton, cn } from "./primitives";
 
 /**
  * Unified modal container with continuous corners, consistent header/body/footer
@@ -67,7 +67,6 @@ export function Modal({
         radius={CORNER_RADIUS.xl}
         borderWidth={1}
         borderColor="var(--c-border-strong)"
-        shadow="2xl"
         wrapperClassName={cn(
           "w-full transition-all duration-200 ease-out",
           visible ? "translate-y-0 scale-100 opacity-100" : "translate-y-2.5 scale-[0.97] opacity-0",
@@ -82,14 +81,13 @@ export function Modal({
               <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">{subtitle}</p>
             )}
           </div>
-          <button
-            type="button"
+          <IconButton
             onClick={onClose}
             aria-label="Close modal"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+            className="rounded-[var(--radius-sm)]"
           >
             <X size={16} />
-          </button>
+          </IconButton>
         </div>
         <div
           ref={bodyRef}

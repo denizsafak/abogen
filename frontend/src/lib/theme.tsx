@@ -22,12 +22,23 @@ function normalizeThemeMode(value: unknown): ThemeMode {
   return "system";
 }
 
+/** localStorage key mirroring the server theme for pre-paint application. */
+const THEME_STORAGE_KEY = "abogen.theme";
+
+function readStoredThemeMode(): ThemeMode {
+  try {
+    return normalizeThemeMode(window.localStorage.getItem(THEME_STORAGE_KEY));
+  } catch {
+    return "system";
+  }
+}
+
 /**
  * Backend-persisted theme provider synchronized with Abogen's unified config.json.
  */
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
-  const [theme, setThemeState] = useState<ThemeMode>("system");
+  const [theme, setThemeState] = useState<ThemeMode>(() => readStoredThemeMode());
   const [systemDark, setSystemDark] = useState<boolean>(getSystemDark);
 
   const { data: settingsData } = useQuery({
@@ -58,6 +69,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const root = document.documentElement;
     root.classList.toggle("dark", resolvedTheme === "dark");
   }, [resolvedTheme]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Storage unavailable; the server setting still applies after load.
+    }
+  }, [theme]);
 
   const setTheme = useCallback(
     (next: ThemeMode) => {

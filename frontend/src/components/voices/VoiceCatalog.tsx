@@ -21,7 +21,7 @@ import { STRINGS } from "../../i18n/strings";
 import { useToast } from "../../lib/toast";
 import { Squircle } from "../../lib/squircle";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, cn } from "../ui";
+import { Button, Input, SegmentedControl, ToggleChip, cn } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import {
   GenderIcon,
@@ -142,13 +142,13 @@ export function VoiceCatalog({
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
-          <input
+          <Input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={STRINGS.voices.searchPlaceholder}
             aria-label={STRINGS.voices.searchPlaceholder}
-            className="h-9 w-full rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] pl-8 pr-8 text-[13px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:border-[var(--c-accent)] focus:outline-none transition-colors"
+            className="pl-8 pr-8"
           />
           {search && (
             <button
@@ -178,71 +178,42 @@ export function VoiceCatalog({
               ]}
             />
 
-            <div
-              role="group"
-              aria-label="Filter by gender"
-              className="inline-flex h-9 items-center rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] p-0.5 text-xs"
-            >
-              <button
-                type="button"
-                onClick={() => setGenderFilter("all")}
-                className={cn(
-                  "h-full rounded-lg px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer",
-                  genderFilter === "all"
-                    ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
-                    : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]"
-                )}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => setGenderFilter("female")}
-                title="Female voices"
-                aria-label="Female voices"
-                className={cn(
-                  "inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer",
-                  genderFilter === "female"
-                    ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
-                    : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]"
-                )}
-              >
-                <GenderIcon gender="female" className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Female</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setGenderFilter("male")}
-                title="Male voices"
-                aria-label="Male voices"
-                className={cn(
-                  "inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer",
-                  genderFilter === "male"
-                    ? "bg-[var(--c-elevated)] text-[var(--c-ink)]"
-                    : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]"
-                )}
-              >
-                <GenderIcon gender="male" className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Male</span>
-              </button>
-            </div>
+            <SegmentedControl
+              ariaLabel="Filter by gender"
+              className="w-auto shrink-0"
+              value={genderFilter}
+              onChange={(v) => setGenderFilter(v)}
+              options={[
+                { value: "all", label: "All" },
+                {
+                  value: "female",
+                  title: "Female voices",
+                  ariaLabel: "Female voices",
+                  icon: <GenderIcon gender="female" className="h-3.5 w-3.5" />,
+                  label: <span className="hidden sm:inline">Female</span>,
+                },
+                {
+                  value: "male",
+                  title: "Male voices",
+                  ariaLabel: "Male voices",
+                  icon: <GenderIcon gender="male" className="h-3.5 w-3.5" />,
+                  label: <span className="hidden sm:inline">Male</span>,
+                },
+              ]}
+            />
 
             {onToggleFavorite && (
-              <button
-                type="button"
+              <ToggleChip
+                tone="amber"
+                className="h-[var(--control-height)] px-3"
+                active={favoritesOnly}
                 onClick={() => setFavoritesOnly((prev) => !prev)}
                 title={STRINGS.voices.favoritesOnly}
-                aria-label={STRINGS.voices.favoritesOnly}
-                className={cn(
-                  "inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer",
-                  favoritesOnly
-                    ? "border-amber-500/45 bg-amber-500/12 text-amber-400"
-                    : "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                )}
+                ariaLabel={STRINGS.voices.favoritesOnly}
+                icon={<Star className={cn("h-3.5 w-3.5", favoritesOnly && "fill-current")} />}
               >
-                <Star className={cn("h-3.5 w-3.5", favoritesOnly && "fill-current")} />
                 <span className="hidden sm:inline">{STRINGS.voices.favoritesOnly}</span>
-              </button>
+              </ToggleChip>
             )}
 
             {mode === "picker" && onAddApiProvider && (
@@ -375,7 +346,7 @@ export function VoiceCatalog({
                           className={cn(
                             "group flex items-center gap-3 rounded-xl px-2.5 py-2 transition-colors",
                             isSelected
-                              ? "ring-1 ring-inset ring-[var(--c-accent)] bg-[var(--c-accent-soft)]/25"
+                              ? "outline outline-1 -outline-offset-1 outline-[var(--c-accent)] bg-[var(--c-accent-soft)]/25"
                               : "hover:bg-[var(--c-hover)]"
                           )}
                         >

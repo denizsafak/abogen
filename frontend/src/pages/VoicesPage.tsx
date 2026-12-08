@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { api, type ProviderDescriptor } from "../api/client";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { Button, Input, cn } from "../components/ui";
+import { Button, Input, UnderlineTabs } from "../components/ui";
 import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
@@ -160,31 +160,15 @@ export function VoicesPage() {
       </div>
 
       {/* Subtle Underline Tabs */}
-      <div className="flex items-center gap-5 border-b border-[var(--c-border)]">
-        {(
-          [
-            ["catalog", STRINGS.voices.tabCatalog],
-            ["cast", STRINGS.voices.tabCast],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={cn(
-              "relative pb-2.5 text-[13px] font-medium transition-colors cursor-pointer",
-              tab === id
-                ? "text-[var(--c-ink)]"
-                : "text-[var(--c-ink-3)] hover:text-[var(--c-ink-2)]"
-            )}
-          >
-            {label}
-            {tab === id && (
-              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[var(--c-accent)]" />
-            )}
-          </button>
-        ))}
-      </div>
+      <UnderlineTabs
+        ariaLabel="Voices"
+        value={tab}
+        onChange={(v) => setTab(v as VoicesTab)}
+        options={[
+          { value: "catalog", label: STRINGS.voices.tabCatalog },
+          { value: "cast", label: STRINGS.voices.tabCast },
+        ]}
+      />
 
       {tab === "catalog" && (
         <VoiceCatalog

@@ -85,7 +85,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
     >
       <aside
         className={cn(
-          "flex h-full w-full max-w-md flex-col border-l border-[var(--c-border-strong)] bg-[var(--c-surface)] shadow-2xl transition-transform duration-200",
+          "flex h-full w-full max-w-md flex-col border-l border-[var(--c-border-strong)] bg-[var(--c-surface)] transition-transform duration-200",
           visible ? "translate-x-0" : "translate-x-full"
         )}
       >

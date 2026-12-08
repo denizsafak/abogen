@@ -1,8 +1,30 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
+import { Dropdown, type DropdownOption } from "./Dropdown";
+import { clampToStep } from "../../lib/sliderMath";
 
+/**
+ * Shared UI primitives (the design system core).
+ *
+ * Every control in the app is built from the components in this file (plus
+ * `Dropdown` and `Modal`) so one change here updates every screen at once:
+ * - All buttons, inputs and dropdown triggers share `--control-height` and
+ *   `--radius-control` from `styles/globals.css`.
+ * - Focus is subtle and neutral (`--c-focus-*`), never the orange accent:
+ *   inputs and dropdown triggers get only a thin neutral border, while
+ *   buttons and segmented options keep a soft neutral ring.
+ * - Sliders use `<Slider>`: no outline, shared styling, mouse-wheel support.
+ * - Toggles use the slightly enlarged `<Switch>` with a hover state.
+ * - Choice groups use `<SegmentedControl>` (the Appearance Theme design),
+ *   tab rows use `<UnderlineTabs>`, and tag rows use `<ToggleChip>` -
+ *   never hand-roll segmented, tab or chip button groups in pages.
+ *
+ * To style a new element, compose these primitives or add a documented
+ * variant here. Do not hardcode heights, radii or focus colors in pages.
+ * See `docs/design-system.md`.
+ */
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
@@ -13,6 +35,7 @@ export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   borderWidth?: number;
 }
 
+/** Surface container with the shared radius/border tokens. */
 export function Card({
   className,
   children,
@@ -37,11 +60,17 @@ export function Card({
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "accent";
 type ButtonSize = "sm" | "md" | "lg";
 
+/**
+ * The one button design. Every size renders at `--control-height` so
+ * buttons next to inputs/dropdowns always align; `size` only changes
+ * horizontal padding and font size.
+ */
 export function Button({
   variant = "secondary",
   size = "md",
   className,
   children,
+  type = "button",
   ...props
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: ButtonVariant;
@@ -49,9 +78,9 @@ export function Button({
 }) {
   const variants: Record<ButtonVariant, string> = {
     primary:
-      "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)] border border-transparent shadow-sm",
+      "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)] border border-transparent",
     accent:
-      "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] border border-transparent shadow-sm",
+      "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] border border-transparent",
     secondary:
       "bg-transparent text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)]",
     ghost:
@@ -60,16 +89,38 @@ export function Button({
       "bg-red-600 text-white hover:bg-red-700 border border-transparent",
   };
   const sizes: Record<ButtonSize, string> = {
-    sm: "h-8 px-3 text-xs gap-1.5 rounded-xl",
-    md: "h-9 px-3.5 text-[13px] gap-2 rounded-xl",
-    lg: "h-10 px-5 text-sm gap-2 rounded-full font-medium",
+    sm: "px-3 text-xs gap-1.5",
+    md: "px-3.5 text-[13px] gap-2",
+    lg: "px-5 text-sm gap-2 font-medium",
   };
   return (
     <button
+      type={type}
       className={cn(
-        "inline-flex items-center justify-center font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap",
+        "inline-flex h-[var(--control-height)] items-center justify-center rounded-[var(--radius-control)] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ds-focus",
         variants[variant],
         sizes[size],
+        className
+      )}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Square icon-only button sharing the control height and focus treatment. */
+export function IconButton({
+  className,
+  children,
+  type = "button",
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type={type}
+      className={cn(
+        "inline-flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
         className
       )}
       {...props}
@@ -113,6 +164,7 @@ export function Badge({
   );
 }
 
+/** Shared text input: control height, shared radius, neutral focus ring. */
 export function Input({
   className,
   ...props
@@ -120,7 +172,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "h-9 w-full rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:border-[var(--c-accent)] focus:bg-[var(--c-surface)] focus:outline-none transition-colors",
+        "h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
         className
       )}
       {...props}
@@ -135,7 +187,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "w-full rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:border-[var(--c-accent)] focus:bg-[var(--c-surface)] focus:outline-none transition-colors",
+        "w-full rounded-[var(--radius-control)] border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
         className
       )}
       {...props}
@@ -143,57 +195,503 @@ export function Textarea({
   );
 }
 
+/** Option label text for type-to-search and screen readers. */
+function optionText(node: React.ReactNode, fallback: string): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) {
+    const joined = node.map((child) => optionText(child, "")).join("");
+    return joined || fallback;
+  }
+  return fallback;
+}
+
+/**
+ * Backwards-compatible dropdown with the classic `<select>` API
+ * (value + onChange + <option> children), rendered through the shared
+ * {@link Dropdown} so every legacy call site gets the same look,
+ * keyboard support and portal behaviour. Prefer `<Dropdown>` directly
+ * for new code that can pass an options array.
+ */
 export function Select({
   className,
   children,
+  value,
+  onChange,
+  disabled,
+  id,
+  name,
+  "aria-label": ariaLabel,
   ...props
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  const options = React.useMemo<DropdownOption[]>(() => {
+    const out: DropdownOption[] = [];
+    const collect = (node: React.ReactNode) => {
+      React.Children.forEach(node, (child) => {
+        if (!React.isValidElement(child)) return;
+        const childProps = child.props as {
+          value?: string | number;
+          disabled?: boolean;
+          children?: React.ReactNode;
+          label?: string;
+        };
+        if (child.type === "option") {
+          const labelNode = childProps.children ?? childProps.label;
+          const fallback = childProps.value !== undefined ? String(childProps.value) : "";
+          out.push({
+            value: childProps.value !== undefined ? String(childProps.value) : optionText(labelNode, fallback),
+            label: labelNode ?? fallback,
+            disabled: childProps.disabled,
+          });
+        } else if (child.type === "optgroup") {
+          collect(childProps.children);
+        }
+      });
+    };
+    collect(children);
+    return out;
+  }, [children]);
+
+  void props;
   return (
-    <select
-      className={cn(
-        "h-9 w-full rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-2.5 text-[13.5px] text-[var(--c-ink)] focus:border-[var(--c-accent)] focus:outline-none transition-colors",
-        className
-      )}
-      {...props}
-    >
-      {children}
-    </select>
+    <Dropdown
+      id={id}
+      value={value !== undefined ? String(value) : ""}
+      disabled={disabled}
+      ariaLabel={ariaLabel}
+      className={className}
+      options={options}
+      onValueChange={(next) => {
+        const event = {
+          target: { value: next, name },
+          currentTarget: { value: next, name },
+        } as unknown as React.ChangeEvent<HTMLSelectElement>;
+        onChange?.(event);
+      }}
+    />
   );
 }
 
+/**
+ * Enlarged toggle switch (44x24px track). Hover changes the background
+ * color only - no glow or shadow ring. Keyboard focus uses the shared
+ * thin `.ds-focus` outline.
+ */
 export function Switch({
   checked,
   onChange,
   disabled,
   label,
+  "aria-label": ariaLabel,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
   label?: string;
+  "aria-label"?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={label}
+      aria-label={ariaLabel ?? label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors disabled:opacity-50",
+        "relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 ds-focus disabled:cursor-not-allowed disabled:opacity-50",
         checked
-          ? "border-transparent bg-[var(--c-accent)]"
-          : "border-[var(--c-border-strong)] bg-[var(--c-elevated)]"
+          ? "border-transparent bg-[var(--c-accent)] hover:bg-[var(--c-accent-hover)]"
+          : "border-[var(--c-border-strong)] bg-[var(--c-elevated)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-active)]"
       )}
     >
       <span
         className={cn(
-          "pointer-events-none inline-block h-3.5 w-3.5 transform rounded-full shadow transition-transform",
-          checked ? "translate-x-4.5 bg-white" : "translate-x-0.5 bg-[var(--c-ink-3)]"
+          "pointer-events-none inline-block h-5 w-5 transform rounded-full transition-transform duration-150",
+          checked ? "translate-x-[22px] bg-white" : "translate-x-[1px] bg-[var(--c-ink-3)]"
         )}
       />
     </button>
+  );
+}
+
+export interface SegmentedOption {
+  value: string;
+  /** Optional text label; omit for icon-only segments (icon + ariaLabel required). */
+  label?: React.ReactNode;
+  icon?: React.ReactNode;
+  ariaLabel?: string;
+  title?: string;
+  disabled?: boolean;
+}
+
+const SEGMENTED_GRID_COLS: Record<number, string> = {
+  2: "grid-cols-2",
+  3: "grid-cols-3",
+  4: "grid-cols-4",
+};
+
+/**
+ * The one segmented control (the Appearance Theme design, generalized):
+ * a bordered canvas track with a raised, ringed active segment.
+ * Use it for every mutually exclusive choice group - theme pickers,
+ * reader appearance groups, filter groups, view toggles and presets -
+ * instead of hand-rolling button rows. Supports arrow-key navigation
+ * (radio-group pattern) and an optional grid layout for many options.
+ */
+export function SegmentedControl({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  size = "md",
+  layout = "row",
+  columns = 3,
+  className,
+  buttonClassName,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  options: SegmentedOption[];
+  ariaLabel?: string;
+  size?: "sm" | "md";
+  layout?: "row" | "grid";
+  columns?: 2 | 3 | 4;
+  className?: string;
+  buttonClassName?: string;
+}) {
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const selectedIndex = options.findIndex((opt) => opt.value === value);
+  const focusableIndex = selectedIndex >= 0 ? selectedIndex : options.findIndex((opt) => !opt.disabled);
+
+  const stepIndex = (from: number, delta: 1 | -1) => {
+    if (options.length === 0) return -1;
+    let next = from;
+    for (let count = 0; count < options.length; count += 1) {
+      next = (next + delta + options.length) % options.length;
+      if (!options[next].disabled) return next;
+    }
+    return from;
+  };
+
+  const selectIndex = (index: number, focus = false) => {
+    const opt = options[index];
+    if (!opt || opt.disabled) return;
+    onChange(opt.value);
+    if (focus) buttonRefs.current[index]?.focus();
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const current = Number(event.currentTarget.dataset.segmentIndex ?? selectedIndex);
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      selectIndex(stepIndex(current, 1), true);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      selectIndex(stepIndex(current, -1), true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectIndex(options.findIndex((opt) => !opt.disabled), true);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      let last = -1;
+      options.forEach((opt, i) => {
+        if (!opt.disabled) last = i;
+      });
+      selectIndex(last, true);
+    }
+  };
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={cn(
+        "rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-canvas)]",
+        layout === "grid"
+          ? cn("grid w-full", SEGMENTED_GRID_COLS[columns] ?? "grid-cols-3")
+          : "flex w-full",
+        size === "sm" ? "gap-0.5 p-0.5" : "gap-1 p-1",
+        className,
+      )}
+    >
+      {options.map((opt, index) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            ref={(node) => {
+              buttonRefs.current[index] = node;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            aria-label={opt.ariaLabel}
+            title={opt.title}
+            disabled={opt.disabled}
+            data-segment-index={index}
+            tabIndex={index === focusableIndex ? 0 : -1}
+            onClick={() => selectIndex(index)}
+            onKeyDown={onKeyDown}
+            className={cn(
+              "flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-transparent px-2 font-medium transition cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-45",
+              size === "sm" ? "py-1 text-[11px]" : "py-1.5 text-xs",
+              !layout || layout === "row" ? "flex-1" : undefined,
+              active
+                ? "bg-[var(--c-elevated)] text-[var(--c-ink)] border-[var(--c-border-strong)]"
+                : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
+              buttonClassName,
+            )}
+          >
+            {opt.icon}
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export interface UnderlineTabOption {
+  value: string;
+  label: React.ReactNode;
+  icon?: React.ReactNode;
+}
+
+/**
+ * The one underline tab row: text tabs with an accent bar on the active
+ * tab, used for page/filter/view switchers. Arrow keys move between tabs.
+ */
+export function UnderlineTabs({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  bordered = true,
+  className,
+  buttonClassName,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  options: UnderlineTabOption[];
+  ariaLabel?: string;
+  bordered?: boolean;
+  className?: string;
+  buttonClassName?: string;
+}) {
+  const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const selectedIndex = options.findIndex((opt) => opt.value === value);
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const current = Number(event.currentTarget.dataset.tabIndex ?? selectedIndex);
+    let next = -1;
+    if (event.key === "ArrowRight") next = (current + 1) % options.length;
+    else if (event.key === "ArrowLeft") next = (current - 1 + options.length) % options.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = options.length - 1;
+    if (next >= 0 && options[next]) {
+      event.preventDefault();
+      onChange(options[next].value);
+      buttonRefs.current[next]?.focus();
+    }
+  };
+
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      className={cn(
+        "flex items-center gap-5",
+        bordered && "border-b border-[var(--c-border)]",
+        className,
+      )}
+    >
+      {options.map((opt, index) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            ref={(node) => {
+              buttonRefs.current[index] = node;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            data-tab-index={index}
+            tabIndex={active ? 0 : -1}
+            onClick={() => onChange(opt.value)}
+            onKeyDown={onKeyDown}
+            className={cn(
+              "relative inline-flex items-center gap-1.5 pb-2.5 text-[13px] font-medium transition-colors cursor-pointer ds-focus",
+              active ? "text-[var(--c-ink)]" : "text-[var(--c-ink-3)] hover:text-[var(--c-ink-2)]",
+              buttonClassName,
+            )}
+          >
+            {opt.icon}
+            {opt.label}
+            {active && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[var(--c-accent)]" aria-hidden="true" />
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * The one pill toggle chip for multi/single-select tag rows (language
+ * chips, quick templates, root shortcuts, favorite filter). Distinct
+ * from `Badge`, which is a passive label.
+ */
+export function ToggleChip({
+  active,
+  onClick,
+  icon,
+  tone = "accent",
+  className,
+  title,
+  ariaLabel,
+  disabled,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon?: React.ReactNode;
+  tone?: "accent" | "amber";
+  className?: string;
+  title?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      aria-label={ariaLabel}
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-45",
+        active
+          ? tone === "amber"
+            ? "border-amber-500/45 bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            : "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
+          : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
+        className,
+      )}
+    >
+      {icon}
+      {children}
+    </button>
+  );
+}
+
+/** Shared checkbox with the accent colour and a neutral focus ring. */
+export function Checkbox({
+  className,
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      type="checkbox"
+      className={cn(
+        "h-4 w-4 shrink-0 cursor-pointer accent-[var(--c-accent)] ds-focus disabled:cursor-not-allowed disabled:opacity-50",
+        className
+      )}
+      {...props}
+    />
+  );
+}
+
+export { clampToStep, sliderValueForWheelDelta } from "../../lib/sliderMath";
+
+export interface SliderProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "type"> {
+  /** Wheel sensitivity in accumulated pixels per step (default 100, so a
+   *  standard mouse-wheel notch moves exactly one step). */
+  wheelStepPx?: number;
+}
+
+/**
+ * The shared slider (Tasks B1/B2): no outline, shared track/thumb styling,
+ * and mouse-wheel support that respects min/max/step without scrolling
+ * the page. Wheel events are handled with a non-passive listener so the
+ * page truly does not scroll, and small touchpad deltas accumulate.
+ */
+export function Slider({
+  className,
+  wheelStepPx = 100,
+  min = 0,
+  max = 100,
+  step = 1,
+  value,
+  defaultValue,
+  disabled,
+  onChange,
+  onInput,
+  ...props
+}: SliderProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const accumulatorRef = useRef(0);
+  const resetTimerRef = useRef<number | null>(null);
+
+  const numericMin = Number(min);
+  const numericMax = Number(max);
+  const numericStep = Number(step) > 0 ? Number(step) : 1;
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || disabled) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      // Normalise line-mode deltas (Firefox: a notch is ~3 lines) into pixels.
+      const delta = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
+      const acc = accumulatorRef.current + delta;
+      const steps = Math.trunc(Math.abs(acc) / wheelStepPx);
+      if (steps === 0) {
+        accumulatorRef.current = acc;
+        if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = window.setTimeout(() => {
+          accumulatorRef.current = 0;
+        }, 200);
+        return;
+      }
+      accumulatorRef.current = acc - Math.sign(acc) * steps * wheelStepPx;
+      const direction = acc < 0 ? 1 : -1;
+      const current = Number(el.value);
+      const next = clampToStep(current + direction * steps * numericStep, numericMin, numericMax, numericStep);
+      if (next === current) return;
+      el.value = String(next);
+      const synthetic = {
+        target: el,
+        currentTarget: el,
+      } as unknown as React.ChangeEvent<HTMLInputElement>;
+      onChange?.(synthetic);
+      onInput?.(synthetic as never);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+    };
+  }, [disabled, numericMax, numericMin, numericStep, onChange, onInput, wheelStepPx]);
+
+  return (
+    <input
+      ref={inputRef}
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      defaultValue={defaultValue}
+      disabled={disabled}
+      onChange={onChange}
+      onInput={onInput}
+      className={cn("ds-slider", className)}
+      {...props}
+    />
   );
 }
 

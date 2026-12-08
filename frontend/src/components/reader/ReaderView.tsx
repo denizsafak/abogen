@@ -36,7 +36,7 @@ import type {
 } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { Squircle } from "../../lib/squircle";
-import { Button, Input, Modal, Switch, cn } from "../ui";
+import { Button, Input, Modal, SegmentedControl, Slider, Switch, ToggleChip, cn } from "../ui";
 import {
   findChapterCueMatches,
   formatWordSpacing,
@@ -302,7 +302,7 @@ const ChapterSection = memo(function ChapterSection({
                       isGenerating && "abogen-sentence-loading",
                       dimFocus && "opacity-55",
                       isMatch && !isActive && "bg-amber-400/20",
-                      isFocusedMatch && "ring-1 ring-[var(--c-accent)]",
+                      isFocusedMatch && "outline outline-1 outline-[var(--c-accent)]",
                     )}
                   >
                     {formattedWords
@@ -1019,7 +1019,6 @@ export function ReaderView({
               radius={14}
               borderWidth={1}
               borderColor="var(--c-border-strong)"
-              shadow="2xl"
               wrapperClassName="animate-popover-in absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-2rem)]"
               className="w-full bg-[var(--c-surface)] p-2.5 space-y-2"
             >
@@ -1051,7 +1050,7 @@ export function ReaderView({
                   }}
                   placeholder="Find words or phrases..."
                   aria-label="Search transcript"
-                  className="h-7 min-w-0 flex-1 bg-transparent text-xs text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:outline-none"
+                  className="h-7 min-w-0 flex-1 border-b border-transparent bg-transparent text-xs text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:border-[var(--c-focus-border)] focus:outline-none"
                 />
                 <button
                   type="button"
@@ -1109,7 +1108,6 @@ export function ReaderView({
               radius={16}
               borderWidth={1}
               borderColor="var(--c-border-strong)"
-              shadow="2xl"
               wrapperClassName="animate-popover-in absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-1.5rem)]"
               className="w-full max-h-[min(32rem,calc(100dvh-18rem))] overflow-y-auto bg-[var(--c-surface)] p-4 space-y-4 text-xs"
             >
@@ -1117,67 +1115,45 @@ export function ReaderView({
                 <div className="font-medium text-[var(--c-ink-2)]">
                   {STRINGS.reader.readingTheme}
                 </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      ["app", "Auto"],
-                      ["paper", "Paper"],
-                      ["sepia", "Sepia"],
-                      ["night", "Night"],
-                      ["contrast", "Light"],
-                      ["amoled", "Black"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setPaperTheme(id);
-                        persistReaderPref({ reader_theme: id });
-                      }}
-                      className={cn(
-                        "rounded-lg border py-1.5 text-[11px] font-medium cursor-pointer",
-                        paperTheme === id
-                          ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                          : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]",
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  ariaLabel={STRINGS.reader.readingTheme}
+                  size="sm"
+                  layout="grid"
+                  columns={3}
+                  value={paperTheme}
+                  onChange={(v) => {
+                    setPaperTheme(v as typeof paperTheme);
+                    persistReaderPref({ reader_theme: v });
+                  }}
+                  options={[
+                    { value: "app", label: "Auto" },
+                    { value: "paper", label: "Paper" },
+                    { value: "sepia", label: "Sepia" },
+                    { value: "night", label: "Night" },
+                    { value: "contrast", label: "Light" },
+                    { value: "amoled", label: "Black" },
+                  ]}
+                />
               </div>
 
               <div className="space-y-1.5">
                 <div className="font-medium text-[var(--c-ink-2)]">
                   {STRINGS.reader.fontFamily}
                 </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      ["serif", "Serif"],
-                      ["sans", "Sans"],
-                      ["mono", "Mono"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setFontFamily(id);
-                        persistReaderPref({ reader_font_family: id });
-                      }}
-                      className={cn(
-                        "rounded-lg py-1.5 text-xs font-medium cursor-pointer",
-                        fontFamily === id
-                          ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                          : "bg-[var(--c-elevated)] text-[var(--c-ink-2)]",
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  ariaLabel={STRINGS.reader.fontFamily}
+                  size="sm"
+                  value={fontFamily}
+                  onChange={(v) => {
+                    setFontFamily(v as typeof fontFamily);
+                    persistReaderPref({ reader_font_family: v });
+                  }}
+                  options={[
+                    { value: "serif", label: "Serif" },
+                    { value: "sans", label: "Sans" },
+                    { value: "mono", label: "Mono" },
+                  ]}
+                />
               </div>
 
               <div className="space-y-1">
@@ -1187,8 +1163,7 @@ export function ReaderView({
                   </span>
                   <span className="font-mono">{fontSizePx}px</span>
                 </div>
-                <input
-                  type="range"
+                <Slider
                   min={14}
                   max={30}
                   step={1}
@@ -1198,7 +1173,7 @@ export function ReaderView({
                     setFontSizePx(next);
                     persistReaderPref({ reader_font_size: next });
                   }}
-                  className="w-full accent-[var(--c-accent)]"
+                  className="w-full"
                 />
               </div>
 
@@ -1209,8 +1184,7 @@ export function ReaderView({
                   </span>
                   <span className="font-mono">{lineSpacing.toFixed(2)}</span>
                 </div>
-                <input
-                  type="range"
+                <Slider
                   min={1.4}
                   max={2.3}
                   step={0.05}
@@ -1220,7 +1194,7 @@ export function ReaderView({
                     setLineSpacing(next);
                     persistReaderPref({ reader_line_spacing: next });
                   }}
-                  className="w-full accent-[var(--c-accent)]"
+                  className="w-full"
                 />
               </div>
 
@@ -1229,61 +1203,37 @@ export function ReaderView({
                   <div className="font-medium text-[var(--c-ink-2)]">
                     {STRINGS.reader.textWidth}
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        ["compact", "S"],
-                        ["comfortable", "M"],
-                        ["wide", "L"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => {
-                          setWidthMode(id);
-                          persistReaderPref({ reader_width: id });
-                        }}
-                        className={cn(
-                          "rounded-lg py-1 text-[11px] font-medium cursor-pointer",
-                          widthMode === id
-                            ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                            : "bg-[var(--c-elevated)] text-[var(--c-ink-2)]",
-                        )}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                  <SegmentedControl
+                    ariaLabel={STRINGS.reader.textWidth}
+                    size="sm"
+                    value={widthMode}
+                    onChange={(v) => {
+                      setWidthMode(v as typeof widthMode);
+                      persistReaderPref({ reader_width: v });
+                    }}
+                    options={[
+                      { value: "compact", label: "S", ariaLabel: "Compact width" },
+                      { value: "comfortable", label: "M", ariaLabel: "Comfortable width" },
+                      { value: "wide", label: "L", ariaLabel: "Wide width" },
+                    ]}
+                  />
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="font-medium text-[var(--c-ink-2)]">Align</div>
-                  <div className="grid grid-cols-2 gap-1">
-                    {(
-                      [
-                        ["left", "Left"],
-                        ["justify", "Justify"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => {
-                          setTextAlign(id);
-                          persistReaderPref({ reader_text_align: id });
-                        }}
-                        className={cn(
-                          "rounded-lg py-1 text-[11px] font-medium cursor-pointer",
-                          textAlign === id
-                            ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                            : "bg-[var(--c-elevated)] text-[var(--c-ink-2)]",
-                        )}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                  <SegmentedControl
+                    ariaLabel="Text alignment"
+                    size="sm"
+                    value={textAlign}
+                    onChange={(v) => {
+                      setTextAlign(v as typeof textAlign);
+                      persistReaderPref({ reader_text_align: v });
+                    }}
+                    options={[
+                      { value: "left", label: "Left" },
+                      { value: "justify", label: "Justify" },
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -1291,33 +1241,21 @@ export function ReaderView({
                 <div className="font-medium text-[var(--c-ink-2)]">
                   Highlight Style
                 </div>
-                <div className="grid grid-cols-4 gap-1">
-                  {(
-                    [
-                      ["fill", "Fill"],
-                      ["underline", "Line"],
-                      ["pill", "Pill"],
-                      ["focus", "Focus"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setHighlightStyle(id);
-                        persistReaderPref({ reader_highlight_style: id });
-                      }}
-                      className={cn(
-                        "rounded-lg py-1 text-[11px] font-medium cursor-pointer",
-                        highlightStyle === id
-                          ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                          : "bg-[var(--c-elevated)] text-[var(--c-ink-2)]",
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  ariaLabel="Highlight style"
+                  size="sm"
+                  value={highlightStyle}
+                  onChange={(v) => {
+                    setHighlightStyle(v as typeof highlightStyle);
+                    persistReaderPref({ reader_highlight_style: v });
+                  }}
+                  options={[
+                    { value: "fill", label: "Fill" },
+                    { value: "underline", label: "Line" },
+                    { value: "pill", label: "Pill" },
+                    { value: "focus", label: "Focus" },
+                  ]}
+                />
               </div>
 
               {onChangePlaybackRate && (
@@ -1330,19 +1268,14 @@ export function ReaderView({
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {SPEED_PRESETS.map((spd) => (
-                      <button
+                      <ToggleChip
                         key={spd}
-                        type="button"
+                        className="font-mono"
+                        active={Math.abs(playbackRate - spd) < 0.02}
                         onClick={() => onChangePlaybackRate(spd)}
-                        className={cn(
-                          "rounded-md px-2 py-0.5 font-mono text-[11px] cursor-pointer",
-                          Math.abs(playbackRate - spd) < 0.02
-                            ? "bg-[var(--c-accent)] text-white"
-                            : "bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:text-[var(--c-ink)]",
-                        )}
                       >
                         {spd}x
-                      </button>
+                      </ToggleChip>
                     ))}
                   </div>
                 </div>
@@ -1662,7 +1595,7 @@ export function ReaderView({
                       },
                     );
                   }}
-                  className="pointer-events-auto shadow-lg rounded-full animate-popover-in"
+                  className="pointer-events-auto rounded-full animate-popover-in"
                 >
                   <ArrowDown className="h-3.5 w-3.5" />
                   Jump to current line
@@ -1675,7 +1608,7 @@ export function ReaderView({
 
       {/* Compact Transport in Full-Screen Focus Mode (non-listen-only) */}
       {fullScreen && !isListenOnly && (
-        <div className="animate-popover-in fixed bottom-5 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)]/95 px-4 py-2 shadow-2xl backdrop-blur-md">
+        <div className="animate-popover-in fixed bottom-5 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)]/95 px-4 py-2 backdrop-blur-md">
           <Button size="sm" variant="ghost" onClick={() => onSkipBy(-15)}>
             <RotateCcw className="h-3.5 w-3.5" />
             15s
@@ -1708,7 +1641,7 @@ export function ReaderView({
           onClick={() =>
             openFixModal(selectionWord.word, selectionWord.chapterIndex)
           }
-          className="animate-popover-in fixed z-50 inline-flex items-center gap-1.5 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 py-1.5 text-xs font-medium text-[var(--c-ink)] shadow-xl hover:border-[var(--c-accent)] cursor-pointer"
+          className="animate-popover-in fixed z-50 inline-flex items-center gap-1.5 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 py-1.5 text-xs font-medium text-[var(--c-ink)] hover:border-[var(--c-accent)] cursor-pointer"
         >
           <Volume2 className="h-3.5 w-3.5 text-[var(--c-accent)]" />
           {STRINGS.reader.fixPronunciation}: &ldquo;{selectionWord.word}&rdquo;

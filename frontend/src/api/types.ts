@@ -134,6 +134,8 @@ export interface FolderBookItem {
   audio_url?: string | null;
   cover_url?: string | null;
   progress?: Partial<PlaybackProgressItem> | null;
+  finished?: boolean;
+  finished_at?: string | null;
   sidecar_warning?: string | null;
 }
 

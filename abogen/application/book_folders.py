@@ -94,6 +94,8 @@ class FolderBookItem:
     job_id: Optional[str] = None
     created_at: Optional[str] = None
     progress: Optional[Dict[str, Any]] = None
+    finished: bool = False
+    finished_at: Optional[str] = None
     sidecar_warning: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -453,10 +455,20 @@ def scan_book_folders_detailed(
             job_id: Optional[str] = None
             created_at: Optional[str] = None
             progress: Optional[Dict[str, Any]] = None
+            finished = False
+            finished_at: Optional[str] = None
             sidecar_warning: Optional[str] = None
 
             if ext == ".epub":
                 title, author, has_cover = _read_epub_quick_meta(file_path)
+                # A source book can share the `<stem>.abogen.json` sidecar
+                # with its audiobook; surface its finished mark too.
+                src_sidecar, _ = read_book_sidecar_with_status(file_path)
+                if src_sidecar:
+                    finished = bool(src_sidecar.get("finished", False))
+                    finished_at = (
+                        str(src_sidecar["finished_at"]) if src_sidecar.get("finished_at") else None
+                    )
             elif is_audio:
                 sidecar, sidecar_warning = read_book_sidecar_with_status(file_path)
                 if sidecar_warning:
@@ -485,6 +497,8 @@ def scan_book_folders_detailed(
                     job_id = str(sidecar.get("job_id")) if sidecar.get("job_id") else None
                     created_at = str(sidecar.get("created_at")) if sidecar.get("created_at") else None
                     progress = sidecar.get("progress") if isinstance(sidecar.get("progress"), dict) else None
+                    finished = bool(sidecar.get("finished", False))
+                    finished_at = str(sidecar["finished_at"]) if sidecar.get("finished_at") else None
                     has_cover = bool(cover_path)
 
                 if not has_sidecar or duration is None or not has_cover:
@@ -512,6 +526,14 @@ def scan_book_folders_detailed(
                     if sib_cover:
                         cover_path = str(sib_cover)
                         has_cover = True
+            elif not is_audio and ext != ".epub":
+                # Other source files (PDF/TXT/...) can carry the same mark.
+                src_sidecar, _ = read_book_sidecar_with_status(file_path)
+                if src_sidecar:
+                    finished = bool(src_sidecar.get("finished", False))
+                    finished_at = (
+                        str(src_sidecar["finished_at"]) if src_sidecar.get("finished_at") else None
+                    )
 
             items.append(
                 FolderBookItem(
@@ -540,6 +562,8 @@ def scan_book_folders_detailed(
                     job_id=job_id,
                     created_at=created_at,
                     progress=progress,
+                    finished=finished,
+                    finished_at=finished_at,
                     sidecar_warning=sidecar_warning,
                 )
             )

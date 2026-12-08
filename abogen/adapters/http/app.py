@@ -92,17 +92,92 @@ def create_api_app(
         )
         return JSONResponse({"detail": str(exc) or "Internal server error"}, status_code=500)
 
-    @app.middleware("http")
-    async def _log_server_errors(request: Request, call_next):
-        response = await call_next(request)
-        if response.status_code >= 500:
-            _api_log.error(
-                "HTTP %s on %s %s",
-                response.status_code,
-                request.method,
-                request.url.path,
-            )
-        return response
+    class _LogServerErrorsMiddleware:
+        """Pure-ASGI 5xx logger.
+
+        Deliberately not ``BaseHTTPMiddleware``: that wrapper buffers
+        streaming bodies through a memory stream and breaks cancellation
+        of long-lived responses such as the SSE stream (on shutdown the
+        cancelled stream escaped as a full ASGI traceback).
+        """
+
+        def __init__(self, asgi_app) -> None:
+            self._app = asgi_app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope["type"] != "http":
+                await self._app(scope, receive, send)
+                return
+
+            async def send_wrapper(message) -> None:
+                if message["type"] == "http.response.start" and message["status"] >= 500:
+                    _api_log.error(
+                        "HTTP %s on %s %s",
+                        message["status"],
+                        scope["method"],
+                        scope["path"],
+                    )
+                await send(message)
+
+            await self._app(scope, receive, send_wrapper)
+
+    app.add_middleware(_LogServerErrorsMiddleware)
+
+    class _StaticCacheHeadersMiddleware:
+        """Standard cache policy for the built SPA (sector-standard split):
+
+        - HTML (the entry document that references hashed bundles):
+          ``no-cache`` - always revalidate (cheap ETag/304 when unchanged),
+          so a rebuild's new bundle is picked up immediately with no
+          cookie/data clearing and no hard refresh.
+        - Hashed assets under ``/assets/`` (Vite content-hashed filenames):
+          ``public, max-age=31536000, immutable`` - safe to cache forever
+          because any content change produces a new filename. This is
+          also where the theme CSS lives, so theme changes from a rebuild
+          arrive with the new bundle instead of a stale cached one.
+        - Other static files (unhashed icons): short ``max-age``.
+        - ``/api/*`` responses are left untouched (routers set their own
+          ``no-store`` where needed).
+        """
+
+        def __init__(self, asgi_app) -> None:
+            self._app = asgi_app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope["type"] != "http":
+                await self._app(scope, receive, send)
+                return
+            path = scope.get("path", "")
+            if path.startswith("/api/"):
+                await self._app(scope, receive, send)
+                return
+
+            async def send_wrapper(message) -> None:
+                if message["type"] == "http.response.start":
+                    headers = [
+                        (k, v)
+                        for k, v in (message.get("headers") or [])
+                        if k.lower() != b"cache-control"
+                    ]
+                    content_type = next(
+                        (v.decode("latin-1") for k, v in headers if k.lower() == b"content-type"),
+                        "",
+                    )
+                    if path.startswith("/assets/"):
+                        cache_value = "public, max-age=31536000, immutable"
+                    elif "text/html" in content_type:
+                        cache_value = "no-cache"
+                    else:
+                        cache_value = "public, max-age=3600"
+                    message = {
+                        **message,
+                        "headers": [*headers, (b"cache-control", cache_value.encode("latin-1"))],
+                    }
+                await send(message)
+
+            await self._app(scope, receive, send_wrapper)
+
+    app.add_middleware(_StaticCacheHeadersMiddleware)
 
     app.add_middleware(
         AbogenSecurityMiddleware,

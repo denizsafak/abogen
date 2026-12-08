@@ -134,7 +134,6 @@ function ToastItem({
         radius={CORNER_RADIUS.lg}
         borderWidth={1}
         borderColor={borderColor}
-        shadow="xl"
         className="flex w-full items-start gap-2.5 bg-[var(--c-surface)]/96 px-3.5 py-2.5 backdrop-blur-md text-[var(--c-ink)]"
       >
         <Icon

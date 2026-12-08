@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 from dataclasses import dataclass, field
@@ -91,6 +92,9 @@ class AppRuntime:
     ephemeral_progress: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     ephemeral_progress_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
     ephemeral_reader: Optional[EphemeralReaderManager] = None
+    # Per-event-loop shutdown events for live SSE streams (see sse.py).
+    # Keyed by loop because the desktop host runs the server on its own loop.
+    sse_shutdown_events: Dict[Any, asyncio.Event] = field(default_factory=dict, repr=False, compare=False)
 
     def close(self) -> None:
         try:
