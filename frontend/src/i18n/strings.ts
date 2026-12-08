@@ -86,7 +86,6 @@ export const STRINGS = {
     replaceBook: "Replace",
     removeBook: "Remove",
     settingsDrawer: "Audiobook Settings",
-    customBadge: "Custom",
     resetDefault: "Reset",
     chapterModalTitle: "Chapters & Text",
     chapterModalSubtitle:
@@ -162,9 +161,6 @@ export const STRINGS = {
     title: "Settings",
     subtitle: "Manage app appearance, audiobook defaults, book folders, voices, and backups.",
     searchPlaceholder: "Search settings - e.g. speed, port, folders, subtitles, backup...",
-    saveChanges: "Save Changes",
-    saved: "Saved",
-    saving: "Saving...",
     resetDefaults: "Reset Defaults",
   },
 } as const;

@@ -9,10 +9,12 @@ import socket
 import threading
 from pathlib import Path
 from typing import Optional, Sequence, Set
+from urllib.parse import quote
 
 import uvicorn
 
 from abogen.adapters.http.app import create_api_app
+from abogen.adapters.http.auth_token import resolve_auth_token, resolve_loopback_auto_login
 from abogen.adapters.http.sse import signal_sse_shutdown
 from abogen.adapters.http.console_log import (
     ScrubTokenAccessFilter,
@@ -120,8 +122,21 @@ def run_http_server(
     runtime: Optional[AppRuntime] = None,
     enforce_host: bool = True,
     verbose: bool = False,
+    auth_token: Optional[str] = None,
+    auth_token_file: Optional[str] = None,
+    random_auth_token: bool = False,
+    disable_auth: bool = False,
+    loopback_auto_login: Optional[bool] = None,
 ) -> None:
-    """Run the FastAPI HTTP server synchronously (blocking)."""
+    """Run the FastAPI HTTP server synchronously (blocking).
+
+    Auth token resolution (when no runtime is supplied): explicit
+    ``auth_token`` > ``ABOGEN_AUTH_TOKEN`` > token file
+    (``auth_token_file`` / ``ABOGEN_AUTH_TOKEN_FILE``) > generated
+    random token when ``random_auth_token`` is set. With none of
+    these (and ``disable_auth`` unset) the server runs without
+    authentication, suitable for trusted local-only setups.
+    """
     bootstrap_process()
     configure_server_logging(verbose=verbose)
 
@@ -136,9 +151,25 @@ def run_http_server(
     )
 
     own_runtime = runtime is None
+    resolved_auth_token: Optional[str] = None
     if runtime is None:
         is_loopback = host in {"127.0.0.1", "::1", "localhost"}
-        auth_token = os.environ.get("ABOGEN_AUTH_TOKEN") or None
+        settings_dir_for_token = Path(
+            os.environ.get("ABOGEN_SETTINGS_DIR") or get_user_settings_dir()
+        )
+        resolved_auth_token = resolve_auth_token(
+            explicit_token=auth_token,
+            token_file=auth_token_file,
+            settings_dir=settings_dir_for_token,
+            generate_random_token=random_auth_token,
+            disable_auth=disable_auth,
+        )
+        auth_token = resolved_auth_token
+        if auth_token and len(auth_token) < 16:
+            logging.getLogger("abogen.runtime").warning(
+                "Auth token is short (%d chars); use at least 16 characters for LAN exposure.",
+                len(auth_token),
+            )
         allowed: Set[str] = {
             f"{host}:{resolved_port}",
             f"127.0.0.1:{resolved_port}",
@@ -155,6 +186,7 @@ def run_http_server(
             local_machine=is_loopback,
             host_mode="web",
             auth_token=auth_token,
+            loopback_auto_login=resolve_loopback_auto_login(loopback_auto_login),
             allowed_hosts=allowed,
         )
 
@@ -185,6 +217,24 @@ def run_http_server(
         if host == "0.0.0.0":
             logging.getLogger("abogen.runtime").info(
                 "Listening on all interfaces (0.0.0.0:%d)", resolved_port
+            )
+        if resolved_auth_token:
+            # Opened once per browser/device, this exchanges the token
+            # for a year-long HttpOnly cookie (see security middleware).
+            # Access logs redact the token value.
+            logging.getLogger("abogen.runtime").info(
+                "Sign-in URL (open once in each browser): http://%s:%d/?t=%s",
+                display_host,
+                resolved_port,
+                quote(resolved_auth_token, safe=""),
+            )
+            logging.getLogger("abogen.runtime").info(
+                (
+                    "Browsers on this machine via 127.0.0.1 are signed in automatically; "
+                    "use --no-loopback-auto-login to require the token in every browser."
+                    if runtime.loopback_auto_login
+                    else "Loopback auto-login is OFF: every fresh browser must open the sign-in URL (or paste the token) first."
+                )
             )
 
         app = create_api_app(runtime, enforce_host=enforce_host, own_runtime=own_runtime)
@@ -251,6 +301,44 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         default=None,
         help=f"HTTP port number (default: $ABOGEN_PORT, saved setting, or {DEFAULT_WEB_PORT})",
     )
+    auth_group = parser.add_mutually_exclusive_group()
+    auth_group.add_argument(
+        "--auth-token",
+        default=None,
+        help=(
+            "Browser sign-in token (default: $ABOGEN_AUTH_TOKEN, then "
+            "$ABOGEN_AUTH_TOKEN_FILE, then none = auth disabled)"
+        ),
+    )
+    auth_group.add_argument(
+        "--no-auth",
+        action="store_true",
+        help="Disable token sign-in even if ABOGEN_AUTH_TOKEN is set",
+    )
+    parser.add_argument(
+        "--auth-token-file",
+        default=None,
+        help="Read the sign-in token from this file (default: $ABOGEN_AUTH_TOKEN_FILE)",
+    )
+    parser.add_argument(
+        "--random-auth-token",
+        "--persist-auth-token",
+        action="store_true",
+        help=(
+            "Generate (once) and reuse a sign-in token stored in the settings "
+            "directory (auth_token file), so LAN browsers can sign in with "
+            "the printed sign-in URL without managing an env var"
+        ),
+    )
+    parser.add_argument(
+        "--no-loopback-auto-login",
+        action="store_true",
+        help=(
+            "Require the sign-in token in every browser, including fresh "
+            "same-machine ones via 127.0.0.1 (default: $ABOGEN_LOOPBACK_AUTO_LOGIN "
+            "or auto sign-in on loopback)"
+        ),
+    )
     parser.add_argument(
         "--no-host-check",
         action="store_true",
@@ -263,12 +351,24 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         help="Show detailed debug and HTTP access logs in the terminal",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
-    run_http_server(
-        host=args.host,
-        port=args.port,
-        enforce_host=not args.no_host_check,
-        verbose=bool(args.verbose),
-    )
+    # Import here to keep module import light for CLI help paths.
+    from abogen.adapters.http.console_log import print_cli_error
+
+    try:
+        run_http_server(
+            host=args.host,
+            port=args.port,
+            enforce_host=not args.no_host_check,
+            verbose=bool(args.verbose),
+            auth_token=args.auth_token,
+            auth_token_file=args.auth_token_file,
+            random_auth_token=bool(args.random_auth_token),
+            disable_auth=bool(args.no_auth),
+            loopback_auto_login=False if args.no_loopback_auto_login else None,
+        )
+    except (RuntimeError, ValueError) as exc:
+        print_cli_error("Failed to start Abogen web server", str(exc))
+        raise SystemExit(1) from exc
 
 
 __all__ = [

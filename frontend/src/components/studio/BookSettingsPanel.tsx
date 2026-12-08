@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronRight, Loader2, Play, RotateCcw, Square } from "lucide-react";
+import { ChevronRight, Loader2, Play, Square } from "lucide-react";
 import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { Squircle } from "../../lib/squircle";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { FolderPicker } from "../FolderPicker";
-import { Input, Select, Slider, Switch, cn } from "../ui";
+import { Input, RestoreDefaultButton, Select, Slider, Switch, cn } from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
 import {
   GenderIcon,
@@ -163,20 +163,16 @@ function FieldHeader({
   customized: boolean;
   onReset: () => void;
 }) {
+  // Per-book override of a global default: while this book's value
+  // differs from the saved global default, the shared icon-only
+  // restore-to-default button sits directly next to the title (the same
+  // component the Settings page uses) and resets just this book's field.
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex items-center gap-1.5">
       <span className="text-xs font-medium text-[var(--c-ink-2)]">{label}</span>
-      {customized && (
-        <button
-          type="button"
-          onClick={onReset}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--c-accent)] hover:bg-[var(--c-accent-soft)] cursor-pointer"
-          title="Reset to saved default"
-        >
-          <RotateCcw className="h-2.5 w-2.5" />
-          {STRINGS.studio.customBadge}
-        </button>
-      )}
+      {/* Always mounted (invisible spacer at default) so field/header
+          heights stay constant when a value becomes customised. */}
+      <RestoreDefaultButton title={label} visible={customized} onRestore={onReset} />
     </div>
   );
 }

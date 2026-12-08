@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { useToast } from "../lib/toast";
-import { Button, IconButton, Input, Modal, ToggleChip, cn } from "./ui";
+import { Button, IconButton, Input, Modal, ModalFooter, ToggleChip, cn } from "./ui";
 
 export interface FileBrowserModalProps {
   open: boolean;
@@ -214,31 +214,32 @@ export function FileBrowserModal({
   };
 
   const footer = (
-    <>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-xs font-medium text-[var(--c-ink)]">
-          {mode === "folder"
-            ? selectedPath
-              ? `Folder: ${baseName(selectedPath)}`
-              : "No folder selected"
-            : selectedFile
-              ? `File: ${baseName(selectedFile)}`
-              : "No file selected"}
+    <ModalFooter
+      start={
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-xs font-medium text-[var(--c-ink)]">
+            {mode === "folder"
+              ? selectedPath
+                ? `Folder: ${baseName(selectedPath)}`
+                : "No folder selected"
+              : selectedFile
+                ? `File: ${baseName(selectedFile)}`
+                : "No file selected"}
+          </div>
+          <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]" title={selectedPath ?? undefined}>
+            {selectedPath ?? "Open a folder to choose where to look"}
+          </div>
         </div>
-        <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]" title={selectedPath ?? undefined}>
-          {selectedPath ?? "Open a folder to choose where to look"}
-        </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-2">
-        <Button variant="ghost" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button variant="primary" disabled={confirmDisabled} onClick={confirm}>
-          <Check className="h-3.5 w-3.5" />
-          {mode === "folder" ? "Select This Folder" : "Open File"}
-        </Button>
-      </div>
-    </>
+      }
+    >
+      <Button variant="ghost" onClick={onClose}>
+        Cancel
+      </Button>
+      <Button variant="primary" disabled={confirmDisabled} onClick={confirm}>
+        <Check className="h-3.5 w-3.5" />
+        {mode === "folder" ? "Select This Folder" : "Open File"}
+      </Button>
+    </ModalFooter>
   );
 
   const emptyMessage = filterText

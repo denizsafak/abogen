@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import secrets
 import socket
 import sys
 import threading
@@ -18,6 +17,11 @@ from urllib.parse import quote
 
 import abogen.shutdown as abogen_shutdown
 from abogen.adapters.desktop.hosts import DesktopHost, select_desktop_host
+from abogen.adapters.http.auth_token import (
+    load_or_create_auth_token,
+    resolve_auth_token,
+    resolve_loopback_auto_login,
+)
 from abogen.adapters.http.console_log import (
     attach_event_bus_logger,
     configure_server_logging,
@@ -63,36 +67,9 @@ def wait_for_server_ready(
     return False
 
 
-def load_or_create_auth_token(settings_dir: Optional[Path] = None) -> str:
-    """Return the persistent desktop launch token, creating it once.
-
-    Stored owner-only (0600) in the user settings directory so the
-    browser's session cookie survives app restarts. Previously a fresh
-    random token per launch meant clearing cookies (or restarting)
-    locked every browser out with 401s and no way to sign back in.
-    """
-    directory = Path(settings_dir) if settings_dir is not None else Path(get_user_settings_dir())
-    token_path = directory / "auth_token"
-    try:
-        existing = token_path.read_text(encoding="utf-8").strip()
-        if len(existing) >= 32:
-            return existing
-    except OSError:
-        pass
-
-    token = secrets.token_urlsafe(32)
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(token + "\n")
-        try:
-            os.chmod(token_path, 0o600)
-        except OSError:
-            pass
-    except OSError as exc:
-        _log.warning("Could not persist the auth token (%s); using a one-time token", exc)
-    return token
+# load_or_create_auth_token / resolve_auth_token live in
+# abogen.adapters.http.auth_token and are re-exported here for
+# backward compatibility (tests import them from this module).
 
 
 def build_launch_url(
@@ -137,6 +114,9 @@ def launch_desktop(
     verbose: bool = False,
     desktop_host: Optional[DesktopHost] = None,
     runtime: Optional[AppRuntime] = None,
+    auth_token: Optional[str] = None,
+    random_auth_token: bool = False,
+    loopback_auto_login: Optional[bool] = None,
 ) -> int:
     """Start loopback FastAPI server, open the selected DesktopHost, and shut down cleanly."""
     bootstrap_process()
@@ -161,11 +141,21 @@ def launch_desktop(
 
     own_runtime = runtime is None
     if runtime is None:
-        token = load_or_create_auth_token()
+        # No token unless the user configured one. Precedence:
+        # explicit --auth-token > ABOGEN_AUTH_TOKEN >
+        # ABOGEN_AUTH_TOKEN_FILE > generated persistent token, but the
+        # last one only when the user opts in with
+        # --random-auth-token. By default `abogen` runs without the
+        # token system (loopback-only desktop server, plain launch URL).
+        token = resolve_auth_token(
+            explicit_token=auth_token,
+            generate_random_token=random_auth_token,
+        )
         runtime = create_default_runtime(
             local_machine=True,
             host_mode="desktop",
             auth_token=token,
+            loopback_auto_login=resolve_loopback_auto_login(loopback_auto_login),
             allowed_hosts={
                 f"{resolved_host}:{resolved_port}",
                 f"localhost:{resolved_port}",
@@ -213,6 +203,21 @@ def launch_desktop(
         # Printed so the user can sign in from a regular browser (or recover
         # after clearing cookies) by opening this URL once.
         _log.info("Launch URL: %s", launch_url)
+        if not runtime.auth_token:
+            _log.info(
+                "No auth token configured; sign-in is not required. "
+                "Pass --auth-token or --random-auth-token (or set ABOGEN_AUTH_TOKEN) to enable it."
+            )
+        if runtime.auth_token:
+            _log.info(
+                (
+                    "Same-machine browsers via 127.0.0.1 are signed in automatically "
+                    "(no token prompt); use --no-loopback-auto-login to require "
+                    "the token in every fresh browser."
+                    if getattr(runtime, "loopback_auto_login", True)
+                    else "Loopback auto-login is OFF: every fresh browser must open the Launch URL (or paste the token) first."
+                )
+            )
 
         try:
             device = select_device().upper()
@@ -284,6 +289,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help=f"Local port to bind on 127.0.0.1 (default: {DEFAULT_WEB_PORT} or $ABOGEN_PORT)",
     )
     parser.add_argument(
+        "--auth-token",
+        default=None,
+        help=(
+            "Browser sign-in token for this launch (default: $ABOGEN_AUTH_TOKEN "
+            "or $ABOGEN_AUTH_TOKEN_FILE; no token = sign-in disabled)"
+        ),
+    )
+    parser.add_argument(
+        "--random-auth-token",
+        "--persist-auth-token",
+        action="store_true",
+        help=(
+            "Generate (once) and reuse a sign-in token stored in the settings "
+            "directory (auth_token file) instead of running without sign-in"
+        ),
+    )
+    parser.add_argument(
+        "--no-loopback-auto-login",
+        action="store_true",
+        help=(
+            "Require the launch token in every browser, including fresh "
+            "same-machine ones via 127.0.0.1 (default: $ABOGEN_LOOPBACK_AUTO_LOGIN "
+            "or automatic sign-in on loopback)"
+        ),
+    )
+    parser.add_argument(
         "--no-browser",
         action="store_true",
         help="Start the backend without opening a browser window automatically",
@@ -307,6 +338,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             port=args.port,
             open_browser=not args.no_browser,
             verbose=bool(args.verbose),
+            auth_token=args.auth_token,
+            random_auth_token=bool(args.random_auth_token),
+            loopback_auto_login=False if args.no_loopback_auto_login else None,
         )
     except (RuntimeError, ValueError) as exc:
         configure_server_logging(verbose=bool(args.verbose))
@@ -322,7 +356,10 @@ __all__ = [
     "build_launch_url",
     "find_free_port",
     "launch_desktop",
+    "load_or_create_auth_token",
     "main",
     "register_initial_files",
+    "resolve_auth_token",
+    "resolve_loopback_auto_login",
     "wait_for_server_ready",
 ]

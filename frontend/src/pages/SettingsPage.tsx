@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -22,7 +22,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Search,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -38,24 +37,27 @@ import type { ModelDownloadNotice } from "../api/sse";
 import { FolderPicker } from "../components/FolderPicker";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import { SettingsField } from "../components/settings/SettingsField";
+import { DeferredValueInput } from "../components/settings/DeferredValueInput";
 import {
   Badge,
   Button,
   Card,
   Input,
   ProgressBar,
+  RestoreDefaultButton,
   Select,
   Switch,
   Textarea,
   cn,
+  useDialog,
 } from "../components/ui";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { formatProviderName } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
+import { useSettings } from "../lib/settings";
 import { CORNER_RADIUS, Squircle } from "../lib/squircle";
-import { useTheme, type ThemeMode } from "../lib/theme";
 import { useToast } from "../lib/toast";
 import { useVoicePreview } from "../lib/voicePreviewPlayer";
 
@@ -272,7 +274,13 @@ export function SettingsPage({
 }) {
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const { setTheme } = useTheme();
+  // Every control on this page reads and writes the one shared settings
+  // store: changes apply and persist immediately, broadcast to every
+  // other page showing the same setting, and notify (see lib/settings).
+  // There is deliberately no page-local draft copy and no Save button.
+  const { values: settingValues, setValue: setField, setValues, setIntegrationValue, resetAll } =
+    useSettings();
+  const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
   const { playingKey, togglePreview } = useVoicePreview();
 
@@ -281,10 +289,6 @@ export function SettingsPage({
     SETTINGS_SECTIONS.some((s) => s.id === initialSection) ? initialSection : "general"
   );
   const [searchQuery, setSearchQuery] = useState("");
-
-  const [draftValues, setDraftValues] = useState<Record<string, unknown>>({});
-  const [savedSnapshot, setSavedSnapshot] = useState<string>("");
-  const [saving, setSaving] = useState(false);
 
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
 
@@ -335,11 +339,6 @@ export function SettingsPage({
   } | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const { data: settingsData } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-  });
-
   const { data: schemaData } = useQuery({
     queryKey: ["settings-schema"],
     queryFn: api.getSettingsSchema,
@@ -375,19 +374,6 @@ export function SettingsPage({
     queryFn: api.getCapabilities,
     staleTime: 60_000,
   });
-
-  useEffect(() => {
-    if (settingsData?.settings) {
-      const cloned = structuredClone(settingsData.settings);
-      setDraftValues(cloned);
-      setSavedSnapshot(JSON.stringify(cloned));
-    }
-  }, [settingsData]);
-
-  const isDirty = useMemo(
-    () => savedSnapshot !== "" && JSON.stringify(draftValues) !== savedSnapshot,
-    [draftValues, savedSnapshot]
-  );
 
   const allSchemaItems = schemaData?.schema ?? [];
 
@@ -491,60 +477,19 @@ export function SettingsPage({
 
   const totalSearchHits = searchResults.length + customSearchResults.length;
 
-  const setField = (key: string, val: unknown) => {
-    setDraftValues((prev) => ({ ...prev, [key]: val }));
-  };
-
   const setIntegrationField = (
     name: "audiobookshelf" | "calibre_opds",
     key: string,
-    val: unknown
-  ) => {
-    setDraftValues((prev) => {
-      const ints = (prev.integrations as Record<string, Record<string, unknown>> | undefined) ?? {};
-      return {
-        ...prev,
-        integrations: {
-          ...ints,
-          [name]: {
-            ...(ints[name] ?? {}),
-            [key]: val,
-          },
-        },
-      };
-    });
-  };
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const res = await api.patchSettings(draftValues);
-      const cloned = structuredClone(res.settings);
-      setDraftValues(cloned);
-      setSavedSnapshot(JSON.stringify(cloned));
-      if (
-        res.settings.theme === "light" ||
-        res.settings.theme === "dark" ||
-        res.settings.theme === "system"
-      ) {
-        setTheme(res.settings.theme as ThemeMode);
-      }
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
-      success("All changes saved.");
-    } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to save settings");
-    } finally {
-      setSaving(false);
-    }
-  };
+    val: unknown,
+    options?: { notifyTitle?: string; entryExtra?: Record<string, unknown> }
+  ) => setIntegrationValue(name, key, val, options);
 
   const providers = providersData?.providers ?? [];
   const localProviders = providers.filter((p) => p.source !== "api");
   const apiProviders = providers.filter((p) => p.source === "api");
   const presets = providersData?.presets ?? [];
-  const defaultProviderId = String(draftValues.default_tts_provider || "kokoro");
-  const defaultVoiceId = String(draftValues.default_voice || "af_heart");
+  const defaultProviderId = String(settingValues.default_tts_provider || "kokoro");
+  const defaultVoiceId = String(settingValues.default_voice || "af_heart");
   const activeProviderMeta = providers.find((p) => p.id === defaultProviderId);
   const activeVoiceMeta = activeProviderMeta?.voices.find((v) => v.id === defaultVoiceId);
 
@@ -553,18 +498,59 @@ export function SettingsPage({
   const voicesInstalled = (cacheData?.kokoro_voices ?? []).filter((v) => v.installed).length;
   const voicesTotal = cacheData?.kokoro_voices.length ?? 0;
 
-  const abs = ((draftValues.integrations as Record<string, Record<string, unknown>> | undefined)
+  const abs = ((settingValues.integrations as Record<string, Record<string, unknown>> | undefined)
     ?.audiobookshelf ?? {}) as Record<string, unknown>;
-  const calibre = ((draftValues.integrations as Record<string, Record<string, unknown>> | undefined)
+  const calibre = ((settingValues.integrations as Record<string, Record<string, unknown>> | undefined)
     ?.calibre_opds ?? {}) as Record<string, unknown>;
+
+  // Defaults for nested integration fields, from the same schema
+  // response (backend integration_defaults) - restore-to-default for
+  // integrations uses the same shared button as registry settings.
+  const integrationDefaults = schemaData?.integration_defaults ?? {};
+  const integrationDefault = (name: string, field: string): unknown =>
+    integrationDefaults[name]?.[field];
+  const restoreIntegrationField = (
+    name: "audiobookshelf" | "calibre_opds",
+    field: string,
+    label: string,
+  ) => {
+    const secretField = field === "api_token" || field === "password";
+    void setIntegrationField(
+      name,
+      field,
+      integrationDefault(name, field) ?? "",
+      {
+        notifyTitle: `${label} restored to default`,
+        ...(secretField ? { entryExtra: { [`clear_${field}`]: true } } : {}),
+      },
+    );
+  };
+  const renderIntegrationRestore = (
+    name: "audiobookshelf" | "calibre_opds",
+    field: string,
+    label: string,
+  ) => {
+    const current =
+      name === "audiobookshelf" ? abs[field] : calibre[field];
+    const modified =
+      JSON.stringify(current ?? integrationDefault(name, field)) !==
+      JSON.stringify(integrationDefault(name, field));
+    return (
+      <RestoreDefaultButton
+        title={label}
+        visible={modified}
+        onRestore={() => restoreIntegrationField(name, field, label)}
+      />
+    );
+  };
 
   const isSearching = searchQuery.trim().length > 0;
 
-  const offlineDraft = Boolean(draftValues.disable_kokoro_internet);
+  const offlineDraft = Boolean(settingValues.disable_kokoro_internet);
   const offlineActive = Boolean(caps?.offline_mode_active);
   const offlineRestartPending =
     caps !== undefined &&
-    draftValues.disable_kokoro_internet !== undefined &&
+    settingValues.disable_kokoro_internet !== undefined &&
     offlineDraft !== offlineActive;
 
   return (
@@ -583,30 +569,21 @@ export function SettingsPage({
             variant="secondary"
             size="sm"
             onClick={async () => {
-              if (!window.confirm("Reset all settings back to defaults?")) return;
-              const res = await api.resetSettings();
-              const cloned = structuredClone(res.settings);
-              setDraftValues(cloned);
-              setSavedSnapshot(JSON.stringify(cloned));
-              await queryClient.invalidateQueries({ queryKey: ["settings"] });
-              success("Settings reset to defaults.");
+              await confirm({
+                title: "Reset all settings to defaults?",
+                description:
+                  "Every preference returns to its default value. This cannot be undone.",
+                confirmLabel: STRINGS.settings.resetDefaults,
+                destructive: true,
+                onConfirm: async () => {
+                  const ok = await resetAll();
+                  if (!ok) throw new Error("Settings could not be reset.");
+                },
+              });
             }}
           >
             <RotateCcw className="h-3.5 w-3.5" />
             {STRINGS.settings.resetDefaults}
-          </Button>
-          <Button
-            variant={isDirty ? "accent" : "primary"}
-            size="sm"
-            disabled={saving}
-            onClick={() => void handleSave()}
-          >
-            <Save className="h-3.5 w-3.5" />
-            {saving
-              ? STRINGS.settings.saving
-              : isDirty
-                ? STRINGS.settings.saveChanges
-                : STRINGS.settings.saved}
           </Button>
         </div>
       </div>
@@ -617,9 +594,7 @@ export function SettingsPage({
           <span>
             Strict Offline Mode is {offlineDraft ? "enabled" : "disabled"} in your
             settings but {offlineActive ? "active" : "inactive"} in the running
-            process.{" "}
-            {isDirty ? "Save your changes, then restart" : "Restart"} Abogen for the
-            change to take effect.
+            process. Restart Abogen for the change to take effect.
           </span>
         </div>
       )}
@@ -745,8 +720,6 @@ export function SettingsPage({
                         <SettingsField
                           key={item.key}
                           item={item}
-                          value={draftValues[item.key]}
-                          onChange={(val) => setField(item.key, val)}
                           categoryLabel={matchedSec?.label ?? item.category}
                           speakerPresetNames={speakerPresetNames}
                           llmModelChoices={llmModels}
@@ -814,8 +787,34 @@ export function SettingsPage({
                         <Mic2 className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--c-ink-2)]">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--c-ink-2)]">
                           Default Narrator Voice &amp; Provider
+                          {(() => {
+                            const byKey = new Map(allSchemaItems.map((i) => [i.key, i]));
+                            const dProvider = byKey.get("default_tts_provider")?.default;
+                            const dModel = byKey.get("default_tts_model")?.default;
+                            const dVoice = byKey.get("default_voice")?.default;
+                            const modified =
+                              defaultProviderId !== String(dProvider ?? "kokoro") ||
+                              String(settingValues.default_tts_model || "") !== String(dModel || "") ||
+                              defaultVoiceId !== String(dVoice || "");
+                            return (
+                              <RestoreDefaultButton
+                                title="Default narrator voice"
+                                visible={modified}
+                                onRestore={() => {
+                                  void setValues(
+                                    {
+                                      default_tts_provider: String(dProvider ?? "kokoro"),
+                                      default_tts_model: String(dModel || ""),
+                                      default_voice: String(dVoice || ""),
+                                    },
+                                    { notifyTitle: "Default narrator voice restored to default" },
+                                  );
+                                }}
+                              />
+                            );
+                          })()}
                         </div>
                         <div className="truncate text-sm font-semibold text-[var(--c-ink)]">
                           {activeVoiceMeta?.display_name || defaultVoiceId} ·{" "}
@@ -840,7 +839,7 @@ export function SettingsPage({
                       </div>
                       <Select
                         value={String(
-                          draftValues.default_tts_model ||
+                          settingValues.default_tts_model ||
                             activeProviderMeta?.default_model ||
                             activeProviderMeta?.models?.[0]?.id ||
                             ""
@@ -867,8 +866,6 @@ export function SettingsPage({
                     <SettingsField
                       key={item.key}
                       item={item}
-                      value={draftValues[item.key]}
-                      onChange={(val) => setField(item.key, val)}
                       speakerPresetNames={speakerPresetNames}
                       llmModelChoices={llmModels}
                     />
@@ -904,8 +901,6 @@ export function SettingsPage({
                         <SettingsField
                           key={item.key}
                           item={item}
-                          value={draftValues[item.key]}
-                          onChange={(val) => setField(item.key, val)}
                           speakerPresetNames={speakerPresetNames}
                           llmModelChoices={llmModels}
                         />
@@ -928,9 +923,9 @@ export function SettingsPage({
                       onClick={async () => {
                         try {
                           const res = await api.listLLMModels({
-                            base_url: draftValues.llm_base_url,
-                            api_key: draftValues.llm_api_key,
-                            timeout: draftValues.llm_timeout,
+                            base_url: settingValues.llm_base_url,
+                            api_key: settingValues.llm_api_key,
+                            timeout: settingValues.llm_timeout,
                           });
                           const list = (res.models ?? []).map((m) =>
                             typeof m === "string" ? { id: m, label: m } : m
@@ -957,11 +952,11 @@ export function SettingsPage({
                       try {
                         const res = await api.previewLLM({
                           text: llmSample,
-                          base_url: draftValues.llm_base_url,
-                          api_key: draftValues.llm_api_key,
-                          model: draftValues.llm_model,
-                          prompt: draftValues.llm_prompt,
-                          timeout: draftValues.llm_timeout,
+                          base_url: settingValues.llm_base_url,
+                          api_key: settingValues.llm_api_key,
+                          model: settingValues.llm_model,
+                          prompt: settingValues.llm_prompt,
+                          timeout: settingValues.llm_timeout,
                         });
                         setLlmOut(res.normalized_text);
                       } catch (err) {
@@ -1034,9 +1029,19 @@ export function SettingsPage({
                             <Button
                               size="sm"
                               variant="ghost"
+                              aria-label={`Remove ${folder.name} folder`}
                               onClick={async () => {
-                                await api.removeBookFolder(folder.path);
-                                await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
+                                await confirm({
+                                  title: `Remove "${folder.name}"?`,
+                                  description:
+                                    "Books in this folder will no longer appear in your Library. Files on disk are not deleted.",
+                                  confirmLabel: "Remove Folder",
+                                  destructive: true,
+                                  onConfirm: async () => {
+                                    await api.removeBookFolder(folder.path);
+                                    await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
+                                  },
+                                });
                               }}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1051,7 +1056,7 @@ export function SettingsPage({
                   <div className="border-t border-[var(--c-border)] pt-5 space-y-3">
                     <div className="flex items-center justify-between">
                       <div>
-                        <h3 className="text-sm font-semibold">Audiobookshelf</h3>
+                        <h3 className="flex items-center gap-1.5 text-sm font-semibold">Audiobookshelf {renderIntegrationRestore("audiobookshelf", "enabled", "Audiobookshelf")}</h3>
                         <p className="text-xs text-[var(--c-ink-2)]">
                           Push finished audiobooks, covers, and chapters to your Audiobookshelf server.
                         </p>
@@ -1063,37 +1068,53 @@ export function SettingsPage({
                       />
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="space-y-1">
-                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Server URL</span>
-                        <Input
-                          value={String(abs.base_url ?? "")}
-                          onChange={(e) => setIntegrationField("audiobookshelf", "base_url", e.target.value)}
-                          placeholder="https://abs.example.com"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-xs font-medium text-[var(--c-ink-2)]">API Token</span>
-                        <Input
-                          type="password"
-                          value={String(abs.api_token ?? "")}
-                          onChange={(e) => setIntegrationField("audiobookshelf", "api_token", e.target.value)}
-                          placeholder="Leave blank to keep saved token"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Library ID</span>
-                        <Input
-                          value={String(abs.library_id ?? "")}
-                          onChange={(e) => setIntegrationField("audiobookshelf", "library_id", e.target.value)}
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Folder</span>
-                        <Input
-                          value={String(abs.folder_id ?? "")}
-                          onChange={(e) => setIntegrationField("audiobookshelf", "folder_id", e.target.value)}
-                        />
-                      </label>
+                      <DeferredValueInput
+                        label="Server URL"
+                        defaultValue={String(integrationDefault("audiobookshelf", "base_url") ?? "")}
+                        onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "base_url", "Audiobookshelf server URL")}
+                        savedValue={String(abs.base_url ?? "")}
+                        placeholder="https://abs.example.com"
+                        onSave={(text) =>
+                          setIntegrationField("audiobookshelf", "base_url", text, {
+                            notifyTitle: "Audiobookshelf server URL updated",
+                          })
+                        }
+                      />
+                      <DeferredValueInput
+                        label="API Token"
+                        defaultValue={String(integrationDefault("audiobookshelf", "api_token") ?? "")}
+                        onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "api_token", "Audiobookshelf API token")}
+                        secret
+                        savedValue={String(abs.api_token ?? "")}
+                        placeholder="Leave blank to keep saved token"
+                        onSave={(text) =>
+                          setIntegrationField("audiobookshelf", "api_token", text, {
+                            notifyTitle: "Audiobookshelf API token updated",
+                          })
+                        }
+                      />
+                      <DeferredValueInput
+                        label="Library ID"
+                        defaultValue={String(integrationDefault("audiobookshelf", "library_id") ?? "")}
+                        onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "library_id", "Audiobookshelf library ID")}
+                        savedValue={String(abs.library_id ?? "")}
+                        onSave={(text) =>
+                          setIntegrationField("audiobookshelf", "library_id", text, {
+                            notifyTitle: "Audiobookshelf library ID updated",
+                          })
+                        }
+                      />
+                      <DeferredValueInput
+                        label="Folder"
+                        defaultValue={String(integrationDefault("audiobookshelf", "folder_id") ?? "")}
+                        onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "folder_id", "Audiobookshelf folder")}
+                        savedValue={String(abs.folder_id ?? "")}
+                        onSave={(text) =>
+                          setIntegrationField("audiobookshelf", "folder_id", text, {
+                            notifyTitle: "Audiobookshelf folder updated",
+                          })
+                        }
+                      />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
@@ -1102,7 +1123,7 @@ export function SettingsPage({
                           onChange={(v) => setIntegrationField("audiobookshelf", "auto_send", v)}
                           label="Automatically send finished jobs"
                         />
-                        <span>Automatically upload finished books</span>
+                        <span className="flex items-center gap-1.5">Automatically upload finished books {renderIntegrationRestore("audiobookshelf", "auto_send", "Automatically send finished jobs")}</span>
                       </div>
                       <div className="flex gap-2">
                         <Button
@@ -1171,36 +1192,37 @@ export function SettingsPage({
                       {absAdvancedOpen && (
                         <div className="mt-3 space-y-3">
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <label className="space-y-1">
-                              <span className="text-xs font-medium text-[var(--c-ink-2)]">
-                                Collection ID (optional)
-                              </span>
-                              <Input
-                                value={String(abs.collection_id ?? "")}
-                                onChange={(e) =>
-                                  setIntegrationField("audiobookshelf", "collection_id", e.target.value)
+                            <DeferredValueInput
+                              label="Collection ID (optional)"
+                              defaultValue={String(integrationDefault("audiobookshelf", "collection_id") ?? "")}
+                              onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "collection_id", "Audiobookshelf collection ID")}
+                              savedValue={String(abs.collection_id ?? "")}
+                              placeholder="Add uploaded items to a collection"
+                              onSave={(text) =>
+                                setIntegrationField("audiobookshelf", "collection_id", text, {
+                                  notifyTitle: "Audiobookshelf collection ID updated",
+                                })
+                              }
+                            />
+                            <DeferredValueInput
+                              label="Request Timeout (seconds)"
+                              defaultValue={String(integrationDefault("audiobookshelf", "timeout") ?? 30)}
+                              onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "timeout", "Audiobookshelf request timeout")}
+                              inputType="number"
+                              savedValue={String(abs.timeout ?? integrationDefault("audiobookshelf", "timeout") ?? 30)}
+                              validate={(text) => {
+                                const value = Number(text);
+                                if (!Number.isInteger(value) || value < 5 || value > 300) {
+                                  return "Request timeout must be a whole number between 5 and 300 seconds.";
                                 }
-                                placeholder="Add uploaded items to a collection"
-                              />
-                            </label>
-                            <label className="space-y-1">
-                              <span className="text-xs font-medium text-[var(--c-ink-2)]">
-                                Request Timeout (seconds)
-                              </span>
-                              <Input
-                                type="number"
-                                min={5}
-                                max={300}
-                                value={String(abs.timeout ?? 60)}
-                                onChange={(e) =>
-                                  setIntegrationField(
-                                    "audiobookshelf",
-                                    "timeout",
-                                    Math.max(5, parseInt(e.target.value || "60", 10))
-                                  )
-                                }
-                              />
-                            </label>
+                                return null;
+                              }}
+                              onSave={(text) =>
+                                setIntegrationField("audiobookshelf", "timeout", Number(text), {
+                                  notifyTitle: "Audiobookshelf request timeout updated",
+                                })
+                              }
+                            />
                           </div>
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                             {(
@@ -1215,7 +1237,7 @@ export function SettingsPage({
                                 key={fieldKey}
                                 className="flex items-center justify-between gap-3 py-1.5 text-xs text-[var(--c-ink-2)]"
                               >
-                                <span>{label}</span>
+                                <span className="flex items-center gap-1.5">{label} {renderIntegrationRestore("audiobookshelf", fieldKey, label)}</span>
                                 <Switch
                                   checked={Boolean(abs[fieldKey] ?? true)}
                                   onChange={(v) => setIntegrationField("audiobookshelf", fieldKey, v)}
@@ -1233,7 +1255,7 @@ export function SettingsPage({
                   <div className="border-t border-[var(--c-border)] pt-5 space-y-3">
                     <div className="flex items-center justify-between">
                       <div>
-                        <h3 className="text-sm font-semibold">Calibre OPDS</h3>
+                        <h3 className="flex items-center gap-1.5 text-sm font-semibold">Calibre OPDS {renderIntegrationRestore("calibre_opds", "enabled", "Calibre OPDS")}</h3>
                         <p className="text-xs text-[var(--c-ink-2)]">
                           Browse your Calibre catalog inside New Audiobook.
                         </p>
@@ -1245,29 +1267,41 @@ export function SettingsPage({
                       />
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <label className="space-y-1">
-                        <span className="text-xs font-medium text-[var(--c-ink-2)]">OPDS URL</span>
-                        <Input
-                          value={String(calibre.base_url ?? "")}
-                          onChange={(e) => setIntegrationField("calibre_opds", "base_url", e.target.value)}
-                          placeholder="http://localhost:8080/opds"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Username</span>
-                        <Input
-                          value={String(calibre.username ?? "")}
-                          onChange={(e) => setIntegrationField("calibre_opds", "username", e.target.value)}
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-xs font-medium text-[var(--c-ink-2)]">Password</span>
-                        <Input
-                          type="password"
-                          value={String(calibre.password ?? "")}
-                          onChange={(e) => setIntegrationField("calibre_opds", "password", e.target.value)}
-                        />
-                      </label>
+                      <DeferredValueInput
+                        label="OPDS URL"
+                        defaultValue={String(integrationDefault("calibre_opds", "base_url") ?? "")}
+                        onRestoreDefault={() => restoreIntegrationField("calibre_opds", "base_url", "Calibre OPDS URL")}
+                        savedValue={String(calibre.base_url ?? "")}
+                        placeholder="http://localhost:8080/opds"
+                        onSave={(text) =>
+                          setIntegrationField("calibre_opds", "base_url", text, {
+                            notifyTitle: "Calibre OPDS URL updated",
+                          })
+                        }
+                      />
+                      <DeferredValueInput
+                        label="Username"
+                        defaultValue={String(integrationDefault("calibre_opds", "username") ?? "")}
+                        onRestoreDefault={() => restoreIntegrationField("calibre_opds", "username", "Calibre username")}
+                        savedValue={String(calibre.username ?? "")}
+                        onSave={(text) =>
+                          setIntegrationField("calibre_opds", "username", text, {
+                            notifyTitle: "Calibre username updated",
+                          })
+                        }
+                      />
+                      <DeferredValueInput
+                        label="Password"
+                        defaultValue={String(integrationDefault("calibre_opds", "password") ?? "")}
+                        onRestoreDefault={() => restoreIntegrationField("calibre_opds", "password", "Calibre password")}
+                        secret
+                        savedValue={String(calibre.password ?? "")}
+                        onSave={(text) =>
+                          setIntegrationField("calibre_opds", "password", text, {
+                            notifyTitle: "Calibre password updated",
+                          })
+                        }
+                      />
                     </div>
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
@@ -1276,7 +1310,7 @@ export function SettingsPage({
                           onChange={(v) => setIntegrationField("calibre_opds", "verify_ssl", v)}
                           label="Verify SSL certificates"
                         />
-                        <span>Verify SSL certificates</span>
+                        <span className="flex items-center gap-1.5">Verify SSL certificates {renderIntegrationRestore("calibre_opds", "verify_ssl", "Verify SSL certificates")}</span>
                       </div>
                       <Button
                         size="sm"
@@ -1406,6 +1440,7 @@ export function SettingsPage({
                                       p.default_model || undefined,
                                     );
                                     await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                                    await queryClient.invalidateQueries({ queryKey: ["settings"] });
                                     success(`Default provider set to ${p.name}.`);
                                   }}
                                 >
@@ -1452,9 +1487,18 @@ export function SettingsPage({
                                 aria-label={`Remove ${p.name}`}
                                 title="Remove API provider"
                                 onClick={async () => {
-                                  await api.deleteApiProvider(p.id);
-                                  await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                                  success(`Removed ${p.name}.`);
+                                  await confirm({
+                                    title: `Remove "${p.name}"?`,
+                                    description:
+                                      "This API provider and its saved connection settings will be removed.",
+                                    confirmLabel: "Remove Provider",
+                                    destructive: true,
+                                    onConfirm: async () => {
+                                      await api.deleteApiProvider(p.id);
+                                      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                                      success(`Removed ${p.name}.`);
+                                    },
+                                  });
                                 }}
                                 className="rounded-md p-1.5 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
                               >
@@ -1836,16 +1880,9 @@ export function SettingsPage({
                             const res = await api.importSettingsBackup(
                               parsed as Record<string, unknown>
                             );
-                            const cloned = structuredClone(res.settings);
-                            setDraftValues(cloned);
-                            setSavedSnapshot(JSON.stringify(cloned));
-                            if (
-                              res.settings.theme === "light" ||
-                              res.settings.theme === "dark" ||
-                              res.settings.theme === "system"
-                            ) {
-                              setTheme(res.settings.theme as ThemeMode);
-                            }
+                            // The shared store refreshes from the
+                            // invalidated settings query below (theme
+                            // included); no page-local copy to sync.
                             setBackupSummary({
                               imported_sections: res.imported_sections,
                               warnings: res.warnings,
@@ -1978,8 +2015,16 @@ export function SettingsPage({
                         size="sm"
                         variant="secondary"
                         onClick={async () => {
-                          const res = await api.clearCache();
-                          success(`Cleared ${res.cleared_entries} cached items.`);
+                          await confirm({
+                            title: "Clear temporary cache?",
+                            description:
+                              "Temporary cached files will be removed. Downloaded models and voices are kept.",
+                            confirmLabel: "Clear Cache",
+                            onConfirm: async () => {
+                              const res = await api.clearCache();
+                              success(`Cleared ${res.cleared_entries} cached items.`);
+                            },
+                          });
                         }}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -2012,9 +2057,14 @@ export function SettingsPage({
         selectedVoiceId={defaultVoiceId}
         favoriteVoices={providersData?.favorite_voices ?? []}
         onSelect={({ providerId, modelId, voiceId }) => {
-          setField("default_tts_provider", providerId);
-          setField("default_tts_model", modelId);
-          setField("default_voice", voiceId);
+          void setValues(
+            {
+              default_tts_provider: providerId,
+              default_tts_model: modelId,
+              default_voice: voiceId,
+            },
+            { notifyTitle: "Default narrator voice updated" },
+          );
         }}
       />
 

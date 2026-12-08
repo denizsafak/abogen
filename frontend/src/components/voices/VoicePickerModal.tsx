@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { ApiProviderPreset, ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
+import { useSettings } from "../../lib/settings";
 import { ApiProviderModal } from "../models/ApiProviderModal";
 import { Modal } from "../ui";
 import { KokoroVoiceMixerModal } from "./KokoroVoiceMixerModal";
@@ -61,12 +62,7 @@ export function VoicePickerModal({
     staleTime: 30_000,
   });
 
-  const { data: settingsData } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-    enabled: open,
-    staleTime: 30_000,
-  });
+  const { values: settingValues } = useSettings();
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -80,12 +76,12 @@ export function VoicePickerModal({
   const presets: ApiProviderPreset[] = providersData?.presets ?? [];
 
   const supertonicSteps =
-    typeof settingsData?.settings?.supertonic_total_steps === "number"
-      ? settingsData.settings.supertonic_total_steps
+    typeof settingValues.supertonic_total_steps === "number"
+      ? settingValues.supertonic_total_steps
       : 8;
   const supertonicSpeed =
-    typeof settingsData?.settings?.supertonic_speed === "number"
-      ? settingsData.settings.supertonic_speed
+    typeof settingValues.supertonic_speed === "number"
+      ? settingValues.supertonic_speed
       : 1.05;
 
   const handleSelect = (voice: EnrichedVoiceItem) => {

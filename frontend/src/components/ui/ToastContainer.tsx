@@ -1,8 +1,17 @@
 import React, { useRef, useState } from "react";
-import { AlertCircle, Check, CheckCircle2, Copy, Info, X } from "lucide-react";
+import { AlertCircle, Check, Copy, Info, X } from "lucide-react";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
-import { useToast, type ToastRecord } from "../../lib/toast";
+import { useToast, type ToastRecord, type ToastTone } from "../../lib/toast";
 import { cn } from "./primitives";
+
+/**
+ * Toast surface design (modern, minimal): one quiet neutral card for
+ * every tone - no colored outlines, no backdrop blur, no shadows. Tone
+ * is carried only by a small soft-tinted glyph chip; the title and
+ * optional detail do the talking. Auto-dismiss pauses while the pointer
+ * hovers or focus is inside, swipe still dismisses on touch, and the
+ * copy button stays as a low-key utility for long error details.
+ */
 
 interface DragState {
   startX: number;
@@ -11,12 +20,37 @@ interface DragState {
   dragging: boolean;
 }
 
+function ToastGlyph({ tone }: { tone: ToastTone }) {
+  const chip =
+    tone === "success"
+      ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+      : tone === "error"
+        ? "bg-red-500/12 text-red-600 dark:text-red-400"
+        : "bg-[var(--c-hover)] text-[var(--c-ink-2)]";
+  const Icon = tone === "success" ? Check : tone === "error" ? AlertCircle : Info;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "mt-px inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full",
+        chip,
+      )}
+    >
+      <Icon className="h-3 w-3" strokeWidth={2.4} />
+    </span>
+  );
+}
+
 function ToastItem({
   item,
   onDismiss,
+  onPause,
+  onResume,
 }: {
   item: ToastRecord;
   onDismiss: (id: string) => void;
+  onPause: (id: string) => void;
+  onResume: (id: string) => void;
 }) {
   const [drag, setDrag] = useState<DragState>({
     startX: 0,
@@ -91,67 +125,50 @@ function ToastItem({
     }
   };
 
-  const swipeOpacity = drag.dragging
+  const swipeOpacity = drag.dragging && !item.closing
     ? Math.max(0.25, 1 - Math.abs(drag.offsetX) / 180)
     : undefined;
 
-  const Icon =
-    item.tone === "success"
-      ? CheckCircle2
-      : item.tone === "error"
-        ? AlertCircle
-        : Info;
-
-  const borderColor =
-    item.tone === "error"
-      ? "rgba(239, 68, 68, 0.35)"
-      : item.tone === "success"
-        ? "rgba(16, 185, 129, 0.3)"
-        : "var(--c-border-strong)";
+  const iconButtonClass =
+    "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-3)] opacity-70 transition-opacity duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] hover:opacity-100 ds-focus";
 
   return (
     <div
-      role="status"
+      role={item.tone === "error" ? "alert" : "status"}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
+      onMouseEnter={() => onPause(item.id)}
+      onMouseLeave={() => onResume(item.id)}
+      onFocus={() => onPause(item.id)}
+      onBlur={() => onResume(item.id)}
       style={{
-        transform: item.closing
-          ? "translateX(24px)"
-          : drag.offsetX !== 0
-            ? `translateX(${drag.offsetX}px)`
-            : undefined,
-        opacity: item.closing ? 0 : swipeOpacity,
+        transform:
+          !item.closing && drag.offsetX !== 0 ? `translateX(${drag.offsetX}px)` : undefined,
+        opacity: swipeOpacity,
         touchAction: "pan-y",
       }}
       className={cn(
-        "pointer-events-auto w-full max-w-sm select-none",
-        !drag.dragging && "transition-all duration-200 animate-toast-in",
+        "pointer-events-auto w-full select-none",
+        item.closing
+          ? "animate-toast-out pointer-events-none"
+          : !drag.dragging && "animate-toast-in",
       )}
     >
       <Squircle
         radius={CORNER_RADIUS.lg}
         borderWidth={1}
-        borderColor={borderColor}
-        className="flex w-full items-start gap-2.5 bg-[var(--c-surface)]/96 px-3.5 py-2.5 backdrop-blur-md text-[var(--c-ink)]"
+        borderColor="var(--c-border)"
+        className="flex w-full items-start gap-2.5 bg-[var(--c-surface)] px-3.5 py-3 text-[var(--c-ink)]"
       >
-        <Icon
-          className={cn(
-            "mt-0.5 h-4 w-4 shrink-0",
-            item.tone === "error"
-              ? "text-red-500"
-              : item.tone === "success"
-                ? "text-emerald-500"
-                : "text-[var(--c-accent)]"
-          )}
-        />
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-[12.5px] font-medium leading-snug text-[var(--c-ink)]">
+        <ToastGlyph tone={item.tone} />
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-medium leading-snug text-[var(--c-ink)]">
             {item.title}
           </div>
           {item.description && (
-            <div className="text-[11.5px] leading-snug text-[var(--c-ink-2)]">
+            <div className="mt-0.5 break-words text-[12px] leading-snug text-[var(--c-ink-2)]">
               {item.description}
             </div>
           )}
@@ -162,22 +179,22 @@ function ToastItem({
                 item.action?.onClick();
                 onDismiss(item.id);
               }}
-              className="mt-1 inline-flex text-[11.5px] font-medium text-[var(--c-accent)] hover:underline cursor-pointer"
+              className="mt-1.5 inline-flex items-center rounded-full bg-[var(--c-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--c-ink)] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-active)] cursor-pointer ds-focus"
             >
               {item.action.label}
             </button>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="-mr-1 flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => void handleCopy()}
             aria-label="Copy notification"
             title="Copy message"
-            className="rounded-md p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] transition-colors cursor-pointer"
+            className={iconButtonClass}
           >
             {copied ? (
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
+              <Check className="h-3.5 w-3.5 text-emerald-500" />
             ) : (
               <Copy className="h-3.5 w-3.5" />
             )}
@@ -186,7 +203,7 @@ function ToastItem({
             type="button"
             onClick={() => onDismiss(item.id)}
             aria-label="Dismiss notification"
-            className="rounded-md p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] transition-colors cursor-pointer"
+            className={iconButtonClass}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -197,19 +214,27 @@ function ToastItem({
 }
 
 /**
- * Fixed viewport overlay rendering active swipe-dismissible toast notifications.
+ * Fixed viewport overlay rendering active swipe-dismissible toast
+ * notifications (minimal neutral cards; see ToastGlyph note above).
  */
 export function ToastContainer() {
-  const { toasts, dismiss } = useToast();
+  const { toasts, dismiss, pause, resume } = useToast();
   if (toasts.length === 0) return null;
 
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed bottom-20 right-4 z-[85] flex w-[calc(100vw-2rem)] max-w-sm flex-col items-end gap-2 sm:right-6"
+      aria-label="Notifications"
+      className="pointer-events-none fixed bottom-20 right-4 z-[85] flex w-[calc(100vw-2rem)] max-w-[360px] flex-col items-end gap-2 sm:right-5"
     >
       {toasts.map((item) => (
-        <ToastItem key={item.id} item={item} onDismiss={dismiss} />
+        <ToastItem
+          key={item.id}
+          item={item}
+          onDismiss={dismiss}
+          onPause={pause}
+          onResume={resume}
+        />
       ))}
     </div>
   );

@@ -87,6 +87,7 @@ class AppRuntime:
     local_machine: bool = True
     host_mode: str = "web"
     auth_token: Optional[str] = None
+    loopback_auto_login: bool = True
     allowed_hosts: Set[str] = field(default_factory=lambda: {"127.0.0.1", "localhost", "testserver"})
     shutdown_callback: Optional[Callable[[], None]] = None
     ephemeral_progress: Dict[str, Dict[str, Any]] = field(default_factory=dict)
@@ -114,6 +115,7 @@ def create_default_runtime(
     local_machine: bool = True,
     host_mode: str = "web",
     auth_token: Optional[str] = None,
+    loopback_auto_login: bool = True,
     allowed_hosts: Optional[Set[str]] = None,
     runner: Callable[[ConversionRequest, ConversionEvents], ConversionResult] = run_conversion,
     auto_start_worker: bool = True,
@@ -176,6 +178,7 @@ def create_default_runtime(
         local_machine=local_machine,
         host_mode=host_mode,
         auth_token=auth_token,
+        loopback_auto_login=loopback_auto_login,
         allowed_hosts=set(allowed_hosts)
         if allowed_hosts is not None
         else {"127.0.0.1", "localhost", "testserver"},

@@ -186,6 +186,7 @@ def create_api_app(
             auth_token=runtime.auth_token,
             allowed_hosts=runtime.allowed_hosts,
             enforce_host=enforce_host,
+            loopback_auto_login=getattr(runtime, "loopback_auto_login", True),
         ),
     )
 

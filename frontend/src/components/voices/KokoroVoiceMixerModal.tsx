@@ -18,7 +18,7 @@ import { api } from "../../api/client";
 import type { VoiceCatalogItem } from "../../api/types";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Checkbox, Input, Modal, Slider, cn } from "../ui";
+import { Button, Checkbox, Input, Modal, ModalFooter, Slider, cn } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import { buildKokoroFormula, type KokoroProfileEntry } from "./voiceUtils";
 
@@ -371,34 +371,35 @@ export function KokoroVoiceMixerModal({
   };
 
   const footerContent = (
-    <>
-      <div className="text-xs text-[var(--c-ink-3)]">
-        {dirty ? "Unsaved edits" : selectedName ? `Editing "${selectedName}"` : "New unsaved mix"}
-      </div>
-      <div className="flex items-center gap-2">
-        <Button variant="ghost" onClick={onClose}>
-          Cancel
+    <ModalFooter
+      start={
+        <div className="text-xs text-[var(--c-ink-3)]">
+          {dirty ? "Unsaved edits" : selectedName ? `Editing "${selectedName}"` : "New unsaved mix"}
+        </div>
+      }
+    >
+      <Button variant="ghost" onClick={onClose}>
+        Cancel
+      </Button>
+      <Button variant="secondary" disabled={saving} onClick={() => void handleSave()}>
+        {saving ? "Saving..." : "Save Mix"}
+      </Button>
+      {onUseProfile && (
+        <Button
+          variant="primary"
+          disabled={saving}
+          onClick={async () => {
+            const savedName = dirty || !selectedName ? await handleSave() : selectedName;
+            if (savedName) {
+              onUseProfile(savedName);
+              onClose();
+            }
+          }}
+        >
+          Save &amp; Use Mix
         </Button>
-        <Button variant="secondary" disabled={saving} onClick={() => void handleSave()}>
-          {saving ? "Saving..." : "Save Mix"}
-        </Button>
-        {onUseProfile && (
-          <Button
-            variant="primary"
-            disabled={saving}
-            onClick={async () => {
-              const savedName = dirty || !selectedName ? await handleSave() : selectedName;
-              if (savedName) {
-                onUseProfile(savedName);
-                onClose();
-              }
-            }}
-          >
-            Save &amp; Use Mix
-          </Button>
-        )}
-      </div>
-    </>
+      )}
+    </ModalFooter>
   );
 
   return (
@@ -647,7 +648,7 @@ export function KokoroVoiceMixerModal({
                   <div
                     key={vid}
                     className={cn(
-                      "h-full transition-all duration-150",
+                      "h-full transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)]",
                       SEGMENT_OPACITIES[i % SEGMENT_OPACITIES.length]
                     )}
                     style={{ width: `${totalWeight > 0 ? (w / totalWeight) * 100 : 0}%` }}

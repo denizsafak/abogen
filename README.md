@@ -295,6 +295,26 @@ abogen-web
 ```
 Then open http://localhost:8808 and drag in your documents. Jobs run in the background worker and the browser updates automatically.
 
+### Web UI sign-in token (optional)
+
+For LAN/shared deployments you can require a sign-in token. Configure it in whichever way suits you (first match wins):
+
+```bash
+# Environment variable
+ABOGEN_AUTH_TOKEN='a-long-random-token' abogen-web
+
+# Dedicated CLI flag
+abogen-web --auth-token 'a-long-random-token'
+
+# Token stored in a file (for example a Docker secret)
+abogen-web --auth-token-file /run/secrets/abogen_token
+
+# Or let Abogen generate and persist one in your settings directory
+abogen-web --random-auth-token
+```
+
+The server prints a **sign-in URL** (`http://<host>:8808/?t=...`) at startup. Open it once in each browser/device you use (including Firefox) — it signs that browser in for a year via an HttpOnly cookie. After that the plain address works in that browser. The desktop app (`abogen`) uses **no token by default** — its Launch URL is plain `http://127.0.0.1:8808/` and no sign-in is required anywhere. It only enters the token system when you configure one (`--auth-token`, `ABOGEN_AUTH_TOKEN`/`ABOGEN_AUTH_TOKEN_FILE`, or `--random-auth-token` to generate a random one and reuse it from the settings directory). When a token *is* configured, note the deliberate convenience rule: a **fresh browser on the same machine** opened via `http://127.0.0.1:8808` is signed in automatically when it loads the app (no token prompt). Visits via the machine's LAN IP address are treated as remote and need the one-time sign-in URL (or the token field on the sign-in screen). To require the token in *every* fresh browser, including same-machine ones, start with `--no-loopback-auto-login` (or `ABOGEN_LOOPBACK_AUTO_LOGIN=0`), then open the printed Launch/Sign-in URL once in each browser you use. `Authorization: Bearer <token>` works for API clients.
+
 <img title="Abogen in action" src='https://raw.githubusercontent.com/denizsafak/abogen/refs/heads/main/demo/abogen-webui.png'> 
 
 ## `Using the web UI`
@@ -322,11 +342,15 @@ docker run --rm \
 Browse to http://localhost:8808. Uploaded source files are stored in `/data/uploads` and rendered audio/subtitles appear in `/data/outputs`.
 
 ### Container environment variables
+The full list of `ABOGEN_*` variables (storage paths, queue state, media roots, plugin dirs, spaCy model, LLM seeds, and more) is documented with defaults in [`.env.example`](.env.example). The Docker-relevant subset:
+
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ABOGEN_HOST` | `0.0.0.0` | Bind address for the FastAPI/Uvicorn server |
 | `ABOGEN_PORT` | `8808` | HTTP port |
-| `ABOGEN_AUTH_TOKEN` | `""` | Optional bearer/cookie launch token required for API and Web UI access |
+| `ABOGEN_AUTH_TOKEN` | `""` | Optional bearer/cookie launch token required for API and Web UI access (or set `--auth-token`, `--auth-token-file`, or `--random-auth-token`) |
+| `ABOGEN_AUTH_TOKEN_FILE` | `""` | Path to a file containing the sign-in token (Docker secrets style) |
+| `ABOGEN_LOOPBACK_AUTO_LOGIN` | `1` | `0` disables automatic sign-in for same-machine `127.0.0.1` browsers, requiring the token in every fresh browser (same as `--no-loopback-auto-login`) |
 | `ABOGEN_ALLOWED_HOSTS` | `""` | Comma-separated extra allowed `Host` headers when behind a reverse proxy |
 | `ABOGEN_DESKTOP_HOST` | `auto` | Desktop shell preference (`auto`, `webview`, `app`, `browser`) |
 | `ABOGEN_UPLOAD_ROOT` | `/data/uploads` | Directory where uploaded files are stored |

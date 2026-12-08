@@ -10,6 +10,7 @@ import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModa
 import { VoiceCatalog } from "../components/voices/VoiceCatalog";
 import type { EnrichedVoiceItem, KokoroProfileEntry } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
+import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
 type VoicesTab = "catalog" | "cast";
@@ -55,11 +56,7 @@ export function VoicesPage() {
     staleTime: 60_000,
   });
 
-  const { data: settingsData } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-    staleTime: 30_000,
-  });
+  const { values: settingValues, setValue: setSetting } = useSettings();
 
   const { data: profilesData } = useQuery({
     queryKey: ["voice-profiles"],
@@ -80,12 +77,12 @@ export function VoicesPage() {
   const kokoroVoices = providers.find((p) => p.id === "kokoro")?.voices ?? [];
 
   const supertonicSteps =
-    typeof settingsData?.settings?.supertonic_total_steps === "number"
-      ? settingsData.settings.supertonic_total_steps
+    typeof settingValues.supertonic_total_steps === "number"
+      ? settingValues.supertonic_total_steps
       : 8;
   const supertonicSpeed =
-    typeof settingsData?.settings?.supertonic_speed === "number"
-      ? settingsData.settings.supertonic_speed
+    typeof settingValues.supertonic_speed === "number"
+      ? settingValues.supertonic_speed
       : 1.05;
 
   const handleUseAsCurrent = async (voice: EnrichedVoiceItem) => {
@@ -103,7 +100,8 @@ export function VoicesPage() {
     const next = favoriteVoices.includes(voiceKey)
       ? favoriteVoices.filter((k) => k !== voiceKey)
       : [...favoriteVoices, voiceKey];
-    await api.patchSettings({ favorite_voices: next });
+    // Silent store write: the star toggle itself is the feedback.
+    await setSetting("favorite_voices", next, { notify: false });
     await queryClient.invalidateQueries({ queryKey: ["providers"] });
   };
 

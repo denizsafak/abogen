@@ -1,14 +1,64 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { usePresence } from "../../hooks/usePresence";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
+import { MODAL_EXIT_MS } from "../../lib/motion";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { IconButton, cn } from "./primitives";
 
 /**
- * Unified modal container with continuous corners, consistent header/body/footer
- * padding, Escape handling, and scrollbar-gutter compensation.
+ * Stack of currently open modals, oldest first. Only the topmost modal
+ * traps Tab and responds to Escape, so nested pop-ups (a voice picker
+ * opened from the chapter editor, an API dialog opened from the picker)
+ * close one layer at a time instead of all layers at once, and focus
+ * returns into the layer underneath.
+ */
+const modalStack: string[] = [];
+
+function focusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])',
+    ),
+  ).filter((el) => !el.hasAttribute("disabled") && el.offsetParent !== null || el === document.activeElement);
+}
+
+/**
+ * The shared footer layout for every pop-up and dialog: optional
+ * informational content on the left, actions right-aligned on the right
+ * (Cancel/Save always sit at the right edge). Used by `Modal` footers and
+ * by the in-app `Dialog` system.
+ */
+export function ModalFooter({
+  start,
+  children,
+  className,
+}: {
+  /** Optional left-side content (for example a selection summary). */
+  start?: React.ReactNode;
+  /** Action buttons, rendered right-aligned. */
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-wrap items-center gap-3", className)}>
+      {start}
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * Unified modal container with continuous corners, consistent
+ * header/body/footer padding, Escape handling, scrollbar-gutter
+ * compensation, a Tab focus trap, initial focus, and focus return to the
+ * element that opened it.
+ *
+ * Entrance/exit use the shared `animate-modal-*` / `animate-backdrop-*`
+ * keyframe animations (see `styles/globals.css` and `usePresence`), so the
+ * animation plays on every open - including first open and quick reopen -
+ * and respects reduced-motion preferences.
  */
 export function Modal({
   open,
@@ -29,61 +79,147 @@ export function Modal({
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
-  const { mounted, visible } = usePresence(open, 200);
+  const { mounted, closing } = usePresence(open, MODAL_EXIT_MS);
   const { ref: bodyRef, update } = useScrollbarPadding<HTMLDivElement>(20);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const modalId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const titleId = `modal-title-${modalId}`;
+  const subtitleId = `modal-subtitle-${modalId}`;
 
   useEffect(() => {
     if (mounted) update();
   }, [open, mounted, children, update]);
 
+  // Register in the modal stack while open; only the topmost layer
+  // handles Escape/Tab. Opening saves the focused element so closing can
+  // return focus to whatever opened this modal.
+  useEffect(() => {
+    if (!open) return;
+    if (typeof document !== "undefined" && !modalStack.includes(modalId)) {
+      modalStack.push(modalId);
+    }
+    if (returnFocusRef.current === null && typeof document !== "undefined") {
+      const active = document.activeElement;
+      returnFocusRef.current = active instanceof HTMLElement ? active : null;
+    }
+    return () => {
+      const idx = modalStack.indexOf(modalId);
+      if (idx >= 0) modalStack.splice(idx, 1);
+    };
+  }, [open, modalId]);
+
+  // Initial focus: prefer `[data-autofocus]` (for example a dialog's safe
+  // button or a prompt input), then the first focusable control, then the
+  // panel itself.
+  useEffect(() => {
+    if (!open || closing) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const preferred =
+      panel.querySelector<HTMLElement>("[data-autofocus]") ??
+      focusableElements(panel).find((el) => !el.hasAttribute("data-dismiss-focus")) ??
+      null;
+    (preferred ?? panel).focus({ preventScroll: true });
+  }, [open, closing, mounted]);
+
+  // Restore focus to the opener when this layer closes for good.
+  useEffect(() => {
+    if (open) return;
+    const target = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (target && typeof document !== "undefined" && document.contains(target)) {
+      target.focus({ preventScroll: true });
+    }
+  }, [open]);
+
+  // Escape closes only the topmost modal; Tab is trapped inside it.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== modalId) return;
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const items = focusableElements(panel);
+      if (items.length === 0) {
+        e.preventDefault();
+        panel.focus({ preventScroll: true });
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !panel.contains(active)) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus({ preventScroll: true });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, modalId]);
 
   if (!mounted || typeof document === "undefined") return null;
 
+  const handleOverlayMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (closing) return;
+    if (e.target === e.currentTarget) onClose();
+  };
+
   return createPortal(
     <div
+      ref={overlayRef}
       className={cn(
-        "fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] transition-opacity duration-200 ease-out sm:p-5",
-        visible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
+        "fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:p-5",
+        closing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in",
       )}
       role="dialog"
       aria-modal="true"
-      aria-label={title}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      aria-labelledby={titleId}
+      aria-describedby={subtitle ? subtitleId : undefined}
+      onMouseDown={handleOverlayMouseDown}
     >
       <Squircle
         radius={CORNER_RADIUS.xl}
         borderWidth={1}
         borderColor="var(--c-border-strong)"
+        innerRef={panelRef}
+        tabIndex={-1}
         wrapperClassName={cn(
-          "w-full transition-all duration-200 ease-out",
-          visible ? "translate-y-0 scale-100 opacity-100" : "translate-y-2.5 scale-[0.97] opacity-0",
-          maxWidth
+          "w-full outline-none focus:outline-none",
+          closing ? "animate-modal-out" : "animate-modal-in",
+          maxWidth,
         )}
-        className="flex max-h-[90vh] w-full flex-col bg-[var(--c-surface)]"
+        className="flex max-h-[90vh] w-full flex-col bg-[var(--c-surface)] outline-none focus:outline-none"
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--c-border)] px-5 py-4">
           <div className="min-w-0">
-            <h3 className="text-[15px] font-semibold text-[var(--c-ink)]">{title}</h3>
+            <h3 id={titleId} className="text-[15px] font-semibold text-[var(--c-ink)]">
+              {title}
+            </h3>
             {subtitle && (
-              <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">{subtitle}</p>
+              <p id={subtitleId} className="mt-0.5 text-xs text-[var(--c-ink-2)]">
+                {subtitle}
+              </p>
             )}
           </div>
           <IconButton
             onClick={onClose}
             aria-label="Close modal"
+            data-dismiss-focus=""
             className="rounded-[var(--radius-sm)]"
           >
             <X size={16} />
@@ -92,16 +228,15 @@ export function Modal({
         <div
           ref={bodyRef}
           className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-5", bodyClassName)}
+          tabIndex={-1}
         >
           {children}
         </div>
         {footer && (
-          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--c-border)] px-5 py-3.5">
-            {footer}
-          </div>
+          <div className="shrink-0 border-t border-[var(--c-border)] px-5 py-3.5">{footer}</div>
         )}
       </Squircle>
     </div>,
-    document.body
+    document.body,
   );
 }

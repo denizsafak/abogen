@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { RotateCcw } from "lucide-react";
 import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { clampToStep } from "../../lib/sliderMath";
@@ -126,6 +127,57 @@ export function IconButton({
       {...props}
     >
       {children}
+    </button>
+  );
+}
+
+/**
+ * Shared icon-only "Restore to default" button, shown directly next to a
+ * setting's title while the value differs from its default. It carries
+ * both a tooltip (`title`) and an accessible label.
+ *
+ * Layout stability and motion: always render this component and drive
+ * visibility with `visible` instead of conditionally mounting it. The
+ * button stays mounted in its exact 24x24 box at all times; hiding it
+ * only fades/scales it out (and removes it from interaction and the
+ * accessibility tree), so the title row - and therefore the whole
+ * setting container - never changes height or wraps differently, and
+ * entrance/exit are smooth CSS transitions that reverse cleanly even
+ * when toggled quickly. Conditionally mounting it made rows like the
+ * speed field jump by a line whenever a value became customised.
+ */
+export function RestoreDefaultButton({
+  title,
+  onRestore,
+  className,
+  visible = true,
+}: {
+  /** Setting title used for the tooltip and accessible label. */
+  title: string;
+  onRestore: () => void;
+  className?: string;
+  /** False fades/scales the button out in place (space stays reserved). */
+  visible?: boolean;
+}) {
+  const label = `Restore ${title} to default`;
+  return (
+    <button
+      type="button"
+      onClick={visible ? onRestore : undefined}
+      title={visible ? label : undefined}
+      aria-label={label}
+      aria-hidden={!visible}
+      tabIndex={visible ? undefined : -1}
+      inert={!visible}
+      className={cn(
+        "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] text-[var(--c-accent)] transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)] hover:bg-[var(--c-accent-soft)] ds-focus motion-reduce:transition-none",
+        visible
+          ? "rotate-0 scale-100 opacity-100"
+          : "pointer-events-none -rotate-45 scale-50 opacity-0",
+        className,
+      )}
+    >
+      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
     </button>
   );
 }
@@ -298,7 +350,7 @@ export function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 ds-focus disabled:cursor-not-allowed disabled:opacity-50",
+        "relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-[var(--duration-normal)] ease-[var(--ease-out)] ds-focus disabled:cursor-not-allowed disabled:opacity-50",
         checked
           ? "border-transparent bg-[var(--c-accent)] hover:bg-[var(--c-accent-hover)]"
           : "border-[var(--c-border-strong)] bg-[var(--c-elevated)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-active)]"
@@ -306,7 +358,7 @@ export function Switch({
     >
       <span
         className={cn(
-          "pointer-events-none inline-block h-5 w-5 transform rounded-full transition-transform duration-150",
+          "pointer-events-none inline-block h-5 w-5 transform rounded-full transition-transform duration-[var(--duration-normal)] ease-[var(--ease-out)]",
           checked ? "translate-x-[22px] bg-white" : "translate-x-[1px] bg-[var(--c-ink-3)]"
         )}
       />
@@ -714,7 +766,7 @@ export function ProgressBar({
     >
       <div
         className={cn(
-          "h-full rounded-full transition-all duration-300",
+          "h-full rounded-full transition-all duration-[var(--duration-slow)] ease-[var(--ease-out)]",
           accent ? "bg-[var(--c-accent)]" : "bg-[var(--c-primary)]"
         )}
         style={{ width: `${pct}%` }}

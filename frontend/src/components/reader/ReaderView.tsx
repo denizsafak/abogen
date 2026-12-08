@@ -26,7 +26,6 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { api } from "../../api/client";
 import type {
   JobChapterDTO,
   ProviderDescriptor,
@@ -35,6 +34,7 @@ import type {
   ReaderManifest,
 } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
+import { useSettings } from "../../lib/settings";
 import { Squircle } from "../../lib/squircle";
 import { Button, Input, Modal, SegmentedControl, Slider, Switch, ToggleChip, cn } from "../ui";
 import {
@@ -297,7 +297,7 @@ const ChapterSection = memo(function ChapterSection({
                         : "Click to listen from here"
                     }
                     className={cn(
-                      "rounded-[3px] transition-all duration-150 cursor-pointer hover:bg-current/[0.06]",
+                      "rounded-[3px] transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)] cursor-pointer hover:bg-current/[0.06]",
                       isActive && activeCueClass,
                       isGenerating && "abogen-sentence-loading",
                       dimFocus && "opacity-55",
@@ -326,7 +326,7 @@ const ChapterSection = memo(function ChapterSection({
                                   );
                                 }}
                                 className={cn(
-                                  "rounded-[3px] transition-colors duration-100",
+                                  "rounded-[3px] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)]",
                                   wActive &&
                                     (highlightStyle === "underline"
                                       ? "bg-[var(--c-accent)]/18"
@@ -497,18 +497,22 @@ export function ReaderView({
     }
   }, [initialReaderSettings]);
 
+  const { setValues: setSettingValues } = useSettings();
   const persistReaderPref = useCallback(
     (patch: Record<string, unknown>) => {
       if (isListenOnly) return;
       if (persistTimerRef.current !== null) {
         window.clearTimeout(persistTimerRef.current);
       }
+      // Debounced (reader sliders move continuously) and silent: these
+      // are background reading preferences, written through the shared
+      // store like every other setting.
       persistTimerRef.current = window.setTimeout(() => {
         persistTimerRef.current = null;
-        void api.patchSettings(patch).catch(() => {});
+        void setSettingValues(patch, { notify: false });
       }, 300);
     },
-    [isListenOnly],
+    [isListenOnly, setSettingValues],
   );
 
   useEffect(() => {
@@ -1329,7 +1333,7 @@ export function ReaderView({
         {duration > 0 && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] bg-transparent">
             <div
-              className="h-full bg-[var(--c-accent)]/70 transition-all duration-300"
+              className="h-full bg-[var(--c-accent)]/70 transition-all duration-[var(--duration-slow)] ease-[var(--ease-out)]"
               style={{ width: `${readPercent.toFixed(1)}%` }}
             />
           </div>

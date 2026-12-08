@@ -38,6 +38,12 @@ class SecurityConfig:
     allowed_hosts: Set[str] = field(default_factory=lambda: {"127.0.0.1", "localhost", "testserver"})
     enforce_host: bool = True
     cookie_name: str = "abogen_session"
+    # When True (default), a same-machine browser loading the app via a
+    # loopback address is signed in automatically. Set False (CLI
+    # --no-loopback-auto-login / ABOGEN_LOOPBACK_AUTO_LOGIN=0) to
+    # require the launch token in every browser, including fresh
+    # same-machine profiles.
+    loopback_auto_login: bool = True
 
 
 def _is_loopback_client(scope) -> bool:
@@ -49,6 +55,16 @@ def _is_loopback_client(scope) -> bool:
         or host.startswith("127.")
         or host.startswith("::ffff:127.")
     )
+
+
+def _is_loopback_host(host_header: str) -> bool:
+    """True when the Host header names this machine (127.0.0.1/localhost/::1)."""
+    normalized = (host_header or "").strip().lower()
+    if normalized.startswith("["):
+        bare = normalized[1:].split("]", 1)[0]
+    else:
+        bare = normalized.split(":", 1)[0]
+    return bare in {"127.0.0.1", "localhost", "::1"} or bare.startswith("127.")
 
 
 def _is_host_allowed(host_header: str, allowed_hosts: Set[str]) -> bool:
@@ -64,10 +80,10 @@ def _is_host_allowed(host_header: str, allowed_hosts: Set[str]) -> bool:
 class AbogenSecurityMiddleware:
     """Enforces Host validation, token-to-cookie auth, and CSRF protections.
 
-    On local-machine servers, a loopback browser loading the app entry
-    page is automatically (re-)issued the session cookie, so clearing
-    cookies never locks the user out; remote clients always need the
-    token exchange.
+    A browser on this machine loading the app via a loopback address is
+    automatically (re-)issued the session cookie, so clearing cookies
+    (or using a second browser/profile) never locks the user out;
+    clients via LAN addresses always need the token exchange.
 
     Pure ASGI middleware (not ``BaseHTTPMiddleware``): the SSE stream is
     long-lived and streaming, and ``BaseHTTPMiddleware`` wraps response
@@ -170,20 +186,28 @@ class AbogenSecurityMiddleware:
                     await JSONResponse({"detail": "Missing X-Abogen-Client header"}, status_code=403)(scope, receive, send)
                     return
 
-        # Loopback auto-login: on a local-machine server, simply loading the
-        # app from this machine re-issues the session cookie when it is
-        # missing or stale (cookies cleared, token rotated). Without this,
-        # clearing cookies left the UI loaded but every API call at 401
-        # with no way back in. Remote/LAN clients still need the token
-        # exchange above; direct API calls still require the cookie.
+        # Loopback auto-login: when this same machine loads the app via a
+        # loopback address (127.0.0.1/localhost), (re-)issue the session
+        # cookie if missing/stale. Without this, clearing cookies (or a
+        # fresh browser profile, e.g. Firefox next to the desktop app)
+        # left the UI loaded but every API call at 401. Trust is keyed
+        # on the loopback client AND loopback Host header, not on how
+        # the server is bound: a 0.0.0.0 standalone server still signs
+        # in same-machine 127.0.0.1 browsers, while visits via the LAN
+        # IP (client and/or Host non-loopback) still need the token
+        # exchange above. Direct API calls still require the cookie, and
+        # a malicious cross-origin page cannot use the minted cookie
+        # (mutating cookie-auth requests need the X-Abogen-Client header
+        # and a matching Origin, which cross-origin pages cannot forge).
         auto_login_cookie: Optional[str] = None
         if (
             self._config.auth_token
-            and self._config.local_machine
+            and self._config.loopback_auto_login
             and request.method in ("GET", "HEAD")
             and not is_api
             and not path.startswith("/assets/")
             and _is_loopback_client(scope)
+            and _is_loopback_host(host_header)
             and not hmac.compare_digest(
                 request.cookies.get(self._config.cookie_name, ""),
                 self._config.auth_token,

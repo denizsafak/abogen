@@ -1,4 +1,10 @@
 # Unreleased
+- The desktop app no longer invents a sign-in token on startup: `abogen` runs without the token system unless you configure one (`--auth-token`, `ABOGEN_AUTH_TOKEN`/`ABOGEN_AUTH_TOKEN_FILE`, or `--random-auth-token`). Previously it generated and persisted a token (printed as a `?t=...` Launch URL) even when none was requested.
+- When the backend cannot be reached (or this browser is not signed in), the studio now shows a proper landing / connection-lost / sign-in screen with automatic reconnect instead of a bare data-less UI. This fixes opening Abogen in a fresh browser such as Firefox, where the shell loaded but every backend call failed silently.
+- Notifications were redesigned to a minimal style: quiet neutral cards with no colored outlines, a small soft status glyph, and hover-to-pause auto-dismiss.
+- Settings now apply instantly (no Save button) through one shared store: every page shows the same live values, changes notify once per setting, text fields save explicitly with Save/Cancel, and any value that differs from its default gets an icon-only restore button next to its title.
+- Confirmations and alerts now use a shared in-app dialog (with destructive styling, focus trap and Escape) instead of operating-system dialogs, and every pop-up shares one footer layout with actions on the right.
+- Pop-up, dialog, drawer, dropdown and toast animations now share one set of duration/easing tokens and play reliably on first open and quick reopen, respecting reduced-motion preferences.
 - Fixed cancelling in the desktop app: the remaining chapters were still processed in the background, and the next queued item could start.
 - Conversions with Kokoro on NVIDIA GPUs are now several times faster. Segments are synthesized in large batches instead of one at a time, and audio is encoded in the background instead of pausing synthesis.
 - Fixed the desktop app crashing with a stack overflow when many progress updates arrived at once.

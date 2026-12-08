@@ -34,8 +34,9 @@ def _scope(
     client_host: str = "127.0.0.1",
     cookie: Optional[str] = None,
     method: str = "GET",
+    host_header: str = "127.0.0.1:8808",
 ) -> dict:
-    headers: List[Tuple[bytes, bytes]] = [(b"host", b"127.0.0.1:8808")]
+    headers: List[Tuple[bytes, bytes]] = [(b"host", host_header.encode())]
     if cookie is not None:
         headers.append((b"cookie", f"abogen_session={cookie}".encode()))
     return {
@@ -72,10 +73,22 @@ def _set_cookie(headers: List[Tuple[bytes, bytes]]) -> Optional[str]:
     return None
 
 
-def _run(scope: dict, *, local_machine: bool = True) -> Tuple[int, List[Tuple[bytes, bytes]]]:
+def _run(
+    scope: dict,
+    *,
+    local_machine: bool = True,
+    allowed_hosts: Optional[set] = None,
+    loopback_auto_login: bool = True,
+) -> Tuple[int, List[Tuple[bytes, bytes]]]:
     middleware = AbogenSecurityMiddleware(
         _ok_app,
-        SecurityConfig(local_machine=local_machine, auth_token=TOKEN),
+        SecurityConfig(
+            local_machine=local_machine,
+            auth_token=TOKEN,
+            allowed_hosts=allowed_hosts
+            or {"127.0.0.1", "localhost", "testserver"},
+            loopback_auto_login=loopback_auto_login,
+        ),
     )
     return asyncio.run(_call(middleware, scope))
 
@@ -113,8 +126,37 @@ def test_non_loopback_and_remote_mode_get_no_auto_login() -> None:
     status, headers = _run(_scope("/", client_host="10.0.0.5"))
     assert status == 200 and _set_cookie(headers) is None
 
-    # Remote (non-local-machine) server: loopback address alone is not enough.
+    # LAN Host header: even a loopback client arrived via the LAN
+    # address, which is indistinguishable from another LAN device.
+    status, headers = _run(
+        _scope("/", host_header="192.168.1.50:8808"),
+        allowed_hosts={"192.168.1.50", "192.168.1.50:8808"},
+    )
+    assert status == 200 and _set_cookie(headers) is None
+
+
+def test_remote_bind_still_auto_logins_loopback_browser() -> None:
+    # Standalone servers bind 0.0.0.0 (local_machine=False), yet a
+    # same-machine browser on 127.0.0.1 must not be locked out: trust
+    # keys on loopback client + loopback Host, not the bind mode. This
+    # is the fresh-Firefox-next-to-the-desktop-app case.
     status, headers = _run(_scope("/"), local_machine=False)
+    assert status == 200 and _set_cookie(headers) is not None
+
+    status, headers = _run(
+        _scope("/", host_header="localhost:8808"), local_machine=False
+    )
+    assert status == 200 and _set_cookie(headers) is not None
+
+
+def test_loopback_auto_login_can_be_disabled() -> None:
+    # Strict mode (--no-loopback-auto-login): even a same-machine
+    # loopback browser gets no cookie from the entry page and must
+    # present the launch token explicitly.
+    status, headers = _run(_scope("/"), loopback_auto_login=False)
+    assert status == 200 and _set_cookie(headers) is None
+
+    status, headers = _run(_scope("/settings"), loopback_auto_login=False)
     assert status == 200 and _set_cookie(headers) is None
 
 

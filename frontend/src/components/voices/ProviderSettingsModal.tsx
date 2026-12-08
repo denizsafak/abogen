@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SlidersHorizontal } from "lucide-react";
-import { api } from "../../api/client";
 import type { ProviderDescriptor } from "../../api/types";
+import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-import { Button, Input, Modal, SegmentedControl, Select, Slider, Switch } from "../ui";
+import { Button, Input, Modal, ModalFooter, SegmentedControl, Select, Switch } from "../ui";
+import { CommitSlider } from "../settings/CommitSlider";
 import { formatProviderName } from "./voiceUtils";
 
 export interface ProviderSettingsModalProps {
@@ -15,9 +15,13 @@ export interface ProviderSettingsModalProps {
 }
 
 /**
- * Provider-specific configuration modal launched from a provider's gear icon.
- * Keeps engine parameters (e.g. Supertonic Quality Steps, Kokoro offline mode)
- * scoped to their provider rather than cluttering generic settings pages.
+ * Provider-specific configuration modal launched from a provider's gear
+ * icon. Built-in engine parameters (Kokoro speed/GPU, Supertonic steps
+ * and speed) are global settings, so they read and write the shared
+ * settings store and apply instantly - sliders commit once when the
+ * adjustment ends, like every other persisted slider. Only generic
+ * plugin parameters that are not global settings keep a local draft
+ * with an explicit Save in the footer.
  */
 export function ProviderSettingsModal({
   provider,
@@ -25,53 +29,25 @@ export function ProviderSettingsModal({
   onClose,
   onOpenVoiceMixer,
 }: ProviderSettingsModalProps) {
-  const queryClient = useQueryClient();
+  const { values: settingValues, setValue: setSetting, setValues: setSettings } = useSettings();
   const { success, error: toastError } = useToast();
 
-  const { data: settingsData } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-    enabled: open,
-    staleTime: 30_000,
-  });
-
-  const settings = settingsData?.settings ?? {};
-
-  const [supertonicSteps, setSupertonicSteps] = useState(8);
-  const [supertonicSpeed, setSupertonicSpeed] = useState(1.05);
-  const [useGpu, setUseGpu] = useState(true);
-  const [kokoroSpeed, setKokoroSpeed] = useState(1.0);
   const [extraParams, setExtraParams] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!open || !settingsData?.settings) return;
-    setSupertonicSteps(
-      typeof settings.supertonic_total_steps === "number"
-        ? settings.supertonic_total_steps
-        : 8
-    );
-    setSupertonicSpeed(
-      typeof settings.supertonic_speed === "number" ? settings.supertonic_speed : 1.05
-    );
-    setUseGpu(typeof settings.use_gpu === "boolean" ? settings.use_gpu : true);
-    setKokoroSpeed(typeof settings.speed === "number" ? settings.speed : 1.0);
+    if (!open || !provider) return;
     const initialExtra: Record<string, unknown> = {};
-    for (const param of provider?.parameters ?? []) {
+    for (const param of provider.parameters ?? []) {
       const pKey = String(param.id || param.name || "");
       if (!pKey) continue;
-      initialExtra[pKey] = settings[pKey] ?? param.default ?? "";
+      initialExtra[pKey] = settingValues[pKey] ?? param.default ?? "";
     }
     setExtraParams(initialExtra);
-  }, [
-    open,
-    provider,
-    settingsData?.settings,
-    settings.supertonic_total_steps,
-    settings.supertonic_speed,
-    settings.use_gpu,
-    settings.speed,
-  ]);
+    // Re-seed only when the popup opens or the provider changes; typing
+    // in extra params is local draft state until Save.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, provider]);
 
   if (!provider) return null;
 
@@ -79,28 +55,28 @@ export function ProviderSettingsModal({
   const isKokoro = provider.id === "kokoro";
   const displayName = formatProviderName(provider);
   const providerParams = provider.parameters ?? [];
+  const isBuiltIn = isSupertonic || isKokoro;
 
-  const handleSave = async () => {
+  const supertonicSteps =
+    typeof settingValues.supertonic_total_steps === "number"
+      ? settingValues.supertonic_total_steps
+      : 8;
+  const supertonicSpeed =
+    typeof settingValues.supertonic_speed === "number" ? settingValues.supertonic_speed : 1.05;
+  const useGpu = settingValues.use_gpu !== false;
+  const kokoroSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
+
+  const handleSaveExtra = async () => {
     setSaving(true);
     try {
       const patch: Record<string, unknown> = {};
-      if (isSupertonic) {
-        patch.supertonic_total_steps = supertonicSteps;
-        patch.supertonic_speed = supertonicSpeed;
-      } else if (isKokoro) {
-        patch.use_gpu = useGpu;
-        patch.speed = kokoroSpeed;
-      } else if (providerParams.length > 0) {
-        for (const param of providerParams) {
-          const pKey = String(param.id || param.name || "");
-          if (pKey && pKey in extraParams) {
-            patch[pKey] = extraParams[pKey];
-          }
-        }
+      for (const param of providerParams) {
+        const pKey = String(param.id || param.name || "");
+        if (pKey && pKey in extraParams) patch[pKey] = extraParams[pKey];
       }
       if (Object.keys(patch).length > 0) {
-        await api.patchSettings(patch);
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
+        const ok = await setSettings(patch, { notify: false });
+        if (!ok) throw new Error("Provider settings were not saved.");
       }
       success(`${displayName} settings saved.`);
       onClose();
@@ -127,19 +103,20 @@ export function ProviderSettingsModal({
                 <span className="font-medium text-[var(--c-ink)]">Quality Steps</span>
                 <span className="font-mono text-[var(--c-accent)]">{supertonicSteps} steps</span>
               </div>
-              <Slider
+              <CommitSlider
                 min={2}
                 max={15}
                 step={1}
                 value={supertonicSteps}
-                onChange={(e) => setSupertonicSteps(Number(e.target.value))}
+                onCommit={(v) => void setSetting("supertonic_total_steps", v)}
+                ariaLabel="Quality Steps"
                 className="w-full"
               />
               <SegmentedControl
                 ariaLabel="Quality steps presets"
                 size="sm"
                 value={String(supertonicSteps)}
-                onChange={(v) => setSupertonicSteps(Number(v))}
+                onChange={(v) => void setSetting("supertonic_total_steps", Number(v))}
                 options={[4, 6, 8, 12].map((preset) => ({
                   value: String(preset),
                   label: <span className="font-mono">{preset}</span>,
@@ -157,12 +134,13 @@ export function ProviderSettingsModal({
                   {supertonicSpeed.toFixed(2)}x
                 </span>
               </div>
-              <Slider
+              <CommitSlider
                 min={0.7}
                 max={2.0}
                 step={0.05}
                 value={supertonicSpeed}
-                onChange={(e) => setSupertonicSpeed(Number(e.target.value))}
+                onCommit={(v) => void setSetting("supertonic_speed", v)}
+                ariaLabel="Default Speed"
                 className="w-full"
               />
               <p className="text-xs text-[var(--c-ink-3)]">
@@ -185,7 +163,7 @@ export function ProviderSettingsModal({
               </div>
               <Switch
                 checked={useGpu}
-                onChange={setUseGpu}
+                onChange={(v) => void setSetting("use_gpu", v)}
                 label="Use GPU Acceleration"
               />
             </div>
@@ -197,12 +175,13 @@ export function ProviderSettingsModal({
                   {kokoroSpeed.toFixed(2)}x
                 </span>
               </div>
-              <Slider
+              <CommitSlider
                 min={0.5}
                 max={2.5}
                 step={0.05}
                 value={kokoroSpeed}
-                onChange={(e) => setKokoroSpeed(Number(e.target.value))}
+                onCommit={(v) => void setSetting("speed", v)}
+                ariaLabel="Default Speed"
                 className="w-full"
               />
             </div>
@@ -224,7 +203,7 @@ export function ProviderSettingsModal({
           </>
         )}
 
-        {!isSupertonic && !isKokoro && (
+        {!isBuiltIn && (
           <div className="space-y-4">
             <div className="space-y-1 text-xs text-[var(--c-ink-2)]">
               <p>Provider ID: <span className="font-mono">{provider.id}</span></p>
@@ -300,15 +279,23 @@ export function ProviderSettingsModal({
           </div>
         )}
 
-        <div className="flex justify-end gap-2 border-t border-[var(--c-border)] pt-3">
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          {(isSupertonic || isKokoro || providerParams.length > 0) && (
-            <Button variant="primary" disabled={saving} onClick={() => void handleSave()}>
-              {saving ? "Saving..." : "Save Changes"}
-            </Button>
-          )}
+        <div className="border-t border-[var(--c-border)] pt-3">
+          <ModalFooter>
+            {!isBuiltIn && providerParams.length > 0 ? (
+              <>
+                <Button variant="ghost" onClick={onClose}>
+                  Cancel
+                </Button>
+                <Button variant="primary" disabled={saving} onClick={() => void handleSaveExtra()}>
+                  {saving ? "Saving..." : "Save Changes"}
+                </Button>
+              </>
+            ) : (
+              <Button variant="secondary" onClick={onClose}>
+                Close
+              </Button>
+            )}
+          </ModalFooter>
         </div>
       </div>
     </Modal>

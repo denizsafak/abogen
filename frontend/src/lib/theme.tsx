@@ -1,6 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api/client";
+import { useSettings } from "./settings";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -34,25 +33,27 @@ function readStoredThemeMode(): ThemeMode {
 }
 
 /**
- * Backend-persisted theme provider synchronized with Abogen's unified config.json.
+ * Applies the shared `theme` setting to the document. The setting itself
+ * lives in the shared settings store (`useSettings`): this provider only
+ * resolves the stored mode against the OS preference and toggles the
+ * `dark` class. `setTheme` writes through the store like every other
+ * setting (silently, because the sidebar/cmd palette toggle already gives
+ * immediate visual feedback); the Settings page control writes the same
+ * key with a notification, and both stay in sync through the one cache.
+ *
+ * Must be used inside `SettingsProvider`.
  */
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const queryClient = useQueryClient();
+  const { values, setValue } = useSettings();
   const [theme, setThemeState] = useState<ThemeMode>(() => readStoredThemeMode());
   const [systemDark, setSystemDark] = useState<boolean>(getSystemDark);
 
-  const { data: settingsData } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-    staleTime: 30_000,
-  });
-
   useEffect(() => {
-    const serverTheme = settingsData?.settings?.theme;
+    const serverTheme = values.theme;
     if (serverTheme !== undefined) {
       setThemeState(normalizeThemeMode(serverTheme));
     }
-  }, [settingsData?.settings?.theme]);
+  }, [values.theme]);
 
   useEffect(() => {
     if (!window.matchMedia) return;
@@ -81,19 +82,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const setTheme = useCallback(
     (next: ThemeMode) => {
       setThemeState(next);
-      queryClient.setQueryData<{ settings: Record<string, unknown> }>(["settings"], (prev) =>
-        prev ? { settings: { ...prev.settings, theme: next } } : prev
-      );
-      void api
-        .patchSettings({ theme: next })
-        .then((res) => {
-          queryClient.setQueryData(["settings"], res);
-        })
-        .catch(() => {
-          // Keep optimistic UI theme even if offline/transiently unavailable
-        });
+      void setValue("theme", next, { notify: false });
     },
-    [queryClient]
+    [setValue],
   );
 
   return (

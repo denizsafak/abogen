@@ -175,7 +175,7 @@ export function AppShell({
       setSidebarWidth(SIDEBAR_MAX_WIDTH);
     }
   };
-  const { mounted: mobileDrawerMounted, visible: mobileDrawerVisible } = usePresence(mobileOpen, 200);
+  const { mounted: mobileDrawerMounted, closing: mobileDrawerClosing } = usePresence(mobileOpen, 120);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
 
@@ -372,7 +372,7 @@ export function AppShell({
       <aside
         className={cn(
           "relative hidden shrink-0 flex-col border-r border-[var(--c-border)] bg-[var(--c-sidebar)] md:flex",
-          !resizing && "transition-[width] duration-150"
+          !resizing && "transition-[width] duration-[var(--duration-normal)] ease-[var(--ease-out)]"
         )}
         style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth }}
       >
@@ -409,15 +409,15 @@ export function AppShell({
       {mobileDrawerMounted && (
         <div
           className={cn(
-            "fixed inset-0 z-40 flex md:hidden bg-black/50 backdrop-blur-[1px] transition-opacity duration-200 ease-out",
-            mobileDrawerVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+            "fixed inset-0 z-40 flex md:hidden bg-black/50 backdrop-blur-[1px]",
+            mobileDrawerClosing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in"
           )}
           onClick={() => setMobileOpen(false)}
         >
           <aside
             className={cn(
-              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-sidebar)] transition-transform duration-200 ease-out",
-              mobileDrawerVisible ? "translate-x-0" : "-translate-x-full"
+              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-sidebar)]",
+              mobileDrawerClosing ? "animate-drawer-left-out" : "animate-drawer-left-in"
             )}
             onClick={(e) => e.stopPropagation()}
           >

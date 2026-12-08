@@ -182,7 +182,7 @@ export function Dropdown({
   const lastTriggerTopRef = useRef<string | null>(null);
   const typeaheadRef = useRef<{ text: string; timer: number | null }>({ text: "", timer: null });
 
-  const { mounted, visible } = usePresence(open, 120);
+  const { mounted, closing } = usePresence(open, 120);
 
   const selectedIndex = useMemo(
     () => options.findIndex((opt) => opt.value === value),
@@ -412,7 +412,7 @@ export function Dropdown({
         </span>
         <ChevronDown
           className={cn(
-            "h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)] transition-transform duration-150",
+            "h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)] transition-transform duration-[var(--duration-fast)] ease-[var(--ease-out)]",
             open && "rotate-180",
           )}
           aria-hidden="true"
@@ -435,8 +435,8 @@ export function Dropdown({
             // arrow keys work without extra tab stops on every option.
             onMouseDown={(event) => event.preventDefault()}
             className={cn(
-              "animate-dropdown-in fixed z-[120] overflow-x-hidden overflow-y-auto rounded-[var(--radius-md)] border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 transition-opacity duration-[120ms] outline-none focus:outline-none",
-              visible ? "opacity-100" : "pointer-events-none opacity-0",
+              "fixed z-[120] overflow-x-hidden overflow-y-auto rounded-[var(--radius-md)] border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
+              closing ? "animate-dropdown-out pointer-events-none" : "animate-dropdown-in",
               menuClassName,
             )}
             style={{

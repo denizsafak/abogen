@@ -34,7 +34,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const contentRef = useScrollbarPadding<HTMLDivElement>(16).ref;
-  const { mounted, visible } = usePresence(open, 200);
+  const { mounted, closing } = usePresence(open, 120);
 
   const { data: jobsData } = useQuery({
     queryKey: ["jobs"],
@@ -73,8 +73,8 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
   return createPortal(
     <div
       className={cn(
-        "fixed inset-0 z-[75] flex justify-end bg-black/45 backdrop-blur-[2px] transition-opacity duration-150",
-        visible ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
+        "fixed inset-0 z-[75] flex justify-end bg-black/45 backdrop-blur-[2px]",
+        closing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in",
       )}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -85,8 +85,8 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
     >
       <aside
         className={cn(
-          "flex h-full w-full max-w-md flex-col border-l border-[var(--c-border-strong)] bg-[var(--c-surface)] transition-transform duration-200",
-          visible ? "translate-x-0" : "translate-x-full"
+          "flex h-full w-full max-w-md flex-col border-l border-[var(--c-border-strong)] bg-[var(--c-surface)]",
+          closing ? "animate-drawer-out" : "animate-drawer-in",
         )}
       >
         <div className="flex items-center justify-between border-b border-[var(--c-border)] px-5 py-4">

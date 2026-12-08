@@ -20,11 +20,12 @@ import {
 } from "../components/studio/BookSettingsPanel";
 import { ChapterEditorModal } from "../components/studio/ChapterEditorModal";
 import { StagedBookCard } from "../components/studio/StagedBookCard";
-import { Badge, Button, Input, Modal, Select, Switch, Textarea, UnderlineTabs, cn } from "../components/ui";
+import { Badge, Button, Input, Modal, ModalFooter, Select, Switch, Textarea, UnderlineTabs, cn } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
 import { getPlatformBridge } from "../lib/bridge";
 import { CORNER_RADIUS, Squircle } from "../lib/squircle";
+import { useSettings } from "../lib/settings";
 import { clearStudioDraft, getStudioSession, updateStudioSession } from "../lib/studioSession";
 import { useToast } from "../lib/toast";
 
@@ -170,11 +171,7 @@ export function NewAudiobookPage() {
   const [manualOverridesText, setManualOverridesText] = useState("");
   const [analyzingBusy, setAnalyzingBusy] = useState<string | null>(null);
 
-  const { data: settingsData } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-    staleTime: 30_000,
-  });
+  const { values: settingValues, setValue: setSetting } = useSettings();
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -204,9 +201,15 @@ export function NewAudiobookPage() {
     retry: false,
   });
 
+  // Per-book options are seeded from the global settings (the shared
+  // store) but then diverge intentionally: changing a field here only
+  // affects this book/draft, never the global default. Fields the user
+  // has not touched yet keep following global default changes live
+  // (see the effect below), and the panel's restore button resets a
+  // field back to the current global default.
   const defaultOptions = useMemo(
-    () => optionsFromSettings(settingsData?.settings),
-    [settingsData]
+    () => optionsFromSettings(settingValues),
+    [settingValues]
   );
   const [options, setOptions] = useState<StudioOptionsState>(
     () => savedSession.options ?? DEFAULT_STUDIO_OPTIONS
@@ -216,11 +219,39 @@ export function NewAudiobookPage() {
   );
 
   useEffect(() => {
-    if (settingsData?.settings && !optionsInitialized) {
-      setOptions(optionsFromSettings(settingsData.settings));
+    if (
+      !optionsInitialized &&
+      settingValues &&
+      Object.keys(settingValues).length > 0
+    ) {
+      setOptions(optionsFromSettings(settingValues));
       setOptionsInitialized(true);
     }
-  }, [settingsData, optionsInitialized]);
+  }, [settingValues, optionsInitialized]);
+
+  // Fields still holding their previous global default follow the new
+  // global default when it changes elsewhere (for example on the
+  // Settings page); fields the user customized for this book stay put.
+  const previousDefaultsRef = useRef<StudioOptionsState>(defaultOptions);
+  useEffect(() => {
+    const previous = previousDefaultsRef.current;
+    if (previous === defaultOptions) return;
+    previousDefaultsRef.current = defaultOptions;
+    setOptions((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      (Object.keys(defaultOptions) as Array<keyof StudioOptionsState>).forEach((key) => {
+        if (
+          prev[key] === previous[key] &&
+          prev[key] !== defaultOptions[key]
+        ) {
+          (next as Record<string, unknown>)[key] = defaultOptions[key];
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [defaultOptions]);
 
   // Keep New view session state intact across tab navigation
   useEffect(() => {
@@ -467,7 +498,8 @@ export function NewAudiobookPage() {
     const next = favoriteVoices.includes(voiceKey)
       ? favoriteVoices.filter((k) => k !== voiceKey)
       : [...favoriteVoices, voiceKey];
-    await api.patchSettings({ favorite_voices: next });
+    // Silent store write: the star toggle itself is the feedback.
+    await setSetting("favorite_voices", next, { notify: false });
     await queryClient.invalidateQueries({ queryKey: ["providers"] });
   };
 
@@ -984,11 +1016,11 @@ export function NewAudiobookPage() {
               />
             </div>
 
-            <div className="flex justify-end">
+            <ModalFooter>
               <Button variant="primary" onClick={() => setDetailsOpen(false)}>
                 Done
               </Button>
-            </div>
+            </ModalFooter>
           </div>
         </Modal>
       )}

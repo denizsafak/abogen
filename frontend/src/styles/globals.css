@@ -37,9 +37,15 @@
   --font-sm: 12px;
   --font-md: 13.5px;
   --font-lg: 15px;
+  /* Shared animation tokens: the one duration/easing set for pop-ups,
+     dialogs, notifications, dropdowns, panels and page elements.
+     `lib/motion.ts` mirrors the millisecond values for JS timers that must
+     match exit animations. Keep the two in sync. */
   --duration-fast: 120ms;
   --duration-normal: 180ms;
+  --duration-slow: 220ms;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --c-canvas: #f5f5f3;
   --c-sidebar: #ffffff;
   --c-surface: #ffffff;
@@ -329,17 +335,33 @@ input[type="range"]:disabled {
   }
 }
 
+@keyframes dropdown-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+
 .animate-dropdown-in {
   animation: dropdown-in var(--duration-fast) var(--ease-out) both;
   transform-origin: top center;
 }
 
+.animate-dropdown-out {
+  animation: dropdown-out var(--duration-fast) var(--ease-in-out) both;
+  transform-origin: top center;
+}
+
 .animate-fade-up {
-  animation: fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fade-up var(--duration-slow) var(--ease-out) both;
 }
 
 .animate-fade-in {
-  animation: fade-in 0.18s ease both;
+  animation: fade-in var(--duration-normal) var(--ease-out) both;
 }
 
 .live-pulse-dot {
@@ -404,12 +426,33 @@ html.dark .abogen-shimmer-sweep {
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
+}
+
+@keyframes toast-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+@keyframes connection-ring {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.connection-ring {
+  animation: connection-ring 18s linear infinite;
 }
 
 @keyframes popover-in {
@@ -423,15 +466,141 @@ html.dark .abogen-shimmer-sweep {
   }
 }
 
+/*
+ * Modal / drawer / backdrop motion. Entrance and exit are plain CSS
+ * keyframe animations selected by the presence phase (see `usePresence`):
+ * the animation name changes between in/out, which restarts the animation
+ * on every open - including first mount with `open=true` and quick reopen
+ * during the exit - with no hidden first frame and no transition fighting.
+ */
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes modal-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@keyframes backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawer-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes drawer-left-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawer-left-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+.animate-modal-in {
+  animation: modal-in var(--duration-slow) var(--ease-out) both;
+}
+
+.animate-modal-out {
+  animation: modal-out var(--duration-fast) var(--ease-in-out) both;
+}
+
+.animate-backdrop-in {
+  animation: backdrop-in var(--duration-slow) var(--ease-out) both;
+}
+
+.animate-backdrop-out {
+  animation: backdrop-out var(--duration-fast) var(--ease-in-out) both;
+}
+
+.animate-drawer-in {
+  animation: drawer-in var(--duration-normal) var(--ease-out) both;
+}
+
+.animate-drawer-out {
+  animation: drawer-out var(--duration-fast) var(--ease-in-out) both;
+}
+
+.animate-drawer-left-in {
+  animation: drawer-left-in var(--duration-normal) var(--ease-out) both;
+}
+
+.animate-drawer-left-out {
+  animation: drawer-left-out var(--duration-fast) var(--ease-in-out) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-up,
   .animate-fade-in,
   .live-pulse-dot,
   .animate-toast-in,
+  .animate-toast-out,
+  .connection-ring,
   .animate-popover-in,
   .abogen-shimmer-sweep,
   .abogen-sentence-loading,
-  .animate-dropdown-in {
+  .animate-dropdown-in,
+  .animate-dropdown-out,
+  .animate-modal-in,
+  .animate-modal-out,
+  .animate-backdrop-in,
+  .animate-backdrop-out,
+  .animate-drawer-in,
+  .animate-drawer-out,
+  .animate-drawer-left-in,
+  .animate-drawer-left-out {
     animation: none !important;
   }
   .abogen-shimmer-sweep {
@@ -443,9 +612,13 @@ html.dark .abogen-shimmer-sweep {
 }
 
 .animate-toast-in {
-  animation: toast-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: toast-in var(--duration-normal) var(--ease-out) both;
+}
+
+.animate-toast-out {
+  animation: toast-out var(--duration-normal) var(--ease-in-out) both;
 }
 
 .animate-popover-in {
-  animation: popover-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: popover-in var(--duration-fast) var(--ease-out) both;
 }

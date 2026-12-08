@@ -11,6 +11,7 @@ from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import SettingsPatchRequest
 from abogen.application.settings_backup import export_settings_backup, import_settings_backup
 from abogen.application.settings_service import SettingsValidationError
+from abogen.domain.settings_core import integration_defaults
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -48,7 +49,13 @@ def get_settings_schema(
 ) -> dict:
     runtime = _get_runtime(request)
     effective_scope = scope or ("desktop" if runtime.host_mode == "desktop" else "server")
-    return {"schema": runtime.settings_service.get_schema(scope=effective_scope)}
+    # Integration settings live outside the main registry as one nested
+    # object; include their defaults so the UI can offer the same
+    # restore-to-default affordance for them as for registry settings.
+    return {
+        "schema": runtime.settings_service.get_schema(scope=effective_scope),
+        "integration_defaults": integration_defaults(),
+    }
 
 
 @router.get("/export")

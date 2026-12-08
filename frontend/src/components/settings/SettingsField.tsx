@@ -1,10 +1,22 @@
-import { Monitor, Moon, RotateCcw, Sun } from "lucide-react";
+import { useState } from "react";
+import { Monitor, Moon, Sun } from "lucide-react";
 import type { SettingSchemaItem } from "../../api/types";
-import { useTheme, type ThemeMode } from "../../lib/theme";
+import { isModifiedFromDefault, useSettings } from "../../lib/settings";
+import { parseTextSettingValue } from "../../lib/settingsCore";
 import { FolderPicker } from "../FolderPicker";
-import { Badge, Button, Input, SegmentedControl, Select, Slider, Switch, Textarea, ToggleChip, cn } from "../ui";
+import {
+  Badge,
+  RestoreDefaultButton,
+  SegmentedControl,
+  Select,
+  Switch,
+  ToggleChip,
+  cn,
+} from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
 import { LanguageFlagIcon } from "../voices/VoiceIcons";
+import { CommitSlider } from "./CommitSlider";
+import { DeferredValueInput } from "./DeferredValueInput";
 
 const SEGMENTED_KEYS = new Set([
   "theme",
@@ -13,7 +25,6 @@ const SEGMENTED_KEYS = new Set([
   "normalization_apostrophe_mode",
   "normalization_numbers_year_style",
 ]);
-
 
 const DEFAULT_LANGUAGE_OPTIONS = [
   { code: "en-US", label: "English (US)" },
@@ -36,6 +47,8 @@ interface NumericSliderSpec {
   presets?: number[];
 }
 
+/** Presentation specs for slider-backed numeric settings (the persisted
+ *  range itself comes from the schema; these add units and presets). */
 const NUMERIC_SLIDERS: Record<string, NumericSliderSpec> = {
   speed: { min: 0.5, max: 3.0, step: 0.05, unit: "x", presets: [0.85, 1.0, 1.15, 1.25] },
   supertonic_speed: { min: 0.7, max: 2.0, step: 0.05, unit: "x", presets: [0.9, 1.0, 1.15] },
@@ -50,61 +63,70 @@ const NUMERIC_SLIDERS: Record<string, NumericSliderSpec> = {
 
 export interface SettingsFieldProps {
   item: SettingSchemaItem;
-  value: unknown;
-  onChange: (value: unknown) => void;
   categoryLabel?: string;
   speakerPresetNames?: string[];
   llmModelChoices?: { id: string; label?: string }[];
 }
 
 /**
- * Modern visual setting field renderer. Replaces raw text and number boxes
- * with switches, segmented controls, labeled dropdowns, sliders with presets,
- * language chips, and folder pickers.
+ * The one shared setting control. It renders a schema definition from
+ * the settings registry (title, description, widget, allowed values)
+ * and reads/writes the shared settings store, so placing it anywhere in
+ * the app shows and edits the same live value with instant persistence
+ * and notifications - no page-local drafts, no Save button.
+ *
+ * Behaviour by widget: switches, segmented controls, selects, chips,
+ * folder/language pickers and slider presets commit immediately;
+ * sliders preview locally and commit once when adjustment ends; text
+ * inputs are deferred behind explicit Save/Cancel (see
+ * `DeferredValueInput`). While the value differs from its default, an
+ * icon-only restore-to-default button sits next to the title.
  */
 export function SettingsField({
   item,
-  value,
-  onChange,
   categoryLabel,
   speakerPresetNames = [],
   llmModelChoices = [],
 }: SettingsFieldProps) {
-  const { setTheme } = useTheme();
+  const { values, setValue } = useSettings();
+  const [sliderPreview, setSliderPreview] = useState<number | null>(null);
+  const value = values[item.key];
   const title = item.label || item.description || item.key;
   const help =
     item.help_text ||
     (item.label && item.description !== item.label ? item.description : "");
 
+  const commit = (next: unknown) => void setValue(item.key, next);
+
   const renderControl = () => {
-    // 1. Boolean -> Switch
+    // 1. Boolean -> Switch (commits immediately)
     if (item.widget === "toggle" || item.type === "bool") {
       return (
         <div className="flex justify-end">
-          <Switch checked={Boolean(value)} onChange={(v) => onChange(v)} label={title} />
+          <Switch checked={Boolean(value)} onChange={commit} label={title} />
         </div>
       );
     }
 
-    // 2. Folder picker
+    // 2. Folder picker (picking commits immediately)
     if (item.widget === "folder" || item.key === "default_output_folder") {
       return (
         <FolderPicker
           value={String(value ?? "")}
-          onChange={(p) => onChange(p)}
+          onChange={(p) => commit(p)}
           placeholder="No custom folder selected"
           allowClear
         />
       );
     }
 
-    // 3. Default speaker preset selector (dropdown instead of raw text)
+    // 3. Default speaker preset selector
     if (item.key === "default_speaker") {
       const current = String(value ?? "");
       return (
         <Select
           value={current}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => commit(e.target.value)}
           aria-label={title}
         >
           <option value="">None (Use default narrator)</option>
@@ -125,14 +147,14 @@ export function SettingsField({
       return (
         <LanguageSelect
           value={String(value ?? item.default ?? "en-US")}
-          onChange={(val) => onChange(val)}
+          onChange={(val) => commit(val)}
           options={DEFAULT_LANGUAGE_OPTIONS}
           ariaLabel={title}
         />
       );
     }
 
-    // 4. Random cast languages -> Multi-select chips
+    // 4. Random cast languages -> multi-select chips (commit immediately)
     if (item.key === "speaker_random_languages") {
       const selected = new Set(Array.isArray(value) ? value.map(String) : []);
       return (
@@ -158,7 +180,7 @@ export function SettingsField({
                   const next = new Set(selected);
                   if (active) next.delete(lang.code);
                   else next.add(lang.code);
-                  onChange(Array.from(next));
+                  commit(Array.from(next));
                 }}
               >
                 {lang.label}
@@ -169,16 +191,15 @@ export function SettingsField({
       );
     }
 
-    // 4.5. Icon segmented control for Appearance / Theme
+    // 4.5. Icon segmented control for Appearance / Theme. Writes through
+    // the shared store like any other setting; the theme provider reacts
+    // to the same cache entry.
     if (item.key === "theme") {
       return (
         <SegmentedControl
           ariaLabel="Appearance theme"
           value={String(value ?? item.default ?? "system")}
-          onChange={(v) => {
-            onChange(v);
-            setTheme(v as ThemeMode);
-          }}
+          onChange={commit}
           options={[
             { value: "system", label: "System", icon: <Monitor className="h-3.5 w-3.5" /> },
             { value: "dark", label: "Dark", icon: <Moon className="h-3.5 w-3.5" /> },
@@ -196,7 +217,7 @@ export function SettingsField({
         <SegmentedControl
           ariaLabel={title}
           value={current}
-          onChange={(v) => onChange(v)}
+          onChange={commit}
           options={optionKeys.map((opt) => ({
             value: opt,
             label: item.option_labels?.[opt]?.split("(")[0]?.trim() ?? opt,
@@ -210,7 +231,7 @@ export function SettingsField({
       return (
         <Select
           value={String(value ?? item.default ?? "")}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => commit(e.target.value)}
           aria-label={title}
         >
           {optionKeys.map((v) => (
@@ -222,59 +243,35 @@ export function SettingsField({
       );
     }
 
-    // 7. Fixed WebUI port control with reset-to-8808
-    if (item.key === "web_port") {
-      const numVal = Number(value ?? item.default ?? 8808);
-      return (
-        <div className="flex items-center gap-2">
-          <Input
-            type="number"
-            min={1024}
-            max={65535}
-            step={1}
-            value={String(numVal)}
-            onChange={(e) => onChange(parseInt(e.target.value || "8808", 10))}
-            aria-label={title}
-            className="font-mono text-xs"
-          />
-          {numVal !== 8808 && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => onChange(8808)}
-              title="Reset port to 8808"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </Button>
-          )}
-        </div>
-      );
-    }
-
-    // 8. Sliders + presets for numeric fields
+    // 7. Sliders + presets for numeric fields: preview while adjusting,
+    // commit once when the adjustment ends; presets commit immediately.
     const sliderSpec = NUMERIC_SLIDERS[item.key];
     if (item.widget === "slider" || sliderSpec) {
-      const spec: NumericSliderSpec = sliderSpec ?? {
-        min: item.min_value ?? 0,
-        max: item.max_value ?? 100,
-        step: item.type === "int" ? 1 : 0.1,
-        unit: "",
+      // Range comes from the schema definition (one source of truth);
+      // the local spec only adds the unit label, step and presets.
+      const spec: NumericSliderSpec = {
+        min: item.min_value ?? sliderSpec?.min ?? 0,
+        max: item.max_value ?? sliderSpec?.max ?? 100,
+        step: sliderSpec?.step ?? (item.type === "int" ? 1 : 0.1),
+        unit: sliderSpec?.unit ?? "",
+        presets: sliderSpec?.presets,
       };
       const numVal = Number(value ?? item.default ?? spec.min);
-      const formatted = item.type === "int" ? String(Math.round(numVal)) : numVal.toFixed(2).replace(/\.00$/, ".0");
+      const displayVal = sliderPreview ?? numVal;
+      const formatted = item.type === "int" ? String(Math.round(displayVal)) : displayVal.toFixed(2).replace(/\.00$/, ".0");
+      const toTyped = (n: number) => (item.type === "int" ? Math.round(n) : n);
 
       return (
         <div className="space-y-1.5">
           <div className="flex items-center gap-2.5">
-            <Slider
+            <CommitSlider
               min={spec.min}
               max={spec.max}
               step={spec.step}
               value={numVal}
-              onChange={(e) =>
-                onChange(item.type === "int" ? parseInt(e.target.value, 10) : Number(e.target.value))
-              }
-              aria-label={title}
+              onCommit={(n) => commit(toTyped(n))}
+              onPreview={setSliderPreview}
+              ariaLabel={title}
               className="flex-1"
             />
             <span className="min-w-16 text-right font-mono text-xs text-[var(--c-ink)]">
@@ -286,8 +283,8 @@ export function SettingsField({
             <SegmentedControl
               ariaLabel={`${title} presets`}
               size="sm"
-              value={String(spec.presets.find((p) => Math.abs(numVal - p) < 0.01) ?? "")}
-              onChange={(v) => onChange(Number(v))}
+              value={String(spec.presets.find((p) => Math.abs(displayVal - p) < 0.01) ?? "")}
+              onChange={(v) => commit(toTyped(Number(v)))}
               options={spec.presets.map((p) => ({
                 value: String(p),
                 label: (
@@ -303,12 +300,12 @@ export function SettingsField({
       );
     }
 
-    // 9. LLM model helper dropdown if fetched models exist
+    // 8. LLM model helper dropdown if fetched models exist
     if (item.key === "llm_model" && llmModelChoices.length > 0) {
       return (
         <Select
           value={String(value ?? "")}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => commit(e.target.value)}
           aria-label={title}
         >
           <option value="">Select fetched model...</option>
@@ -321,31 +318,53 @@ export function SettingsField({
       );
     }
 
-    // 10. Textarea
+    // 9. Textarea (deferred: Save/Cancel, never per key press)
     if (item.widget === "textarea") {
       return (
-        <Textarea
+        <DeferredValueInput
+          savedValue={String(value ?? "")}
+          ariaLabel={title}
+          multiline
           rows={3}
-          value={String(value ?? "")}
-          onChange={(e) => onChange(e.target.value)}
-          aria-label={title}
           className="text-xs"
+          validate={(text) => {
+            const parsed = parseTextSettingValue(item, text);
+            return parsed.ok ? null : parsed.error;
+          }}
+          onSave={async (text) => {
+            const parsed = parseTextSettingValue(item, text);
+            if (!parsed.ok) return parsed.error;
+            return setValue(item.key, parsed.value);
+          }}
         />
       );
     }
 
-    // 11. Freeform text / secret
+    // 10. Freeform text / secret / number-as-text (deferred likewise).
+    // Numeric inputs validate against the schema range before saving.
+    const isNumber = item.type === "int" || item.type === "float";
     return (
-      <Input
-        type={item.widget === "secret" ? "password" : "text"}
-        value={String(value ?? "")}
-        aria-label={title}
-        onChange={(e) => onChange(e.target.value)}
+      <DeferredValueInput
+        savedValue={String(value ?? "")}
+        ariaLabel={title}
+        secret={item.widget === "secret"}
+        inputType={isNumber ? "number" : undefined}
+        className={isNumber ? "font-mono text-xs" : undefined}
+        validate={(text) => {
+          const parsed = parseTextSettingValue(item, text);
+          return parsed.ok ? null : parsed.error;
+        }}
+        onSave={async (text) => {
+          const parsed = parseTextSettingValue(item, text);
+          if (!parsed.ok) return parsed.error;
+          return setValue(item.key, parsed.value);
+        }}
       />
     );
   };
 
   const isToggle = item.widget === "toggle" || item.type === "bool";
+  const modified = isModifiedFromDefault(item, value);
 
   return (
     <div
@@ -359,8 +378,15 @@ export function SettingsField({
       )}
     >
       <div className="min-w-0 flex-1 sm:pr-6">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[13.5px] font-medium text-[var(--c-ink)]">{title}</span>
+          {/* Always rendered (spacer when at default) so the row height
+              never jumps as the value becomes customised. */}
+          <RestoreDefaultButton
+            title={title}
+            visible={modified}
+            onRestore={() => commit(item.default)}
+          />
           {categoryLabel && <Badge>{categoryLabel}</Badge>}
         </div>
         {help && (
@@ -374,3 +400,7 @@ export function SettingsField({
     </div>
   );
 }
+
+// Re-exported so callers that only need the slider wrapper (for example
+// the provider settings popup) share the exact same commit behaviour.
+export { CommitSlider };

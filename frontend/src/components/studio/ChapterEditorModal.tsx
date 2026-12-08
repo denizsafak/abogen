@@ -15,7 +15,7 @@ import { api, type ChapterEntry, type ProviderDescriptor } from "../../api/clien
 import { STRINGS } from "../../i18n/strings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Checkbox, Input, Modal, Textarea, UnderlineTabs, cn } from "../ui";
+import { Button, Checkbox, Input, Modal, ModalFooter, Textarea, UnderlineTabs, cn } from "../ui";
 import { VoicePickerModal } from "../voices/VoicePickerModal";
 import {
   bulkToggleChapters,
@@ -161,28 +161,31 @@ export function ChapterEditorModal({
   const isChapterPlaying = Boolean(activePreviewKey && playingKey === activePreviewKey);
   const isChapterLoading = Boolean(activePreviewKey && loadingKey === activePreviewKey);
 
+  // Shared footer layout: summary on the left, Cancel/Save actions
+  // right-aligned (the same layout every pop-up and dialog uses).
   const footerNode = (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="text-xs text-[var(--c-ink-2)]">
-        <span className="font-semibold text-[var(--c-ink)]">
-          {enabledCount} of {chapters.length}
-        </span>{" "}
-        chapters included · ~{formatEstimatedDuration(totalEstimatedSec)} audio
-      </div>
-      <div className="flex items-center gap-2">
-        <Button variant="ghost" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button
-          variant="accent"
-          disabled={saving || enabledCount === 0}
-          onClick={() => void handleConfirm()}
-        >
-          <Check className="h-4 w-4" />
-          {saving ? "Saving..." : STRINGS.studio.confirmChapters}
-        </Button>
-      </div>
-    </div>
+    <ModalFooter
+      start={
+        <div className="text-xs text-[var(--c-ink-2)]">
+          <span className="font-semibold text-[var(--c-ink)]">
+            {enabledCount} of {chapters.length}
+          </span>{" "}
+          chapters included · ~{formatEstimatedDuration(totalEstimatedSec)} audio
+        </div>
+      }
+    >
+      <Button variant="ghost" onClick={onClose}>
+        Cancel
+      </Button>
+      <Button
+        variant="accent"
+        disabled={saving || enabledCount === 0}
+        onClick={() => void handleConfirm()}
+      >
+        <Check className="h-4 w-4" />
+        {saving ? "Saving..." : STRINGS.studio.confirmChapters}
+      </Button>
+    </ModalFooter>
   );
 
   return (

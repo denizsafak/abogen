@@ -447,7 +447,11 @@ export const api = {
     }),
   resetSettings: () =>
     apiFetch<{ settings: Record<string, unknown> }>("/api/settings/reset", { method: "POST" }),
-  getSettingsSchema: () => apiFetch<{ schema: SettingSchemaItem[] }>("/api/settings/schema"),
+  getSettingsSchema: () =>
+    apiFetch<{
+      schema: SettingSchemaItem[];
+      integration_defaults?: Record<string, Record<string, unknown>>;
+    }>("/api/settings/schema"),
   exportSettingsBackup: () => apiBlob("/api/settings/export"),
   importSettingsBackup: (payload: Record<string, unknown>) =>
     apiFetch<{

@@ -265,8 +265,13 @@ def test_settings_models_voices_and_overrides_endpoints(tmp_path: Path) -> None:
             )
             bad = client.patch("/api/settings", json={"values": {"output_format": "bogus"}})
             assert bad.status_code == 422
-            schema = client.get("/api/settings/schema").json()["schema"]
+            schema_payload = client.get("/api/settings/schema").json()
+            schema = schema_payload["schema"]
             assert any(item["key"] == "output_format" for item in schema)
+            # Integration defaults ride along so the UI can offer
+            # restore-to-default for nested integration fields too.
+            assert schema_payload["integration_defaults"]["audiobookshelf"]["timeout"] == 30.0
+            assert schema_payload["integration_defaults"]["calibre_opds"]["enabled"] is False
             assert client.post("/api/settings/reset").json()["settings"]["output_format"] == "wav"
 
             # Models status
