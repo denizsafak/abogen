@@ -389,6 +389,8 @@ Abogen can hand tricky apostrophes and contractions to an OpenAI-compatible larg
 2. Click **Refresh models** to load the catalog, pick a default model, and adjust the timeout or prompt template.
 3. Use the preview box to test the prompt, then save the settings. The Normalization panel can synthesize a short audio preview with the current configuration.
 
+On Apple Silicon, [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) also works as the endpoint: start it with `rapid-mlx serve qwen3.5-4b-4bit --port 8000`, enter `http://localhost:8000` as the base URL and any placeholder such as `local` as the API key (the server ignores it unless started with `--api-key`), then pick `qwen3.5-4b-4bit` after **Refresh models**.
+
 When you are running inside Docker or a CI pipeline, seed the form automatically with `ABOGEN_LLM_*` variables in your `.env` file. The `.env.example` file includes sample values for a local Ollama server.
 
 ## `Audiobookshelf integration`
