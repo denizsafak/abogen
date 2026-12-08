@@ -272,7 +272,7 @@ export function ApiProviderModal({
         </div>
 
         {error && (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-500">
+          <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-500">
             {error}
           </div>
         )}
@@ -381,7 +381,7 @@ export function ApiProviderModal({
             {testResult && (
               <div
                 className={cn(
-                  "flex items-start gap-2 rounded-xl border p-3 text-xs",
+                  "flex items-start gap-2 rounded-md border p-3 text-xs",
                   testResult.ok
                     ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                     : "border-red-500/30 bg-red-500/10 text-red-500"
@@ -442,7 +442,7 @@ export function ApiProviderModal({
               </label>
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-[var(--c-border)] px-3.5 py-2.5">
+            <div className="flex items-center justify-between rounded-md border border-[var(--c-border)] px-3.5 py-2.5">
               <div>
                 <div className="text-xs font-medium text-[var(--c-ink)]">Enable Provider</div>
                 <div className="text-[11px] text-[var(--c-ink-3)]">

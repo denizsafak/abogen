@@ -51,7 +51,7 @@ export function FolderPicker({
         type="button"
         onClick={() => void handlePick()}
         title={value || placeholder}
-        className="flex h-[var(--control-height)] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13px] transition-colors hover:border-[var(--c-ink-3)] focus-visible:border-[var(--c-focus-border)] focus-visible:outline-none"
+        className="flex h-[var(--control-height)] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13px] transition-colors hover:border-[var(--c-ink-3)] focus-visible:border-[var(--c-focus-border)] focus-visible:outline-none"
       >
         <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" />
         <span className={cn("truncate", value ? "font-medium text-[var(--c-ink)]" : "text-[var(--c-ink-3)]")}>

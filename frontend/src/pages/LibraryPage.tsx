@@ -426,7 +426,7 @@ export function LibraryPage() {
               return (
                 <div
                   key={`resume-${book.id}`}
-                  className="flex items-center gap-3 rounded-xl border border-[var(--c-border)]/70 p-3 transition-colors hover:bg-[var(--c-hover)]"
+                  className="flex items-center gap-3 rounded-md border border-[var(--c-border)]/70 p-3 transition-colors hover:bg-[var(--c-hover)]"
                 >
                   {book.detailUrl ? (
                     <Link to={book.detailUrl} className="shrink-0">
@@ -459,7 +459,7 @@ export function LibraryPage() {
                           size="sm"
                           variant={book.isPlayingThis ? "primary" : "accent"}
                           onClick={book.onPlay}
-                          className="rounded-[var(--radius-control)] px-2.5 text-xs"
+                          className="rounded-md px-2.5 text-xs"
                         >
                           {book.isPlayingThis ? (
                             <>
@@ -479,7 +479,7 @@ export function LibraryPage() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="rounded-[var(--radius-control)] px-2 text-xs"
+                            className="rounded-md px-2 text-xs"
                           >
                             <BookOpen className="h-3 w-3" />
                             Read
@@ -494,6 +494,30 @@ export function LibraryPage() {
           </div>
         </section>
       )}
+
+      {/* Search + categories, grouped with even spacing */}
+      <div className="space-y-4">
+      {/* Search above the categories: taller field, shared Input colors. */}
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--c-ink-3)]" />
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={STRINGS.library.searchPlaceholder}
+          aria-label={STRINGS.library.searchPlaceholder}
+          className="h-11 pl-10 pr-10 text-sm"
+        />
+        {search && (
+          <button
+            type="button"
+            onClick={() => setSearch("")}
+            aria-label="Clear search"
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </div>
 
       {/* Minimal Filter & View Bar */}
       <div className="flex flex-wrap items-stretch justify-between gap-3 border-b border-[var(--c-border)]">
@@ -512,27 +536,6 @@ export function LibraryPage() {
               { value: "source", label: "Books" },
             ]}
           />
-
-          <div className="relative my-3 w-56 max-w-full self-center">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={STRINGS.library.searchPlaceholder}
-              aria-label={STRINGS.library.searchPlaceholder}
-              className="border-[var(--c-border)] bg-transparent pl-8 pr-7 focus:bg-transparent"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch("")}
-                aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
         </div>
 
         <div className="flex items-center gap-2 py-3">
@@ -565,6 +568,7 @@ export function LibraryPage() {
             ]}
           />
         </div>
+      </div>
       </div>
 
       {/* Book List / Grid / Empty State */}

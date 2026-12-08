@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
   Download,
@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { api, type ChapterEntry, type DraftDTO } from "../api/client";
 import { FileBrowserModal } from "../components/FileBrowserModal";
-import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import {
   BookSettingsPanel,
   type StudioOptionsState,
@@ -24,7 +23,6 @@ import { Badge, Button, Input, Modal, ModalFooter, Select, Switch, Textarea, Und
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
 import { getPlatformBridge } from "../lib/bridge";
-import { CORNER_RADIUS, Squircle } from "../lib/squircle";
 import { useSettings } from "../lib/settings";
 import { clearStudioDraft, getStudioSession, updateStudioSession } from "../lib/studioSession";
 import { useToast } from "../lib/toast";
@@ -156,12 +154,13 @@ export function NewAudiobookPage() {
 
   const [chapterModalOpen, setChapterModalOpen] = useState(false);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
-  const [addApiOpen, setAddApiOpen] = useState(false);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
-  // Calibre state
+  // Calibre state. The search box edits a draft; only submitting promotes
+  // it to `calibreQuery` (the query key), so typing never refetches.
   const [calibreQuery, setCalibreQuery] = useState(savedSession.calibreQuery);
+  const [calibreQueryDraft, setCalibreQueryDraft] = useState(savedSession.calibreQuery);
   const [calibreHref, setCalibreHref] = useState<string | undefined>(savedSession.calibreHref);
   const [importingCalibreHref, setImportingCalibreHref] = useState<string | null>(null);
 
@@ -189,9 +188,8 @@ export function NewAudiobookPage() {
     data: calibreData,
     isLoading: calibreLoading,
     error: calibreError,
-    refetch: refetchCalibre,
   } = useQuery({
-    queryKey: ["calibre-feed", calibreHref ?? "", calibreQuery],
+    queryKey: ["calibre-feed", calibreHref ?? "", calibreQuery.trim()],
     queryFn: () =>
       api.getCalibreFeed({
         href: calibreHref,
@@ -199,6 +197,9 @@ export function NewAudiobookPage() {
       }),
     enabled: intakeTab === "calibre" && !stagedDraft,
     retry: false,
+    // Keep the previous page of results on screen while the next one
+    // loads instead of flashing back to the loading placeholder.
+    placeholderData: keepPreviousData,
   });
 
   // Per-book options are seeded from the global settings (the shared
@@ -232,7 +233,12 @@ export function NewAudiobookPage() {
   // Fields still holding their previous global default follow the new
   // global default when it changes elsewhere (for example on the
   // Settings page); fields the user customized for this book stay put.
-  const previousDefaultsRef = useRef<StudioOptionsState>(defaultOptions);
+  // The baseline starts from the session-persisted defaults, so changes
+  // made while this page was unmounted (e.g. a new default voice set on
+  // the Voices page) are reconciled on remount instead of being lost.
+  const previousDefaultsRef = useRef<StudioOptionsState>(
+    savedSession.optionsBase ?? defaultOptions,
+  );
   useEffect(() => {
     const previous = previousDefaultsRef.current;
     if (previous === defaultOptions) return;
@@ -253,7 +259,9 @@ export function NewAudiobookPage() {
     });
   }, [defaultOptions]);
 
-  // Keep New view session state intact across tab navigation
+  // Keep New view session state intact across tab navigation. The
+  // defaults baseline is persisted alongside the options so untouched
+  // fields can be told apart from per-book customizations after remount.
   useEffect(() => {
     updateStudioSession({
       intakeTab,
@@ -261,10 +269,11 @@ export function NewAudiobookPage() {
       pasteTitle,
       pasteText,
       options,
+      optionsBase: defaultOptions,
       calibreQuery,
       calibreHref,
     });
-  }, [intakeTab, stagedDraft, pasteTitle, pasteText, options, calibreQuery, calibreHref]);
+  }, [intakeTab, stagedDraft, pasteTitle, pasteText, options, defaultOptions, calibreQuery, calibreHref]);
 
   // Load draft from route param if present
   useEffect(() => {
@@ -300,7 +309,6 @@ export function NewAudiobookPage() {
 
   const providers = providersData?.providers ?? [];
   const favoriteVoices = providersData?.favorite_voices ?? [];
-  const presets = providersData?.presets ?? [];
 
   const activeProviderMeta = providers.find((p) => p.id === options.tts_provider);
   const activeVoiceMeta = activeProviderMeta?.voices.find((v) => v.id === options.voice);
@@ -597,10 +605,10 @@ export function NewAudiobookPage() {
                     if (file) void handleStageFile(file);
                   }}
                   className={cn(
-                    "group flex flex-col items-center justify-center rounded-[var(--radius-lg)] border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] cursor-pointer ds-focus motion-reduce:transition-none",
+                    "group flex flex-col items-center justify-center rounded-lg border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] cursor-pointer ds-focus motion-reduce:transition-none",
                     dragOver
                       ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/40"
-                      : "border-[var(--c-border-strong)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-surface-hover)]"
+                      : "border-[var(--c-border-strong)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-hover)]"
                   )}
                 >
                   <input
@@ -617,7 +625,7 @@ export function NewAudiobookPage() {
                   />
                   <div
                     className={cn(
-                      "mb-4 flex h-12 w-12 items-center justify-center rounded-[var(--radius-md)] border border-[var(--c-border)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                      "mb-4 flex h-12 w-12 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
                       dragOver && "bg-[var(--c-accent)] text-white"
                     )}
                   >
@@ -671,12 +679,12 @@ export function NewAudiobookPage() {
                     onSubmit={(e) => {
                       e.preventDefault();
                       setCalibreHref(undefined);
-                      void refetchCalibre();
+                      setCalibreQuery(calibreQueryDraft);
                     }}
                   >
                     <Input
-                      value={calibreQuery}
-                      onChange={(e) => setCalibreQuery(e.target.value)}
+                      value={calibreQueryDraft}
+                      onChange={(e) => setCalibreQueryDraft(e.target.value)}
                       placeholder="Search Calibre books or authors..."
                       className="flex-1"
                     />
@@ -687,12 +695,7 @@ export function NewAudiobookPage() {
                   </form>
 
                   {calibreError ? (
-                    <Squircle
-                      radius={CORNER_RADIUS.lg}
-                      borderWidth={1}
-                      borderColor="var(--c-border)"
-                      className="bg-[var(--c-canvas)]/45 p-8 text-center space-y-3"
-                    >
+                    <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-8 text-center space-y-3">
                       <BookOpen className="mx-auto h-6 w-6 text-[var(--c-ink-3)]" />
                       <div className="text-sm font-medium">Calibre OPDS not connected</div>
                       <p className="text-xs text-[var(--c-ink-2)]">
@@ -703,8 +706,8 @@ export function NewAudiobookPage() {
                           Open Settings
                         </Button>
                       </Link>
-                    </Squircle>
-                  ) : calibreLoading ? (
+                    </div>
+                  ) : calibreLoading && !calibreData ? (
                     <div className="py-10 text-center text-xs text-[var(--c-ink-2)]">
                       Loading Calibre catalog...
                     </div>
@@ -714,12 +717,9 @@ export function NewAudiobookPage() {
                         const dl = entry.acquisition_links?.[0];
                         const navLink = entry.links?.find((l) => l.href);
                         return (
-                          <Squircle
+                          <div
                             key={idx}
-                            radius={CORNER_RADIUS.md}
-                            borderWidth={1}
-                            borderColor="var(--c-border)"
-                            className="flex flex-col justify-between gap-2.5 bg-[var(--c-canvas)]/40 p-3.5"
+                            className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-3.5"
                           >
                             <div>
                               <div className="flex items-start justify-between gap-2">
@@ -767,7 +767,7 @@ export function NewAudiobookPage() {
                                 </Button>
                               )}
                             </div>
-                          </Squircle>
+                          </div>
                         );
                       })}
                     </div>
@@ -900,24 +900,6 @@ export function NewAudiobookPage() {
           }));
         }}
         onToggleFavorite={(k) => void handleToggleFavorite(k)}
-        onAddApiProvider={() => setAddApiOpen(true)}
-      />
-
-      <ApiProviderModal
-        open={addApiOpen}
-        onClose={() => setAddApiOpen(false)}
-        presets={presets}
-        onSaved={(pid, mid) => {
-          if (pid) {
-            const p = providers.find((item) => item.id === pid);
-            setOptions((prev) => ({
-              ...prev,
-              tts_provider: pid,
-              tts_model: mid || prev.tts_model,
-              voice: p?.default_voice || prev.voice,
-            }));
-          }
-        }}
       />
 
       <FileBrowserModal
@@ -971,7 +953,7 @@ export function NewAudiobookPage() {
             </div>
 
             {Object.keys(speakers).length > 0 && (
-              <div className="divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
+              <div className="overflow-hidden divide-y divide-[var(--c-border)] rounded-md border border-[var(--c-border)]">
                 {Object.entries(speakers).map(([sid, info]) => (
                   <div key={sid} className="flex items-center justify-between gap-3 p-2.5 text-xs">
                     <div>

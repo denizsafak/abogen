@@ -141,7 +141,7 @@ function FlagFrame({
     <svg
       viewBox="0 0 18 12"
       className={cn(
-        "h-3 w-[18px] shrink-0 rounded-[2px] border border-white/15 overflow-hidden",
+        "h-3 w-[18px] shrink-0 rounded-2xs border border-white/15 overflow-hidden",
         className
       )}
       role="img"

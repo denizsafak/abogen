@@ -297,7 +297,7 @@ export function ChapterEditorModal({
                         }}
                         title="Move chapter up"
                         aria-label={`Move ${ch.title} up`}
-                        className="flex h-6 w-6 items-center justify-center rounded text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
+                        className="flex h-6 w-6 items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowUp className="h-3 w-3" />
                       </button>
@@ -311,7 +311,7 @@ export function ChapterEditorModal({
                         }}
                         title="Move chapter down"
                         aria-label={`Move ${ch.title} down`}
-                        className="flex h-6 w-6 items-center justify-center rounded text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
+                        className="flex h-6 w-6 items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowDown className="h-3 w-3" />
                       </button>
@@ -360,9 +360,9 @@ export function ChapterEditorModal({
                   title={isChapterPlaying ? "Stop chapter preview" : "Hear sample of this chapter"}
                   aria-label={isChapterPlaying ? "Stop chapter preview" : "Preview chapter audio"}
                   className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                    "inline-flex h-8 items-center gap-1.5 rounded-sm border px-2.5 text-xs font-medium transition-colors cursor-pointer",
                     isChapterPlaying
-                      ? "border-[var(--c-accent)] bg-[var(--c-accent)] text-white"
+                      ? "border-[var(--c-primary)] bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
                       : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
                   )}
                 >
@@ -451,7 +451,7 @@ export function ChapterEditorModal({
                   className="min-h-[340px] flex-1 font-sans text-[13px] leading-relaxed"
                 />
               ) : (
-                <div className="min-h-[340px] max-h-[380px] overflow-y-auto rounded-xl border border-[var(--c-border)] p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--c-ink)]">
+                <div className="min-h-[340px] max-h-[380px] overflow-y-auto rounded-md border border-[var(--c-border)] p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--c-ink)]">
                   {loadingPreview
                     ? "Preparing cleaned spoken text..."
                     : processedText || activeChapter.text}

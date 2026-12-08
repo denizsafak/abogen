@@ -29,7 +29,6 @@ import {
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayer } from "../lib/bookPlayer";
-import { CORNER_RADIUS, Squircle } from "../lib/squircle";
 import { useToast } from "../lib/toast";
 
 function formatDuration(seconds?: number | null): string {
@@ -322,18 +321,12 @@ export function BookDetailPage() {
                     <ChevronDown className="h-3.5 w-3.5" />
                   </Button>
                   {exportOpen && (
-                    <Squircle
-                      radius={CORNER_RADIUS.md}
-                      borderWidth={1}
-                      borderColor="var(--c-border-strong)"
-                                    wrapperClassName="animate-popover-in absolute left-0 top-11 z-30 w-56"
-                      className="w-full bg-[var(--c-surface)] p-1.5 space-y-0.5 text-xs"
-                    >
+                    <div className="corner-outer-md corner-gap-15 animate-popover-in absolute left-0 top-11 z-30 w-56 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 space-y-0.5 text-xs">
                       {job.result.audio_path && (
                         <a
                           href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/audio`}
                           download
-                          className="flex items-center gap-2 rounded-lg px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
+                          className="flex items-center gap-2 rounded-concentric px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                           onClick={() => setExportOpen(false)}
                         >
                           <Download className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
@@ -344,7 +337,7 @@ export function BookDetailPage() {
                         <a
                           href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/subtitle`}
                           download
-                          className="flex items-center gap-2 rounded-lg px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
+                          className="flex items-center gap-2 rounded-concentric px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                           onClick={() => setExportOpen(false)}
                         >
                           <Download className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
@@ -355,7 +348,7 @@ export function BookDetailPage() {
                         <a
                           href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/epub3`}
                           download
-                          className="flex items-center gap-2 rounded-lg px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
+                          className="flex items-center gap-2 rounded-concentric px-3 py-2 text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                           onClick={() => setExportOpen(false)}
                         >
                           <Download className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
@@ -369,7 +362,7 @@ export function BookDetailPage() {
                             setExportOpen(false);
                             await api.openPath(job.result.audio_path!);
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
+                          className="flex w-full items-center gap-2 rounded-concentric px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
                         >
                           <FolderOpen className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
                           Reveal in Folder
@@ -390,12 +383,12 @@ export function BookDetailPage() {
                             );
                           }
                         }}
-                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
+                        className="flex w-full items-center gap-2 rounded-concentric px-3 py-2 text-left text-[var(--c-ink)] hover:bg-[var(--c-hover)] cursor-pointer"
                       >
                         <Send className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
                         Send to Audiobookshelf
                       </button>
-                    </Squircle>
+                    </div>
                   )}
                 </div>
               )}
@@ -491,7 +484,7 @@ export function BookDetailPage() {
         )}
 
         {job.state.error && (
-          <div className="rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-500">
+          <div className="rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-500">
             {job.state.error}
           </div>
         )}
@@ -513,7 +506,7 @@ export function BookDetailPage() {
               <div
                 key={ch.index}
                 className={cn(
-                  "group flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs rounded-lg px-2 -mx-2 transition-colors",
+                  "group flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs rounded-sm px-2 -mx-2 transition-colors",
                   isSavedChapter
                     ? "bg-[var(--c-accent-soft)]/30"
                     : "hover:bg-[var(--c-hover)]/45",

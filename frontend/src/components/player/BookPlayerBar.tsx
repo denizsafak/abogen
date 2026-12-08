@@ -18,7 +18,6 @@ import {
 import { STRINGS } from "../../i18n/strings";
 import { useBookPlayer } from "../../lib/bookPlayer";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
-import { Squircle } from "../../lib/squircle";
 import { BookCover } from "../books/BookCover";
 import { Slider, ToggleChip, cn } from "../ui";
 
@@ -163,7 +162,7 @@ export function BookPlayerBar() {
             onClick={closePlayer}
             title={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
             aria-label={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] lg:hidden cursor-pointer"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] lg:hidden cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -180,7 +179,7 @@ export function BookPlayerBar() {
                 aria-label={STRINGS.player.previousChapter}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
               >
-                <SkipBack className="h-3.5 w-3.5" />
+                <SkipBack className="h-3.5 w-3.5 fill-current" />
               </button>
             )}
 
@@ -201,12 +200,12 @@ export function BookPlayerBar() {
               disabled={duration <= 0 && !isLive}
               title={playing ? "Pause (Space)" : "Play (Space)"}
               aria-label={playing ? "Pause" : "Play"}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-accent)] text-white transition-all hover:scale-105 hover:bg-[var(--c-accent-hover)] disabled:opacity-40 cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-primary)] text-[var(--c-primary-ink)] transition-all hover:scale-105 hover:bg-[var(--c-primary-hover)] disabled:opacity-40 cursor-pointer"
             >
               {waitingForChunk ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : playing ? (
-                <Pause className="h-4 w-4" />
+                <Pause className="h-4 w-4 fill-current" />
               ) : (
                 <Play className="h-4 w-4 ml-0.5 fill-current" />
               )}
@@ -231,7 +230,7 @@ export function BookPlayerBar() {
                 aria-label={STRINGS.player.nextChapter}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
               >
-                <SkipForward className="h-3.5 w-3.5" />
+                <SkipForward className="h-3.5 w-3.5 fill-current" />
               </button>
             )}
           </div>
@@ -307,7 +306,7 @@ export function BookPlayerBar() {
               onClick={() => setOpenPopover((cur) => (cur === "chapters" ? null : "chapters"))}
               title="Chapters"
               aria-label="Chapters"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
             >
               <List className="h-3.5 w-3.5" />
             </button>
@@ -319,7 +318,7 @@ export function BookPlayerBar() {
               type="button"
               onClick={toggleMute}
               aria-label={muted ? "Unmute" : "Mute"}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
             >
               {muted || volume === 0 ? (
                 <VolumeX className="h-3.5 w-3.5" />
@@ -344,7 +343,7 @@ export function BookPlayerBar() {
               onClick={() => navigate(readerPath)}
               title={STRINGS.player.expandReader}
               aria-label={STRINGS.player.expandReader}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
             >
               <Maximize2 className="h-3.5 w-3.5" />
             </button>
@@ -355,20 +354,14 @@ export function BookPlayerBar() {
             onClick={closePlayer}
             title={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
             aria-label={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
-            className="hidden lg:flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+            className="hidden lg:flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
 
           {/* Popovers */}
           {openPopover === "speed" && (
-            <Squircle
-              radius={14}
-              borderWidth={1}
-              borderColor="var(--c-border-strong)"
-              wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-56"
-              className="w-full bg-[var(--c-surface)] p-3 space-y-2.5"
-            >
+            <div className="corner-outer-lg animate-popover-in absolute bottom-11 right-0 z-40 w-56 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-3 space-y-2.5">
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span>{STRINGS.player.playbackSpeed}</span>
                 <span className="font-mono text-[var(--c-accent)]">
@@ -395,17 +388,11 @@ export function BookPlayerBar() {
                   </ToggleChip>
                 ))}
               </div>
-            </Squircle>
+            </div>
           )}
 
           {openPopover === "sleep" && (
-            <Squircle
-              radius={14}
-              borderWidth={1}
-              borderColor="var(--c-border-strong)"
-              wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-48"
-              className="w-full bg-[var(--c-surface)] p-1.5 space-y-0.5"
-            >
+            <div className="corner-outer-lg corner-gap-15 animate-popover-in absolute bottom-11 right-0 z-40 w-48 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 space-y-0.5">
               <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--c-ink-3)]">
                 {STRINGS.player.sleepTimerLabel}
               </div>
@@ -425,7 +412,7 @@ export function BookPlayerBar() {
                     setOpenPopover(null);
                   }}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                    "flex w-full items-center justify-between rounded-concentric px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                     opt.active
                       ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
                       : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
@@ -434,17 +421,13 @@ export function BookPlayerBar() {
                   <span>{opt.label}</span>
                 </button>
               ))}
-            </Squircle>
+            </div>
           )}
 
           {openPopover === "chapters" && (
-            <Squircle
-              radius={14}
-              borderWidth={1}
-              borderColor="var(--c-border-strong)"
-              wrapperClassName="animate-popover-in absolute bottom-11 right-0 z-40 w-72"
-              innerRef={chaptersRef}
-              className="max-h-72 w-full overflow-x-hidden overflow-y-auto bg-[var(--c-surface)] p-1.5 space-y-0.5"
+            <div
+              ref={chaptersRef}
+              className="corner-outer-lg corner-gap-15 animate-popover-in absolute bottom-11 right-0 z-40 max-h-72 w-72 overflow-x-hidden overflow-y-auto rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 space-y-0.5"
             >
               <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--c-ink-3)]">
                 Chapters ({chapters.length})
@@ -464,7 +447,7 @@ export function BookPlayerBar() {
                       setOpenPopover(null);
                     }}
                     className={cn(
-                      "flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                      "flex w-full items-center justify-between gap-2 rounded-concentric px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                       isCurrent
                         ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
                         : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
@@ -479,7 +462,7 @@ export function BookPlayerBar() {
                   </button>
                 );
               })}
-            </Squircle>
+            </div>
           )}
         </div>
       </div>

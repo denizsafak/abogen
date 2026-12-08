@@ -267,7 +267,7 @@ export function FileBrowserModal({
                   title={root}
                   aria-current={active ? "true" : undefined}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer ds-focus",
+                    "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer ds-focus",
                     active
                       ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
                       : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
@@ -282,7 +282,7 @@ export function FileBrowserModal({
               <button
                 type="button"
                 onClick={() => navigateTo(listing.parent ?? undefined)}
-                className="flex w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-[13px] text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
               >
                 <ArrowUp className="h-3.5 w-3.5 shrink-0 opacity-75" />
                 <span className="truncate">Up one level</span>
@@ -293,13 +293,13 @@ export function FileBrowserModal({
 
         <div className="min-w-0 flex-1 space-y-3">
           {/* Breadcrumb / direct path bar */}
-          <div className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-1.5 py-1.5">
+          <div className="corner-outer-md corner-gap-15 flex items-center gap-1.5 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-1.5 py-1.5">
             {listing?.parent && (
               <IconButton
                 onClick={() => navigateTo(listing.parent ?? undefined)}
                 title="Up one folder"
                 aria-label="Up one folder"
-                className="rounded-[var(--radius-sm)]"
+                className="rounded-sm"
               >
                 <ArrowUp className="h-3.5 w-3.5" />
               </IconButton>
@@ -344,7 +344,7 @@ export function FileBrowserModal({
                           onClick={() => navigateTo(seg.path)}
                           aria-current={i === breadcrumbs.length - 1 ? "page" : undefined}
                           className={cn(
-                            "rounded-[var(--radius-sm)] px-1.5 py-1 transition-colors cursor-pointer ds-focus",
+                            "rounded-concentric px-1.5 py-1 transition-colors cursor-pointer ds-focus",
                             i === breadcrumbs.length - 1
                               ? "font-medium text-[var(--c-ink)]"
                               : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
@@ -360,7 +360,7 @@ export function FileBrowserModal({
                   onClick={() => setEditingPath(true)}
                   title="Type a path"
                   aria-label="Edit path"
-                  className="rounded-[var(--radius-sm)]"
+                  className="rounded-sm"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
                 </IconButton>
@@ -407,7 +407,7 @@ export function FileBrowserModal({
 
           {creatingFolder && (
             <form
-              className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-2"
+              className="flex items-center gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 void handleCreateFolder();
@@ -445,7 +445,7 @@ export function FileBrowserModal({
             onKeyDown={handleListKeyDown}
             role="listbox"
             aria-label={mode === "folder" ? "Folders" : "Files and folders"}
-            className="h-72 overflow-y-auto rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-surface)] outline-none ds-focus"
+            className="h-72 overflow-y-auto rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] outline-none ds-focus"
           >
             {isLoading ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-[13px] text-[var(--c-ink-3)]">
@@ -518,7 +518,7 @@ export function FileBrowserModal({
                     <span className="flex min-w-0 items-center gap-2.5">
                       <span
                         className={cn(
-                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)]",
+                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-sm",
                           entry.is_dir
                             ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
                             : "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",

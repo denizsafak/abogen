@@ -28,7 +28,6 @@ export interface VoicePickerModalProps {
     displayName: string;
   }) => void;
   onToggleFavorite?: (voiceKey: string) => void;
-  onAddApiProvider?: () => void;
 }
 
 /**
@@ -46,7 +45,6 @@ export function VoicePickerModal({
   subtitle = STRINGS.voices.selectVoiceSubtitle,
   onSelect,
   onToggleFavorite,
-  onAddApiProvider,
 }: VoicePickerModalProps) {
   const queryClient = useQueryClient();
   const [mixerOpen, setMixerOpen] = useState(false);
@@ -122,7 +120,6 @@ export function VoicePickerModal({
             setMixerOpen(true);
           }}
           onConfigureProvider={handleConfigureProvider}
-          onAddApiProvider={onAddApiProvider}
         />
       </Modal>
 

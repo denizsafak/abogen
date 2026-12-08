@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Loader2, Play, Square } from "lucide-react";
 import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
-import { Squircle } from "../../lib/squircle";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { FolderPicker } from "../FolderPicker";
@@ -315,63 +314,72 @@ export function BookSettingsPanel({
               onResetField("voice");
             }}
           />
-          <Squircle
-            concentricPadding={4}
-            borderWidth={1}
-            borderColor="var(--c-border-strong)"
-            className="flex items-center gap-2 bg-[var(--c-elevated)]/55 p-1.5 transition-colors"
+          {/* Voice panel: the whole container opens the voice picker; the
+              circular preview button inside it stops propagation so
+              playing a sample never opens the picker. */}
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label={`Change narrator voice, current voice ${voiceLabel}`}
+            title="Change narrator voice"
+            onClick={onOpenVoicePicker}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onOpenVoicePicker();
+              }
+            }}
+            className="group flex cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/55 px-3 py-2.5 transition-colors hover:border-[var(--c-ink-3)] ds-focus"
           >
             <button
               type="button"
-              onClick={() => void handleTogglePreview()}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleTogglePreview();
+              }}
               aria-label={isPreviewPlaying ? "Stop sample" : "Play sample"}
               title={isPreviewPlaying ? "Stop sample" : "Preview voice"}
               className={cn(
-                "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer",
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus",
                 isPreviewPlaying
-                  ? "bg-[var(--c-accent)] text-white"
-                  : "bg-[var(--c-accent-soft)] text-[var(--c-accent)] hover:bg-[var(--c-accent)]/25",
+                  ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                  : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",
               )}
             >
               {isPreviewLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : isPreviewPlaying ? (
-                <Square className="h-3.5 w-3.5 fill-current" />
+                <Square className="h-3 w-3 fill-current" />
               ) : (
-                <Play className="h-4 w-4 ml-0.5 fill-current" />
+                <Play className="h-3.5 w-3.5 ml-0.5 fill-current" />
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenVoicePicker}
-              className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2 py-1 text-left transition-colors hover:bg-[var(--c-hover)] cursor-pointer"
-            >
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
-                    {voiceLabel}
-                  </span>
-                  {activeVoice?.gender && (
-                    <GenderIcon gender={activeVoice.gender} className="h-3.5 w-3.5" />
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
-                  <span>{providerLabel}</span>
-                  <span aria-hidden="true">·</span>
-                  <LanguageFlagIcon
-                    code={activeVoiceLangCode}
-                    label={activeVoiceLangLabel}
-                  />
-                  <span className="truncate">{activeVoiceLangLabel}</span>
-                </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
+                  {voiceLabel}
+                </span>
+                {activeVoice?.gender && (
+                  <GenderIcon gender={activeVoice.gender} className="h-3.5 w-3.5" />
+                )}
               </div>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--c-accent)]">
-                Change
-                <ChevronRight className="h-3.5 w-3.5" />
-              </span>
-            </button>
-          </Squircle>
+              <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
+                <span>{providerLabel}</span>
+                <span aria-hidden="true">·</span>
+                <LanguageFlagIcon
+                  code={activeVoiceLangCode}
+                  label={activeVoiceLangLabel}
+                />
+                <span className="truncate">{activeVoiceLangLabel}</span>
+              </div>
+            </div>
+            <span className="inline-flex shrink-0 items-center gap-0.5 pr-1.5 text-xs font-medium text-[var(--c-ink-3)] transition-colors group-hover:text-[var(--c-accent)]">
+              Change
+              <ChevronRight className="h-3.5 w-3.5" />
+            </span>
+          </div>
         </div>
 
         {/* Language */}

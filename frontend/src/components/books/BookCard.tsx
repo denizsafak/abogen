@@ -195,7 +195,7 @@ export function BookCard({
 
   if (viewMode === "list") {
     return (
-      <div className="group flex flex-wrap items-center justify-between gap-4 rounded-xl px-3 py-3 -mx-3 transition-colors hover:bg-[var(--c-hover)]">
+      <div className="group flex flex-wrap items-center justify-between gap-4 rounded-md px-3 py-3 -mx-3 transition-colors hover:bg-[var(--c-hover)]">
         <div className="flex min-w-0 flex-1 items-center gap-3.5">
           {coverNode("sm")}
           <div className="min-w-0 flex-1 space-y-1">
@@ -316,7 +316,7 @@ export function BookCard({
   }
 
   return (
-    <article className="group flex flex-col justify-between rounded-2xl border border-[var(--c-border)]/70 p-4 transition-colors hover:bg-[var(--c-hover)]/45">
+    <article className="group flex flex-col justify-between rounded-lg border border-[var(--c-border)]/70 p-4 transition-colors hover:bg-[var(--c-hover)]/45">
       <div className="space-y-3">
         <div className="flex items-start gap-3.5">
           {coverNode("md")}

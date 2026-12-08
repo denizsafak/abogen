@@ -13,20 +13,87 @@ outline (`.ds-focus`) or a thin neutral border (inputs).
 
 ## Tokens (`styles/globals.css`)
 
-Defined once on `:root` (light) and `html.dark` (dark):
+Defined once on `:root` (light) and `html.dark` (dark), with the corner
+radius scale in Tailwind's `@theme` block at the top of the same file:
 
 | Token | Meaning |
 | --- | --- |
 | `--space-1` ... `--space-6` | Spacing scale (4px to 24px) |
-| `--radius-xs/sm/md/lg/xl` | Corner radii (6px to 20px); `--radius-control` for controls |
+| `--radius-2xs` ... `--radius-full` | Corner radius scale (see Corner system below); controls use `rounded-md` |
+| `--border-width`, `--outline-width`, `--outline-offset` | Border and focus-outline geometry shared by every surface |
 | `--control-height` / `--control-height-icon` | The height of every button, input and dropdown trigger (36px) |
 | `--font-xs/sm/md/lg` | Type sizes |
 | `--duration-fast/normal/slow`, `--ease-out`, `--ease-in-out` | The one shared animation token set for pop-ups, dialogs, notifications, dropdowns, panels and page elements. `lib/motion.ts` mirrors the millisecond values for JS timers that must match exit animations - keep them in sync |
 | `--c-*` | Colour palette (canvas, sidebar, surface, surface-hover, ink, accent, ...). `--c-surface-hover` is the opaque hover surface that brightens rather than darkens |
 | `--c-focus-border` | Neutral focus outline/border (never the orange accent). Inputs show only a thin neutral border; buttons/controls use the `.ds-focus` thin outline |
 
-`lib/squircleMath.ts` (`CORNER_RADIUS`) mirrors the radius tokens for the
-continuous-corner `Squircle`/`Card` containers. Keep the two in sync.
+## Corner system
+
+There is exactly one corner system, in `styles/globals.css`. Radius values
+exist only as the `@theme` scale tokens below; no component or page may
+hardcode a radius, use an arbitrary `rounded-[...]` value, or draw corners
+with `clip-path`, masks or SVG.
+
+| Level | Token (circular) | Used by |
+| --- | --- | --- |
+| `2xs` (4px) | `--radius-2xs` | Inline text highlights, tiny flags |
+| `xs` (8px) | `--radius-xs` | Tiny icon buttons (~24px boxes: `p-1` buttons, 24px squares), checkboxes, restore-default button, small book covers |
+| `sm` (12px) | `--radius-sm` | Compact icon buttons (28-32px boxes), h-8 text buttons, logos, single-line list rows, modal close button |
+| `md` (16px) | `--radius-md` | Controls at control height (buttons, inputs, textareas, dropdown triggers), dropdown menus and small menus, segmented tracks, alerts and inset panels, primary navigation rows, multiline list rows, medium book covers |
+| `lg` (20px) | `--radius-lg` | Cards, rich popovers, toasts, drawer/job panels, dropzone, large book covers, icon tiles (40px+) |
+| `xl` (24px) | `--radius-xl` | Modals/dialogs |
+| `2xl` (32px) | `--radius-2xl` | Largest standalone surfaces, when needed |
+| `full` | `--radius-full` | Pills, badges, chips, toggles and slider thumbs, progress bars, player transport buttons, circular avatars/buttons |
+
+Levels are chosen by the element's smaller dimension and role, not by
+taste per instance: interactive elements sit near a third of their height
+(24px box -> `xs`, 28-32px -> `sm`, 36px control height -> `md`), rows use
+`sm` when single-line and `md` when taller, multiline, or primary
+navigation, images scale with their size (book covers `xs`/`xs`/`md`/`lg`
+for xs/sm/md/lg), and containers step up by role (menu `md`, card/popover
+`lg`, modal `xl`).
+
+- **Continuous corners:** inside `@supports (corner-shape: squircle)` the
+  shared block retunes the scale tokens (roughly 1.33x, e.g. `md` 16px to
+  21px, so a squircle reads as round as the circular original) and sets
+  `corner-shape: squircle` once for the app. Engines without support
+  (Firefox today; older WebKit/WebView runtimes) keep clean circular
+  corners from the same tokens. `rounded-full` and `rounded-2xs` keep
+  `corner-shape: round` explicitly. Borders, outlines, focus rings and
+  overflow clipping follow `corner-shape` natively.
+- **Concentric nesting:** a child flush near a rounded parent's corner
+  uses `inner = max(--radius-xs, outer - gap - --border-width)`, where
+  `outer` is the parent's scale level and `gap` is the full distance
+  between the outer edges (parent border + padding + child margin). The
+  parent declares `corner-outer-lg` (or `md`/`xl`/`2xl`) and `corner-gap-*`
+  (`05`=2px, `1`=4px, `15`=6px, `2`..`5` = the space tokens); the child
+  uses the shared `rounded-concentric` utility, which computes the radius
+  from those tokens - change the parent level or padding and the child
+  follows. This is exact for circular corners and approximate for
+  squircles. Elements farther from the parent corner than the parent
+  radius (book covers inset by a full card padding, modal close buttons,
+  icon boxes) use their own scale level instead.
+- **Clipping:** rounded parents whose content reaches the edges (cover
+  images, divide-y lists, scroll panes) must clip with `overflow-hidden`
+  or a scrollable overflow so children cannot poke out of the corners.
+- **Focus rings:** `.ds-focus` uses `--outline-width`/`--outline-offset`;
+  the engine offsets the outline radius from the element radius and
+  follows the same corner shape. No per-element ring CSS.
+
+### Adding a new element
+
+1. Compose the primitives in `components/ui/` first; if none fits, add a
+   documented variant there instead of styling a one-off in a page.
+2. Give it a scale level from the table above (`rounded-md` for controls,
+   `rounded-lg` for cards/popovers, `rounded-xl` for modals). If the
+   element sits flush inside a rounded parent, declare the parent's
+   `corner-outer-*`/`corner-gap-*` and use `rounded-concentric` on the
+   child instead of a level.
+3. Reference tokens (`var(--control-height)`, `var(--space-4)`, ...) rather
+   than literal pixel values, and check it in dark and light mode, at
+   small and large window sizes, with and without `corner-shape` support
+   (the circular fallback must still look right).
+
 
 ## Components (`components/ui/`)
 
@@ -103,8 +170,9 @@ focus pauses auto-dismiss, and the shared fade/slide `toast-in` /
 1. Compose the primitives above. If none fits, add a documented variant
    to `primitives.tsx`/`Dropdown.tsx` instead of styling a one-off
    element in a page.
-2. Reference tokens (`var(--control-height)`, `var(--radius-control)`,
-   `var(--space-4)`, ...) rather than literal pixel values.
+2. Reference tokens (`var(--control-height)`, `var(--space-4)`, ...) and
+   the Corner system scale/concentric utilities above rather than literal
+   pixel values or arbitrary radius values.
 3. Focus must use `--c-focus-border` (thin border/outline only, no glow or shadow). Never
    use the accent colour for focus outlines on inputs or controls.
 4. Sliders must use `<Slider>` so wheel scrolling works everywhere,

@@ -400,7 +400,7 @@ export function Dropdown({
         onClick={() => (open ? closeMenu() : openMenu())}
         onKeyDown={onTriggerKeyDown}
         className={cn(
-          "flex h-[var(--control-height)] w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13.5px] text-[var(--c-ink)] transition-colors hover:border-[var(--c-ink-3)] focus-visible:border-[var(--c-focus-border)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45",
+          "flex h-[var(--control-height)] w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13.5px] text-[var(--c-ink)] transition-colors hover:border-[var(--c-ink-3)] focus-visible:border-[var(--c-focus-border)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45",
           triggerClassName,
         )}
       >
@@ -435,7 +435,7 @@ export function Dropdown({
             // arrow keys work without extra tab stops on every option.
             onMouseDown={(event) => event.preventDefault()}
             className={cn(
-              "fixed z-[120] overflow-x-hidden overflow-y-auto rounded-[var(--radius-md)] border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
+              "corner-outer-md corner-gap-15 fixed z-[120] overflow-x-hidden overflow-y-auto rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
               closing ? "animate-dropdown-out pointer-events-none" : "animate-dropdown-in",
               menuClassName,
             )}
@@ -468,7 +468,7 @@ export function Dropdown({
                     }}
                     onClick={() => selectIndex(index)}
                     className={cn(
-                      "flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2.5 py-2 text-left text-[13px] transition-colors",
+                      "flex w-full items-center justify-between gap-2 rounded-concentric px-2.5 py-2 text-left text-[13px] transition-colors",
                       opt.disabled
                         ? "cursor-not-allowed text-[var(--c-ink-3)] opacity-50"
                         : "cursor-pointer",

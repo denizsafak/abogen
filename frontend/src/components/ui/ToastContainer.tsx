@@ -1,6 +1,5 @@
 import React, { useRef, useState } from "react";
 import { AlertCircle, Check, Copy, Info, X } from "lucide-react";
-import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { useToast, type ToastRecord, type ToastTone } from "../../lib/toast";
 import { cn } from "./primitives";
 
@@ -130,7 +129,7 @@ function ToastItem({
     : undefined;
 
   const iconButtonClass =
-    "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-3)] opacity-70 transition-opacity duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] hover:opacity-100 ds-focus";
+    "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] opacity-70 transition-opacity duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] hover:opacity-100 ds-focus";
 
   return (
     <div
@@ -156,12 +155,7 @@ function ToastItem({
           : !drag.dragging && "animate-toast-in",
       )}
     >
-      <Squircle
-        radius={CORNER_RADIUS.lg}
-        borderWidth={1}
-        borderColor="var(--c-border)"
-        className="flex w-full items-start gap-2.5 bg-[var(--c-surface)] px-3.5 py-3 text-[var(--c-ink)]"
-      >
+      <div className="flex w-full items-start gap-2.5 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-3 text-[var(--c-ink)]">
         <ToastGlyph tone={item.tone} />
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium leading-snug text-[var(--c-ink)]">
@@ -208,7 +202,7 @@ function ToastItem({
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-      </Squircle>
+      </div>
     </div>
   );
 }

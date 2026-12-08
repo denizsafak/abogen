@@ -108,7 +108,7 @@ test("toasts are minimal with no colored outlines", () => {
   assert.ok(!container.includes("rgba(239, 68, 68"), "error toast must not use a red outline");
   assert.ok(!container.includes("rgba(16, 185, 129"), "success toast must not use a green outline");
   assert.ok(
-    container.includes('borderColor="var(--c-border)"'),
+    container.includes("border-[var(--c-border)]"),
     "all toasts share the one neutral border",
   );
   assert.ok(container.includes("ToastGlyph"), "tone is carried by a small glyph chip");

@@ -35,7 +35,6 @@ import type {
 } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { useSettings } from "../../lib/settings";
-import { Squircle } from "../../lib/squircle";
 import { Button, Input, Modal, SegmentedControl, Slider, Switch, ToggleChip, cn } from "../ui";
 import {
   findChapterCueMatches,
@@ -268,8 +267,8 @@ const ChapterSection = memo(function ChapterSection({
                 highlightStyle === "underline"
                   ? "underline decoration-2 decoration-[var(--c-accent)] underline-offset-4"
                   : highlightStyle === "pill"
-                    ? "rounded-md bg-[var(--c-accent)]/16 px-1 -mx-0.5"
-                    : "rounded-[3px] bg-[var(--c-accent)]/10";
+                    ? "rounded-xs bg-[var(--c-accent)]/16 px-1 -mx-0.5"
+                    : "rounded-2xs bg-[var(--c-accent)]/10";
 
               return (
                 <span key={cue.id}>
@@ -297,7 +296,7 @@ const ChapterSection = memo(function ChapterSection({
                         : "Click to listen from here"
                     }
                     className={cn(
-                      "rounded-[3px] transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)] cursor-pointer hover:bg-current/[0.06]",
+                      "rounded-2xs transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)] cursor-pointer hover:bg-current/[0.06] outline-transparent",
                       isActive && activeCueClass,
                       isGenerating && "abogen-sentence-loading",
                       dimFocus && "opacity-55",
@@ -326,7 +325,7 @@ const ChapterSection = memo(function ChapterSection({
                                   );
                                 }}
                                 className={cn(
-                                  "rounded-[3px] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)]",
+                                  "rounded-2xs transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)]",
                                   wActive &&
                                     (highlightStyle === "underline"
                                       ? "bg-[var(--c-accent)]/18"
@@ -347,7 +346,7 @@ const ChapterSection = memo(function ChapterSection({
                             seg.matched ? (
                               <mark
                                 key={si}
-                                className="rounded-[2px] bg-amber-400/35 text-inherit"
+                                className="rounded-2xs bg-amber-400/35 text-inherit"
                               >
                                 {seg.text}
                               </mark>
@@ -892,7 +891,7 @@ export function ReaderView({
           {!fullScreen && (
             <Link
               to={backTarget}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
               title="Back"
               aria-label="Back"
             >
@@ -1019,13 +1018,7 @@ export function ReaderView({
 
           {/* Search Popover */}
           {searchOpen && viewMode === "synced" && (
-            <Squircle
-              radius={14}
-              borderWidth={1}
-              borderColor="var(--c-border-strong)"
-              wrapperClassName="animate-popover-in absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-2rem)]"
-              className="w-full bg-[var(--c-surface)] p-2.5 space-y-2"
-            >
+            <div className="corner-outer-lg animate-popover-in absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-2.5 space-y-2">
               <div className="flex items-center gap-1.5">
                 <Search className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)]" />
                 <input
@@ -1061,7 +1054,7 @@ export function ReaderView({
                   onClick={clearSearch}
                   aria-label="Clear search"
                   title="Clear search and close"
-                  className="rounded-md p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+                  className="rounded-xs p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1085,7 +1078,7 @@ export function ReaderView({
                         )
                       }
                       aria-label="Previous match"
-                      className="rounded p-1 hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] disabled:opacity-35 cursor-pointer"
+                      className="rounded-xs p-1 hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] disabled:opacity-35 cursor-pointer"
                     >
                       <ChevronUp className="h-3.5 w-3.5" />
                     </button>
@@ -1096,25 +1089,19 @@ export function ReaderView({
                         setMatchIdx((i) => (i + 1) % matchingCueIds.length)
                       }
                       aria-label="Next match"
-                      className="rounded p-1 hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] disabled:opacity-35 cursor-pointer"
+                      className="rounded-xs p-1 hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] disabled:opacity-35 cursor-pointer"
                     >
                       <ChevronDown className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
               )}
-            </Squircle>
+            </div>
           )}
 
           {/* Rich Appearance & Playback Popover */}
           {appearanceOpen && (
-            <Squircle
-              radius={16}
-              borderWidth={1}
-              borderColor="var(--c-border-strong)"
-              wrapperClassName="animate-popover-in absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-1.5rem)]"
-              className="w-full max-h-[min(32rem,calc(100dvh-18rem))] overflow-y-auto bg-[var(--c-surface)] p-4 space-y-4 text-xs"
-            >
+            <div className="corner-outer-lg animate-popover-in absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-1.5rem)] max-h-[min(32rem,calc(100dvh-18rem))] overflow-y-auto rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-4 space-y-4 text-xs">
               <div className="space-y-1.5">
                 <div className="font-medium text-[var(--c-ink-2)]">
                   {STRINGS.reader.readingTheme}
@@ -1325,7 +1312,7 @@ export function ReaderView({
                   />
                 </div>
               </div>
-            </Squircle>
+            </div>
           )}
         </div>
 
@@ -1359,7 +1346,7 @@ export function ReaderView({
                   type="button"
                   onClick={() => setChaptersOpen(false)}
                   aria-label="Hide chapters"
-                  className="rounded p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
+                  className="rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1372,7 +1359,7 @@ export function ReaderView({
                       key={item.id || i}
                       type="button"
                       onClick={() => void renditionRef.current?.display(item.href)}
-                      className="w-full rounded-lg px-3 py-2 text-left text-xs text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+                      className="w-full rounded-sm px-3 py-2 text-left text-xs text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
                     >
                       {item.label}
                     </button>
@@ -1387,7 +1374,7 @@ export function ReaderView({
                       <div
                         key={ch.index}
                         className={cn(
-                          "flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs transition-colors",
+                          "flex items-center justify-between gap-2 rounded-sm px-2.5 py-2 text-xs transition-colors",
                           isCur
                             ? "bg-[var(--c-accent-soft)]/70"
                             : "hover:bg-[var(--c-hover)]",
@@ -1441,7 +1428,7 @@ export function ReaderView({
                               type="button"
                               onClick={() => onOpenChapterVoicePicker(ch.index)}
                               title="Change chapter voice"
-                              className="rounded p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] cursor-pointer"
+                              className="rounded-xs p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] cursor-pointer"
                             >
                               <Mic2 className="h-3 w-3" />
                             </button>
@@ -1449,7 +1436,7 @@ export function ReaderView({
                               type="button"
                               onClick={() => onRegenerateChapter(ch.index)}
                               title="Regenerate chapter"
-                              className="rounded p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] cursor-pointer"
+                              className="rounded-xs p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] cursor-pointer"
                             >
                               <RefreshCw className="h-3 w-3" />
                             </button>
@@ -1620,12 +1607,12 @@ export function ReaderView({
           <button
             type="button"
             onClick={onTogglePlay}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-accent)] text-white transition-colors hover:bg-[var(--c-accent-hover)] cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--c-primary)] text-[var(--c-primary-ink)] transition-colors hover:bg-[var(--c-primary-hover)] cursor-pointer"
           >
             {waitingForChunk ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : playing ? (
-              <Pause className="h-4 w-4" />
+              <Pause className="h-4 w-4 fill-current" />
             ) : (
               <Play className="h-4 w-4 ml-0.5 fill-current" />
             )}

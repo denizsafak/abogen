@@ -450,7 +450,7 @@ export function KokoroVoiceMixerModal({
                     <div
                       key={name}
                       className={cn(
-                        "group flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 transition-colors",
+                        "group flex items-center justify-between gap-2 rounded-sm px-2.5 py-2 transition-colors",
                         active ? "bg-[var(--c-accent-soft)]" : "hover:bg-[var(--c-hover)]"
                       )}
                     >
@@ -472,7 +472,7 @@ export function KokoroVoiceMixerModal({
                           onClick={() => void handleDuplicate(name)}
                           title="Duplicate mix"
                           aria-label={`Duplicate ${name}`}
-                          className="rounded p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+                          className="rounded-xs p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
                         >
                           <Copy className="h-3 w-3" />
                         </button>
@@ -481,7 +481,7 @@ export function KokoroVoiceMixerModal({
                           onClick={() => void handleDelete(name)}
                           title="Delete mix"
                           aria-label={`Delete ${name}`}
-                          className="rounded p-1 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                          className="rounded-xs p-1 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -542,7 +542,7 @@ export function KokoroVoiceMixerModal({
         {/* Right: Mixer Workspace */}
         <div className="md:col-span-8 space-y-4">
           {importError && (
-            <div className="flex items-start justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
+            <div className="flex items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{importError}</span>
@@ -558,7 +558,7 @@ export function KokoroVoiceMixerModal({
           )}
 
           {pendingImport && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs">
               <div className="min-w-0 flex-1 text-[var(--c-ink)]">
                 <span className="font-medium">Existing mix names found:</span>{" "}
                 {pendingImport.conflicts.join(", ")}. Replace them with the imported versions?

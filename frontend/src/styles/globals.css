@@ -7,6 +7,30 @@
 @import "tailwindcss";
 
 /*
+ * Corner system (the one shared source for every radius in the app):
+ * - Scale tokens live in `@theme` below, so standard `rounded-*` utilities
+ *   are theme-based; components must never use arbitrary radius values.
+ * - Continuous (squircle) corners are a progressive enhancement applied in
+ *   the `@supports` block further down: supporting engines get larger
+ *   radius tokens plus `corner-shape: squircle`, other engines keep the
+ *   circular scale unchanged. Borders, outlines and overflow clipping all
+ *   follow the corner shape natively - no clip-path/SVG workaround.
+ * - Nested corners use the `corner-outer-*` + `corner-gap-*` +
+ *   `rounded-concentric` utilities defined below (inner = outer - gap).
+ * See docs/design-system.md.
+ */
+@theme {
+  --radius-2xs: 4px;
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+  --radius-2xl: 32px;
+  --radius-full: 9999px;
+}
+
+/*
  * Abogen Editorial Design System
  * - Left navigation panel is noticeably brighter than the main canvas.
  * - Warm terracotta accent (#d97757 / #c96442) for reading highlights & focus.
@@ -25,12 +49,12 @@
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
-  --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 20px;
-  --radius-control: 12px;
+  /* Border and focus-outline geometry shared by every surface. The focus
+     outline radius is derived by the engine from the element radius plus
+     the outline offset, following the same corner shape. */
+  --border-width: 1px;
+  --outline-width: 1px;
+  --outline-offset: 2px;
   --control-height: 36px;
   --control-height-icon: 36px;
   --font-xs: 11px;
@@ -123,6 +147,100 @@ html.dark {
   --accent-ink: var(--c-primary-ink);
   --accent-soft: var(--c-active);
   color-scheme: dark;
+}
+
+/*
+ * Continuous corners (progressive enhancement, supporting engines only):
+ * a squircle reads tighter than a circle of the same radius, so the scale
+ * is tuned up by roughly a third here (diagonal-inset matching is about
+ * 1.4x; 1.33x avoids a pill look on short controls). Engines without
+ * `corner-shape` keep the circular `@theme` scale above untouched.
+ * Pills/circles and micro radii keep the round shape explicitly.
+ */
+@supports (corner-shape: squircle) {
+  :root {
+    --radius-xs: 11px;
+    --radius-sm: 16px;
+    --radius-md: 21px;
+    --radius-lg: 27px;
+    --radius-xl: 32px;
+    --radius-2xl: 43px;
+  }
+
+  *,
+  ::before,
+  ::after {
+    corner-shape: squircle;
+  }
+
+  .rounded-full,
+  .rounded-2xs {
+    corner-shape: round;
+  }
+}
+
+/*
+ * Concentric nesting pattern. A rounded parent declares its outer radius
+ * level (`corner-outer-lg`) and the gap to the child (parent padding plus
+ * margin, `corner-gap-2`); a child flush with that inset uses
+ * `rounded-concentric`, which computes
+ * `inner = max(smallest level, outer - gap - border)` from the shared
+ * tokens, so changing a token updates parent and child together. The
+ * formula is exact for circular corners and approximate for squircles.
+ * Elements farther from the parent corner than the outer radius should
+ * use their own scale level (`rounded-sm` etc.) instead.
+ */
+@utility corner-outer-md {
+  --corner-outer-radius: var(--radius-md);
+}
+
+@utility corner-outer-lg {
+  --corner-outer-radius: var(--radius-lg);
+}
+
+@utility corner-outer-xl {
+  --corner-outer-radius: var(--radius-xl);
+}
+
+@utility corner-outer-2xl {
+  --corner-outer-radius: var(--radius-2xl);
+}
+
+/** Gap of 2px (half of `--space-1`), for tightly padded tracks. */
+@utility corner-gap-05 {
+  --corner-gap: calc(var(--space-1) / 2);
+}
+
+/** Gap of 6px (`--space-1` * 1.5), matching 1.5-spacing padding. */
+@utility corner-gap-15 {
+  --corner-gap: calc(var(--space-1) * 1.5);
+}
+
+@utility corner-gap-1 {
+  --corner-gap: var(--space-1);
+}
+
+@utility corner-gap-2 {
+  --corner-gap: var(--space-2);
+}
+
+@utility corner-gap-3 {
+  --corner-gap: var(--space-3);
+}
+
+@utility corner-gap-4 {
+  --corner-gap: var(--space-4);
+}
+
+@utility corner-gap-5 {
+  --corner-gap: var(--space-5);
+}
+
+@utility rounded-concentric {
+  border-radius: max(
+    var(--radius-xs),
+    calc(var(--corner-outer-radius, var(--radius-md)) - var(--corner-gap, var(--space-1)) - var(--border-width))
+  );
 }
 
 @keyframes fade-up {
@@ -249,7 +367,8 @@ pre,
   background-color: var(--c-border-strong);
   background-clip: padding-box;
   border: 3px solid transparent;
-  border-radius: 9999px;
+  border-radius: var(--radius-full);
+  corner-shape: round;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -279,7 +398,8 @@ input[type="range"]:focus-visible {
 input[type="range"].ds-slider::-webkit-slider-runnable-track,
 input[type="range"]::-webkit-slider-runnable-track {
   height: 4px;
-  border-radius: 9999px;
+  border-radius: var(--radius-full);
+  corner-shape: round;
   background: var(--c-border-strong);
 }
 input[type="range"].ds-slider::-webkit-slider-thumb,
@@ -289,7 +409,8 @@ input[type="range"]::-webkit-slider-thumb {
   margin-top: -6px;
   height: 16px;
   width: 16px;
-  border-radius: 9999px;
+  border-radius: var(--radius-full);
+  corner-shape: round;
   border: 2px solid var(--c-surface);
   background: var(--c-accent);
   transition: transform var(--duration-fast) var(--ease-out);
@@ -301,14 +422,16 @@ input[type="range"]:hover::-webkit-slider-thumb {
 input[type="range"].ds-slider::-moz-range-track,
 input[type="range"]::-moz-range-track {
   height: 4px;
-  border-radius: 9999px;
+  border-radius: var(--radius-full);
+  corner-shape: round;
   background: var(--c-border-strong);
 }
 input[type="range"].ds-slider::-moz-range-thumb,
 input[type="range"]::-moz-range-thumb {
   height: 12px;
   width: 12px;
-  border-radius: 9999px;
+  border-radius: var(--radius-full);
+  corner-shape: round;
   border: 2px solid var(--c-surface);
   background: var(--c-accent);
 }
@@ -320,8 +443,8 @@ input[type="range"]:disabled {
 /* Shared keyboard-focus treatment for buttons and controls: a thin neutral
    outline only - no glow, no shadow ring. */
 .ds-focus:focus-visible {
-  outline: 1px solid var(--c-focus-border);
-  outline-offset: 2px;
+  outline: var(--outline-width) solid var(--c-focus-border);
+  outline-offset: var(--outline-offset);
 }
 
 @keyframes dropdown-in {

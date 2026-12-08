@@ -18,7 +18,6 @@ import { api, type JobDTO } from "../../api/client";
 import { usePresence } from "../../hooks/usePresence";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { STRINGS } from "../../i18n/strings";
-import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { BookCover } from "../books/BookCover";
 import { Button, ProgressBar, StatusBadge, cn } from "../ui";
 
@@ -100,7 +99,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
             type="button"
             onClick={onClose}
             aria-label="Close activity drawer"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -112,7 +111,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
         >
           {!hasAny ? (
             <div className="flex flex-col items-center justify-center py-16 text-center space-y-2.5">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--c-elevated)] text-[var(--c-ink-2)]">
+              <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[var(--c-elevated)] text-[var(--c-ink-2)]">
                 <Activity className="h-5 w-5" />
               </div>
               <div className="text-sm font-semibold text-[var(--c-ink)]">
@@ -132,12 +131,9 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                   {runningJobs.map((job) => {
                     const st = job.state.status;
                     return (
-                      <Squircle
+                      <div
                         key={job.id}
-                        radius={CORNER_RADIUS.lg}
-                        borderWidth={1}
-                        borderColor="var(--c-border-strong)"
-                        className="bg-[var(--c-elevated)]/45 p-3.5 space-y-3"
+                        className="rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/45 p-3.5 space-y-3"
                       >
                         <div className="flex items-start gap-3">
                           <BookCover
@@ -226,7 +222,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                             {STRINGS.library.cancel}
                           </Button>
                         </div>
-                      </Squircle>
+                      </div>
                     );
                   })}
                 </div>
@@ -237,12 +233,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
                     {STRINGS.activity.queuedSection} ({pendingJobs.length})
                   </div>
-                  <Squircle
-                    radius={CORNER_RADIUS.lg}
-                    borderWidth={1}
-                    borderColor="var(--c-border)"
-                    className="divide-y divide-[var(--c-border)] bg-[var(--c-canvas)]/40"
-                  >
+                  <div className="overflow-hidden rounded-lg border border-[var(--c-border)] divide-y divide-[var(--c-border)] bg-[var(--c-canvas)]/40">
                     {pendingJobs.map((job, idx) => (
                       <div key={job.id} className="flex items-center justify-between gap-2 p-3">
                         <div className="min-w-0 flex-1">
@@ -263,7 +254,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                             }}
                             title="Move up"
                             aria-label="Move up in queue"
-                            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
+                            className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
                           </button>
@@ -276,7 +267,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                             }}
                             title="Move down"
                             aria-label="Move down in queue"
-                            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
+                            className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
                           </button>
@@ -288,14 +279,14 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                             }}
                             title="Remove from queue"
                             aria-label="Remove from queue"
-                            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                            className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
                           >
                             <X className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </div>
                     ))}
-                  </Squircle>
+                  </div>
                 </div>
               )}
 
@@ -306,12 +297,9 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                   </div>
                   <div className="space-y-2">
                     {failedJobs.map((job) => (
-                      <Squircle
+                      <div
                         key={job.id}
-                        radius={CORNER_RADIUS.lg}
-                        borderWidth={1}
-                        borderColor="rgba(239, 68, 68, 0.25)"
-                        className="bg-red-500/8 p-3 space-y-2"
+                        className="rounded-lg border border-red-500/25 bg-red-500/8 p-3 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate text-[13px] font-medium text-[var(--c-ink)]">
@@ -348,7 +336,7 @@ export function ActivityDrawer({ open, onClose }: ActivityDrawerProps) {
                             Dismiss
                           </Button>
                         </div>
-                      </Squircle>
+                      </div>
                     ))}
                   </div>
                 </div>

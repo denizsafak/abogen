@@ -9,6 +9,10 @@ export interface StudioSessionState {
   pasteTitle: string;
   pasteText: string;
   options: StudioOptionsState | null;
+  /** Global defaults the saved options were last reconciled against, so
+   * untouched fields can follow default changes made on other pages
+   * while this page was unmounted. */
+  optionsBase: StudioOptionsState | null;
   optionsCustomized: boolean;
   calibreQuery: string;
   calibreHref: string | undefined;
@@ -20,6 +24,7 @@ const sessionState: StudioSessionState = {
   pasteTitle: "",
   pasteText: "",
   options: null,
+  optionsBase: null,
   optionsCustomized: false,
   calibreQuery: "",
   calibreHref: undefined,

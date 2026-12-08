@@ -147,7 +147,7 @@ export function LandingScreen({
         <img
           src="/icon.png"
           alt=""
-          className="absolute inset-0 m-auto h-16 w-16 rounded-xl object-contain"
+          className="absolute inset-0 m-auto h-16 w-16 rounded-md object-contain"
         />
       </div>
 

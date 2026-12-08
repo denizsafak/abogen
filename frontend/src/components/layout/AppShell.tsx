@@ -237,7 +237,7 @@ export function AppShell({
             <img
               src="/icon.png"
               alt="abogen"
-              className="h-7 w-7 shrink-0 rounded-lg object-contain"
+              className="h-7 w-7 shrink-0 rounded-sm object-contain"
             />
             <span className="flex min-w-0 flex-col leading-tight">
               <span className="truncate text-[15px] font-semibold text-[var(--c-ink)]">
@@ -253,7 +253,7 @@ export function AppShell({
             <img
               src="/icon.png"
               alt="abogen"
-              className="h-7 w-7 shrink-0 rounded-lg object-contain"
+              className="h-7 w-7 shrink-0 rounded-sm object-contain"
             />
           </Link>
         )}
@@ -262,7 +262,7 @@ export function AppShell({
             size="sm"
             variant="ghost"
             onClick={() => setCollapsed(true)}
-            className="hidden md:inline-flex rounded-lg px-2"
+            className="hidden md:inline-flex rounded-sm px-2"
             title="Collapse sidebar"
             aria-label="Collapse sidebar"
           >
@@ -273,7 +273,7 @@ export function AppShell({
           size="sm"
           variant="ghost"
           onClick={() => setMobileOpen(false)}
-          className="md:hidden rounded-lg px-2"
+          className="md:hidden rounded-sm px-2"
           aria-label="Close menu"
         >
           <X className="h-4 w-4" />
@@ -290,7 +290,7 @@ export function AppShell({
             onClick={() => setCollapsed(false)}
             title="Expand sidebar"
             aria-label="Expand sidebar"
-            className="flex w-full items-center justify-center rounded-xl px-3 py-2 text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus cursor-pointer"
+            className="flex w-full items-center justify-center rounded-md px-3 py-2 text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus cursor-pointer"
           >
             <PanelLeftOpen className="h-4 w-4" />
           </button>
@@ -304,7 +304,7 @@ export function AppShell({
               to={item.to}
               onClick={() => setMobileOpen(false)}
               className={cn(
-                "flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] font-medium transition-colors",
+                "flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors",
                 isActive
                   ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                   : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
@@ -323,7 +323,7 @@ export function AppShell({
       <div className="px-2 pb-2.5 pt-1 space-y-1">
         <div className={cn("flex items-center gap-1", collapsed && "flex-col")}>
           {!collapsed && (
-            <div className="flex flex-1 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] text-[var(--c-ink-3)]">
+            <div className="flex flex-1 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] text-[var(--c-ink-3)]">
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
@@ -343,7 +343,7 @@ export function AppShell({
             onClick={() => setPaletteOpen(true)}
             title={STRINGS.nav.commandSearch}
             aria-label={STRINGS.nav.commandSearch}
-            className="rounded-lg px-2"
+            className="rounded-sm px-2"
           >
             <Command className="h-3.5 w-3.5" />
           </Button>
@@ -353,7 +353,7 @@ export function AppShell({
             onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
             title={STRINGS.nav.switchTheme}
             aria-label={STRINGS.nav.switchTheme}
-            className="rounded-lg px-2"
+            className="rounded-sm px-2"
           >
             {resolvedTheme === "dark" ? (
               <Sun className="h-3.5 w-3.5" />
@@ -435,7 +435,7 @@ export function AppShell({
               size="sm"
               variant="ghost"
               onClick={() => setMobileOpen(true)}
-              className="md:hidden rounded-lg px-2"
+              className="md:hidden rounded-sm px-2"
               aria-label="Open navigation menu"
             >
               <Menu className="h-4 w-4" />
@@ -452,7 +452,7 @@ export function AppShell({
               onClick={() => setActivityOpen(true)}
               aria-label="Open activity queue"
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors cursor-pointer",
+                "inline-flex h-8 items-center gap-1.5 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
                 activeJobs.length > 0
                   ? "text-[var(--c-accent)] hover:bg-[var(--c-hover)]"
                   : failedCount > 0
@@ -524,7 +524,7 @@ export function AppShell({
                 key={item.to}
                 to={item.to}
                 className={cn(
-                  "flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[11px] font-medium transition-colors",
+                  "flex flex-col items-center gap-0.5 rounded-md px-3 py-1 text-[11px] font-medium transition-colors",
                   isActive ? "text-[var(--c-accent)]" : "text-[var(--c-ink-2)]"
                 )}
               >

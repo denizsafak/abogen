@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Squircle, useConcentricRadius } from "../../lib/squircle";
 import { cn } from "../ui";
 
 const COVER_PALETTES = [
@@ -45,16 +44,23 @@ const SIZE_CLASSES: Record<NonNullable<BookCoverProps["size"]>, string> = {
   lg: "h-40 w-28 text-xl",
 };
 
-const BASE_COVER_RADIUS: Record<NonNullable<BookCoverProps["size"]>, number> = {
-  xs: 6,
-  sm: 8,
-  md: 11,
-  lg: 14,
+/**
+ * Cover radius per size, from the shared scale's own levels. Covers sit
+ * inset by a full card padding (16px) or more, comparable to the parent
+ * radius, so they take their size level instead of a concentric radius
+ * (see the nesting rules in docs/design-system.md).
+ */
+const SIZE_RADIUS_CLASSES: Record<NonNullable<BookCoverProps["size"]>, string> = {
+  xs: "rounded-xs",
+  sm: "rounded-xs",
+  md: "rounded-md",
+  lg: "rounded-lg",
 };
 
 /**
  * Renders extracted EPUB/custom cover art with a clean deterministic
- * typographic fallback when no cover image is available.
+ * typographic fallback when no cover image is available. Image covers
+ * clip through `overflow-hidden` so artwork never pokes past the corners.
  */
 export function BookCover({
   title,
@@ -72,17 +78,13 @@ export function BookCover({
   const showImage = Boolean(coverUrl) && !imgFailed;
   const palette = COVER_PALETTES[hashTitle(title || "Book") % COVER_PALETTES.length];
   const initials = getInitials(title || "Book");
-  // Concentrically nest inside parent Squircle cards when present
-  const radius = useConcentricRadius(size === "sm" ? 14 : 16, BASE_COVER_RADIUS[size]);
 
   if (showImage && coverUrl) {
     return (
-      <Squircle
-        radius={radius}
-        borderWidth={1}
-        borderColor="var(--c-border-strong)"
+      <div
         className={cn(
-          "relative shrink-0 bg-[var(--c-elevated)]",
+          "relative shrink-0 overflow-hidden border border-[var(--c-border-strong)] bg-[var(--c-elevated)]",
+          SIZE_RADIUS_CLASSES[size],
           SIZE_CLASSES[size],
           className
         )}
@@ -94,17 +96,15 @@ export function BookCover({
           className="h-full w-full object-cover"
           loading="lazy"
         />
-      </Squircle>
+      </div>
     );
   }
 
   return (
-    <Squircle
-      radius={radius}
-      borderWidth={1}
-      borderColor="rgba(255, 255, 255, 0.1)"
+    <div
       className={cn(
-        "relative flex shrink-0 flex-col justify-between bg-gradient-to-br p-2 select-none",
+        "relative flex shrink-0 flex-col justify-between overflow-hidden border border-white/10 bg-gradient-to-br p-2 select-none",
+        SIZE_RADIUS_CLASSES[size],
         palette,
         SIZE_CLASSES[size],
         className
@@ -126,6 +126,6 @@ export function BookCover({
           )}
         </div>
       )}
-    </Squircle>
+    </div>
   );
 }

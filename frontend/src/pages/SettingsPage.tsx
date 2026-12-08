@@ -57,7 +57,6 @@ import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { formatProviderName } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
 import { useSettings } from "../lib/settings";
-import { CORNER_RADIUS, Squircle } from "../lib/squircle";
 import { useToast } from "../lib/toast";
 import { useVoicePreview } from "../lib/voicePreviewPlayer";
 
@@ -589,7 +588,7 @@ export function SettingsPage({
       </div>
 
       {offlineRestartPending && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+        <div className="flex items-start gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>
             Strict Offline Mode is {offlineDraft ? "enabled" : "disabled"} in your
@@ -614,7 +613,7 @@ export function SettingsPage({
             type="button"
             onClick={() => setSearchQuery("")}
             aria-label="Clear settings search"
-            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
+            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -745,7 +744,7 @@ export function SettingsPage({
                   type="button"
                   onClick={() => setActiveSection(sec.id)}
                   className={cn(
-                    "flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer",
+                    "flex w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer",
                     active
                       ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                       : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
@@ -775,15 +774,10 @@ export function SettingsPage({
 
               {/* Audio & Defaults: Unified Voice Picker Card */}
               {activeSection === "audio" && (
-                <Squircle
-                  radius={CORNER_RADIUS.lg}
-                  borderWidth={1}
-                  borderColor="var(--c-border)"
-                  className="space-y-3 bg-[var(--c-elevated)]/45 p-4"
-                >
+                <div className="corner-outer-lg space-y-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/45 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--c-accent-soft)] text-[var(--c-accent)]">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[var(--c-accent-soft)] text-[var(--c-accent)]">
                         <Mic2 className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
@@ -856,7 +850,7 @@ export function SettingsPage({
                       </Select>
                     </div>
                   )}
-                </Squircle>
+                </div>
               )}
 
               {/* Primary Schema Fields + Collapsible Advanced Disclosure */}
@@ -967,7 +961,7 @@ export function SettingsPage({
                     Test AI Cleanup
                   </Button>
                   {llmOut !== null && (
-                    <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
+                    <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
                       {llmOut}
                     </div>
                   )}
@@ -1004,12 +998,7 @@ export function SettingsPage({
                       buttonLabel={STRINGS.library.addFolder}
                       modalTitle="Link Book Folder"
                     />
-                    <Squircle
-                      radius={CORNER_RADIUS.lg}
-                      borderWidth={1}
-                      borderColor="var(--c-border)"
-                      className="divide-y divide-[var(--c-border)]"
-                    >
+                    <div className="overflow-hidden divide-y divide-[var(--c-border)] rounded-lg border border-[var(--c-border)]">
                       {folders.length === 0 ? (
                         <div className="p-5 text-center text-xs text-[var(--c-ink-3)]">
                           No main book folders configured yet.
@@ -1049,7 +1038,7 @@ export function SettingsPage({
                           </div>
                         ))
                       )}
-                    </Squircle>
+                    </div>
                   </div>
 
                   {/* Audiobookshelf */}
@@ -1469,8 +1458,9 @@ export function SettingsPage({
                                 <PlugZap className="h-3.5 w-3.5" />
                                 {testingId === p.id ? "Testing..." : "Test"}
                               </Button>
-                              <button
-                                type="button"
+                              <Button
+                                size="sm"
+                                variant="ghost"
                                 aria-label={`Configure ${p.name}`}
                                 title="Provider settings"
                                 onClick={() => {
@@ -1478,10 +1468,10 @@ export function SettingsPage({
                                   setApiModalTab("visual");
                                   setApiModalOpen(true);
                                 }}
-                                className="rounded-md p-1.5 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
                               >
                                 <SettingsIcon className="h-3.5 w-3.5" />
-                              </button>
+                                Settings
+                              </Button>
                               <button
                                 type="button"
                                 aria-label={`Remove ${p.name}`}
@@ -1500,7 +1490,7 @@ export function SettingsPage({
                                     },
                                   });
                                 }}
-                                className="rounded-md p-1.5 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                                className="rounded-sm p-1.5 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -1534,15 +1524,16 @@ export function SettingsPage({
                             </div>
                             <p className="text-xs text-[var(--c-ink-2)]">{p.description}</p>
                           </div>
-                          <button
-                            type="button"
+                          <Button
+                            size="sm"
+                            variant="ghost"
                             onClick={() => setSettingsProvider(p)}
                             aria-label={`${formatProviderName(p)} settings`}
                             title={`${formatProviderName(p)} settings`}
-                            className="shrink-0 rounded-md p-1.5 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
                           >
-                            <SettingsIcon className="h-4 w-4" />
-                          </button>
+                            <SettingsIcon className="h-3.5 w-3.5" />
+                            Settings
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -1585,7 +1576,7 @@ export function SettingsPage({
                     </div>
 
                     {modelNotice && (
-                      <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 space-y-1.5">
+                      <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 space-y-1.5">
                         <div className="flex justify-between text-xs">
                           <span>{modelNotice.message}</span>
                           <Badge>{modelNotice.status}</Badge>
@@ -1600,7 +1591,7 @@ export function SettingsPage({
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
                         <div className="space-y-2">
                           <div className="font-medium">Kokoro Core Files</div>
-                          <div className="divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
+                          <div className="overflow-hidden divide-y divide-[var(--c-border)] rounded-md border border-[var(--c-border)]">
                             {cacheData.kokoro_model.map((item) => (
                               <div key={item.id} className="flex items-center justify-between px-3 py-2">
                                 <span className="font-mono">{item.label}</span>
@@ -1634,7 +1625,7 @@ export function SettingsPage({
                             {cacheData.spacy_models.map((item) => (
                               <div
                                 key={item.id}
-                                className="flex items-center justify-between rounded-xl border border-[var(--c-border)] px-3 py-1.5"
+                                className="flex items-center justify-between rounded-md border border-[var(--c-border)] px-3 py-1.5"
                               >
                                 <span className="font-mono">{item.label}</span>
                                 {item.installed ? (
@@ -1707,7 +1698,7 @@ export function SettingsPage({
                     Add Pronunciation Rule
                   </Button>
 
-                  <div className="max-h-64 divide-y divide-[var(--c-border)] overflow-y-auto rounded-xl border border-[var(--c-border)]">
+                  <div className="max-h-64 divide-y divide-[var(--c-border)] overflow-y-auto rounded-md border border-[var(--c-border)]">
                     {(pronunciationsData?.overrides ?? []).length === 0 ? (
                       <div className="p-5 text-center text-xs text-[var(--c-ink-3)]">
                         No pronunciation rules saved for {pronLang.toUpperCase()}.
@@ -1780,7 +1771,7 @@ export function SettingsPage({
                       )}
                     </div>
                     {normOut !== null && (
-                      <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
+                      <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
                         {normOut}
                       </div>
                     )}
@@ -1791,7 +1782,7 @@ export function SettingsPage({
               {/* System & Developer */}
               {activeSection === "backup" && (
                 <div className="space-y-5">
-                  <div className="flex items-start gap-3 rounded-xl border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-3.5 text-xs text-[var(--c-ink-2)]">
+                  <div className="flex items-start gap-3 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-3.5 text-xs text-[var(--c-ink-2)]">
                     <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--c-accent)]" />
                     <div className="space-y-1">
                       <div className="font-semibold text-[var(--c-ink)]">
@@ -1921,13 +1912,13 @@ export function SettingsPage({
                   </div>
 
                   {backupError && (
-                    <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-500">
+                    <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-500">
                       {backupError}
                     </div>
                   )}
 
                   {backupSummary && (
-                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
+                    <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
                       <div className="font-semibold">
                         Backup imported successfully (schema v{backupSummary.migrated_from_version})
                       </div>

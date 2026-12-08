@@ -16,14 +16,6 @@ import {
   isVoiceSelected,
   voiceMatchesLanguage,
 } from "../components/voices/voiceUtils.ts";
-import {
-  computeConcentricRadius,
-  CONTINUOUS_RUNUP,
-  CORNER_RADIUS,
-  getContinuousRectPath,
-  getSquirclePath,
-  getSuperellipsePath,
-} from "../lib/squircleMath.ts";
 
 test("readerSearch locates matches and completely clears highlights when query resets", () => {
   const chapters: SearchableChapterGroup[] = [
@@ -178,41 +170,6 @@ test("isVoiceSelected matches custom Kokoro mixes across profile:, speaker:, bar
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart*0.7500 + af_bella*0.2500"), true);
   assert.equal(isVoiceSelected(mixVoice, "supertonic", "speaker:Night Story"), false);
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart"), false);
-});
-
-test("squircleMath computes exact continuous curves, per-corner radii, pill clamping, and concentric nesting", () => {
-  // Unclamped: edge run-up starts at 1.528665 * r and emits 3 cubic Beziers per corner (12 total)
-  const path = getContinuousRectPath(200, 100, 20);
-  const expectedLead = (20 * CONTINUOUS_RUNUP).toFixed(2);
-  assert.ok(path.startsWith(`M ${expectedLead} 0.00`), `Unexpected start: ${path}`);
-  assert.ok(path.endsWith(" Z"));
-  assert.equal(path.match(/\bC /g)?.length, 12);
-  assert.equal(getSquirclePath(200, 100, 20), path);
-
-  // Per-corner radii: 2 continuous corners = 6 cubic Beziers
-  const perCorner = getContinuousRectPath(200, 100, {
-    topLeft: 20,
-    topRight: 0,
-    bottomRight: 10,
-    bottomLeft: 0,
-  });
-  assert.ok(perCorner.startsWith(`M ${expectedLead} 0.00`));
-  assert.equal(perCorner.match(/\bC /g)?.length, 6);
-
-  // Small / pill container: radius=40 on 40x20 clamps r to min(w,h)/2 = 10 and falls back to circular arcs
-  const smallPath = getContinuousRectPath(40, 20, 40);
-  assert.ok(smallPath.startsWith("M 10.00 0.00"), `Expected clamped arc start 10.00, got: ${smallPath}`);
-  assert.equal(smallPath.match(/\bA 10\.00 10\.00/g)?.length, 4);
-
-  // Shared corner radius tokens & concentric nesting math
-  assert.equal(CORNER_RADIUS.lg, 16);
-  assert.equal(computeConcentricRadius(CORNER_RADIUS.lg, 4, 1), 11);
-  assert.equal(computeConcentricRadius(10, 12, 1), 0);
-
-  // Superellipse path returns closed polygon
-  const se = getSuperellipsePath(100, 100, 4.5, 32);
-  assert.ok(se.startsWith("M "));
-  assert.ok(se.endsWith(" Z"));
 });
 
 test("readerSearch handles multi-word phrase matches and ASCII quote/currency spacing", () => {

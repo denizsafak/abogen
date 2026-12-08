@@ -2,7 +2,6 @@ import React, { useEffect, useRef } from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { RotateCcw } from "lucide-react";
-import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { clampToStep } from "../../lib/sliderMath";
 
@@ -12,7 +11,8 @@ import { clampToStep } from "../../lib/sliderMath";
  * Every control in the app is built from the components in this file (plus
  * `Dropdown` and `Modal`) so one change here updates every screen at once:
  * - All buttons, inputs and dropdown triggers share `--control-height` and
- *   `--radius-control` from `styles/globals.css`.
+ *   the `rounded-md` control radius from the `@theme` scale in
+ *   `styles/globals.css`.
  * - Focus is subtle and neutral (`--c-focus-*`), never the orange accent:
  *   inputs and dropdown triggers get only a thin neutral border, while
  *   buttons and segmented options keep a soft neutral ring.
@@ -30,31 +30,25 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
-  radius?: number;
-  borderColor?: string;
-  borderWidth?: number;
-}
+export type CardProps = React.HTMLAttributes<HTMLDivElement>;
 
-/** Surface container with the shared radius/border tokens. */
-export function Card({
-  className,
-  children,
-  radius = CORNER_RADIUS.lg,
-  borderColor = "var(--c-border)",
-  borderWidth = 1,
-  ...props
-}: CardProps) {
+/**
+ * Surface container at the `lg` scale level with the shared border token.
+ * Declares the `corner-outer-lg` context (and any `corner-gap-*` a caller
+ * adds) so children flush with its corners can use `rounded-concentric`
+ * and stay concentric when the card padding changes.
+ */
+export function Card({ className, children, ...props }: CardProps) {
   return (
-    <Squircle
-      radius={radius}
-      borderWidth={borderWidth}
-      borderColor={borderColor}
-      className={cn("bg-[var(--c-surface)]", className)}
+    <div
+      className={cn(
+        "corner-outer-lg rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]",
+        className,
+      )}
       {...props}
     >
       {children}
-    </Squircle>
+    </div>
   );
 }
 
@@ -98,7 +92,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        "inline-flex h-[var(--control-height)] items-center justify-center rounded-[var(--radius-control)] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ds-focus",
+        "inline-flex h-[var(--control-height)] items-center justify-center rounded-md font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ds-focus",
         variants[variant],
         sizes[size],
         className
@@ -121,7 +115,7 @@ export function IconButton({
     <button
       type={type}
       className={cn(
-        "inline-flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
+        "inline-flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
         className
       )}
       {...props}
@@ -170,7 +164,7 @@ export function RestoreDefaultButton({
       tabIndex={visible ? undefined : -1}
       inert={!visible}
       className={cn(
-        "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] text-[var(--c-accent)] transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)] hover:bg-[var(--c-accent-soft)] ds-focus motion-reduce:transition-none",
+        "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-xs text-[var(--c-accent)] transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)] hover:bg-[var(--c-accent-soft)] ds-focus motion-reduce:transition-none",
         visible
           ? "rotate-0 scale-100 opacity-100"
           : "pointer-events-none -rotate-45 scale-50 opacity-0",
@@ -224,7 +218,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
+        "h-[var(--control-height)] w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
         className
       )}
       {...props}
@@ -239,7 +233,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "w-full rounded-[var(--radius-control)] border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
+        "w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
         className
       )}
       {...props}
@@ -458,11 +452,11 @@ export function SegmentedControl({
       role="radiogroup"
       aria-label={ariaLabel}
       className={cn(
-        "rounded-[var(--radius-control)] border border-[var(--c-border)] bg-[var(--c-canvas)]",
+        "corner-outer-md rounded-md border border-[var(--c-border)] bg-[var(--c-canvas)]",
         layout === "grid"
           ? cn("grid w-full", SEGMENTED_GRID_COLS[columns] ?? "grid-cols-3")
           : "flex w-full",
-        size === "sm" ? "gap-0.5 p-0.5" : "gap-1 p-1",
+        size === "sm" ? "corner-gap-05 gap-0.5 p-0.5" : "corner-gap-1 gap-1 p-1",
         className,
       )}
     >
@@ -485,7 +479,7 @@ export function SegmentedControl({
             onClick={() => selectIndex(index)}
             onKeyDown={onKeyDown}
             className={cn(
-              "flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-transparent px-2 font-medium transition cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-45",
+              "flex items-center justify-center gap-1.5 rounded-concentric border border-transparent px-2 font-medium transition cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-45",
               size === "sm" ? "py-1 text-[11px]" : "py-1.5 text-xs",
               !layout || layout === "row" ? "flex-1" : undefined,
               active
@@ -649,7 +643,7 @@ export function Checkbox({
     <input
       type="checkbox"
       className={cn(
-        "h-4 w-4 shrink-0 cursor-pointer accent-[var(--c-accent)] ds-focus disabled:cursor-not-allowed disabled:opacity-50",
+        "h-4 w-4 shrink-0 rounded-xs cursor-pointer accent-[var(--c-accent)] ds-focus disabled:cursor-not-allowed disabled:opacity-50",
         className
       )}
       {...props}
@@ -809,7 +803,7 @@ export function EmptyState({
 }) {
   const content = (
     <div className={cn("flex flex-col items-center justify-center text-center", framed ? "p-12" : "px-6 py-14")}>
-      <div className="mb-3 rounded-2xl border border-[var(--c-border)] p-3.5 text-[var(--c-ink-2)]">
+      <div className="mb-3 rounded-lg border border-[var(--c-border)] p-3.5 text-[var(--c-ink-2)]">
         {icon}
       </div>
       <h3 className="text-base font-semibold text-[var(--c-ink)]">{title}</h3>

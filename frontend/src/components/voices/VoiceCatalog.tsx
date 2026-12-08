@@ -7,7 +7,6 @@ import {
   Loader2,
   Pencil,
   Play,
-  Plus,
   Search,
   Settings,
   SlidersHorizontal,
@@ -19,9 +18,8 @@ import {
 import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { useToast } from "../../lib/toast";
-import { Squircle } from "../../lib/squircle";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Input, SegmentedControl, ToggleChip, cn } from "../ui";
+import { Button, Input, SegmentedControl, cn } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import {
   GenderIcon,
@@ -53,15 +51,14 @@ export interface VoiceCatalogProps {
   onOpenVoiceMixer?: (profileName?: string) => void;
   onDeleteProfile?: (profileName: string) => void;
   onConfigureProvider?: (provider: ProviderDescriptor) => void;
-  onAddApiProvider?: () => void;
   className?: string;
 }
 
 /**
  * Single shared Voice Catalog powering both the Voices page and the
  * "Choose Voice & Provider" modal with Settings-matched surface containers,
- * colored language/gender icons, accent preview buttons, and outline-only
- * active voice selection without row height shift.
+ * colored language/gender icons, filled preview buttons, and active-fill
+ * selected rows (with the shared "Default" label) in both modes.
  */
 export function VoiceCatalog({
   providers,
@@ -79,7 +76,6 @@ export function VoiceCatalog({
   onOpenVoiceMixer,
   onDeleteProfile,
   onConfigureProvider,
-  onAddApiProvider,
   className,
 }: VoiceCatalogProps) {
   const { error: toastError } = useToast();
@@ -155,7 +151,7 @@ export function VoiceCatalog({
               type="button"
               onClick={() => setSearch("")}
               aria-label="Clear voice search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -179,10 +175,18 @@ export function VoiceCatalog({
             />
 
             <SegmentedControl
-              ariaLabel="Filter by gender"
+              ariaLabel="Filter voices"
               className="w-auto shrink-0"
-              value={genderFilter}
-              onChange={(v) => setGenderFilter(v)}
+              value={favoritesOnly ? "favorites" : genderFilter}
+              onChange={(v) => {
+                if (v === "favorites") {
+                  setFavoritesOnly(true);
+                  setGenderFilter("all");
+                } else {
+                  setFavoritesOnly(false);
+                  setGenderFilter(v);
+                }
+              }}
               options={[
                 { value: "all", label: "All" },
                 {
@@ -199,58 +203,44 @@ export function VoiceCatalog({
                   icon: <GenderIcon gender="male" className="h-3.5 w-3.5" />,
                   label: <span className="hidden sm:inline">Male</span>,
                 },
+                ...(onToggleFavorite
+                  ? [
+                      {
+                        value: "favorites",
+                        title: STRINGS.voices.favoritesOnly,
+                        ariaLabel: STRINGS.voices.favoritesOnly,
+                        icon: (
+                          <Star
+                            className={cn(
+                              "h-3.5 w-3.5 text-amber-500",
+                              favoritesOnly && "fill-current",
+                            )}
+                          />
+                        ),
+                        label: (
+                          <span className="hidden sm:inline">
+                            {STRINGS.voices.favoritesOnly}
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
               ]}
             />
-
-            {onToggleFavorite && (
-              <ToggleChip
-                tone="amber"
-                className="h-[var(--control-height)] px-3"
-                active={favoritesOnly}
-                onClick={() => setFavoritesOnly((prev) => !prev)}
-                title={STRINGS.voices.favoritesOnly}
-                ariaLabel={STRINGS.voices.favoritesOnly}
-                icon={<Star className={cn("h-3.5 w-3.5", favoritesOnly && "fill-current")} />}
-              >
-                <span className="hidden sm:inline">{STRINGS.voices.favoritesOnly}</span>
-              </ToggleChip>
-            )}
-
-            {mode === "picker" && onAddApiProvider && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={onAddApiProvider}
-                className="h-9 rounded-xl text-xs"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {STRINGS.voices.addApiProvider}
-              </Button>
-            )}
           </>
         )}
       </div>
 
       {/* Collapsible Provider Sections on Unified Surface Card */}
       {groups.length === 0 ? (
-        <Squircle
-          radius={16}
-          borderWidth={1}
-          borderColor="var(--c-border)"
-          className="bg-[var(--c-surface)] py-10 text-center space-y-1.5"
-        >
+        <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] py-10 text-center space-y-1.5">
           <p className="text-sm font-medium text-[var(--c-ink)]">No voices match your filters</p>
           <p className="text-xs text-[var(--c-ink-2)]">
             Clear your search or filters to see all available voices.
           </p>
-        </Squircle>
+        </div>
       ) : (
-        <Squircle
-          radius={16}
-          borderWidth={1}
-          borderColor="var(--c-border)"
-          className="bg-[var(--c-surface)] divide-y divide-[var(--c-border)]"
-        >
+        <div className="corner-outer-lg overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] divide-y divide-[var(--c-border)]">
           {groups.map((group) => {
             const pid = group.provider.id;
             const isExpanded = isFiltering ? true : !collapsedMap[pid];
@@ -301,7 +291,7 @@ export function VoiceCatalog({
                         size="sm"
                         variant="ghost"
                         onClick={() => onOpenVoiceMixer()}
-                        className="h-7 rounded-lg px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
                         {STRINGS.voices.voiceMixer}
@@ -309,20 +299,22 @@ export function VoiceCatalog({
                     )}
 
                     {onConfigureProvider && (
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
+                        variant="ghost"
                         onClick={() => onConfigureProvider(group.provider)}
                         title={`${group.displayName} settings`}
                         aria-label={`${group.displayName} settings`}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] transition-colors cursor-pointer"
+                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                       >
                         <Settings className="h-3.5 w-3.5" />
-                      </button>
+                        Settings
+                      </Button>
                     )}
                   </div>
                 </div>
 
-                {/* Hairline Voice Rows (Selected outlined via inset ring with zero height change) */}
+                {/* Hairline Voice Rows (selected uses the dropdown's active fill) */}
                 {isExpanded && group.voices.length > 0 && (
                   <div className="space-y-1 pb-3 pl-5 sm:pl-7">
                     {group.voices.map((v) => {
@@ -344,9 +336,9 @@ export function VoiceCatalog({
                         <div
                           key={voiceKey}
                           className={cn(
-                            "group flex items-center gap-3 rounded-xl px-2.5 py-2 transition-colors",
+                            "group flex items-center gap-3 rounded-md px-2.5 py-2 transition-colors",
                             isSelected
-                              ? "outline outline-1 -outline-offset-1 outline-[var(--c-accent)] bg-[var(--c-accent-soft)]/25"
+                              ? "bg-[var(--c-active)]"
                               : "hover:bg-[var(--c-hover)]"
                           )}
                         >
@@ -372,10 +364,10 @@ export function VoiceCatalog({
                             }
                             title={isPlaying ? "Stop preview" : "Preview voice"}
                             className={cn(
-                              "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer",
+                              "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus",
                               isPlaying
-                                ? "bg-[var(--c-accent)] text-white"
-                                : "bg-[var(--c-accent-soft)] text-[var(--c-accent)] hover:bg-[var(--c-accent)]/25"
+                                ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
+                                : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]"
                             )}
                           >
                             {isLoading ? (
@@ -391,7 +383,7 @@ export function VoiceCatalog({
                           <button
                             type="button"
                             onClick={() => onSelectVoice?.(v)}
-                            className="min-w-0 flex-1 text-left cursor-pointer"
+                            className="min-w-0 flex-1 text-left cursor-pointer ds-focus"
                           >
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="truncate text-[13px] font-medium text-[var(--c-ink)]">
@@ -436,10 +428,15 @@ export function VoiceCatalog({
                                 size="sm"
                                 variant="ghost"
                                 onClick={() => onSelectVoice(v)}
-                                className="h-7 rounded-lg px-2 text-[11.5px] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                                className="h-7 rounded-sm px-2 text-[11.5px] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                               >
                                 {STRINGS.voices.useAsCurrent}
                               </Button>
+                            )}
+                            {onSelectVoice && isSelected && (
+                              <span className="whitespace-nowrap px-2 text-[11.5px] font-medium text-[var(--c-accent)]">
+                                Default
+                              </span>
                             )}
 
                             {v.isProfile && v.profileName && onOpenVoiceMixer && (
@@ -451,7 +448,7 @@ export function VoiceCatalog({
                                 }}
                                 title={`Edit ${v.display_name} in Voice Mixer`}
                                 aria-label={`Edit ${v.display_name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+                                className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
                               </button>
@@ -466,7 +463,7 @@ export function VoiceCatalog({
                                 }}
                                 title={`Delete ${v.display_name}`}
                                 aria-label={`Delete ${v.display_name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                                className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer ds-focus"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -484,7 +481,7 @@ export function VoiceCatalog({
                                 }
                                 title={v.isFavorite ? "Remove from favorites" : "Favorite"}
                                 className={cn(
-                                  "flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer",
+                                  "flex h-7 w-7 items-center justify-center rounded-sm transition-colors cursor-pointer ds-focus",
                                   v.isFavorite
                                     ? "text-amber-500 hover:bg-amber-500/10"
                                     : "text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
@@ -504,7 +501,7 @@ export function VoiceCatalog({
               </section>
             );
           })}
-        </Squircle>
+        </div>
       )}
     </div>
   );

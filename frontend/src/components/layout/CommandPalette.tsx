@@ -86,7 +86,7 @@ export function CommandPalette({
             }}
           />
         </div>
-        <div className="max-h-72 overflow-y-auto divide-y divide-[var(--c-border)] rounded-xl border border-[var(--c-border)]">
+        <div className="max-h-72 overflow-y-auto divide-y divide-[var(--c-border)] rounded-md border border-[var(--c-border)]">
           {filtered.map((item) => {
             const Icon = item.icon;
             return (

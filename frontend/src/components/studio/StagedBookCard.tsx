@@ -104,7 +104,7 @@ export function StagedBookCard({
             onClick={() => coverInputRef.current?.click()}
             title="Upload custom cover image"
             aria-label="Upload custom cover image"
-            className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/0 text-white opacity-0 transition-all group-hover:bg-black/45 group-hover:opacity-100 cursor-pointer"
+            className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/0 text-white opacity-0 transition-all group-hover:bg-black/45 group-hover:opacity-100 cursor-pointer"
           >
             <ImagePlus className="h-5 w-5" />
           </button>

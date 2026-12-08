@@ -4,7 +4,6 @@ import { X } from "lucide-react";
 import { usePresence } from "../../hooks/usePresence";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { MODAL_EXIT_MS } from "../../lib/motion";
-import { CORNER_RADIUS, Squircle } from "../../lib/squircle";
 import { IconButton, cn } from "./primitives";
 
 /**
@@ -50,7 +49,7 @@ export function ModalFooter({
 }
 
 /**
- * Unified modal container with continuous corners, consistent
+ * Unified modal container at the `xl` radius level with consistent
  * header/body/footer padding, Escape handling, scrollbar-gutter
  * compensation, a Tab focus trap, initial focus, and focus return to the
  * element that opened it.
@@ -192,18 +191,14 @@ export function Modal({
       aria-describedby={subtitle ? subtitleId : undefined}
       onMouseDown={handleOverlayMouseDown}
     >
-      <Squircle
-        radius={CORNER_RADIUS.xl}
-        borderWidth={1}
-        borderColor="var(--c-border-strong)"
-        innerRef={panelRef}
+      <div
+        ref={panelRef}
         tabIndex={-1}
-        wrapperClassName={cn(
-          "w-full outline-none focus:outline-none",
+        className={cn(
+          "corner-outer-xl flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] outline-none focus:outline-none",
           closing ? "animate-modal-out" : "animate-modal-in",
           maxWidth,
         )}
-        className="flex max-h-[90vh] w-full flex-col bg-[var(--c-surface)] outline-none focus:outline-none"
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--c-border)] px-5 py-4">
           <div className="min-w-0">
@@ -220,7 +215,7 @@ export function Modal({
             onClick={onClose}
             aria-label="Close modal"
             data-dismiss-focus=""
-            className="rounded-[var(--radius-sm)]"
+            className="rounded-sm"
           >
             <X size={16} />
           </IconButton>
@@ -235,7 +230,7 @@ export function Modal({
         {footer && (
           <div className="shrink-0 border-t border-[var(--c-border)] px-5 py-3.5">{footer}</div>
         )}
-      </Squircle>
+      </div>
     </div>,
     document.body,
   );

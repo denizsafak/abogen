@@ -187,10 +187,6 @@ export function VoicesPage() {
           }}
           onDeleteProfile={(name) => void handleDeleteProfile(name)}
           onConfigureProvider={handleConfigureProvider}
-          onAddApiProvider={() => {
-            setEditingProvider(null);
-            setApiModalOpen(true);
-          }}
         />
       )}
 

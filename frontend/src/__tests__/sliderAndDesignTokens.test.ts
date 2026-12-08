@@ -32,18 +32,49 @@ test("design tokens define one control height, radii, spacing and neutral focus"
   const css = readSrc("../styles/globals.css");
   for (const token of [
     "--control-height:",
-    "--radius-control:",
+    "--radius-md:",
+    "--radius-lg:",
+    "--border-width:",
+    "--outline-width:",
+    "--outline-offset:",
     "--space-4:",
     "--duration-fast:",
     "--c-focus-border:",
   ]) {
     assert.ok(css.includes(token), `globals.css must define ${token}`);
   }
+  assert.ok(!css.includes("--radius-control"), "the legacy control radius alias must be gone - controls use rounded-md");
   // Flat design: no shadow tokens or box-shadow effects anywhere.
   assert.ok(!css.includes("--shadow-"), "globals.css must not define shadow tokens");
   assert.ok(!css.includes("box-shadow"), "globals.css must not use box-shadow");
   // Range inputs have no outline anywhere in the shared slider CSS.
   assert.match(css, /input\[type="range"\][^{]*\{[^}]*outline: none/);
+});
+
+test("corners come from one native system: theme scale, squircle enhancement, concentric utility", () => {
+  const css = readSrc("../styles/globals.css");
+  // Radius scale is declared once in @theme so rounded-* utilities are theme-based.
+  assert.match(css, /@theme\s*\{[^}]*--radius-md:\s*16px/);
+  assert.match(css, /@theme\s*\{[^}]*--radius-2xl:\s*32px/);
+  // Continuous corners are native corner-shape inside a single @supports
+  // block, with squircle-tuned tokens and a round exception for pills.
+  assert.ok(css.includes("@supports (corner-shape: squircle)"), "globals.css must gate squircle corners behind @supports");
+  assert.ok(css.includes("corner-shape: squircle"), "supporting engines must get squircle corners");
+  assert.match(css, /\.rounded-full,\s*\.rounded-2xs\s*\{[^}]*corner-shape:\s*round/);
+  // Concentric nesting is one shared calc pattern over outer/gap tokens.
+  assert.match(css, /@utility\s+rounded-concentric\s*\{[^}]*calc\(var\(--corner-outer-radius[^}]*var\(--corner-gap[^}]*var\(--border-width\)/);
+  assert.ok(css.includes("@utility corner-outer-lg"), "parents must be able to declare their outer radius level");
+  assert.ok(css.includes("@utility corner-gap-15"), "parents must be able to declare their padding gap");
+  // The old JavaScript clip-path system must not come back in any source file.
+  const srcRoot = new URL("../", import.meta.url);
+  const files = sourceFiles(srcRoot).filter((file) => !file.endsWith("sliderAndDesignTokens.test.ts"));
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    assert.ok(!text.includes("lib/squircle"), `${file} must not import the removed clip-path corner system`);
+    assert.ok(!text.includes("CORNER_RADIUS"), `${file} must not use the removed duplicated radius table`);
+    assert.ok(!text.includes("clipPath"), `${file} must not clip corners with clip-path`);
+    assert.ok(!/rounded-\[/.test(text), `${file} must use theme rounded-* classes, not arbitrary radius values`);
+  }
 });
 
 test("no page uses a raw range input or the orange input focus", () => {
