@@ -157,7 +157,7 @@ export function buildKokoroProfileItems(
         providerName: displayName,
         providerKind: "local",
         modelId,
-        accentLabel: `Custom Mix (${pairs.length} ${pairs.length === 1 ? "voice" : "voices"})`,
+        accentLabel: `${langInfo.label} · ${pairs.length} ${pairs.length === 1 ? "voice" : "voices"}`,
         isFavorite: favoriteKeys.has(key),
         isProfile: true,
         profileName: name,

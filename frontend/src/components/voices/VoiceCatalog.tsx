@@ -19,7 +19,7 @@ import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Input, SegmentedControl, cn } from "../ui";
+import { Button, Input, ListRow, SegmentedControl, cn } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import {
   GenderIcon,
@@ -387,8 +387,9 @@ export function VoiceCatalog({
                       );
 
                       return (
-                        <div
+                        <ListRow
                           key={voiceKey}
+                          active={isSelected}
                           onClick={() => {
                             if (mode === "page") {
                               handleSetNarrator(v);
@@ -396,12 +397,7 @@ export function VoiceCatalog({
                               onSelectVoice?.(v);
                             }
                           }}
-                          className={cn(
-                            "group flex cursor-pointer items-center gap-3 rounded-md px-2.5 py-2 transition-colors",
-                            isSelected
-                              ? "bg-[var(--c-active)]"
-                              : "hover:bg-[var(--c-hover)]",
-                          )}
+                          className="group"
                         >
                           {/* Emerald Preview Button */}
                           <button
@@ -539,7 +535,7 @@ export function VoiceCatalog({
                               </button>
                             )}
                           </div>
-                        </div>
+                        </ListRow>
                       );
                     })}
                   </div>

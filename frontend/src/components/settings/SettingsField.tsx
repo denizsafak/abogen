@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import type { SettingSchemaItem } from "../../api/types";
 import { isModifiedFromDefault, useSettings } from "../../lib/settings";
-import { parseTextSettingValue } from "../../lib/settingsCore";
+import { getSettingOptions, parseTextSettingValue, settingValuesEqual } from "../../lib/settingsCore";
 import { FolderPicker } from "../FolderPicker";
 import {
   Badge,
@@ -53,19 +53,50 @@ const NUMERIC_SLIDERS: Record<string, NumericSliderSpec> = {
   speed: { min: 0.5, max: 3.0, step: 0.05, unit: "x", presets: [0.85, 1.0, 1.15, 1.25] },
   supertonic_speed: { min: 0.7, max: 2.0, step: 0.05, unit: "x", presets: [0.9, 1.0, 1.15] },
   supertonic_total_steps: { min: 2, max: 15, step: 1, unit: " steps", presets: [4, 5, 8, 12] },
-  silence_between_chapters: { min: 0.0, max: 6.0, step: 0.25, unit: "s", presets: [0.5, 1.5, 2.0, 3.0] },
+  silence_between_chapters: { min: 0.0, max: 10.0, step: 0.25, unit: "s", presets: [0.5, 1.5, 2.0, 3.0] },
   chapter_intro_delay: { min: 0.0, max: 4.0, step: 0.25, unit: "s", presets: [0.0, 0.5, 1.0, 1.5] },
-  max_subtitle_words: { min: 5, max: 150, step: 5, unit: " words", presets: [15, 30, 50, 80] },
-  speaker_analysis_threshold: { min: 1, max: 20, step: 1, unit: " lines", presets: [2, 3, 5, 10] },
-  llm_timeout: { min: 5, max: 120, step: 5, unit: "s", presets: [15, 30, 60] },
-  log_window_max_lines: { min: 200, max: 10000, step: 200, unit: " lines", presets: [500, 2000, 5000] },
+  max_subtitle_words: { min: 1, max: 500, step: 5, unit: " words", presets: [15, 30, 50, 80] },
+  speaker_analysis_threshold: { min: 1, max: 25, step: 1, unit: " lines", presets: [2, 3, 5, 10] },
+  llm_timeout: { min: 1, max: 120, step: 5, unit: "s", presets: [15, 30, 60] },
+  log_window_max_lines: { min: 100, max: 10000, step: 200, unit: " lines", presets: [500, 2000, 5000] },
 };
+
+/**
+ * The one settings group title: a semibold heading at setting-title
+ * weight with a hairline rule filling the rest of the row, so groups
+ * read as clear sections that separate cleanly from the fields under
+ * them. Used by the Settings page category groups and the New page
+ * book-settings groups alike - never hand-roll group titles per page.
+ */
+export function SettingsGroupHeading({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 pb-4">
+      <h3 className="text-xs font-semibold tracking-tight text-[var(--c-ink-3)]">
+        {children}
+      </h3>
+      <span className="h-px flex-1 bg-[var(--c-border)]" aria-hidden="true" />
+    </div>
+  );
+}
 
 export interface SettingsFieldProps {
   item: SettingSchemaItem;
   categoryLabel?: string;
   speakerPresetNames?: string[];
   llmModelChoices?: { id: string; label?: string }[];
+  /**
+   * Controlled per-book override mode. When `value` + `onValueChange` are
+   * given, the field reads/writes the caller's local override instead of
+   * the global store - but it still renders the exact same control from
+   * the same schema definition (title, help, options, range). The
+   * override stays separate from the global value; the restore button
+   * returns it to `restoreValue` (the current global value), not to the
+   * schema default. Omit both to bind the field to the shared store.
+   */
+  value?: unknown;
+  onValueChange?: (next: unknown) => void;
+  /** Global value this override restores to (defaults to the schema default). */
+  restoreValue?: unknown;
 }
 
 /**
@@ -87,16 +118,23 @@ export function SettingsField({
   categoryLabel,
   speakerPresetNames = [],
   llmModelChoices = [],
+  value: controlledValue,
+  onValueChange,
+  restoreValue,
 }: SettingsFieldProps) {
   const { values, setValue } = useSettings();
   const [sliderPreview, setSliderPreview] = useState<number | null>(null);
-  const value = values[item.key];
+  const controlled = onValueChange !== undefined;
+  const value = controlled ? controlledValue : values[item.key];
   const title = item.label || item.description || item.key;
   const help =
     item.help_text ||
     (item.label && item.description !== item.label ? item.description : "");
 
-  const commit = (next: unknown) => void setValue(item.key, next);
+  const commit = (next: unknown) => {
+    if (controlled) onValueChange(next);
+    else void setValue(item.key, next);
+  };
 
   const renderControl = () => {
     // 1. Boolean -> Switch (commits immediately)
@@ -209,34 +247,36 @@ export function SettingsField({
       );
     }
 
-    // 5. Segmented control for compact 2-3 choice enums
-    const optionKeys = item.valid_values ?? (item.option_labels ? Object.keys(item.option_labels) : null);
-    if (SEGMENTED_KEYS.has(item.key) && optionKeys && optionKeys.length <= 3) {
-      const current = String(value ?? item.default ?? optionKeys[0]);
+    // 5. Segmented control for compact 2-3 choice enums. Options come
+    // only from the schema definition (shared `getSettingOptions`), so
+    // every page showing this setting lists identical choices.
+    const settingOptions = getSettingOptions(item);
+    if (SEGMENTED_KEYS.has(item.key) && settingOptions.length > 0 && settingOptions.length <= 3) {
+      const current = String(value ?? item.default ?? settingOptions[0].value);
       return (
         <SegmentedControl
           ariaLabel={title}
           value={current}
           onChange={commit}
-          options={optionKeys.map((opt) => ({
-            value: opt,
-            label: item.option_labels?.[opt]?.split("(")[0]?.trim() ?? opt,
+          options={settingOptions.map((opt) => ({
+            value: opt.value,
+            label: opt.label.split("(")[0]?.trim() ?? opt.value,
           }))}
         />
       );
     }
 
     // 6. Select dropdown
-    if ((item.widget === "select" || item.valid_values) && optionKeys) {
+    if ((item.widget === "select" || item.valid_values) && settingOptions.length > 0) {
       return (
         <Select
           value={String(value ?? item.default ?? "")}
           onChange={(e) => commit(e.target.value)}
           aria-label={title}
         >
-          {optionKeys.map((v) => (
-            <option key={v} value={v}>
-              {item.option_labels?.[v] ?? v}
+          {settingOptions.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
             </option>
           ))}
         </Select>
@@ -334,6 +374,10 @@ export function SettingsField({
           onSave={async (text) => {
             const parsed = parseTextSettingValue(item, text);
             if (!parsed.ok) return parsed.error;
+            if (controlled) {
+              onValueChange(parsed.value);
+              return true;
+            }
             return setValue(item.key, parsed.value);
           }}
         />
@@ -357,6 +401,10 @@ export function SettingsField({
         onSave={async (text) => {
           const parsed = parseTextSettingValue(item, text);
           if (!parsed.ok) return parsed.error;
+          if (controlled) {
+            onValueChange(parsed.value);
+            return true;
+          }
           return setValue(item.key, parsed.value);
         }}
       />
@@ -364,12 +412,19 @@ export function SettingsField({
   };
 
   const isToggle = item.widget === "toggle" || item.type === "bool";
-  const modified = isModifiedFromDefault(item, value);
+  // Store mode compares against the schema default; override mode
+  // compares against the current global value it can restore to.
+  const modified = controlled
+    ? !settingValuesEqual(value ?? restoreValue, restoreValue ?? item.default)
+    : isModifiedFromDefault(item, value);
 
   return (
     <div
       className={cn(
-        "flex gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0",
+        // First/last rows drop their outer padding so the surrounding
+        // container's own padding is the only inset on every edge:
+        // top and bottom then match the left/right edges exactly.
+        "flex gap-3 border-b border-[var(--c-border)] py-4 first:pt-0 last:border-b-0 last:pb-0",
         // Toggles stay on the title row at every width (switch right-aligned);
         // other controls stack below the label on mobile for full width.
         isToggle
@@ -385,7 +440,7 @@ export function SettingsField({
           <RestoreDefaultButton
             title={title}
             visible={modified}
-            onRestore={() => commit(item.default)}
+            onRestore={() => commit(controlled ? (restoreValue ?? item.default) : item.default)}
           />
           {categoryLabel && <Badge>{categoryLabel}</Badge>}
         </div>

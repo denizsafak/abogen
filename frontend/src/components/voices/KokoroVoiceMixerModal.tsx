@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   Copy,
   Download,
   Loader2,
+  Pencil,
   Play,
   Plus,
   Search,
-  SlidersHorizontal,
   Square,
   Trash2,
   Upload,
@@ -16,10 +18,22 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import type { VoiceCatalogItem } from "../../api/types";
+import { prefersReducedMotion } from "../../lib/motion";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Checkbox, Input, Modal, ModalFooter, Slider, cn } from "../ui";
+import {
+  Button,
+  Checkbox,
+  Input,
+  ListRow,
+  Modal,
+  ModalFooter,
+  Slider,
+  cn,
+  useDialog,
+} from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
+import { GenderIcon, LanguageFlagIcon } from "./VoiceIcons";
 import { buildKokoroFormula, type KokoroProfileEntry } from "./voiceUtils";
 
 const KOKORO_LANGUAGES = [
@@ -46,7 +60,10 @@ const ISO_TO_KOKORO_LETTER: Record<string, string> = {
   zh: "z",
 };
 
-const SEGMENT_OPACITIES = ["bg-[var(--c-accent)]", "bg-[var(--c-accent)]/75", "bg-[var(--c-accent)]/55", "bg-[var(--c-accent)]/35"];
+/** Starter weights for a brand-new mix, so Preview works immediately. */
+const DEFAULT_WEIGHTS: Record<string, number> = { af_heart: 0.5, af_bella: 0.5 };
+
+const MIX_NAME_RE = /^[\w\- ]+$/;
 
 function normalizeKokoroLangCode(raw?: string): string {
   const cleaned = (raw || "a").trim().toLowerCase();
@@ -66,6 +83,47 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/**
+ * One mix being edited in this session. Saved mixes get a draft lazily on
+ * first edit; brand-new mixes are drafts from creation. `touched` marks
+ * real edits, so a pristine auto-created mix can close without prompting.
+ */
+interface MixDraft {
+  name: string;
+  language: string;
+  weights: Record<string, number>;
+  touched: boolean;
+}
+
+function weightsFromEntry(entry: KokoroProfileEntry): Record<string, number> {
+  const weights: Record<string, number> = {};
+  for (const [vid, w] of entry.voices ?? []) {
+    if (vid && Number(w) > 0) weights[vid] = Number(w);
+  }
+  return weights;
+}
+
+function pairsFromWeights(weights: Record<string, number>): [string, number][] {
+  return Object.entries(weights)
+    .filter(([, w]) => w > 0)
+    .sort((a, b) => b[1] - a[1]);
+}
+
+/** Names contained in an import payload (wrapper, flat map, or single mix). */
+function importedNames(data: Record<string, unknown>): string[] {
+  if (data && typeof data === "object" && "abogen_voice_profiles" in data) {
+    const inner = data.abogen_voice_profiles;
+    if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+      return Object.keys(inner as Record<string, unknown>);
+    }
+    return [];
+  }
+  if ("voices" in data && ("name" in data || "language" in data || "provider" in data)) {
+    return [String(data.name || "Imported Mix").trim()];
+  }
+  return Object.keys(data);
+}
+
 export interface KokoroVoiceMixerModalProps {
   open: boolean;
   onClose: () => void;
@@ -77,8 +135,14 @@ export interface KokoroVoiceMixerModalProps {
 }
 
 /**
- * Minimal, modern Kokoro Voice Mixer with visual proportional blend bar,
- * reliable JSON import/export with conflict resolution, and live auditioning.
+ * Kokoro Voice Mixer, mirroring the desktop mixer's state model: every
+ * mix keeps its own unsaved edits while you switch between mixes; dirty
+ * rows are tinted with a "*" prefix and a per-row Save button; renaming,
+ * duplicating, deleting, clearing, importing over existing mixes, and
+ * closing with unsaved changes all go through the shared dialog system.
+ * A brand-new mix appears in the list immediately as an unsaved item and
+ * disappears again if discarded. Opening the mixer starts no TTS engine:
+ * audio preview runs only when the user presses Preview.
  */
 export function KokoroVoiceMixerModal({
   open,
@@ -90,7 +154,9 @@ export function KokoroVoiceMixerModal({
   onUseProfile,
 }: KokoroVoiceMixerModalProps) {
   const queryClient = useQueryClient();
-  const { success, error: toastError } = useToast();
+  const { success, error: toastError, toasts } = useToast();
+  const hasToast = toasts.some((t) => !t.closing);
+  const { confirm, alert, prompt } = useDialog();
   const { playingKey, loadingKey, togglePreview } = useVoicePreview();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -104,78 +170,125 @@ export function KokoroVoiceMixerModal({
     return entries;
   }, [profiles]);
 
-  const profileNames = useMemo(() => Object.keys(kokoroProfiles).sort(), [kokoroProfiles]);
+  // Stored (insertion) order for selection fallbacks and backend
+  // identity; the DISPLAY order below is one unified natural-name
+  // sort across saved and unsaved mixes alike.
+  const savedNames = useMemo(() => Object.keys(kokoroProfiles), [kokoroProfiles]);
+  const profilesRef = useRef(kokoroProfiles);
+  profilesRef.current = kokoroProfiles;
 
-  const [selectedName, setSelectedName] = useState<string | null>(null);
-  const [draftName, setDraftName] = useState("");
-  const [language, setLanguage] = useState("a");
-  const [weights, setWeights] = useState<Record<string, number>>({});
+  const [drafts, setDrafts] = useState<Record<string, MixDraft>>({});
+  const [newNames, setNewNames] = useState<string[]>([]);
+  // The pristine mix seeded automatically on open when nothing is
+  // saved yet. It does not count as unsaved work until the user edits
+  // or renames it; explicitly created mixes always count.
+  const [seededNewName, setSeededNewName] = useState<string | null>(null);
+  const [pendingScrollMix, setPendingScrollMix] = useState<string | null>(null);
+  // Voice to centre in the voice list on open (first enabled voice of
+  // the mix being opened, e.g. via Edit on the Voices page).
+  const [pendingVoiceCenter, setPendingVoiceCenter] = useState<string | null>(null);
+  // Display order by creation ("added order"): seeded from the stored
+  // order on open, appended to on create/duplicate/import, and never
+  // reordered by saving, editing, or renaming - so rows never jump.
+  const [orderedNames, setOrderedNames] = useState<string[]>([]);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [voiceFilter, setVoiceFilter] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
-  const [pendingImport, setPendingImport] = useState<{
-    parsed: Record<string, unknown>;
-    conflicts: string[];
-  } | null>(null);
 
-  const applyProfileEntry = (name: string | null, sourceMap: Record<string, KokoroProfileEntry>) => {
-    if (!name || !sourceMap[name]) {
-      setSelectedName(null);
-      setDraftName("");
-      setLanguage("a");
-      setWeights({ af_heart: 0.6, af_bella: 0.4 });
-      setDirty(false);
-      return;
+  const isNewKey = (key: string) => newNames.includes(key);
+  const allNames = useMemo(
+    () => [...savedNames, ...newNames.filter((n) => !savedNames.includes(n))],
+    [savedNames, newNames]
+  );
+  // The rendered order: creation sequence (orderedNames), with any
+  // mix not yet tracked appended after it in stored/creation order.
+  const displayNames = useMemo(() => {
+    const valid = new Set(allNames);
+    const ordered = orderedNames.filter((n) => valid.has(n));
+    const missing = allNames.filter((n) => !ordered.includes(n));
+    return [...ordered, ...missing];
+  }, [orderedNames, allNames]);
+
+  const snapshotDraft = (key: string): MixDraft => {
+    const entry = profilesRef.current[key];
+    if (entry) {
+      return {
+        name: key,
+        language: normalizeKokoroLangCode(entry.language),
+        weights: weightsFromEntry(entry),
+        touched: false,
+      };
     }
-    const entry = sourceMap[name];
-    const nextWeights: Record<string, number> = {};
-    for (const [vid, w] of entry.voices ?? []) {
-      if (vid && Number(w) > 0) nextWeights[vid] = Number(w);
-    }
-    setSelectedName(name);
-    setDraftName(name);
-    setLanguage(normalizeKokoroLangCode(entry.language));
-    setWeights(nextWeights);
-    setDirty(false);
+    return { name: key, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false };
   };
 
+  const uniqueNewName = (existing: string[]): string => {
+    const taken = new Set(existing);
+    if (!taken.has("New Mix")) return "New Mix";
+    let n = 2;
+    while (taken.has(`New Mix ${n}`)) n += 1;
+    return `New Mix ${n}`;
+  };
+
+  // Fresh session state on every open: select the requested (or first)
+  // saved mix, or seed one pristine unsaved mix when nothing is saved.
   useEffect(() => {
     if (!open) {
       setImportError(null);
-      setPendingImport(null);
       return;
     }
-    if (initialProfileName && kokoroProfiles[initialProfileName]) {
-      applyProfileEntry(initialProfileName, kokoroProfiles);
-    } else if (profileNames.length > 0 && !selectedName) {
-      applyProfileEntry(profileNames[0], kokoroProfiles);
-    } else if (profileNames.length === 0) {
-      applyProfileEntry(null, kokoroProfiles);
+    setDrafts({});
+    setVoiceFilter("");
+    const saved = Object.keys(profilesRef.current);
+    const firstEnabledVoiceOf = (weights: Record<string, number>): string | null =>
+      kokoroVoices.find((v) => (weights[v.id] ?? 0) > 0)?.id ??
+      Object.keys(weights).find((id) => weights[id] > 0) ??
+      null;
+    if (initialProfileName && profilesRef.current[initialProfileName]) {
+      setNewNames([]);
+      setSeededNewName(null);
+      setOrderedNames([...saved]);
+      setSelectedKey(initialProfileName);
+      setPendingScrollMix(initialProfileName);
+      setPendingVoiceCenter(
+        firstEnabledVoiceOf(weightsFromEntry(profilesRef.current[initialProfileName]))
+      );
+    } else if (saved.length > 0) {
+      setNewNames([]);
+      setSeededNewName(null);
+      setOrderedNames([...saved]);
+      setSelectedKey(saved[0]);
+      setPendingVoiceCenter(
+        firstEnabledVoiceOf(weightsFromEntry(profilesRef.current[saved[0]]))
+      );
+    } else {
+      const name = uniqueNewName(saved);
+      setNewNames([name]);
+      setSeededNewName(name);
+      setOrderedNames([name]);
+      setDrafts({ [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false } });
+      setSelectedKey(name);
+      setPendingVoiceCenter(firstEnabledVoiceOf({ ...DEFAULT_WEIGHTS }));
     }
+    // Runs once per open transition; profiles are read via the ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialProfileName]);
 
-  const activePairs = useMemo<[string, number][]>(
-    () =>
-      Object.entries(weights)
-        .filter(([, w]) => w > 0)
-        .sort((a, b) => b[1] - a[1]),
-    [weights]
-  );
+  const currentDraft: MixDraft | null = useMemo(() => {
+    if (!selectedKey) return null;
+    return drafts[selectedKey] ?? snapshotDraft(selectedKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedKey, drafts]);
 
+  const weights = currentDraft?.weights ?? {};
+  const activePairs = useMemo(() => pairsFromWeights(weights), [weights]);
   const totalWeight = useMemo(
     () => activePairs.reduce((acc, [, w]) => acc + w, 0),
     [activePairs]
   );
-
   const formula = useMemo(() => buildKokoroFormula(activePairs), [activePairs]);
-
-  const voiceMap = useMemo(() => {
-    const map = new Map<string, VoiceCatalogItem>();
-    for (const v of kokoroVoices) map.set(v.id, v);
-    return map;
-  }, [kokoroVoices]);
 
   const filteredVoices = useMemo(() => {
     const q = voiceFilter.trim().toLowerCase();
@@ -187,116 +300,474 @@ export function KokoroVoiceMixerModal({
             .includes(q)
         )
       : kokoroVoices;
-    return [...list].sort((a, b) => {
-      const aActive = (weights[a.id] ?? 0) > 0 ? 0 : 1;
-      const bActive = (weights[b.id] ?? 0) > 0 ? 0 : 1;
-      if (aActive !== bActive) return aActive - bActive;
-      return (a.display_name || a.id).localeCompare(b.display_name || b.id);
+    // Catalog order, exactly as the desktop mixer receives it from
+    // `get_voices("kokoro")`: grouped by language (af_*, am_*, bf_*, ...)
+    // and stable - toggling a voice never moves its row. Filtering
+    // preserves this order.
+    return list;
+  }, [kokoroVoices, voiceFilter]);
+
+  /**
+   * Enabled-voice navigation pills: counts of enabled voices currently
+   * scrolled out of view above/below the voice list viewport. The list
+   * is long (54 voices) and stays in catalog order, so enabled voices
+   * are often off-screen; the pills jump straight to the nearest one.
+   */
+  const voiceListRef = useRef<HTMLDivElement | null>(null);
+  const [enabledNav, setEnabledNav] = useState({ above: 0, below: 0 });
+
+  const enabledRenderedVoices = useMemo(
+    () => filteredVoices.filter((v) => (weights[v.id] ?? 0) > 0),
+    [filteredVoices, weights]
+  );
+
+  const rowContentBox = useCallback((container: HTMLElement, row: HTMLElement) => {
+    const cRect = container.getBoundingClientRect();
+    const rRect = row.getBoundingClientRect();
+    const top = rRect.top - cRect.top + container.scrollTop;
+    return { top, bottom: top + rRect.height };
+  }, []);
+
+  const measureEnabledNav = useCallback(() => {
+    const container = voiceListRef.current;
+    if (!container) return;
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+    let above = 0;
+    let below = 0;
+    for (const voice of enabledRenderedVoices) {
+      const row = container.querySelector<HTMLElement>(`[data-voice-id="${voice.id}"]`);
+      if (!row) continue;
+      const { top, bottom } = rowContentBox(container, row);
+      if (bottom <= viewTop + 4) above += 1;
+      else if (top >= viewBottom - 4) below += 1;
+    }
+    setEnabledNav((prev) =>
+      prev.above === above && prev.below === below ? prev : { above, below }
+    );
+  }, [enabledRenderedVoices, rowContentBox]);
+
+  useEffect(() => {
+    measureEnabledNav();
+  }, [measureEnabledNav]);
+
+  /** Centre a voice row in the list viewport (clamped to the scroll range). */
+  const centerRowInList = useCallback(
+    (container: HTMLElement, row: HTMLElement) => {
+      const { top, bottom } = rowContentBox(container, row);
+      const rowHeight = bottom - top;
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const centered = top - Math.max(0, (container.clientHeight - rowHeight) / 2);
+      container.scrollTo({
+        top: Math.min(maxScroll, Math.max(0, centered)),
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    },
+    [rowContentBox]
+  );
+
+  const scrollToEnabled = (direction: "above" | "below") => {
+    const container = voiceListRef.current;
+    if (!container) return;
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+    const entries: { row: HTMLElement; top: number; bottom: number }[] = [];
+    for (const voice of enabledRenderedVoices) {
+      const row = container.querySelector<HTMLElement>(`[data-voice-id="${voice.id}"]`);
+      if (row) entries.push({ row, ...rowContentBox(container, row) });
+    }
+    const target =
+      direction === "below"
+        ? entries.find((b) => b.top >= viewBottom - 4)
+        : [...entries].reverse().find((b) => b.bottom <= viewTop + 4);
+    if (!target) return;
+    centerRowInList(container, target.row);
+  };
+
+  // On open, centre the first enabled voice of the opened mix in the
+  // voice list (e.g. when coming from Edit on the Voices page). Wait
+  // out the modal entrance animation first so the measurement uses
+  // settled layout instead of mid-animation rects.
+  useEffect(() => {
+    if (!pendingVoiceCenter) return;
+    const timer = window.setTimeout(() => {
+      const container = voiceListRef.current;
+      const row = container?.querySelector<HTMLElement>(
+        `[data-voice-id="${pendingVoiceCenter}"]`
+      );
+      if (!container || !row) return;
+      centerRowInList(container, row);
+      setPendingVoiceCenter(null);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [pendingVoiceCenter, filteredVoices, centerRowInList]);
+
+  /**
+   * Every mix that is not saved yet: edited saved mixes and all new
+   * mixes, except the untouched mix seeded automatically on open.
+   * These drive the footer warning, the close confirmation, and the
+   * Save (n) & Use Mix count.
+   */
+  const unsavedKeys = useMemo(() => {
+    const unsaved: string[] = [];
+    for (const name of savedNames) if (drafts[name]) unsaved.push(name);
+    for (const name of newNames) {
+      if (name === seededNewName && !drafts[name]?.touched) continue;
+      unsaved.push(name);
+    }
+    return unsaved;
+  }, [savedNames, newNames, drafts, seededNewName]);
+
+  /** How many mixes Save & Use will write: all unsaved, plus the selected mix when it still needs its first save. */
+  const saveAndUseCount =
+    unsavedKeys.length +
+    (selectedKey &&
+    !unsavedKeys.includes(selectedKey) &&
+    (isNewKey(selectedKey) || Boolean(drafts[selectedKey]))
+      ? 1
+      : 0);
+
+  const updateCurrentDraft = (mutate: (draft: MixDraft) => MixDraft) => {
+    if (!selectedKey) return;
+    setDrafts((prev) => {
+      const base = prev[selectedKey] ?? snapshotDraft(selectedKey);
+      const next = mutate({ ...base, weights: { ...base.weights } });
+      return { ...prev, [selectedKey]: { ...next, touched: true } };
     });
-  }, [kokoroVoices, voiceFilter, weights]);
+  };
 
   const setVoiceWeight = (voiceId: string, nextWeight: number) => {
-    setWeights((prev) => {
-      const copy = { ...prev };
-      if (nextWeight <= 0) {
-        delete copy[voiceId];
-      } else {
-        copy[voiceId] = Math.min(1, Math.max(0.01, Math.round(nextWeight * 100) / 100));
-      }
-      return copy;
+    updateCurrentDraft((draft) => {
+      const weights = { ...draft.weights };
+      if (nextWeight <= 0) delete weights[voiceId];
+      else weights[voiceId] = Math.min(1, Math.max(0.01, Math.round(nextWeight * 100) / 100));
+      return { ...draft, weights };
     });
-    setDirty(true);
   };
 
-  const handleEqualize = () => {
+  const handleReset = async () => {
     if (activePairs.length === 0) return;
-    const share = Math.round((1 / activePairs.length) * 100) / 100;
-    const next: Record<string, number> = {};
-    for (const [vid] of activePairs) {
-      next[vid] = Math.max(0.05, share);
-    }
-    setWeights(next);
-    setDirty(true);
+    const ok = await confirm({
+      title: "Reset all voices?",
+      description: "Every voice weight in this mix returns to zero. Nothing is saved yet: cancelling the mixer restores the saved version.",
+      confirmLabel: "Reset all",
+      destructive: true,
+    });
+    if (!ok) return;
+    updateCurrentDraft((draft) => ({ ...draft, weights: {} }));
   };
 
-  const handleSave = async (): Promise<string | null> => {
-    const name = draftName.trim();
-    if (!name) {
-      toastError("Enter a name for this voice mix.");
+  const validateMixName = (raw: string, excludeKey: string | null): string | null => {
+    const name = raw.trim();
+    if (!name) return "Enter a name for this voice mix.";
+    if (!MIX_NAME_RE.test(name)) {
+      return "Mix names can use letters, numbers, spaces, hyphens, and underscores.";
+    }
+    if (name !== excludeKey && allNames.includes(name)) {
+      return `A voice mix named "${name}" already exists.`;
+    }
+    return null;
+  };
+
+  const publishProfiles = (nextProfiles: Record<string, unknown> | undefined) => {
+    if (nextProfiles) {
+      queryClient.setQueryData(["voice-profiles"], { profiles: nextProfiles });
+    }
+    void queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
+  };
+
+  /**
+   * Save one mix (selected or not). Returns its saved name, or null.
+   * With `silent`, per-mix notifications are suppressed so batch saves
+   * (Save & Use) report once at the end instead.
+   */
+  const saveMix = async (
+    key: string,
+    options?: { silent?: boolean; alsoSaving?: string[] }
+  ): Promise<string | null> => {
+    const draft = key === selectedKey && currentDraft ? currentDraft : (drafts[key] ?? snapshotDraft(key));
+    // The mix's own current name is never a duplicate of itself, whether
+    // it is already saved or still an unsaved list item.
+    const nameProblem = validateMixName(draft.name, key);
+    if (nameProblem) {
+      if (!options?.silent) toastError(nameProblem);
       return null;
     }
-    if (!/^[\w\- ]+$/.test(name)) {
-      toastError("Mix names can use letters, numbers, spaces, hyphens, and underscores.");
+    const pairs = pairsFromWeights(draft.weights);
+    if (pairs.length === 0) {
+      if (!options?.silent) toastError("Select at least one voice with a weight above zero.");
       return null;
     }
-    if (activePairs.length === 0) {
-      toastError("Select at least one voice with a weight above zero.");
-      return null;
+    // New mixes are stored at their creation-order position among
+    // saved mixes, so saving (even out of order) never moves rows.
+    let position: number | undefined;
+    if (isNewKey(key)) {
+      const futureSaved = new Set([...savedNames, ...(options?.alsoSaving ?? []), key]);
+      const seq = orderedNames.filter((n) => futureSaved.has(n));
+      const idx = seq.indexOf(key);
+      position = idx >= 0 ? idx : undefined;
     }
-    setSaving(true);
+    setSavingKey(key);
     try {
-      await api.saveVoiceProfile({
-        name,
-        original_name: selectedName && selectedName !== name ? selectedName : undefined,
+      const res = await api.saveVoiceProfile({
+        name: draft.name.trim(),
         provider: "kokoro",
-        language,
-        voices: activePairs,
+        language: draft.language,
+        voices: pairs,
+        ...(position !== undefined ? { position } : {}),
       });
-      await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
-      setSelectedName(name);
-      setDirty(false);
-      success(`Saved voice mix "${name}".`);
-      return name;
+      publishProfiles(res.profiles as Record<string, unknown>);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      if (isNewKey(key)) {
+        setNewNames((prev) => prev.filter((n) => n !== key));
+      }
+      setSelectedKey(draft.name.trim());
+      if (key === seededNewName) setSeededNewName(null);
+      if (!options?.silent) success(`Saved voice mix "${draft.name.trim()}".`);
+      return draft.name.trim();
     } catch (err) {
-      toastError(err instanceof Error ? err.message : "Could not save voice mix.");
+      if (!options?.silent) {
+        toastError(err instanceof Error ? err.message : "Could not save voice mix.");
+      }
       return null;
     } finally {
-      setSaving(false);
+      setSavingKey(null);
     }
   };
 
-  const handleDelete = async (name: string) => {
+  const removeNewMix = (key: string) => {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setNewNames((prev) => prev.filter((n) => n !== key));
+    setOrderedNames((prev) => prev.filter((n) => n !== key));
+    if (key === selectedKey) {
+      const fallback =
+        savedNames[0] ?? newNames.find((n) => n !== key) ?? null;
+      if (fallback) {
+        setSelectedKey(fallback);
+      } else {
+        const name = uniqueNewName(savedNames);
+        setNewNames([name]);
+        setOrderedNames((prev) => [...prev, name]);
+        setSeededNewName(name);
+        setDrafts({ [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false } });
+        setSelectedKey(name);
+      }
+    }
+  };
+
+  const selectAfterRemoval = (removed: string): string | null => {
+    const remainingSaved = savedNames.filter((n) => n !== removed);
+    if (remainingSaved.length > 0) return remainingSaved[0];
+    const remainingNew = newNames.filter((n) => n !== removed);
+    return remainingNew[0] ?? null;
+  };
+
+  const handleDelete = async (key: string) => {
+    if (isNewKey(key)) {
+      const ok = await confirm({
+        title: `Discard unsaved mix "${key}"?`,
+        description: "This mix was never saved and will be removed from the list.",
+        confirmLabel: "Discard mix",
+        destructive: true,
+      });
+      if (ok) removeNewMix(key);
+      return;
+    }
+    const hasDraft = Boolean(drafts[key]);
+    const ok = await confirm({
+      title: `Delete mix "${key}"?`,
+      description: hasDraft
+        ? "The saved mix will be deleted and its unsaved edits discarded. This cannot be undone."
+        : "The saved mix will be permanently deleted. This cannot be undone.",
+      confirmLabel: "Delete mix",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
-      await api.deleteVoiceProfile(name);
-      await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
-      success(`Deleted mix "${name}".`);
-      if (selectedName === name) {
-        const remaining = profileNames.filter((n) => n !== name);
-        applyProfileEntry(remaining[0] ?? null, kokoroProfiles);
+      const res = await api.deleteVoiceProfile(key);
+      publishProfiles(res.profiles as Record<string, unknown>);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      success(`Deleted mix "${key}".`);
+      setOrderedNames((prev) => prev.filter((n) => n !== key));
+      if (key === selectedKey) {
+        const fallback = selectAfterRemoval(key);
+        if (fallback) setSelectedKey(fallback);
+        else {
+          const name = uniqueNewName(savedNames.filter((n) => n !== key));
+          setNewNames([name]);
+          setOrderedNames((prev) => [...prev, name]);
+          setSeededNewName(name);
+          setDrafts({ [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false } });
+          setSelectedKey(name);
+        }
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not delete mix.");
     }
   };
 
-  const handleDuplicate = async (name: string) => {
-    const copyName = `${name}_copy`;
+  const handleDuplicate = async (key: string) => {
+    if (isNewKey(key) || drafts[key]) {
+      await alert({
+        title: "Unsaved changes",
+        description: "Please save the mix before duplicating it.",
+        confirmLabel: "OK",
+      });
+      return;
+    }
+    const base = `${key}_duplicate`;
+    let copyName = base;
+    let counter = 1;
+    while (allNames.includes(copyName)) {
+      counter += 1;
+      copyName = `${base}${counter - 1}`;
+    }
     try {
-      await api.duplicateVoiceProfile(name, copyName);
-      await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
-      success(`Duplicated "${name}" as "${copyName}".`);
+      const srcIndex = savedNames.indexOf(key);
+      const res = await api.duplicateVoiceProfile(
+        key,
+        copyName,
+        srcIndex >= 0 ? srcIndex + 1 : undefined
+      );
+      publishProfiles(res.profiles as Record<string, unknown>);
+      // The copy sits directly under the original in the list.
+      setOrderedNames((prev) => {
+        const copy = [...prev];
+        const at = copy.indexOf(key);
+        if (at >= 0) copy.splice(at + 1, 0, copyName);
+        else copy.push(copyName);
+        return copy;
+      });
+      success(`Duplicated "${key}" as "${copyName}".`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not duplicate mix.");
     }
   };
 
-  const runImport = async (parsed: Record<string, unknown>, replaceExisting: boolean) => {
-    setImportError(null);
-    const res = await api.importVoiceProfiles(parsed, replaceExisting);
-    await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
+  const handleRename = async (key: string) => {
+    if (!isNewKey(key) && drafts[key]) {
+      await alert({
+        title: "Unsaved changes",
+        description: "Please save the mix before renaming it. Use the Save button on its row first.",
+        confirmLabel: "OK",
+      });
+      return;
+    }
+    const renamed = await prompt({
+      title: "Rename voice mix",
+      description: `Current name: ${key}`,
+      inputLabel: "Mix name",
+      inputInitialValue: key,
+      confirmLabel: "Rename",
+      validateInput: (value) => validateMixName(value, key),
+    });
+    if (renamed === null) return;
+    const name = renamed.trim();
+    if (name === key) return;
 
-    if (res.conflicts && res.conflicts.length > 0 && !replaceExisting) {
-      setPendingImport({ parsed, conflicts: res.conflicts });
-      if (res.imported.length > 0) {
-        const firstNew = res.imported[0];
-        const nextMap = res.profiles as Record<string, KokoroProfileEntry>;
-        if (nextMap[firstNew]) applyProfileEntry(firstNew, nextMap);
-        success(`Imported ${res.imported.length} new mix(es). Confirm overwrite for ${res.conflicts.length} existing mix(es).`);
-      }
+    if (isNewKey(key)) {
+      // Renaming makes the mix explicitly the user's, so it counts as
+      // unsaved work from now on even if it was the seeded mix.
+      if (key === seededNewName) setSeededNewName(null);
+      setNewNames((prev) => prev.map((n) => (n === key ? name : n)));
+      setOrderedNames((prev) => prev.map((n) => (n === key ? name : n)));
+      setDrafts((prev) => {
+        const draft = prev[key];
+        if (!draft) return prev;
+        const next = { ...prev };
+        delete next[key];
+        next[name] = { ...draft, name };
+        return next;
+      });
+      if (key === selectedKey) setSelectedKey(name);
       return;
     }
 
-    setPendingImport(null);
+    const entry = kokoroProfiles[key];
+    if (!entry) return;
+    try {
+      const res = await api.saveVoiceProfile({
+        name,
+        original_name: key,
+        provider: "kokoro",
+        language: normalizeKokoroLangCode(entry.language),
+        voices: pairsFromWeights(weightsFromEntry(entry)),
+      });
+      publishProfiles(res.profiles as Record<string, unknown>);
+      setOrderedNames((prev) => prev.map((n) => (n === key ? name : n)));
+      if (key === selectedKey) setSelectedKey(name);
+      success(`Renamed mix "${key}" to "${name}".`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not rename mix.");
+    }
+  };
+
+  const handleNewMix = async () => {
+    const suggestion = uniqueNewName(allNames);
+    const name = await prompt({
+      title: "New voice mix",
+      description: "Name the mix, then adjust its voices. It appears in the list right away as unsaved.",
+      inputLabel: "Mix name",
+      inputInitialValue: suggestion,
+      confirmLabel: "Create mix",
+      validateInput: (value) => validateMixName(value, null),
+    });
+    if (name === null) return;
+    const trimmed = name.trim();
+    setNewNames((prev) => [...prev, trimmed]);
+    setOrderedNames((prev) => [...prev, trimmed]);
+    setDrafts((prev) => ({
+      ...prev,
+      [trimmed]: { name: trimmed, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false },
+    }));
+    setSelectedKey(trimmed);
+    setPendingScrollMix(trimmed);
+  };
+
+  // Bring a newly created mix into view once its row has committed:
+  // on desktop it may sit below the saved-list viewport, on mobile
+  // below the modal body's fold.
+  useEffect(() => {
+    if (!pendingScrollMix) return;
+    const row = document.querySelector(`[data-mix-name="${pendingScrollMix}"]`);
+    if (!row) return;
+    row.scrollIntoView({
+      block: "center",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+    setPendingScrollMix(null);
+  }, [pendingScrollMix, allNames]);
+
+  const runImport = async (parsed: Record<string, unknown>, replaceExisting: boolean) => {
+    setImportError(null);
+    const res = await api.importVoiceProfiles(parsed, replaceExisting);
+    publishProfiles(res.profiles as Record<string, unknown>);
+
+    if (res.conflicts && res.conflicts.length > 0 && !replaceExisting) {
+      // Lost a race with the pre-check: confirm the overwrite now.
+      const ok = await confirm({
+        title: "Overwrite existing mixes?",
+        description: `${res.conflicts.join(", ")} already exist. Replace them with the imported versions?`,
+        confirmLabel: "Overwrite",
+        destructive: true,
+      });
+      if (ok) return runImport(parsed, true);
+      setImportError(null);
+      return;
+    }
+
     if (!res.imported || res.imported.length === 0) {
       const msg = res.errors?.[0] || "No voice mixes were imported.";
       setImportError(msg);
@@ -304,17 +775,27 @@ export function KokoroVoiceMixerModal({
       return;
     }
 
-    const nextMap = res.profiles as Record<string, KokoroProfileEntry>;
-    const firstImported = res.imported.find((n) => (nextMap[n]?.provider || "kokoro") === "kokoro") ?? res.imported[0];
-    if (firstImported && nextMap[firstImported]) {
-      applyProfileEntry(firstImported, nextMap);
-    }
-    success(`Imported ${res.imported.length} voice ${res.imported.length === 1 ? "mix" : "mixes"}: ${res.imported.join(", ")}.`);
+    // Imported mixes replace any local drafts for the same names.
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const name of res.imported) delete next[name];
+      return next;
+    });
+    setNewNames((prev) => prev.filter((n) => !res.imported.includes(n)));
+    setOrderedNames((prev) => [
+      ...prev,
+      ...res.imported.filter((n) => !prev.includes(n)),
+    ]);
+    const firstImported =
+      res.imported.find((n) => n in kokoroProfiles || savedNames.includes(n)) ?? res.imported[0];
+    if (firstImported) setSelectedKey(firstImported);
+    success(
+      `Imported ${res.imported.length} voice ${res.imported.length === 1 ? "mix" : "mixes"}: ${res.imported.join(", ")}.`
+    );
   };
 
   const handleImportFile = async (file: File) => {
     setImportError(null);
-    setPendingImport(null);
     let parsed: unknown;
     try {
       const text = await file.text();
@@ -331,8 +812,21 @@ export function KokoroVoiceMixerModal({
       toastError(msg);
       return;
     }
+    const data = parsed as Record<string, unknown>;
+    const conflicts = importedNames(data).filter((n) => savedNames.includes(n));
     try {
-      await runImport(parsed as Record<string, unknown>, false);
+      if (conflicts.length > 0) {
+        const ok = await confirm({
+          title: "Overwrite existing mixes?",
+          description: `${conflicts.join(", ")} already exist. Importing will replace ${conflicts.length === 1 ? "it" : "them"} with the imported version${conflicts.length === 1 ? "" : "s"}.`,
+          confirmLabel: "Overwrite and import",
+          destructive: true,
+        });
+        if (!ok) return;
+        await runImport(data, true);
+      } else {
+        await runImport(data, false);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Could not import voice mixes.";
       setImportError(msg);
@@ -340,29 +834,16 @@ export function KokoroVoiceMixerModal({
     }
   };
 
-  const handleExport = async (onlySelected = false) => {
-    if (profileNames.length === 0 && !dirty) {
-      toastError("Save at least one voice mix before exporting.");
-      return;
-    }
-    if (dirty && onlySelected) {
-      const saved = await handleSave();
-      if (!saved) return;
-    }
+  const downloadMixes = async (names: string[], label: string) => {
     setExporting(true);
     try {
-      const targetNames = onlySelected && selectedName ? [selectedName] : undefined;
-      const blob = await api.exportVoiceProfilesBlob(targetNames);
+      const blob = await api.exportVoiceProfilesBlob(names);
       const filename =
-        onlySelected && selectedName
-          ? `${selectedName.replace(/[^\w\-]+/g, "_")}.json`
+        names.length === 1
+          ? `${names[0].replace(/[^\w\-]+/g, "_")}.json`
           : "abogen-voice-mixes.json";
       triggerBlobDownload(blob, filename);
-      success(
-        targetNames
-          ? `Exported "${selectedName}".`
-          : `Exported ${profileNames.length} voice ${profileNames.length === 1 ? "mix" : "mixes"}.`
-      );
+      success(label);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to export voice mixes.");
     } finally {
@@ -370,130 +851,327 @@ export function KokoroVoiceMixerModal({
     }
   };
 
+  /** Export one mix from its row; unsaved mixes are saved first. */
+  const handleExportOne = async (key: string) => {
+    let savedName = key;
+    if (isNewKey(key) || (key === selectedKey && drafts[key]) || drafts[key]) {
+      const saved = await saveMix(key);
+      if (!saved) return;
+      savedName = saved;
+    }
+    await downloadMixes([savedName], `Exported "${savedName}".`);
+  };
+
+  const handleExportAll = async () => {
+    const invalid = savedNames.find((n) => pairsFromWeights(weightsFromEntry(kokoroProfiles[n])).length === 0);
+    if (invalid) {
+      toastError(`Mix "${invalid}" has no voices selected. Fix or delete it before exporting.`);
+      return;
+    }
+    if (savedNames.length === 0) {
+      toastError("Save at least one voice mix before exporting.");
+      return;
+    }
+    await downloadMixes(savedNames, `Exported ${savedNames.length} voice ${savedNames.length === 1 ? "mix" : "mixes"}.`);
+  };
+
+  /** Close only after dealing with unsaved work (desktop-mixer parity). */
+  const requestClose = async () => {
+    const lost = unsavedKeys;
+    if (lost.length === 0) {
+      setDrafts({});
+      setNewNames([]);
+      setSeededNewName(null);
+      onClose();
+      return;
+    }
+    const ok = await confirm({
+      title: "Discard unsaved mixes?",
+      description: `${lost.length === 1 ? `"${lost[0]} is` : `${lost.length} mixes (${lost.map((n) => `"${n}"`).join(", ")}) are`} not saved yet and will be lost. Save ${lost.length === 1 ? "it" : "them"} first if you want to keep ${lost.length === 1 ? "it" : "them"}.`,
+      confirmLabel: "Discard changes",
+      destructive: true,
+    });
+    if (!ok) return;
+    setDrafts({});
+    setNewNames([]);
+    setSeededNewName(null);
+    onClose();
+  };
+
+  /**
+   * Save every unsaved mix (not just the selected one), then use the
+   * selected mix. The button label shows the count: "Save (n) & Use Mix".
+   */
+  const handleSaveAndUse = async () => {
+    if (!selectedKey || !currentDraft) return;
+    const targetName = selectedKey;
+    const needsOwnSave =
+      !unsavedKeys.includes(targetName) &&
+      (isNewKey(targetName) || Boolean(drafts[targetName]));
+    const toSave = [...new Set([...(needsOwnSave ? [targetName] : []), ...unsavedKeys])];
+    const failures: string[] = [];
+    for (const key of toSave) {
+      const saved = await saveMix(key, { silent: true, alsoSaving: toSave });
+      if (!saved) failures.push(key);
+    }
+    if (failures.length > 0) {
+      toastError(
+        `Could not save: ${failures.join(", ")}. Fix those mixes and try again.`
+      );
+      return;
+    }
+    if (toSave.length > 0) {
+      success(
+        `Saved ${toSave.length} voice ${toSave.length === 1 ? "mix" : "mixes"}: ${toSave.join(", ")}.`
+      );
+    }
+    setDrafts({});
+    setNewNames([]);
+    setSeededNewName(null);
+    onUseProfile?.(targetName);
+    onClose();
+  };
+
+  // Persistent warning while any mix is not saved yet. Saving happens
+  // per row (the Save button on unsaved rows) or all at once via
+  // Save & Use; closing with unsaved mixes additionally asks for
+  // confirmation (see requestClose).
+  const footerStart =
+    unsavedKeys.length > 0 ? (
+      <span
+        role="status"
+        className="flex items-center gap-1.5 font-medium text-amber-600 dark:text-amber-400"
+      >
+        <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        Unsaved changes in: {unsavedKeys.join(", ")}
+      </span>
+    ) : (
+      <span>{selectedKey ? `Editing "${selectedKey}"` : "No mix selected"}</span>
+    );
+
   const footerContent = (
-    <ModalFooter
-      start={
-        <div className="text-xs text-[var(--c-ink-3)]">
-          {dirty ? "Unsaved edits" : selectedName ? `Editing "${selectedName}"` : "New unsaved mix"}
-        </div>
-      }
-    >
-      <Button variant="ghost" onClick={onClose}>
+    <ModalFooter start={<div className="text-xs text-[var(--c-ink-3)]">{footerStart}</div>}>
+      <Button variant="ghost" onClick={() => void requestClose()}>
         Cancel
-      </Button>
-      <Button variant="secondary" disabled={saving} onClick={() => void handleSave()}>
-        {saving ? "Saving..." : "Save Mix"}
       </Button>
       {onUseProfile && (
         <Button
           variant="primary"
-          disabled={saving}
-          onClick={async () => {
-            const savedName = dirty || !selectedName ? await handleSave() : selectedName;
-            if (savedName) {
-              onUseProfile(savedName);
-              onClose();
-            }
-          }}
+          disabled={!selectedKey || savingKey !== null}
+          onClick={() => void handleSaveAndUse()}
         >
-          Save &amp; Use Mix
+          {saveAndUseCount > 0 ? `Save (${saveAndUseCount}) & Use Mix` : "Save & Use Mix"}
         </Button>
       )}
     </ModalFooter>
   );
 
+  const rowActionClass =
+    "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-sm text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus";
+
+  // Language and preview live in the modal header, beside the title.
+  const headerActions = (
+    <>
+      <LanguageSelect
+        value={currentDraft?.language ?? "a"}
+        onChange={(val) => updateCurrentDraft((draft) => ({ ...draft, language: val }))}
+        options={KOKORO_LANGUAGES}
+        ariaLabel="Mix language"
+        className="w-44"
+      />
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={!formula}
+        onClick={() =>
+          currentDraft &&
+          void togglePreview("kokoro-mixer-preview", {
+            text: sampleText,
+            voice: formula,
+            language: currentDraft.language,
+            tts_provider: "kokoro",
+          })
+        }
+        className="h-9 text-xs"
+      >
+        {loadingKey === "kokoro-mixer-preview" ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : playingKey === "kokoro-mixer-preview" ? (
+          <Square className="h-3 w-3 fill-current text-[var(--c-accent)]" />
+        ) : (
+          <Play className="h-3.5 w-3.5 fill-current text-[var(--c-accent)]" />
+        )}
+        {playingKey === "kokoro-mixer-preview" ? "Stop" : "Preview Mix"}
+      </Button>
+    </>
+  );
+
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => void requestClose()}
       title="Kokoro Voice Mixer"
       subtitle="Blend multiple Kokoro voices with custom proportions to create your own narrator."
       maxWidth="max-w-4xl"
       footer={footerContent}
+      headerActions={headerActions}
+      bodyClassName="p-0"
     >
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
-        {/* Left: Saved Mixes + Import/Export */}
-        <div className="md:col-span-4 flex flex-col justify-between gap-4 border-b border-[var(--c-border)] pb-4 md:border-b-0 md:border-r md:pb-0 md:pr-5">
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
+      {/* Fixed desktop height (the previous natural maximum) so the
+          panel never grows or shrinks as mixes or voices are added;
+          the columns' scroll areas absorb the difference. The body
+          has no padding: the Saved Mixes panel sits flush to the
+          modal edges and its divider lines run edge to edge, and the
+          column divider runs from the header border straight to the
+          footer border. The modal body's own scrollbar-gutter
+          compensation (see Modal) supplies the right-hand inset. */}
+      <div className="grid grid-cols-1 md:h-[30rem] md:grid-cols-12">
+        {/* Left: Saved Mixes + Import/Export (flush panel, no outer padding) */}
+        <div className="flex min-h-0 flex-col border-b border-[var(--c-border)] md:col-span-4 md:border-b-0 md:border-r">
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--c-border)] px-4 py-3">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-                Saved Mixes ({profileNames.length})
+                Saved Mixes ({savedNames.length})
               </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setSelectedName(null);
-                  setDraftName(`Mix ${profileNames.length + 1}`);
-                  setLanguage("a");
-                  setWeights({ af_heart: 0.5, af_bella: 0.5 });
-                  setDirty(true);
-                }}
-                className="px-2 text-xs"
-              >
+              <Button size="sm" variant="ghost" onClick={() => void handleNewMix()} className="px-2 text-xs">
                 <Plus className="h-3.5 w-3.5" />
                 New
               </Button>
             </div>
 
-            <div className="max-h-72 overflow-y-auto divide-y divide-[var(--c-border)]/50">
-              {profileNames.length === 0 ? (
+            <div className="space-y-0.5 px-2 py-2 md:min-h-0 md:flex-1 md:overflow-y-auto">
+              {displayNames.length === 0 ? (
                 <div className="py-6 text-center text-xs text-[var(--c-ink-3)]">
-                  No saved mixes yet. Craft one on the right and click Save Mix.
+                  No mixes yet. Create one with New.
                 </div>
               ) : (
-                profileNames.map((name) => {
-                  const active = selectedName === name;
+                displayNames.map((name) => {
+                  const isNew = isNewKey(name);
+                  const dirty = Boolean(drafts[name]) || isNew;
                   const entry = kokoroProfiles[name];
-                  const count = entry?.voices?.length ?? 0;
+                  const savedWeights = entry ? weightsFromEntry(entry) : {};
+                  const invalid = !isNew && pairsFromWeights(savedWeights).length === 0;
+                  const voiceCount = isNew
+                    ? pairsFromWeights(drafts[name]?.weights ?? {}).length
+                    : pairsFromWeights(savedWeights).length;
+                  const mixLangCode = normalizeKokoroLangCode(
+                    drafts[name]?.language ?? entry?.language
+                  );
+                  const mixLangLabel =
+                    KOKORO_LANGUAGES.find((l) => l.code === mixLangCode)?.label ??
+                    mixLangCode;
+                  const active = selectedKey === name;
                   return (
-                    <div
+                    <ListRow
                       key={name}
-                      className={cn(
-                        "group flex items-center justify-between gap-2 rounded-sm px-2.5 py-2 transition-colors",
-                        active ? "bg-[var(--c-accent-soft)]" : "hover:bg-[var(--c-hover)]"
-                      )}
+                      active={active}
+                      dirty={dirty}
+                      invalid={invalid}
+                      onClick={() => setSelectedKey(name)}
+                      data-mix-name={name}
+                      className="group relative gap-2 px-2.5 py-1.5"
+                      aria-label={`${name}${dirty ? " (unsaved changes)" : ""}`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => applyProfileEntry(name, kokoroProfiles)}
-                        className="min-w-0 flex-1 text-left cursor-pointer"
-                      >
-                        <div className="truncate text-xs font-medium text-[var(--c-ink)]">
-                          {active && dirty ? `• ${name}` : name}
-                        </div>
-                        <div className="text-[11px] text-[var(--c-ink-3)]">
-                          {count} {count === 1 ? "voice" : "voices"}
-                        </div>
-                      </button>
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      {/* Reserve the icon zone instantly on hover/focus
+                          (no transition) so the overlaid buttons never
+                          cover truncated text; idle text uses full width. */}
+                      <span className="min-w-0 flex-1 text-left md:focus-within:pr-[7.5rem] md:group-hover:pr-[7.5rem]">
+                        <span className="block truncate text-xs font-medium text-[var(--c-ink)]">
+                          {dirty ? `* ${name}` : name}
+                        </span>
+                        <span className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
+                          <LanguageFlagIcon code={mixLangCode} label={mixLangLabel} />
+                          <span className="truncate">
+                            {isNew ? "Unsaved mix" : `${voiceCount} ${voiceCount === 1 ? "voice" : "voices"}`}
+                          </span>
+                        </span>
+                      </span>
+
+                      {dirty && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={savingKey === name}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void saveMix(name);
+                          }}
+                          className="h-7 shrink-0 px-2 text-[11px]"
+                        >
+                          {savingKey === name ? "Saving..." : "Save"}
+                        </Button>
+                      )}
+
+                      {/* While the row shows its Save button, no other
+                          row actions are shown at all. Otherwise the
+                          cluster overlays the row's right edge on
+                          hover-capable wide screens (opacity only, no
+                          layout animation, so no flicker/reflow) and
+                          the title/subtitle keep the full row width;
+                          on mobile and touch devices it stays in flow
+                          and visible. */}
+                      {!dirty && (
+                      <span className="flex shrink-0 items-center gap-0.5 md:absolute md:inset-y-0 md:right-0 md:pointer-events-none md:opacity-0 md:transition-opacity md:duration-[var(--duration-fast)] md:ease-[var(--ease-out)] md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:focus-within:pointer-events-auto md:focus-within:opacity-100 [@media(hover:none)]:static! [@media(hover:none)]:opacity-100! [@media(hover:none)]:pointer-events-auto!">
                         <button
                           type="button"
-                          onClick={() => void handleDuplicate(name)}
-                          title="Duplicate mix"
-                          aria-label={`Duplicate ${name}`}
-                          className="rounded-xs p-1 text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleExportOne(name);
+                          }}
+                          title={`Export "${name}"`}
+                          aria-label={`Export ${name}`}
+                          className={rowActionClass}
                         >
-                          <Copy className="h-3 w-3" />
+                          <Download className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDelete(name)}
-                          title="Delete mix"
-                          aria-label={`Delete ${name}`}
-                          className="rounded-xs p-1 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRename(name);
+                          }}
+                          title={`Rename "${name}"`}
+                          aria-label={`Rename ${name}`}
+                          className={rowActionClass}
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Pencil className="h-3.5 w-3.5" />
                         </button>
-                      </div>
-                    </div>
+                        {!isNew && !drafts[name] && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDuplicate(name);
+                            }}
+                            title={`Duplicate "${name}"`}
+                            aria-label={`Duplicate ${name}`}
+                            className={rowActionClass}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDelete(name);
+                          }}
+                          title={isNew ? `Discard "${name}"` : `Delete "${name}"`}
+                          aria-label={isNew ? `Discard ${name}` : `Delete ${name}`}
+                          className={cn(rowActionClass, "hover:bg-red-500/10 hover:text-red-500")}
+                        >
+                          {isNew ? <X className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        </button>
+                      </span>
+                      )}
+                    </ListRow>
                   );
                 })
               )}
             </div>
           </div>
 
-          <div className="space-y-2 border-t border-[var(--c-border)] pt-3">
+          <div className="shrink-0 border-t border-[var(--c-border)] px-4 py-3">
             <input
               ref={fileInputRef}
               type="file"
@@ -518,31 +1196,21 @@ export function KokoroVoiceMixerModal({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={exporting || profileNames.length === 0}
-                onClick={() => void handleExport(false)}
+                disabled={exporting || savedNames.length === 0}
+                onClick={() => void handleExportAll()}
                 className="flex-1 text-xs"
               >
                 <Download className="h-3.5 w-3.5" />
                 {exporting ? "Exporting..." : "Export All"}
               </Button>
             </div>
-            {selectedName && (
-              <button
-                type="button"
-                disabled={exporting}
-                onClick={() => void handleExport(true)}
-                className="w-full text-center text-[11px] text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
-              >
-                Export only "{selectedName}"
-              </button>
-            )}
           </div>
         </div>
 
         {/* Right: Mixer Workspace */}
-        <div className="md:col-span-8 space-y-4">
+        <div className="flex min-h-0 flex-col gap-4 pb-0 pl-5 pr-0 pt-4 md:col-span-8">
           {importError && (
-            <div className="flex items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
+            <div className="flex shrink-0 items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{importError}</span>
@@ -550,219 +1218,127 @@ export function KokoroVoiceMixerModal({
               <button
                 type="button"
                 onClick={() => setImportError(null)}
-                className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+                aria-label="Dismiss import error"
+                className="shrink-0 cursor-pointer opacity-70 hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
 
-          {pendingImport && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs">
-              <div className="min-w-0 flex-1 text-[var(--c-ink)]">
-                <span className="font-medium">Existing mix names found:</span>{" "}
-                {pendingImport.conflicts.join(", ")}. Replace them with the imported versions?
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setPendingImport(null)}
-                >
-                  Keep Existing
-                </Button>
-                <Button
-                  size="sm"
-                  variant="accent"
-                  onClick={() => void runImport(pendingImport.parsed, true)}
-                >
-                  Overwrite
-                </Button>
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-            <div className="sm:col-span-5 space-y-1">
-              <label className="text-[11px] font-medium text-[var(--c-ink-2)]">
-                Mix Name
-              </label>
-              <Input
-                value={draftName}
-                onChange={(e) => {
-                  setDraftName(e.target.value);
-                  setDirty(true);
-                }}
-                placeholder="e.g. Warm Storyteller"
-                className="h-9 text-xs"
-              />
-            </div>
-
-            <div className="sm:col-span-4 space-y-1">
-              <label className="text-[11px] font-medium text-[var(--c-ink-2)]">
-                Spoken Language
-              </label>
-              <LanguageSelect
-                value={language}
-                onChange={(val) => {
-                  setLanguage(val);
-                  setDirty(true);
-                }}
-                options={KOKORO_LANGUAGES}
-                ariaLabel="Mix language"
-              />
-            </div>
-
-            <div className="sm:col-span-3 flex items-end">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={!formula}
-                onClick={() =>
-                  void togglePreview("kokoro-mixer-preview", {
-                    text: sampleText,
-                    voice: formula,
-                    language,
-                    tts_provider: "kokoro",
-                  })
-                }
-                className="h-9 w-full text-xs"
-              >
-                {loadingKey === "kokoro-mixer-preview" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : playingKey === "kokoro-mixer-preview" ? (
-                  <Square className="h-3 w-3 fill-current text-[var(--c-accent)]" />
-                ) : (
-                  <Play className="h-3.5 w-3.5 fill-current text-[var(--c-accent)]" />
+          {/* Voice Search + batch actions + Sliders */}
+          <div className="flex min-h-0 flex-1 flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
+                <Input
+                  value={voiceFilter}
+                  onChange={(e) => setVoiceFilter(e.target.value)}
+                  placeholder="Search Kokoro voices by name or accent..."
+                  aria-label="Search Kokoro voices"
+                  className="pl-8 pr-8 text-xs"
+                />
+                {voiceFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setVoiceFilter("")}
+                    aria-label="Clear voice search"
+                    title="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] ds-focus"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 )}
-                {playingKey === "kokoro-mixer-preview" ? "Stop" : "Preview Mix"}
-              </Button>
-            </div>
-          </div>
-
-          {/* Visual Blend Ratio Bar + Chips */}
-          <div className="space-y-2 border-y border-[var(--c-border)] py-3">
-            {activePairs.length > 0 && (
-              <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-elevated)] gap-0.5">
-                {activePairs.map(([vid, w], i) => (
-                  <div
-                    key={vid}
-                    className={cn(
-                      "h-full transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)]",
-                      SEGMENT_OPACITIES[i % SEGMENT_OPACITIES.length]
-                    )}
-                    style={{ width: `${totalWeight > 0 ? (w / totalWeight) * 100 : 0}%` }}
-                  />
-                ))}
               </div>
-            )}
+              {activePairs.length > 0 && (
+                <Button size="sm" variant="ghost" onClick={() => void handleReset()} className="shrink-0 text-xs">
+                  Reset
+                </Button>
+              )}
+            </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              {activePairs.length === 0 ? (
-                <span className="text-xs text-[var(--c-ink-3)]">
-                  Pick voices below and adjust sliders to set each voice's share.
-                </span>
+            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={voiceListRef}
+              onScroll={measureEnabledNav}
+              className="max-h-[50vh] min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1 md:max-h-none"
+            >
+              {filteredVoices.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[var(--c-ink-3)]">
+                  No Kokoro voices match your search.
+                </div>
               ) : (
-                activePairs.map(([vid, w]) => {
-                  const pct = totalWeight > 0 ? Math.round((w / totalWeight) * 100) : 0;
-                  const label = voiceMap.get(vid)?.display_name || vid;
+                filteredVoices.map((v) => {
+                  const w = weights[v.id] ?? 0;
+                  const enabled = w > 0;
+                  const share = enabled && totalWeight > 0 ? Math.round((w / totalWeight) * 100) : 0;
                   return (
-                    <span
-                      key={vid}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--c-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--c-accent)]"
-                    >
-                      <span>
-                        {label} · {pct}%
+                    <ListRow key={v.id} active={enabled} data-voice-id={v.id} className="text-xs">
+                      <Checkbox
+                        checked={enabled}
+                        onChange={(e) => setVoiceWeight(v.id, e.target.checked ? 0.5 : 0)}
+                        aria-label={`Include ${v.display_name || v.id}`}
+                      />
+                      <div className="flex w-44 min-w-0 items-center gap-1.5 sm:w-52">
+                        <GenderIcon gender={v.gender} className="h-3.5 w-3.5" />
+                        <LanguageFlagIcon code={v.language} label={v.language_label} />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-[var(--c-ink)]">
+                            {v.display_name || v.id}
+                          </div>
+                          <div className="truncate text-[10.5px] text-[var(--c-ink-3)]">
+                            {v.language_label}
+                          </div>
+                        </div>
+                      </div>
+                      <Slider
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={w}
+                        onChange={(e) => setVoiceWeight(v.id, Number(e.target.value))}
+                        aria-label={`Weight for ${v.display_name || v.id}`}
+                        className="flex-1"
+                      />
+                      <span className="w-12 text-right font-mono text-[11px] tabular-nums text-[var(--c-ink-2)]">
+                        {enabled ? `${share}%` : "0%"}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setVoiceWeight(vid, 0)}
-                        aria-label={`Remove ${label}`}
-                        className="rounded-full p-0.5 hover:bg-[var(--c-accent)]/20 cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
+                    </ListRow>
                   );
                 })
               )}
-
-              {activePairs.length > 0 && (
-                <div className="ml-auto flex items-center gap-3">
-                  {activePairs.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={handleEqualize}
-                      className="inline-flex items-center gap-1 text-[11px] text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
-                    >
-                      <SlidersHorizontal className="h-3 w-3" />
-                      Equalize
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWeights({});
-                      setDirty(true);
-                    }}
-                    className="text-[11px] text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Voice Search + Sliders */}
-          <div className="space-y-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
-              <Input
-                value={voiceFilter}
-                onChange={(e) => setVoiceFilter(e.target.value)}
-                placeholder="Search Kokoro voices by name or accent..."
-                className="pl-8 text-xs"
-              />
             </div>
 
-            <div className="max-h-56 overflow-y-auto divide-y divide-[var(--c-border)]/50 pr-1">
-              {filteredVoices.map((v) => {
-                const w = weights[v.id] ?? 0;
-                const enabled = w > 0;
-                const share = enabled && totalWeight > 0 ? Math.round((w / totalWeight) * 100) : 0;
-                return (
-                  <div
-                    key={v.id}
-                    className="flex items-center gap-3 py-2 text-xs"
-                  >
-                    <Checkbox
-                      checked={enabled}
-                      onChange={(e) => setVoiceWeight(v.id, e.target.checked ? 0.5 : 0)}
-                      aria-label={`Include ${v.display_name || v.id}`}
-                    />
-                    <div className="min-w-0 w-36 sm:w-44">
-                      <div className="truncate font-medium text-[var(--c-ink)]">
-                        {v.display_name || v.id}
-                      </div>
-                      <div className="truncate text-[10.5px] text-[var(--c-ink-3)]">
-                        {v.language_label}
-                      </div>
-                    </div>
-                    <Slider
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={w}
-                      onChange={(e) => setVoiceWeight(v.id, Number(e.target.value))}
-                      className="flex-1"
-                    />
-                    <span className="w-12 text-right font-mono text-[11px] tabular-nums text-[var(--c-ink-2)]">
-                      {enabled ? `${share}%` : "0%"}
-                    </span>
-                  </div>
-                );
-              })}
+            {/* Navigation pills for enabled voices scrolled out of view */}
+            {enabledNav.above > 0 && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => scrollToEnabled("above")}
+                aria-label={`Scroll to ${enabledNav.above} enabled voice${enabledNav.above === 1 ? "" : "s"} above`}
+                title="Scroll to enabled voices above"
+                className="absolute left-1/2 top-2 z-10 h-8 w-8 -translate-x-1/2 rounded-full px-0"
+              >
+                <ArrowUp className="h-4 w-4" />
+              </Button>
+            )}
+            {enabledNav.below > 0 && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => scrollToEnabled("below")}
+                aria-label={`Scroll to ${enabledNav.below} enabled voice${enabledNav.below === 1 ? "" : "s"} below`}
+                title="Scroll to enabled voices below"
+                className={cn(
+                  "absolute left-1/2 z-10 h-8 w-8 -translate-x-1/2 rounded-full px-0 transition-[bottom] duration-[var(--duration-normal)] ease-[var(--ease-out)]",
+                  // Toasts render bottom-right over the list's lower
+                  // edge; lift the pill clear of them while one shows.
+                  hasToast ? "bottom-24" : "bottom-2"
+                )}
+              >
+                <ArrowDown className="h-4 w-4" />
+              </Button>
+            )}
             </div>
           </div>
         </div>

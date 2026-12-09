@@ -44,7 +44,7 @@ const DEFAULT_STUDIO_OPTIONS: StudioOptionsState = {
   language: "en-US",
   speed: 1.0,
   supertonic_total_steps: 8,
-  output_format: "m4b",
+  output_format: "wav",
   silence_between_chapters: 2.0,
   use_gpu: true,
   generate_epub3: false,
@@ -57,8 +57,21 @@ const DEFAULT_STUDIO_OPTIONS: StudioOptionsState = {
   output_folder: "",
 };
 
-function optionsFromSettings(settings?: Record<string, unknown>): StudioOptionsState {
+/**
+ * Seed per-book options from the shared settings store. Fallbacks come
+ * from the schema registry defaults (via `schemaByKey`) so this page can
+ * never disagree with Settings about a default; the hardcoded values in
+ * `DEFAULT_STUDIO_OPTIONS` remain only for the provider/voice/model,
+ * whose defaults are server-resolved (default voice, save mode).
+ */
+function optionsFromSettings(
+  settings?: Record<string, unknown>,
+  schemaByKey?: Map<string, { default: unknown }>
+): StudioOptionsState {
   if (!settings) return DEFAULT_STUDIO_OPTIONS;
+  const schemaDefault = (key: string): unknown => schemaByKey?.get(key)?.default;
+  const pick = <T,>(value: T | undefined, schemaKey: string, fallback: T): T =>
+    value !== undefined ? value : ((schemaDefault(schemaKey) ?? fallback) as T);
   return {
     tts_provider:
       typeof settings.default_tts_provider === "string" && settings.default_tts_provider
@@ -75,54 +88,77 @@ function optionsFromSettings(settings?: Record<string, unknown>): StudioOptionsS
     language:
       typeof settings.default_language === "string" && settings.default_language
         ? settings.default_language
-        : DEFAULT_STUDIO_OPTIONS.language,
-    speed: typeof settings.speed === "number" ? settings.speed : DEFAULT_STUDIO_OPTIONS.speed,
-    supertonic_total_steps:
+        : pick(undefined, "default_language", DEFAULT_STUDIO_OPTIONS.language),
+    speed: pick(
+      typeof settings.speed === "number" ? settings.speed : undefined,
+      "speed",
+      DEFAULT_STUDIO_OPTIONS.speed
+    ),
+    supertonic_total_steps: pick(
       typeof settings.supertonic_total_steps === "number"
         ? settings.supertonic_total_steps
-        : DEFAULT_STUDIO_OPTIONS.supertonic_total_steps,
+        : undefined,
+      "supertonic_total_steps",
+      DEFAULT_STUDIO_OPTIONS.supertonic_total_steps
+    ),
     output_format:
       typeof settings.output_format === "string" && settings.output_format
         ? settings.output_format
-        : DEFAULT_STUDIO_OPTIONS.output_format,
-    silence_between_chapters:
+        : pick(undefined, "output_format", DEFAULT_STUDIO_OPTIONS.output_format),
+    silence_between_chapters: pick(
       typeof settings.silence_between_chapters === "number"
         ? settings.silence_between_chapters
-        : DEFAULT_STUDIO_OPTIONS.silence_between_chapters,
-    use_gpu:
-      typeof settings.use_gpu === "boolean" ? settings.use_gpu : DEFAULT_STUDIO_OPTIONS.use_gpu,
-    generate_epub3:
-      typeof settings.generate_epub3 === "boolean"
-        ? settings.generate_epub3
-        : DEFAULT_STUDIO_OPTIONS.generate_epub3,
+        : undefined,
+      "silence_between_chapters",
+      DEFAULT_STUDIO_OPTIONS.silence_between_chapters
+    ),
+    use_gpu: pick(
+      typeof settings.use_gpu === "boolean" ? settings.use_gpu : undefined,
+      "use_gpu",
+      DEFAULT_STUDIO_OPTIONS.use_gpu
+    ),
+    generate_epub3: pick(
+      typeof settings.generate_epub3 === "boolean" ? settings.generate_epub3 : undefined,
+      "generate_epub3",
+      DEFAULT_STUDIO_OPTIONS.generate_epub3
+    ),
     subtitle_mode:
       typeof settings.subtitle_mode === "string" && settings.subtitle_mode
         ? settings.subtitle_mode
-        : DEFAULT_STUDIO_OPTIONS.subtitle_mode,
+        : pick(undefined, "subtitle_mode", DEFAULT_STUDIO_OPTIONS.subtitle_mode),
     subtitle_format:
       typeof settings.subtitle_format === "string" && settings.subtitle_format
         ? settings.subtitle_format
-        : DEFAULT_STUDIO_OPTIONS.subtitle_format,
-    replace_single_newlines:
+        : pick(undefined, "subtitle_format", DEFAULT_STUDIO_OPTIONS.subtitle_format),
+    replace_single_newlines: pick(
       typeof settings.replace_single_newlines === "boolean"
         ? settings.replace_single_newlines
-        : DEFAULT_STUDIO_OPTIONS.replace_single_newlines,
-    use_spacy_segmentation:
+        : undefined,
+      "replace_single_newlines",
+      DEFAULT_STUDIO_OPTIONS.replace_single_newlines
+    ),
+    use_spacy_segmentation: pick(
       typeof settings.use_spacy_segmentation === "boolean"
         ? settings.use_spacy_segmentation
-        : DEFAULT_STUDIO_OPTIONS.use_spacy_segmentation,
-    word_substitutions_enabled:
+        : undefined,
+      "use_spacy_segmentation",
+      DEFAULT_STUDIO_OPTIONS.use_spacy_segmentation
+    ),
+    word_substitutions_enabled: pick(
       typeof settings.word_substitutions_enabled === "boolean"
         ? settings.word_substitutions_enabled
-        : DEFAULT_STUDIO_OPTIONS.word_substitutions_enabled,
+        : undefined,
+      "word_substitutions_enabled",
+      DEFAULT_STUDIO_OPTIONS.word_substitutions_enabled
+    ),
     save_mode:
       typeof settings.save_mode === "string" && settings.save_mode
         ? settings.save_mode
-        : DEFAULT_STUDIO_OPTIONS.save_mode,
+        : pick(undefined, "save_mode", DEFAULT_STUDIO_OPTIONS.save_mode),
     output_folder:
       typeof settings.default_output_folder === "string"
         ? settings.default_output_folder
-        : DEFAULT_STUDIO_OPTIONS.output_folder,
+        : pick(undefined, "default_output_folder", DEFAULT_STUDIO_OPTIONS.output_folder),
   };
 }
 
@@ -170,7 +206,7 @@ export function NewAudiobookPage() {
   const [manualOverridesText, setManualOverridesText] = useState("");
   const [analyzingBusy, setAnalyzingBusy] = useState<string | null>(null);
 
-  const { values: settingValues, setValue: setSetting } = useSettings();
+  const { values: settingValues, setValue: setSetting, schemaByKey } = useSettings();
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -184,10 +220,19 @@ export function NewAudiobookPage() {
     staleTime: 60_000,
   });
 
+  // The feed endpoint answers 400 until a Calibre OPDS base URL is saved,
+  // so never call it unconfigured: opening this tab (or refocusing the
+  // window) must not produce repeated failed requests in the console.
+  const calibreConfig =
+    ((settingValues.integrations as Record<string, Record<string, unknown>> | undefined)
+      ?.calibre_opds ?? {}) as Record<string, unknown>;
+  const calibreConfigured = Boolean(String(calibreConfig.base_url ?? "").trim());
+
   const {
     data: calibreData,
     isLoading: calibreLoading,
     error: calibreError,
+    refetch: refetchCalibre,
   } = useQuery({
     queryKey: ["calibre-feed", calibreHref ?? "", calibreQuery.trim()],
     queryFn: () =>
@@ -195,8 +240,10 @@ export function NewAudiobookPage() {
         href: calibreHref,
         q: calibreQuery.trim() || undefined,
       }),
-    enabled: intakeTab === "calibre" && !stagedDraft,
+    enabled: intakeTab === "calibre" && !stagedDraft && calibreConfigured,
     retry: false,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
     // Keep the previous page of results on screen while the next one
     // loads instead of flashing back to the loading placeholder.
     placeholderData: keepPreviousData,
@@ -209,8 +256,8 @@ export function NewAudiobookPage() {
   // (see the effect below), and the panel's restore button resets a
   // field back to the current global default.
   const defaultOptions = useMemo(
-    () => optionsFromSettings(settingValues),
-    [settingValues]
+    () => optionsFromSettings(settingValues, schemaByKey),
+    [settingValues, schemaByKey]
   );
   const [options, setOptions] = useState<StudioOptionsState>(
     () => savedSession.options ?? DEFAULT_STUDIO_OPTIONS
@@ -225,10 +272,10 @@ export function NewAudiobookPage() {
       settingValues &&
       Object.keys(settingValues).length > 0
     ) {
-      setOptions(optionsFromSettings(settingValues));
+      setOptions(optionsFromSettings(settingValues, schemaByKey));
       setOptionsInitialized(true);
     }
-  }, [settingValues, optionsInitialized]);
+  }, [settingValues, schemaByKey, optionsInitialized]);
 
   // Fields still holding their previous global default follow the new
   // global default when it changes elsewhere (for example on the
@@ -605,12 +652,13 @@ export function NewAudiobookPage() {
                     if (file) void handleStageFile(file);
                   }}
                   className={cn(
-                    "group flex flex-col items-center justify-center rounded-lg border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] cursor-pointer ds-focus motion-reduce:transition-none",
+                    "abogen-shimmer-layer group flex flex-col items-center justify-center rounded-lg border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] cursor-pointer ds-focus motion-reduce:transition-none",
                     dragOver
                       ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/40"
                       : "border-[var(--c-border-strong)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-hover)]"
                   )}
                 >
+                  <span className="abogen-shimmer-sweep" aria-hidden="true" />
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -694,7 +742,9 @@ export function NewAudiobookPage() {
                     </Button>
                   </form>
 
-                  {calibreError ? (
+                  {!calibreConfigured ? (
+                    // No request is fired in this state (the query stays
+                    // disabled), so an unconfigured install never logs 400s.
                     <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-8 text-center space-y-3">
                       <BookOpen className="mx-auto h-6 w-6 text-[var(--c-ink-3)]" />
                       <div className="text-sm font-medium">Calibre OPDS not connected</div>
@@ -706,6 +756,26 @@ export function NewAudiobookPage() {
                           Open Settings
                         </Button>
                       </Link>
+                    </div>
+                  ) : calibreError ? (
+                    <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-8 text-center space-y-3">
+                      <BookOpen className="mx-auto h-6 w-6 text-[var(--c-ink-3)]" />
+                      <div className="text-sm font-medium">Calibre catalog could not be loaded</div>
+                      <p className="text-xs text-[var(--c-ink-2)]">
+                        {calibreError instanceof Error
+                          ? calibreError.message
+                          : "Check the OPDS URL and credentials in Settings, then try again."}
+                      </p>
+                      <div className="flex items-center justify-center gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => void refetchCalibre()}>
+                          Try again
+                        </Button>
+                        <Link to="/settings?section=folders">
+                          <Button size="sm" variant="ghost">
+                            Open Settings
+                          </Button>
+                        </Link>
+                      </div>
                     </div>
                   ) : calibreLoading && !calibreData ? (
                     <div className="py-10 text-center text-xs text-[var(--c-ink-2)]">
@@ -873,11 +943,7 @@ export function NewAudiobookPage() {
           open={chapterModalOpen}
           draftId={stagedDraft.id}
           initialChapters={stagedDraft.chapters}
-          providers={providers}
-          defaultProviderId={options.tts_provider}
-          defaultVoiceId={options.voice}
           speed={options.speed}
-          favoriteVoices={favoriteVoices}
           onClose={() => setChapterModalOpen(false)}
           onConfirm={handleConfirmChapters}
         />

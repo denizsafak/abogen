@@ -135,12 +135,35 @@ changes apply and persist immediately everywhere, validate against the
 schema before saving (rolling back with a clear error on failure), and
 notify once per setting (repeated changes update the same toast).
 Sliders commit when the adjustment ends; text inputs are deferred
-behind Save/Cancel. Adding a setting means adding the registry entry
-and placing `SettingsField` where it belongs. Per-book values on the
-New page are intentional overrides seeded from the globals: they stay
-local to the book until it is created, untouched fields follow global
-changes, and the shared restore button resets a field to the global
-default.
+behind Save/Cancel. Option lists and ranges come only from the schema
+(`getSettingOptions` in `lib/settingsCore.ts`); page code never keeps
+its own copy of a list or range. The server validates every write
+against the same registry and rejects unknown keys, wrong types, and
+out-of-range or not-allowed values.
+
+Adding a setting:
+
+1. Add one `Setting(...)` entry to `SETTINGS_REGISTRY` with key, type,
+   default, label, help text, and (for choices) `valid_values` +
+   `option_labels` or (for numbers) `min_value`/`max_value`.
+2. Place `SettingsField` with that schema item where it belongs. For a
+   slider, add a presentation-only entry (unit/presets) to
+   `NUMERIC_SLIDERS` in `SettingsField.tsx`; the range still comes
+   from the schema.
+
+Per-book overrides (the New page): a book does not copy global
+settings as "defaults". `BookSettingsPanel` renders the same schema
+fields through `SettingsField` in controlled override mode
+(`value`/`onValueChange`/`restoreValue`): identical titles, help,
+options and ranges, bound to a local per-book value that stays
+separate from the global one. Untouched fields follow global changes;
+the shared restore button returns a field to the current global value.
+Only the narrator voice/model and the provider-derived language list
+are custom controls, because their options come from the chosen TTS
+provider rather than the registry. No setting anywhere hides behind a
+collapsible "Advanced options" disclosure - the registry `advanced`
+flag is ignored by the web UI and every field shows flat, grouped by
+category.
 
 ## Connection gate and notifications
 

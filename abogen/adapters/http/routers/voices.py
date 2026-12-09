@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -24,7 +25,6 @@ from abogen.tts_plugin.plugin_manager import get_plugin_manager
 from abogen.tts_plugin.utils import get_voices, is_plugin_registered
 from abogen.voice_profiles import (
     delete_profile,
-    duplicate_profile,
     export_profiles_payload,
     import_profiles_detailed,
     load_profiles,
@@ -87,11 +87,24 @@ def get_voice_profiles() -> dict:
     return {"profiles": serialize_profiles()}
 
 
+_PROFILE_NAME_RE = re.compile(r"^[\w\- ]+$")
+
+
+def _validate_profile_name(name: str) -> None:
+    """Mix names share the desktop rule: letters, numbers, spaces, hyphens, underscores."""
+    if not name:
+        raise HTTPException(status_code=400, detail="Profile name is required")
+    if not _PROFILE_NAME_RE.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail="Profile name can only contain letters, numbers, spaces, underscores, and hyphens.",
+        )
+
+
 @router.post("/api/voices/profiles")
 def save_voice_profile(payload: VoiceProfileSaveRequest) -> dict:
     name = payload.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Profile name is required")
+    _validate_profile_name(name)
 
     profile: Any = payload.profile
     if profile is None:
@@ -118,9 +131,31 @@ def save_voice_profile(payload: VoiceProfileSaveRequest) -> dict:
         raise HTTPException(status_code=400, detail="Invalid profile payload")
 
     profiles = load_profiles()
+    # Renaming onto an existing mix would silently overwrite it; refuse.
+    # (Saving edits under the mix's own name, with no original_name,
+    # remains the normal update path.)
+    if (
+        name in profiles
+        and payload.original_name
+        and payload.original_name != name
+    ):
+        raise HTTPException(status_code=409, detail=f"A voice mix named '{name}' already exists.")
     if payload.original_name and payload.original_name in profiles and payload.original_name != name:
-        del profiles[payload.original_name]
-    profiles[name] = normalized
+        # Rename in place so the mix keeps its position in the stored
+        # order (delete-then-insert would move it to the end).
+        profiles = {
+            (name if key == payload.original_name else key): value
+            for key, value in profiles.items()
+        }
+    if payload.position is not None:
+        # Insert at the requested stored-order index so mixes keep the
+        # order they were added in, even when saved out of order.
+        profiles.pop(name, None)
+        items = list(profiles.items())
+        items.insert(max(0, min(payload.position, len(items))), (name, normalized))
+        profiles = dict(items)
+    else:
+        profiles[name] = normalized
     save_profiles(profiles)
     return {"profile": name, "profiles": serialize_profiles()}
 
@@ -134,9 +169,23 @@ def remove_voice_profile(name: str) -> dict:
 @router.post("/api/voices/profiles/{name}/duplicate")
 def duplicate_voice_profile(name: str, payload: VoiceProfileDuplicateRequest) -> dict:
     new_name = payload.name.strip()
-    if not new_name:
-        raise HTTPException(status_code=400, detail="New name is required")
-    duplicate_profile(name, new_name)
+    _validate_profile_name(new_name)
+    profiles = load_profiles()
+    if new_name in profiles:
+        raise HTTPException(status_code=409, detail=f"A voice mix named '{new_name}' already exists.")
+    if name not in profiles:
+        raise HTTPException(status_code=404, detail=f"Voice mix '{name}' not found.")
+    # Insert the copy directly under the original (or at the requested
+    # position) instead of appending it at the end of the stored order.
+    items = list(profiles.items())
+    src_index = next(i for i, (key, _) in enumerate(items) if key == name)
+    insert_at = (
+        payload.position
+        if payload.position is not None
+        else src_index + 1
+    )
+    items.insert(max(0, min(insert_at, len(items))), (new_name, profiles[name]))
+    save_profiles(dict(items))
     return {"profile": new_name, "profiles": serialize_profiles()}
 
 

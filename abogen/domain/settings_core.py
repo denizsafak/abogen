@@ -193,6 +193,26 @@ def _norm_prompt(value: Any, default: str) -> str:
     return candidate if candidate else default
 
 
+_SUBTITLE_MODE_VALUES = (
+    "Disabled", "Line", "Sentence", "Sentence + Comma",
+    "Sentence + Highlighting", "1 word", "2 words", "3 words",
+    "4 words", "5 words", "6 words", "7 words", "8 words",
+    "9 words", "10 words",
+)
+
+
+def _norm_subtitle_mode(value: Any, default: str) -> str:
+    """Canonical subtitle modes; legacy bare counts ("2") map to "2 words"."""
+    raw = str(value or "").strip()
+    if raw in _SUBTITLE_MODE_VALUES:
+        return raw
+    if raw.isdigit():
+        count = int(raw)
+        if 1 <= count <= 10:
+            return "1 word" if count == 1 else f"{count} words"
+    return default
+
+
 # ── Registry ─────────────────────────────────────────────────────────
 
 def _default_output_format() -> str:
@@ -369,13 +389,13 @@ SETTINGS_REGISTRY: list[Setting] = [
             keywords=("supertonic", "speed", "pace")),
 
     # ── Chapter handling ─────────────────────────────────────────
-    Setting("silence_between_chapters", float, 2.0, min_value=0.0,
+    Setting("silence_between_chapters", float, 2.0, min_value=0.0, max_value=10.0,
             category="chapters",
             label="Silence between chapters",
             description="Silence gap between chapters (seconds)",
             help_text="Adds a natural breathing pause (in seconds) between consecutive chapters.",
             keywords=("silence", "pause", "gap", "chapters")),
-    Setting("chapter_intro_delay", float, 0.5, min_value=0.0,
+    Setting("chapter_intro_delay", float, 0.5, min_value=0.0, max_value=4.0,
             category="chapters",
             label="Pause After Chapter Title",
             description="Delay after chapter heading (seconds)",
@@ -506,7 +526,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             help_text="Chooses which AI model helps decide ambiguous words or abbreviations when AI cleanup is enabled.",
             keywords=("llm", "model", "ai")),
     Setting("llm_timeout", float, lambda: _default_llm("llm_timeout") or 30.0,
-            min_value=1.0,
+            min_value=1.0, max_value=120.0,
             category="llm",
             label="LLM Request Timeout (s)",
             description="LLM request timeout",
@@ -702,6 +722,8 @@ SETTINGS_REGISTRY: list[Setting] = [
             keywords=("updates", "version", "startup")),
     Setting("subtitle_mode", str, "Sentence",
             gui_only=True,
+            valid_values=_SUBTITLE_MODE_VALUES,
+            normalizer=_norm_subtitle_mode,
             category="subtitles",
             ui_widget="select",
             label="Generate subtitles",
@@ -743,7 +765,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             label="Last Selected Profile",
             description="Last selected profile name",
             advanced=True),
-    Setting("log_window_max_lines", int, 2000, min_value=100,
+    Setting("log_window_max_lines", int, 2000, min_value=100, max_value=10000,
             gui_only=True,
             scope="pyqt",
             category="ui",
@@ -1043,24 +1065,48 @@ def normalize_setting_value(key: str, value: Any, defaults: Dict[str, Any]) -> A
 
 
 def validate_setting(key: str, value: Any) -> tuple[bool, str]:
-    """Validate a setting value against its schema. Returns (ok, error_message)."""
+    """Validate a setting value against its schema. Returns (ok, error_message).
+
+    Mirrors the frontend rules in `validateSettingValue`: the server is
+    the authority and rejects unknown keys, wrong types, and out-of-range
+    or not-allowed values (the client is never trusted alone).
+    """
     setting = _REGISTRY_BY_KEY.get(key)
     if setting is None:
         return False, f"Unknown setting: {key}"
-    if setting.type_ is str and setting.valid_values is not None:
-        v = str(value or "").strip()
-        if v and v not in setting.valid_values:
-            return False, f"Invalid value '{v}' for {key}. Allowed: {setting.valid_values}"
+    if setting.type_ is bool:
+        if not isinstance(value, bool):
+            return False, f"{key} must be on or off"
+        return True, ""
+    if setting.type_ is list:
+        if not isinstance(value, (list, tuple)):
+            return False, f"{key} must be a list"
+        return True, ""
+    if setting.type_ is str:
+        if value is not None and not isinstance(value, str):
+            return False, f"{key} must be text"
+        if setting.valid_values is not None:
+            v = str(value or "").strip()
+            if v and v not in setting.valid_values:
+                return False, f"Invalid value '{v}' for {key}. Allowed: {setting.valid_values}"
+        return True, ""
     if setting.type_ is int:
+        if isinstance(value, bool):
+            return False, f"Invalid integer value for {key}: {value!r}"
         try:
             iv = int(value)
         except (TypeError, ValueError):
+            return False, f"Invalid integer value for {key}: {value!r}"
+        # Reject non-integral numbers (e.g. 12.5) instead of truncating.
+        if isinstance(value, float) and not float(value).is_integer():
             return False, f"Invalid integer value for {key}: {value!r}"
         if setting.min_value is not None and iv < setting.min_value:
             return False, f"{key} must be >= {setting.min_value}, got {iv}"
         if setting.max_value is not None and iv > setting.max_value:
             return False, f"{key} must be <= {setting.max_value}, got {iv}"
     if setting.type_ is float:
+        if isinstance(value, bool):
+            return False, f"Invalid float value for {key}: {value!r}"
         try:
             fv = float(value)
         except (TypeError, ValueError):

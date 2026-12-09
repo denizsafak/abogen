@@ -89,7 +89,7 @@ export const STRINGS = {
     resetDefault: "Reset",
     chapterModalTitle: "Chapters & Text",
     chapterModalSubtitle:
-      "Pick which chapters to include, reorder them, edit text, or hear a quick sample.",
+      "Pick which chapters to include, reorder them, edit text, or check the spoken preview.",
     selectAll: "Select All",
     selectNone: "None",
     invertSelection: "Invert",

@@ -275,23 +275,31 @@ html.dark {
   }
 }
 
+/*
+ * Drop-box shimmer: a soft band of light travels diagonally from the
+ * top-left corner to the bottom-right over most of a slow cycle, then
+ * rests. The y translation is larger than the x translation because
+ * percentages resolve against the (much wider than tall) sweep element,
+ * which keeps the travel direction close to 45 degrees in typical
+ * drop-box proportions.
+ */
 @keyframes abogen-shimmer {
   0% {
-    transform: translate3d(-135%, -18%, 0);
+    transform: translate3d(-52%, -130%, 0);
     opacity: 0;
   }
-  12% {
+  16% {
     opacity: 1;
   }
-  44% {
+  55% {
     opacity: 1;
   }
-  56% {
-    transform: translate3d(135%, 18%, 0);
+  72% {
+    transform: translate3d(52%, 130%, 0);
     opacity: 0;
   }
   100% {
-    transform: translate3d(135%, 18%, 0);
+    transform: translate3d(52%, 130%, 0);
     opacity: 0;
   }
 }
@@ -513,28 +521,30 @@ input[type="range"]:disabled {
 
 .abogen-shimmer-sweep {
   position: absolute;
-  inset: -40% -25%;
+  inset: -60%;
   pointer-events: none;
+  /* Band axis (135deg, toward the bottom-right) matches the diagonal
+     travel direction of the keyframes above. */
   background: linear-gradient(
-    126deg,
-    transparent 38%,
-    rgba(255, 255, 255, 0.22) 48%,
-    rgba(201, 100, 66, 0.06) 51%,
-    rgba(255, 255, 255, 0.14) 54%,
-    transparent 64%
+    135deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.18) 46%,
+    rgba(201, 100, 66, 0.05) 50%,
+    rgba(255, 255, 255, 0.11) 54%,
+    transparent 66%
   );
-  animation: abogen-shimmer 7.6s cubic-bezier(0.25, 0.1, 0.25, 1) infinite;
+  animation: abogen-shimmer 13s cubic-bezier(0.45, 0, 0.2, 1) infinite;
   will-change: transform, opacity;
 }
 
 html.dark .abogen-shimmer-sweep {
   background: linear-gradient(
-    126deg,
-    transparent 38%,
-    rgba(255, 255, 255, 0.045) 48%,
-    rgba(217, 119, 87, 0.055) 51%,
-    rgba(255, 255, 255, 0.03) 54%,
-    transparent 64%
+    135deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.04) 46%,
+    rgba(217, 119, 87, 0.045) 50%,
+    rgba(255, 255, 255, 0.026) 54%,
+    transparent 66%
   );
 }
 

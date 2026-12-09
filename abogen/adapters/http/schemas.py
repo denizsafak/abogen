@@ -249,6 +249,9 @@ class DraftResponse(BaseModel):
 class VoiceProfileSaveRequest(BaseModel):
     name: str
     original_name: Optional[str] = None
+    # Optional stored-order index for a brand-new mix (insertion point
+    # among saved mixes); omitted keeps the mix's current slot.
+    position: Optional[int] = None
     profile: Optional[Dict[str, Any]] = None
     provider: str = "kokoro"
     language: str = "a"
@@ -260,6 +263,9 @@ class VoiceProfileSaveRequest(BaseModel):
 
 class VoiceProfileDuplicateRequest(BaseModel):
     name: str
+    # Optional stored-order index for the copy; defaults to directly
+    # after the original mix.
+    position: Optional[int] = None
 
 
 class VoiceProfileImportRequest(BaseModel):

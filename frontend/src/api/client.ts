@@ -306,10 +306,10 @@ export const api = {
       `/api/voices/profiles/${encodeURIComponent(name)}`,
       { method: "DELETE" }
     ),
-  duplicateVoiceProfile: (name: string, newName: string) =>
+  duplicateVoiceProfile: (name: string, newName: string, position?: number) =>
     apiFetch<{ profile: string; profiles: Record<string, Record<string, unknown>> }>(
       `/api/voices/profiles/${encodeURIComponent(name)}/duplicate`,
-      { method: "POST", body: JSON.stringify({ name: newName }) }
+      { method: "POST", body: JSON.stringify({ name: newName, position: position ?? null }) }
     ),
   importVoiceProfiles: (data: Record<string, unknown>, replaceExisting = false) =>
     apiFetch<{

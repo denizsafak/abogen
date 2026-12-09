@@ -67,6 +67,7 @@ export function Modal({
   maxWidth = "max-w-2xl",
   bodyClassName,
   footer,
+  headerActions,
   children,
 }: {
   open: boolean;
@@ -76,6 +77,13 @@ export function Modal({
   maxWidth?: string;
   bodyClassName?: string;
   footer?: React.ReactNode;
+  /**
+   * Optional controls that sit in the header row beside the close
+   * button (for example a language picker and a preview button that
+   * belong with the pop-up's title). They wrap below the title on
+   * narrow panels instead of squeezing it.
+   */
+  headerActions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const { mounted, closing } = usePresence(open, MODAL_EXIT_MS);
@@ -200,8 +208,12 @@ export function Modal({
           maxWidth,
         )}
       >
-        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--c-border)] px-5 py-4">
-          <div className="min-w-0">
+        {/* Title takes the first row with the close button pinned at
+            the top-right; header actions sit beside the close button
+            on wide panels and wrap to their own row below it on
+            narrow ones, so the close button never leaves the corner. */}
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--c-border)] px-5 py-4">
+          <div className="order-1 min-w-0 flex-1">
             <h3 id={titleId} className="text-[15px] font-semibold text-[var(--c-ink)]">
               {title}
             </h3>
@@ -211,14 +223,21 @@ export function Modal({
               </p>
             )}
           </div>
-          <IconButton
-            onClick={onClose}
-            aria-label="Close modal"
-            data-dismiss-focus=""
-            className="rounded-sm"
-          >
-            <X size={16} />
-          </IconButton>
+          {headerActions && (
+            <div className="order-3 flex w-full flex-wrap items-center gap-2 sm:order-2 sm:w-auto">
+              {headerActions}
+            </div>
+          )}
+          <div className="order-2 shrink-0 sm:order-3">
+            <IconButton
+              onClick={onClose}
+              aria-label="Close modal"
+              data-dismiss-focus=""
+              className="rounded-sm"
+            >
+              <X size={16} />
+            </IconButton>
+          </div>
         </div>
         <div
           ref={bodyRef}

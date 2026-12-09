@@ -34,7 +34,7 @@ import { api, type ProviderDescriptor, type SettingSchemaItem } from "../api/cli
 import type { ModelDownloadNotice } from "../api/sse";
 import { FolderPicker } from "../components/FolderPicker";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { SettingsField } from "../components/settings/SettingsField";
+import { SettingsField, SettingsGroupHeading } from "../components/settings/SettingsField";
 import { DeferredValueInput } from "../components/settings/DeferredValueInput";
 import {
   Badge,
@@ -261,6 +261,25 @@ const CUSTOM_SETTINGS_SEARCH_ITEMS: CustomSearchSetting[] = [
 
 const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
 
+// Human titles for schema categories, shown as group headings when a
+// Settings section spans more than one category.
+const CATEGORY_LABELS: Record<string, string> = {
+  ui: "Appearance",
+  output: "Output Files",
+  chapters: "Chapters & Pauses",
+  voice: "Voice",
+  subtitles: "Subtitles",
+  text: "Text Processing",
+  speakers: "Speakers",
+  normalization: "Text Normalization",
+  llm: "AI Cleanup",
+  substitutions: "Pronunciations & Substitutions",
+  integrations: "Integrations",
+  reader: "Reader",
+  performance: "Performance",
+  system: "System",
+};
+
 /**
  * Flat, scannable Settings workspace with zero hidden "advanced options" toggles
  * and clean visual controls across all categories.
@@ -324,9 +343,8 @@ export function SettingsPage({
   );
   const [llmOut, setLlmOut] = useState<string | null>(null);
 
-  // Advanced disclosure & Backup/Import state
-  const [advancedSections, setAdvancedSections] = useState<Record<string, boolean>>({});
-  const [absAdvancedOpen, setAbsAdvancedOpen] = useState(false);
+  // Backup/Import state (every setting is shown flat; there are no
+  // collapsible disclosure sections anywhere in Settings)
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [backupSummary, setBackupSummary] = useState<{
@@ -393,23 +411,16 @@ export function SettingsPage({
   const activeGroup =
     SETTINGS_SECTIONS.find((s) => s.id === activeSection) ?? SETTINGS_SECTIONS[0];
 
-  const sectionItems = useMemo(() => {
-    const out: SettingSchemaItem[] = [];
-    for (const cat of activeGroup.categories) {
-      for (const item of byCategory.get(cat) ?? []) {
-        out.push(item);
-      }
-    }
-    return out;
-  }, [activeGroup, byCategory]);
-
-  const primarySectionItems = useMemo(
-    () => sectionItems.filter((item) => !item.advanced),
-    [sectionItems]
-  );
-  const advancedSectionItems = useMemo(
-    () => sectionItems.filter((item) => Boolean(item.advanced)),
-    [sectionItems]
+  // Every schema item in the section renders flat, grouped by category
+  // with a small heading when the section spans several categories. The
+  // registry `advanced` flag is ignored by this page: no setting hides
+  // behind a disclosure anywhere in the app.
+  const groupedSectionItems = useMemo(
+    () =>
+      activeGroup.categories
+        .map((cat) => ({ category: cat, items: byCategory.get(cat) ?? [] }))
+        .filter((group) => group.items.length > 0),
+    [activeGroup, byCategory]
   );
 
   const sectionLabelForCategory = useMemo(() => {
@@ -839,56 +850,27 @@ export function SettingsPage({
                 </div>
               )}
 
-              {/* Primary Schema Fields + Collapsible Advanced Disclosure */}
-              {primarySectionItems.length > 0 && (
-                <div>
-                  {primarySectionItems.map((item) => (
-                    <SettingsField
-                      key={item.key}
-                      item={item}
-                      speakerPresetNames={speakerPresetNames}
-                      llmModelChoices={llmModels}
-                    />
-                  ))}
-                </div>
-              )}
-
-              {advancedSectionItems.length > 0 && (
-                <div className="border-t border-[var(--c-border)] pt-3">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAdvancedSections((prev) => ({
-                        ...prev,
-                        [activeSection]: !prev[activeSection],
-                      }))
-                    }
-                    className="flex w-full items-center justify-between py-1.5 text-left text-xs font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
-                  >
-                    <span>
-                      Advanced options ({advancedSectionItems.length})
-                    </span>
-                    <ChevronRight
-                      className={cn(
-                        "h-4 w-4 transition-transform",
-                        advancedSections[activeSection] && "rotate-90"
-                      )}
-                    />
-                  </button>
-                  {advancedSections[activeSection] && (
-                    <div className="mt-2 border-t border-[var(--c-border)]/70">
-                      {advancedSectionItems.map((item) => (
-                        <SettingsField
-                          key={item.key}
-                          item={item}
-                          speakerPresetNames={speakerPresetNames}
-                          llmModelChoices={llmModels}
-                        />
-                      ))}
-                    </div>
+              {/* All schema fields for this section, flat and grouped by
+                  category - nothing hides behind a disclosure. */}
+              {groupedSectionItems.map((group) => (
+                <div key={group.category}>
+                  {groupedSectionItems.length > 1 && (
+                    <SettingsGroupHeading>
+                      {CATEGORY_LABELS[group.category] ?? group.category}
+                    </SettingsGroupHeading>
                   )}
+                  <div>
+                    {group.items.map((item) => (
+                      <SettingsField
+                        key={item.key}
+                        item={item}
+                        speakerPresetNames={speakerPresetNames}
+                        llmModelChoices={llmModels}
+                      />
+                    ))}
+                  </div>
                 </div>
-              )}
+              ))}
 
               {/* Audio & Defaults: LLM Model Fetch & Test */}
               {activeSection === "audio" && (
@@ -1151,21 +1133,10 @@ export function SettingsPage({
                     )}
 
                     <div className="border-t border-[var(--c-border)]/70 pt-3">
-                      <button
-                        type="button"
-                        onClick={() => setAbsAdvancedOpen((v) => !v)}
-                        className="flex w-full items-center justify-between py-1 text-left text-xs font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
-                      >
-                        <span>Advanced Audiobookshelf options</span>
-                        <ChevronRight
-                          className={cn(
-                            "h-4 w-4 transition-transform",
-                            absAdvancedOpen && "rotate-90"
-                          )}
-                        />
-                      </button>
-                      {absAdvancedOpen && (
-                        <div className="mt-3 space-y-3">
+                      <h4 className="pb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                        Delivery options
+                      </h4>
+                      <div className="space-y-3">
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <DeferredValueInput
                               label="Collection ID (optional)"
@@ -1221,8 +1192,7 @@ export function SettingsPage({
                               </div>
                             ))}
                           </div>
-                        </div>
-                      )}
+                      </div>
                     </div>
                   </div>
 

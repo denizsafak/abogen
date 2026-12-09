@@ -811,6 +811,47 @@ export function Slider({
   );
 }
 
+/**
+ * The one list-item container, shared by the Voices catalog rows, the
+ * Voice Mixer saved-mixes list, and mixer voice rows: identical item
+ * padding, hover fill, and active fill everywhere. `dirty` (unsaved
+ * edits) tints the row amber and `invalid` (a saved mix with no voices)
+ * tints it red; dirty wins over active so unsaved state is always
+ * visible, matching the desktop mixer's yellow/red row backgrounds.
+ * A dirty row that is also active uses the stronger hover tint, so
+ * selection reads through the amber instead of flattening it.
+ */
+export function ListRow({
+  active = false,
+  dirty = false,
+  invalid = false,
+  className,
+  children,
+  onClick,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & {
+  active?: boolean;
+  dirty?: boolean;
+  invalid?: boolean;
+}) {
+  return (
+    <div
+      onClick={onClick}
+      className={cn(
+        "flex items-center gap-3 rounded-md px-2.5 py-2 transition-colors",
+        onClick && "cursor-pointer",
+        active ? "bg-[var(--c-active)]" : onClick && "hover:bg-[var(--c-hover)]",
+        dirty && (active ? "bg-amber-500/20" : "bg-amber-500/12 hover:bg-amber-500/20"),
+        !dirty && invalid && "bg-red-500/12 hover:bg-red-500/20",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function ProgressBar({
   value,
   className,

@@ -129,6 +129,29 @@ export function parseTextSettingValue(
   return error ? { ok: false, error } : { ok: true, value: text };
 }
 
+export interface SettingOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * The option list for a setting, derived only from its schema definition
+ * (`valid_values`, falling back to the `option_labels` keys, with labels
+ * from `option_labels` when present). Every page that renders the same
+ * setting through this helper shows identical options - option lists are
+ * never duplicated in page code.
+ */
+export function getSettingOptions(item: SettingSchemaItem): SettingOption[] {
+  const values =
+    item.valid_values ??
+    (item.option_labels ? Object.keys(item.option_labels) : null);
+  if (!values) return [];
+  return values.map((value) => ({
+    value,
+    label: item.option_labels?.[value] ?? value,
+  }));
+}
+
 /** Human-readable rendering of a setting value (for notifications). */
 export function formatSettingValue(item: SettingSchemaItem, value: unknown): string {
   const current = value === undefined ? item.default : value;
