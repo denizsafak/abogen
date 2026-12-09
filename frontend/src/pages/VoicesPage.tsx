@@ -172,8 +172,8 @@ export function VoicesPage() {
         <VoiceCatalog
           providers={providers}
           profiles={profiles}
-          selectedProviderId={defaultProviderId}
-          selectedVoiceId={defaultVoiceId}
+          selectedProviderId={providersData ? defaultProviderId : undefined}
+          selectedVoiceId={providersData ? defaultVoiceId : undefined}
           favoriteVoices={favoriteVoices}
           sampleText={sampleText}
           supertonicSteps={supertonicSteps}

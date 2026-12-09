@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import ePub, { type Book, type NavItem, type Rendition } from "epubjs";
 import JSZip from "jszip";
 import {
@@ -13,9 +13,7 @@ import {
   Headphones,
   List,
   Loader2,
-  Maximize2,
   Mic2,
-  Minimize2,
   Pause,
   Play,
   Radio,
@@ -407,9 +405,8 @@ export function ReaderView({
   const persistTimerRef = useRef<number | null>(null);
 
   const [fullScreen, setFullScreen] = useState(false);
-  const [chaptersOpen, setChaptersOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
-  );
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [chaptersOpen, setChaptersOpen] = useState(false);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [viewMode, setViewMode] = useState<"synced" | "epub">("synced");
@@ -627,6 +624,35 @@ export function ReaderView({
       }
     }
   };
+
+  // Focus mode is entered from the player bar (?focus=1); the reader
+  // toolbar intentionally has no focus button of its own (Esc exits).
+  // Enter on the absent->present param transition (also covers clicking
+  // the player button while already on this route), and drop the param
+  // on exit so the next click re-triggers.
+  const prevFocusParamRef = useRef<string | null>(null);
+  useEffect(() => {
+    const focus = searchParams.get("focus");
+    const was = prevFocusParamRef.current;
+    prevFocusParamRef.current = focus;
+    if (focus === "1" && was !== "1" && !fullScreen) {
+      void toggleFullScreen();
+    }
+  }, [searchParams, fullScreen]);
+
+  const wasFullScreenRef = useRef(false);
+  useEffect(() => {
+    if (
+      wasFullScreenRef.current &&
+      !fullScreen &&
+      searchParams.get("focus") === "1"
+    ) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("focus");
+      setSearchParams(next, { replace: true });
+    }
+    wasFullScreenRef.current = fullScreen;
+  }, [fullScreen, searchParams, setSearchParams]);
 
   useEffect(() => {
     if (!appearanceOpen && !searchOpen) return;
@@ -942,7 +968,12 @@ export function ReaderView({
           {manifest.epub_url && (
             <Button
               size="sm"
-              variant={viewMode === "epub" ? "secondary" : "ghost"}
+              variant="ghost"
+              className={
+                viewMode === "epub"
+                  ? "text-[var(--c-accent)] hover:text-[var(--c-accent)]"
+                  : undefined
+              }
               onClick={() =>
                 setViewMode((m) => (m === "synced" ? "epub" : "synced"))
               }
@@ -958,7 +989,12 @@ export function ReaderView({
           {viewMode === "synced" && (
             <Button
               size="sm"
-              variant={searchOpen || Boolean(normalizedSearch) ? "secondary" : "ghost"}
+              variant="ghost"
+              className={
+                searchOpen || Boolean(normalizedSearch)
+                  ? "text-[var(--c-accent)] hover:text-[var(--c-accent)]"
+                  : undefined
+              }
               onClick={() => {
                 setAppearanceOpen(false);
                 if (searchOpen) {
@@ -976,7 +1012,12 @@ export function ReaderView({
 
           <Button
             size="sm"
-            variant={appearanceOpen ? "secondary" : "ghost"}
+            variant="ghost"
+            className={
+              appearanceOpen
+                ? "text-[var(--c-accent)] hover:text-[var(--c-accent)]"
+                : undefined
+            }
             onClick={() => {
               setSearchOpen(false);
               setAppearanceOpen((o) => !o);
@@ -989,25 +1030,12 @@ export function ReaderView({
 
           <Button
             size="sm"
-            variant={fullScreen ? "secondary" : "ghost"}
-            onClick={() => void toggleFullScreen()}
-            title={
-              fullScreen ? STRINGS.reader.exitFullScreen : STRINGS.reader.fullScreen
+            variant="ghost"
+            className={
+              chaptersOpen
+                ? "text-[var(--c-accent)] hover:text-[var(--c-accent)]"
+                : undefined
             }
-            aria-label={
-              fullScreen ? STRINGS.reader.exitFullScreen : STRINGS.reader.fullScreen
-            }
-          >
-            {fullScreen ? (
-              <Minimize2 className="h-4 w-4" />
-            ) : (
-              <Maximize2 className="h-4 w-4" />
-            )}
-          </Button>
-
-          <Button
-            size="sm"
-            variant={chaptersOpen ? "secondary" : "ghost"}
             onClick={() => setChaptersOpen((o) => !o)}
             title={STRINGS.reader.chapters}
             aria-label={STRINGS.reader.chapters}
@@ -1376,7 +1404,7 @@ export function ReaderView({
                         className={cn(
                           "flex items-center justify-between gap-2 rounded-sm px-2.5 py-2 text-xs transition-colors",
                           isCur
-                            ? "bg-[var(--c-accent-soft)]/70"
+                            ? "text-[var(--c-accent)]"
                             : "hover:bg-[var(--c-hover)]",
                         )}
                       >

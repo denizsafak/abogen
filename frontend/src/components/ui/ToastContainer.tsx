@@ -155,7 +155,12 @@ function ToastItem({
           : !drag.dragging && "animate-toast-in",
       )}
     >
-      <div className="flex w-full items-start gap-2.5 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-3 text-[var(--c-ink)]">
+      <div
+        className={cn(
+          "flex w-full gap-2.5 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-3 text-[var(--c-ink)]",
+          item.description ? "items-start" : "items-center",
+        )}
+      >
         <ToastGlyph tone={item.tone} />
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium leading-snug text-[var(--c-ink)]">

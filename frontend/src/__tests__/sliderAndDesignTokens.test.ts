@@ -49,6 +49,10 @@ test("design tokens define one control height, radii, spacing and neutral focus"
   assert.ok(!css.includes("box-shadow"), "globals.css must not use box-shadow");
   // Range inputs have no outline anywhere in the shared slider CSS.
   assert.match(css, /input\[type="range"\][^{]*\{[^}]*outline: none/);
+  // Sliders show a filled portion: WebKit paints it from --slider-fill
+  // (set by the shared Slider from its value), Firefox from range-progress.
+  assert.ok(css.includes("--slider-fill"), "webkit slider track must paint the filled portion from --slider-fill");
+  assert.ok(css.includes("::-moz-range-progress"), "firefox slider must paint the filled portion via range-progress");
 });
 
 test("corners come from one native system: theme scale, squircle enhancement, concentric utility", () => {

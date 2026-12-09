@@ -58,7 +58,7 @@ export interface VoiceCatalogProps {
  * Single shared Voice Catalog powering both the Voices page and the
  * "Choose Voice & Provider" modal with Settings-matched surface containers,
  * colored language/gender icons, filled preview buttons, and active-fill
- * selected rows (with the shared "Default" label) in both modes.
+ * selected rows (with the shared "Selected" label) in both modes.
  */
 export function VoiceCatalog({
   providers,
@@ -90,6 +90,49 @@ export function VoiceCatalog({
   const [languageFilter, setLanguageFilter] = useState("all");
   const [genderFilter, setGenderFilter] = useState("all");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  // Optimistic narrator selection: clicking a voice row flips the
+  // selected outline immediately (its color transition cross-fades
+  // transition cross-fades between rows), instead of waiting for the
+  // server round-trip. Matching goes through isVoiceSelected so profile
+  // id variants ("speaker:<name>") resolve exactly like the rows do - a
+  // strict key comparison loses the selection once the optimistic state
+  // clears and the confirmed ids use the speaker: form. Cleared when
+  // the confirmed selection catches up, or after a failsafe timeout.
+  const [optimisticNarrator, setOptimisticNarrator] = useState<{
+    providerId: string;
+    voiceId: string;
+  } | null>(null);
+  const effectiveProviderId =
+    optimisticNarrator?.providerId ?? selectedProviderId;
+  const effectiveVoiceId = optimisticNarrator?.voiceId ?? selectedVoiceId;
+
+  useEffect(() => {
+    if (
+      optimisticNarrator &&
+      selectedProviderId === optimisticNarrator.providerId &&
+      selectedVoiceId === optimisticNarrator.voiceId
+    ) {
+      setOptimisticNarrator(null);
+    }
+  }, [optimisticNarrator, selectedProviderId, selectedVoiceId]);
+
+  useEffect(() => {
+    if (!optimisticNarrator) return;
+    const pending = optimisticNarrator;
+    const timer = window.setTimeout(() => {
+      setOptimisticNarrator((cur) => (cur === pending ? null : cur));
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [optimisticNarrator]);
+
+  const handleSetNarrator = (voice: EnrichedVoiceItem) => {
+    setOptimisticNarrator({ providerId: voice.providerId, voiceId: voice.id });
+    onSelectVoice?.(voice);
+  };
+
+  // Selected voice is shown by an inset accent outline on its row (see
+  // the row classes below); the outline color transitions handle the
+  // handover between rows, so no pill exit machinery is needed.
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -291,7 +334,7 @@ export function VoiceCatalog({
                         size="sm"
                         variant="ghost"
                         onClick={() => onOpenVoiceMixer()}
-                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-accent)] hover:text-[var(--c-accent-hover)]"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
                         {STRINGS.voices.voiceMixer}
@@ -314,19 +357,30 @@ export function VoiceCatalog({
                   </div>
                 </div>
 
-                {/* Hairline Voice Rows (selected uses the dropdown's active fill) */}
+                {/* Hairline Voice Rows (selected voice outlined) */}
                 {isExpanded && group.voices.length > 0 && (
                   <div className="space-y-1 pb-3 pl-5 sm:pl-7">
                     {group.voices.map((v) => {
                       const voiceKey = makeVoiceKey(v.providerId, v.id);
                       const isSelected = isVoiceSelected(
                         v,
-                        selectedProviderId,
-                        selectedVoiceId
+                        effectiveProviderId,
+                        effectiveVoiceId,
                       );
                       const isPlaying = playingKey === voiceKey;
                       const isLoading = loadingKey === voiceKey;
                       const previewVoice = v.isProfile && v.formula ? v.formula : v.id;
+                      const toggleVoicePreview = () => {
+                        void togglePreview(voiceKey, {
+                          text: sampleText.trim() || "Hello! This is a quick voice preview.",
+                          voice: previewVoice,
+                          language: resolvePreviewLanguage(v),
+                          speed: v.providerId === "supertonic" ? supertonicSpeed : 1.0,
+                          tts_provider: v.providerId,
+                          tts_model: v.modelId,
+                          supertonic_total_steps: supertonicSteps,
+                        });
+                      };
                       const cleanAccent = formatLanguageBadgeLabel(
                         v.language,
                         v.accentLabel
@@ -336,10 +390,8 @@ export function VoiceCatalog({
                         <div
                           key={voiceKey}
                           className={cn(
-                            "group flex items-center gap-3 rounded-md px-2.5 py-2 transition-colors",
-                            isSelected
-                              ? "bg-[var(--c-active)]"
-                              : "hover:bg-[var(--c-hover)]"
+                            "group flex items-center gap-3 rounded-md px-2.5 py-2 transition-colors outline outline-1 -outline-offset-1 outline-transparent hover:bg-[var(--c-hover)]",
+                            isSelected && "outline-[var(--c-primary)]",
                           )}
                         >
                           {/* Emerald Preview Button */}
@@ -347,15 +399,7 @@ export function VoiceCatalog({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              void togglePreview(voiceKey, {
-                                text: sampleText.trim() || "Hello! This is a quick voice preview.",
-                                voice: previewVoice,
-                                language: resolvePreviewLanguage(v),
-                                speed: v.providerId === "supertonic" ? supertonicSpeed : 1.0,
-                                tts_provider: v.providerId,
-                                tts_model: v.modelId,
-                                supertonic_total_steps: supertonicSteps,
-                              });
+                              toggleVoicePreview();
                             }}
                             aria-label={
                               isPlaying
@@ -379,42 +423,56 @@ export function VoiceCatalog({
                             )}
                           </button>
 
-                          {/* Clickable Voice Info with Colored Flag & Gender Icons */}
+                          {/* Voice info: clicking sets this voice as the
+                              narrator (the round button previews it); in
+                              the picker popup a click selects the voice. */}
                           <button
                             type="button"
-                            onClick={() => onSelectVoice?.(v)}
+                            onClick={
+                              mode === "page"
+                                ? () => handleSetNarrator(v)
+                                : () => onSelectVoice?.(v)
+                            }
+                            title={
+                              mode === "page"
+                                ? STRINGS.voices.useAsCurrent
+                                : undefined
+                            }
                             className="min-w-0 flex-1 text-left cursor-pointer ds-focus"
                           >
-                            <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
                               <span className="truncate text-[13px] font-medium text-[var(--c-ink)]">
                                 {v.display_name || v.id}
                               </span>
                               {v.isProfile ? (
-                                <span className="text-[11px] font-medium text-amber-400">
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-amber-400">
+                                  <GenderIcon gender="Mixed" className="h-3 w-3" />
                                   Custom Mix
                                 </span>
                               ) : (
-                                <span className="font-mono text-[11px] text-[var(--c-ink-3)]">
+                                <span className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
                                   {v.id}
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--c-ink-3)]">
-                              <span className="inline-flex items-center gap-1.5">
+                            <div className="mt-0.5 flex items-center gap-2 overflow-hidden text-[11.5px] text-[var(--c-ink-3)]">
+                              <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                                 <LanguageFlagIcon
                                   code={v.language}
                                   label={v.language_label || cleanAccent}
                                 />
                                 <span>{cleanAccent}</span>
                               </span>
-                              {v.gender && (
-                                <span className="inline-flex items-center gap-1">
+                              {/* Profiles carry gender "Mixed" internally; the
+                                  Custom Mix label above already says it. */}
+                              {v.gender && !v.isProfile && (
+                                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
                                   <GenderIcon gender={v.gender} className="h-3 w-3" />
                                   <span>{v.gender}</span>
                                 </span>
                               )}
                               {v.isProfile && v.formula && (
-                                <span className="truncate max-w-60 font-mono text-[10.5px] opacity-80">
+                                <span className="min-w-0 truncate font-mono text-[10.5px] opacity-80">
                                   {v.formula}
                                 </span>
                               )}
@@ -423,22 +481,6 @@ export function VoiceCatalog({
 
                           {/* Row Actions */}
                           <div className="flex shrink-0 items-center gap-1">
-                            {mode === "page" && onSelectVoice && !isSelected && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => onSelectVoice(v)}
-                                className="h-7 rounded-sm px-2 text-[11.5px] opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                              >
-                                {STRINGS.voices.useAsCurrent}
-                              </Button>
-                            )}
-                            {onSelectVoice && isSelected && (
-                              <span className="whitespace-nowrap px-2 text-[11.5px] font-medium text-[var(--c-accent)]">
-                                Default
-                              </span>
-                            )}
-
                             {v.isProfile && v.profileName && onOpenVoiceMixer && (
                               <button
                                 type="button"

@@ -473,17 +473,16 @@ export function Dropdown({
                         ? "cursor-not-allowed text-[var(--c-ink-3)] opacity-50"
                         : "cursor-pointer",
                       isSelected
-                        ? "bg-[var(--c-active)] font-medium text-[var(--c-ink)]"
+                        ? "font-medium text-[var(--c-accent)]"
                         : "text-[var(--c-ink)]",
                       isHighlighted && !opt.disabled && !isSelected && "bg-[var(--c-hover)]",
-                      isHighlighted && isSelected && "bg-[var(--c-active)]",
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       {opt.icon}
                       <span className="truncate">{opt.label}</span>
                     </span>
-                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-2)]" aria-hidden="true" />}
+                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                   </button>
                 );
               })

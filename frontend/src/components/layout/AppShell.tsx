@@ -306,7 +306,7 @@ export function AppShell({
               className={cn(
                 "flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors",
                 isActive
-                  ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                  ? "text-[var(--c-accent)]"
                   : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
                 collapsed && "justify-center px-0"
               )}
@@ -511,6 +511,9 @@ export function AppShell({
           {children}
         </main>
 
+        {/* Persistent Spotify-like Audiobook Player Bar (above mobile nav) */}
+        <BookPlayerBar />
+
         {/* Mobile Bottom Nav */}
         <nav
           className="flex md:hidden shrink-0 items-center justify-around border-t border-[var(--c-border)] bg-[var(--c-sidebar)] px-2 py-1.5"
@@ -534,9 +537,6 @@ export function AppShell({
             );
           })}
         </nav>
-
-        {/* Persistent Spotify-like Audiobook Player Bar */}
-        <BookPlayerBar />
       </div>
 
       <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} />

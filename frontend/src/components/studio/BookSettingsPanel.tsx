@@ -361,9 +361,11 @@ export function BookSettingsPanel({
                 <span className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
                   {voiceLabel}
                 </span>
-                {activeVoice?.gender && (
+                {isProfileVoice ? (
+                  <GenderIcon gender="Mixed" className="h-3.5 w-3.5" />
+                ) : activeVoice?.gender ? (
                   <GenderIcon gender={activeVoice.gender} className="h-3.5 w-3.5" />
-                )}
+                ) : null}
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
                 <span>{providerLabel}</span>

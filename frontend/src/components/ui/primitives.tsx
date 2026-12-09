@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { RotateCcw } from "lucide-react";
@@ -483,7 +483,7 @@ export function SegmentedControl({
               size === "sm" ? "py-1 text-[11px]" : "py-1.5 text-xs",
               !layout || layout === "row" ? "flex-1" : undefined,
               active
-                ? "bg-[var(--c-elevated)] text-[var(--c-ink)] border-[var(--c-border-strong)]"
+                ? "text-[var(--c-accent)] border-transparent"
                 : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
               buttonClassName,
             )}
@@ -676,6 +676,7 @@ export function Slider({
   disabled,
   onChange,
   onInput,
+  style: propsStyle,
   ...props
 }: SliderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -685,6 +686,11 @@ export function Slider({
   const numericMin = Number(min);
   const numericMax = Number(max);
   const numericStep = Number(step) > 0 ? Number(step) : 1;
+  // Uncontrolled sliders track their own value so the filled track
+  // portion stays in sync while dragging.
+  const [internalValue, setInternalValue] = useState(() =>
+    Number(value ?? defaultValue ?? numericMin),
+  );
 
   useEffect(() => {
     const el = inputRef.current;
@@ -709,6 +715,7 @@ export function Slider({
       const next = clampToStep(current + direction * steps * numericStep, numericMin, numericMax, numericStep);
       if (next === current) return;
       el.value = String(next);
+      if (value === undefined) setInternalValue(next);
       const synthetic = {
         target: el,
         currentTarget: el,
@@ -723,6 +730,23 @@ export function Slider({
     };
   }, [disabled, numericMax, numericMin, numericStep, onChange, onInput, wheelStepPx]);
 
+  const handleChange: React.ChangeEventHandler<HTMLInputElement> = (e) => {
+    if (value === undefined) setInternalValue(Number(e.currentTarget.value));
+    onChange?.(e);
+  };
+  const handleInput: React.FormEventHandler<HTMLInputElement> = (e) => {
+    if (value === undefined) setInternalValue(Number(e.currentTarget.value));
+    onInput?.(e as never);
+  };
+  const effectiveValue = value !== undefined ? Number(value) : internalValue;
+  const fillPercent =
+    numericMax > numericMin
+      ? Math.min(
+          100,
+          Math.max(0, ((effectiveValue - numericMin) / (numericMax - numericMin)) * 100),
+        )
+      : 0;
+
   return (
     <input
       ref={inputRef}
@@ -733,9 +757,12 @@ export function Slider({
       value={value}
       defaultValue={defaultValue}
       disabled={disabled}
-      onChange={onChange}
-      onInput={onInput}
+      onChange={handleChange}
+      onInput={handleInput}
       className={cn("ds-slider", className)}
+      style={
+        { ...propsStyle, "--slider-fill": `${fillPercent}%` } as React.CSSProperties
+      }
       {...props}
     />
   );

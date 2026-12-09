@@ -746,7 +746,7 @@ export function SettingsPage({
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer",
                     active
-                      ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                      ? "text-[var(--c-accent)]"
                       : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
                   )}
                 >

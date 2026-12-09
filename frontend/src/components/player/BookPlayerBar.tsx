@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import {
-  List,
+  Gauge,
   Loader2,
   Maximize2,
   Moon,
@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { STRINGS } from "../../i18n/strings";
 import { useBookPlayer } from "../../lib/bookPlayer";
-import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { BookCover } from "../books/BookCover";
 import { Slider, ToggleChip, cn } from "../ui";
 
@@ -41,7 +40,6 @@ const SPEED_OPTIONS = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0];
  */
 export function BookPlayerBar() {
   const navigate = useNavigate();
-  const location = useLocation();
   const {
     activeBook,
     chapters,
@@ -58,7 +56,6 @@ export function BookPlayerBar() {
     sleepRemainingSec,
     listenSession,
     listenCursor,
-    selectListenOnlyChapter,
     togglePlay,
     seek,
     skipBy,
@@ -72,8 +69,25 @@ export function BookPlayerBar() {
     closePlayer,
   } = useBookPlayer();
 
-  const [openPopover, setOpenPopover] = useState<"speed" | "sleep" | "chapters" | null>(null);
-  const chaptersRef = useScrollbarPadding<HTMLDivElement>(6).ref;
+  const [openPopover, setOpenPopover] = useState<"speed" | "sleep" | null>(null);
+  const [showVolumePct, setShowVolumePct] = useState(false);
+  const volumePctTimerRef = useRef<number | null>(null);
+  const showVolumePctBriefly = () => {
+    setShowVolumePct(true);
+    if (volumePctTimerRef.current) window.clearTimeout(volumePctTimerRef.current);
+    volumePctTimerRef.current = window.setTimeout(
+      () => setShowVolumePct(false),
+      900,
+    );
+  };
+
+  useEffect(() => {
+    return () => {
+      if (volumePctTimerRef.current) {
+        window.clearTimeout(volumePctTimerRef.current);
+      }
+    };
+  }, []);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -102,7 +116,6 @@ export function BookPlayerBar() {
       : activeBook.audioPath && activeBook.readable
         ? `/library/reader?path=${encodeURIComponent(activeBook.audioPath)}`
         : null;
-  const onReaderRoute = readerPath ? location.pathname + location.search === readerPath : false;
 
   return (
     <div
@@ -110,7 +123,7 @@ export function BookPlayerBar() {
       role="region"
       aria-label="Audiobook Player"
     >
-      <div className="mx-auto flex max-w-7xl flex-col gap-2 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)] lg:items-center lg:gap-4">
+      <div className="flex w-full flex-col gap-2 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)] lg:items-center lg:gap-4">
         {/* Left: Cover + Book & Chapter Title */}
         <div className="flex min-w-0 items-center justify-between gap-2.5">
           <button
@@ -141,10 +154,10 @@ export function BookPlayerBar() {
                 >
                   {activeBook.title}
                 </span>
-                {isLive && (
+                {isLive && !isListenOnly && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--c-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--c-accent)]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--c-accent)] live-pulse-dot" />
-                    {isListenOnly ? "Listen Only" : "Live"}
+                    Live
                   </span>
                 )}
               </div>
@@ -265,103 +278,30 @@ export function BookPlayerBar() {
           ref={popoverRef}
           className="relative flex items-center justify-between gap-1.5 lg:justify-end"
         >
-          {/* Speed pill */}
+          <div className="relative">
+          {/* Speed pill (themed like the sleep timer button) */}
           <button
             type="button"
+            aria-expanded={openPopover === "speed"}
             onClick={() => setOpenPopover((cur) => (cur === "speed" ? null : "speed"))}
-            title={STRINGS.player.playbackSpeed}
-            className="h-7 rounded-full border border-[var(--c-border)] bg-[var(--c-elevated)]/70 px-2.5 font-mono text-[11px] font-medium text-[var(--c-ink)] hover:bg-[var(--c-elevated)] cursor-pointer"
-          >
-            {playbackRate.toFixed(playbackRate % 0.25 === 0 ? 2 : 1)}x
-          </button>
-
-          {/* Sleep timer */}
-          <button
-            type="button"
-            onClick={() => setOpenPopover((cur) => (cur === "sleep" ? null : "sleep"))}
-            title={STRINGS.player.sleepTimerLabel}
-            aria-label={STRINGS.player.sleepTimerLabel}
+            title={`${STRINGS.player.playbackSpeed} ${playbackRate.toFixed(playbackRate % 0.25 === 0 ? 2 : 1)}x`}
+            aria-label={`${STRINGS.player.playbackSpeed} ${playbackRate.toFixed(playbackRate % 0.25 === 0 ? 2 : 1)}x`}
             className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors cursor-pointer",
-              sleepTimer.mode !== "off"
-                ? "border-[var(--c-accent)]/50 bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                : "border-transparent text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
+              "inline-flex h-7 items-center gap-1 rounded-full border px-2 transition-colors cursor-pointer ds-focus",
+              playbackRate !== 1
+                ? "border-transparent text-[var(--c-accent)]"
+                : "border-transparent text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
             )}
           >
-            <Moon className="h-3.5 w-3.5" />
-            {sleepTimer.mode === "minutes" && sleepRemainingSec !== null && (
+            <Gauge className="h-3.5 w-3.5" />
+            {playbackRate !== 1 && (
               <span className="font-mono text-[10px]">
-                {Math.ceil(sleepRemainingSec / 60)}m
+                {playbackRate.toFixed(playbackRate % 0.25 === 0 ? 2 : 1)}x
               </span>
             )}
-            {sleepTimer.mode === "chapter_end" && (
-              <span className="text-[10px]">Ch</span>
-            )}
           </button>
-
-          {/* Chapters quick toggle */}
-          {chapters.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setOpenPopover((cur) => (cur === "chapters" ? null : "chapters"))}
-              title="Chapters"
-              aria-label="Chapters"
-              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
-            >
-              <List className="h-3.5 w-3.5" />
-            </button>
-          )}
-
-          {/* Volume */}
-          <div className="hidden sm:flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={muted ? "Unmute" : "Mute"}
-              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
-            >
-              {muted || volume === 0 ? (
-                <VolumeX className="h-3.5 w-3.5" />
-              ) : (
-                <Volume2 className="h-3.5 w-3.5" />
-              )}
-            </button>
-            <Slider
-              min={0}
-              max={1}
-              step={0.05}
-              value={muted ? 0 : volume}
-              onChange={(e) => setVolume(Number(e.target.value))}
-              aria-label="Volume"
-              className="w-16 cursor-pointer"
-            />
-          </div>
-
-          {readerPath && !onReaderRoute && (
-            <button
-              type="button"
-              onClick={() => navigate(readerPath)}
-              title={STRINGS.player.expandReader}
-              aria-label={STRINGS.player.expandReader}
-              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={closePlayer}
-            title={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
-            aria-label={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
-            className="hidden lg:flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-
-          {/* Popovers */}
           {openPopover === "speed" && (
-            <div className="corner-outer-lg animate-popover-in absolute bottom-11 right-0 z-40 w-56 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-3 space-y-2.5">
+            <div className="corner-outer-lg animate-popover-in absolute bottom-full left-1/2 mb-2 -translate-x-1/2 max-w-[calc(100vw-1rem)] max-sm:left-0 max-sm:translate-x-0 z-40 w-56 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-3 space-y-2.5">
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span>{STRINGS.player.playbackSpeed}</span>
                 <span className="font-mono text-[var(--c-accent)]">
@@ -390,9 +330,35 @@ export function BookPlayerBar() {
               </div>
             </div>
           )}
+          </div>
 
+          <div className="relative">
+          {/* Sleep timer */}
+          <button
+            type="button"
+            onClick={() => setOpenPopover((cur) => (cur === "sleep" ? null : "sleep"))}
+            title={STRINGS.player.sleepTimerLabel}
+            aria-expanded={openPopover === "sleep"}
+            aria-label={STRINGS.player.sleepTimerLabel}
+            className={cn(
+              "inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors cursor-pointer",
+              sleepTimer.mode !== "off"
+                ? "border-transparent text-[var(--c-accent)]"
+                : "border-transparent text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
+            )}
+          >
+            <Moon className="h-3.5 w-3.5" />
+            {sleepTimer.mode === "minutes" && sleepRemainingSec !== null && (
+              <span className="font-mono text-[10px]">
+                {Math.ceil(sleepRemainingSec / 60)}m
+              </span>
+            )}
+            {sleepTimer.mode === "chapter_end" && (
+              <span className="text-[10px]">Ch</span>
+            )}
+          </button>
           {openPopover === "sleep" && (
-            <div className="corner-outer-lg corner-gap-15 animate-popover-in absolute bottom-11 right-0 z-40 w-48 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 space-y-0.5">
+            <div className="corner-outer-lg corner-gap-15 animate-popover-in absolute bottom-full left-1/2 mb-2 -translate-x-1/2 max-w-[calc(100vw-1rem)] max-sm:left-0 max-sm:translate-x-0 z-40 w-48 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 space-y-0.5">
               <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--c-ink-3)]">
                 {STRINGS.player.sleepTimerLabel}
               </div>
@@ -414,7 +380,7 @@ export function BookPlayerBar() {
                   className={cn(
                     "flex w-full items-center justify-between rounded-concentric px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                     opt.active
-                      ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
+                      ? "text-[var(--c-accent)] font-medium"
                       : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                   )}
                 >
@@ -423,47 +389,84 @@ export function BookPlayerBar() {
               ))}
             </div>
           )}
+          </div>
 
-          {openPopover === "chapters" && (
-            <div
-              ref={chaptersRef}
-              className="corner-outer-lg corner-gap-15 animate-popover-in absolute bottom-11 right-0 z-40 max-h-72 w-72 overflow-x-hidden overflow-y-auto rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 space-y-0.5"
+
+
+          {/* Volume */}
+          <div className="hidden sm:flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={muted ? "Unmute" : "Mute"}
+              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
             >
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--c-ink-3)]">
-                Chapters ({chapters.length})
+              {muted || volume === 0 ? (
+                <VolumeX className="h-3.5 w-3.5" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <div className="relative">
+              <div
+                aria-hidden="true"
+                style={{
+                  left: `calc(8px + (100% - 16px) * ${muted ? 0 : volume})`,
+                }}
+                className={cn(
+                  "pointer-events-none absolute -top-6 -translate-x-1/2 rounded-full border border-[var(--c-border)] bg-[var(--c-elevated)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--c-ink)] transition-all duration-[var(--duration-fast)] ease-[var(--ease-out)]",
+                  showVolumePct
+                    ? "translate-y-0 opacity-100"
+                    : "translate-y-1 opacity-0",
+                )}
+              >
+                {Math.round((muted ? 0 : volume) * 100)}%
               </div>
-              {chapters.map((ch, idx) => {
-                const isCurrent = idx === currentChapterIndex;
-                return (
-                  <button
-                    key={`${ch.index}-${idx}`}
-                    type="button"
-                    onClick={() => {
-                      if (isListenOnly) {
-                        selectListenOnlyChapter(ch.index ?? idx);
-                      } else {
-                        seek(ch.start, true);
-                      }
-                      setOpenPopover(null);
-                    }}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-2 rounded-concentric px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
-                      isCurrent
-                        ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
-                        : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
-                    )}
-                  >
-                    <span className="truncate">{ch.title}</span>
-                    {!isListenOnly && (
-                      <span className="shrink-0 font-mono text-[10px] text-[var(--c-ink-3)]">
-                        {formatClock(ch.start)}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+              <Slider
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => setVolume(Number(e.target.value))}
+                onPointerDown={() => setShowVolumePct(true)}
+                onWheel={() => showVolumePctBriefly()}
+                onPointerUp={() => setShowVolumePct(false)}
+                onPointerCancel={() => setShowVolumePct(false)}
+                onFocus={() => setShowVolumePct(true)}
+                onBlur={() => setShowVolumePct(false)}
+                aria-label="Volume"
+                className="w-24 cursor-pointer"
+              />
             </div>
+          </div>
+
+          {readerPath && (
+            <button
+              type="button"
+              onClick={() =>
+                navigate(
+                  `${readerPath}${readerPath.includes("?") ? "&" : "?"}focus=1`,
+                )
+              }
+              title={STRINGS.player.expandReader}
+              aria-label={STRINGS.player.expandReader}
+              className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
           )}
+
+          <button
+            type="button"
+            onClick={closePlayer}
+            title={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
+            aria-label={isListenOnly ? "Exit Listen Only" : STRINGS.player.closePlayer}
+            className="hidden lg:flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+
+          {/* Popovers */}
         </div>
       </div>
     </div>

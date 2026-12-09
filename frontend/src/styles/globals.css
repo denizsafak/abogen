@@ -400,7 +400,15 @@ input[type="range"]::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: var(--radius-full);
   corner-shape: round;
-  background: var(--c-border-strong);
+  /* Filled portion (set from the value by the shared Slider component)
+     uses the accent; the remainder keeps the neutral track color. */
+  background: linear-gradient(
+    to right,
+    var(--c-accent) 0,
+    var(--c-accent) var(--slider-fill, 0%),
+    var(--c-border-strong) var(--slider-fill, 0%),
+    var(--c-border-strong) 100%
+  );
 }
 input[type="range"].ds-slider::-webkit-slider-thumb,
 input[type="range"]::-webkit-slider-thumb {
@@ -425,6 +433,13 @@ input[type="range"]::-moz-range-track {
   border-radius: var(--radius-full);
   corner-shape: round;
   background: var(--c-border-strong);
+}
+input[type="range"].ds-slider::-moz-range-progress,
+input[type="range"]::-moz-range-progress {
+  height: 4px;
+  border-radius: var(--radius-full);
+  corner-shape: round;
+  background: var(--c-accent);
 }
 input[type="range"].ds-slider::-moz-range-thumb,
 input[type="range"]::-moz-range-thumb {
@@ -745,3 +760,4 @@ html.dark .abogen-shimmer-sweep {
 .animate-popover-in {
   animation: popover-in var(--duration-fast) var(--ease-out) both;
 }
+

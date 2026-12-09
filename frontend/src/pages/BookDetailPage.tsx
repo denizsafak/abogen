@@ -508,7 +508,7 @@ export function BookDetailPage() {
                 className={cn(
                   "group flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs rounded-sm px-2 -mx-2 transition-colors",
                   isSavedChapter
-                    ? "bg-[var(--c-accent-soft)]/30"
+                    ? "text-[var(--c-accent)]"
                     : "hover:bg-[var(--c-hover)]/45",
                 )}
               >

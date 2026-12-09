@@ -451,7 +451,7 @@ export function KokoroVoiceMixerModal({
                       key={name}
                       className={cn(
                         "group flex items-center justify-between gap-2 rounded-sm px-2.5 py-2 transition-colors",
-                        active ? "bg-[var(--c-accent-soft)]" : "hover:bg-[var(--c-hover)]"
+                        active ? "text-[var(--c-accent)]" : "hover:bg-[var(--c-hover)]"
                       )}
                     >
                       <button
