@@ -22,7 +22,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Settings as SettingsIcon,
   ShieldCheck,
   Sparkles,
@@ -30,7 +29,6 @@ import {
   Trash2,
   Upload,
   Volume2,
-  X,
 } from "lucide-react";
 import { api, type ProviderDescriptor, type SettingSchemaItem } from "../api/client";
 import type { ModelDownloadNotice } from "../api/sse";
@@ -45,6 +43,7 @@ import {
   Input,
   ProgressBar,
   RestoreDefaultButton,
+  SearchInput,
   Select,
   Switch,
   Textarea,
@@ -598,27 +597,14 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* Instant Settings Search */}
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--c-ink-3)]" />
-        <Input
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder={STRINGS.settings.searchPlaceholder}
-          aria-label="Search settings"
-          className="pl-10 pr-10"
-        />
-        {searchQuery && (
-          <button
-            type="button"
-            onClick={() => setSearchQuery("")}
-            aria-label="Clear settings search"
-            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        )}
-      </div>
+      {/* Instant Settings Search (shared SearchInput) */}
+      <SearchInput
+        value={searchQuery}
+        onChange={setSearchQuery}
+        placeholder={STRINGS.settings.searchPlaceholder}
+        aria-label="Search settings"
+        clearLabel="Clear settings search"
+      />
 
       {isSearching ? (
         <div className="space-y-4">
@@ -746,7 +732,7 @@ export function SettingsPage({
                   className={cn(
                     "flex w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer",
                     active
-                      ? "text-[var(--c-accent)]"
+                      ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                       : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
                   )}
                 >

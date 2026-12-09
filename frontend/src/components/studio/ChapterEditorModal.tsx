@@ -253,7 +253,7 @@ export function ChapterEditorModal({
                     onClick={() => setSelectedIdx(idx)}
                     className={cn(
                       "flex items-center gap-2.5 px-2.5 py-2.5 transition-colors cursor-pointer",
-                      active ? "text-[var(--c-accent)]" : "hover:bg-[var(--c-hover)]",
+                      active ? "bg-[var(--c-accent-soft)]/55" : "hover:bg-[var(--c-hover)]",
                       !ch.enabled && "opacity-50"
                     )}
                   >

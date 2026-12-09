@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, Search, X } from "lucide-react";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { clampToStep } from "../../lib/sliderMath";
 
@@ -238,6 +238,49 @@ export function Textarea({
       )}
       {...props}
     />
+  );
+}
+
+export interface SearchInputProps
+  extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "type"> {
+  value: string;
+  onChange: (value: string) => void;
+  /** Accessible label for the clear button (default "Clear search"). */
+  clearLabel?: string;
+}
+
+/**
+ * Shared search field: taller shared Input with a leading search icon
+ * and a clear button while text is present. Used by the Library and
+ * Settings search boxes so both stay identical by construction.
+ */
+export function SearchInput({
+  value,
+  onChange,
+  className,
+  clearLabel = "Clear search",
+  ...props
+}: SearchInputProps) {
+  return (
+    <div className={cn("relative", className)}>
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--c-ink-3)]" />
+      <Input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-11 pl-10 pr-10 text-sm"
+        {...props}
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          aria-label={clearLabel}
+          className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -483,7 +526,7 @@ export function SegmentedControl({
               size === "sm" ? "py-1 text-[11px]" : "py-1.5 text-xs",
               !layout || layout === "row" ? "flex-1" : undefined,
               active
-                ? "text-[var(--c-accent)] border-transparent"
+                ? "bg-[var(--c-elevated)] text-[var(--c-ink)] border-[var(--c-border-strong)]"
                 : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
               buttonClassName,
             )}

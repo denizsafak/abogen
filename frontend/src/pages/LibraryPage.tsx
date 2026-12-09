@@ -15,7 +15,6 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  X,
 } from "lucide-react";
 import { api } from "../api/client";
 import { FolderPicker } from "../components/FolderPicker";
@@ -25,7 +24,7 @@ import {
   type BookCardModel,
 } from "../components/books/BookCard";
 import { BookCover } from "../components/books/BookCover";
-import { Button, EmptyState, Input, Modal, SegmentedControl, Select, UnderlineTabs, cn } from "../components/ui";
+import { Button, EmptyState, Modal, SearchInput, SegmentedControl, Select, UnderlineTabs, cn } from "../components/ui";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayer } from "../lib/bookPlayer";
 import { useToast } from "../lib/toast";
@@ -497,27 +496,13 @@ export function LibraryPage() {
 
       {/* Search + categories, grouped with even spacing */}
       <div className="space-y-4">
-      {/* Search above the categories: taller field, shared Input colors. */}
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--c-ink-3)]" />
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={STRINGS.library.searchPlaceholder}
-          aria-label={STRINGS.library.searchPlaceholder}
-          className="h-11 pl-10 pr-10 text-sm"
-        />
-        {search && (
-          <button
-            type="button"
-            onClick={() => setSearch("")}
-            aria-label="Clear search"
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        )}
-      </div>
+      {/* Search above the categories (shared SearchInput). */}
+      <SearchInput
+        value={search}
+        onChange={setSearch}
+        placeholder={STRINGS.library.searchPlaceholder}
+        aria-label={STRINGS.library.searchPlaceholder}
+      />
 
       {/* Minimal Filter & View Bar */}
       <div className="flex flex-wrap items-stretch justify-between gap-3 border-b border-[var(--c-border)]">

@@ -269,7 +269,7 @@ export function FileBrowserModal({
                   className={cn(
                     "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer ds-focus",
                     active
-                      ? "font-medium text-[var(--c-accent)]"
+                      ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
                       : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
                   )}
                 >
@@ -509,7 +509,7 @@ export function FileBrowserModal({
                     className={cn(
                       "flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-[13px] transition-colors cursor-pointer focus-visible:outline-none",
                       selected
-                        ? "font-medium text-[var(--c-accent)]"
+                        ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
                         : focused
                           ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
                           : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",

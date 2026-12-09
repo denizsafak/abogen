@@ -334,7 +334,7 @@ export function VoiceCatalog({
                         size="sm"
                         variant="ghost"
                         onClick={() => onOpenVoiceMixer()}
-                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-accent)] hover:text-[var(--c-accent-hover)]"
+                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
                         {STRINGS.voices.voiceMixer}
@@ -357,7 +357,7 @@ export function VoiceCatalog({
                   </div>
                 </div>
 
-                {/* Hairline Voice Rows (selected voice outlined) */}
+                {/* Hairline Voice Rows (selected uses the sidebar nav active fill) */}
                 {isExpanded && group.voices.length > 0 && (
                   <div className="space-y-1 pb-3 pl-5 sm:pl-7">
                     {group.voices.map((v) => {
@@ -389,9 +389,18 @@ export function VoiceCatalog({
                       return (
                         <div
                           key={voiceKey}
+                          onClick={() => {
+                            if (mode === "page") {
+                              handleSetNarrator(v);
+                            } else {
+                              onSelectVoice?.(v);
+                            }
+                          }}
                           className={cn(
-                            "group flex items-center gap-3 rounded-md px-2.5 py-2 transition-colors outline outline-1 -outline-offset-1 outline-transparent hover:bg-[var(--c-hover)]",
-                            isSelected && "outline-[var(--c-primary)]",
+                            "group flex cursor-pointer items-center gap-3 rounded-md px-2.5 py-2 transition-colors",
+                            isSelected
+                              ? "bg-[var(--c-active)]"
+                              : "hover:bg-[var(--c-hover)]",
                           )}
                         >
                           {/* Emerald Preview Button */}
@@ -423,16 +432,11 @@ export function VoiceCatalog({
                             )}
                           </button>
 
-                          {/* Voice info: clicking sets this voice as the
-                              narrator (the round button previews it); in
-                              the picker popup a click selects the voice. */}
+                          {/* Voice info (click bubbles to the row handler:
+                              sets this voice as narrator on the page,
+                              selects it in the picker popup). */}
                           <button
                             type="button"
-                            onClick={
-                              mode === "page"
-                                ? () => handleSetNarrator(v)
-                                : () => onSelectVoice?.(v)
-                            }
                             title={
                               mode === "page"
                                 ? STRINGS.voices.useAsCurrent

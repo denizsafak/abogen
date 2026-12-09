@@ -380,7 +380,7 @@ export function BookPlayerBar() {
                   className={cn(
                     "flex w-full items-center justify-between rounded-concentric px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                     opt.active
-                      ? "text-[var(--c-accent)] font-medium"
+                      ? "bg-[var(--c-active)] text-[var(--c-ink)] font-medium"
                       : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]"
                   )}
                 >

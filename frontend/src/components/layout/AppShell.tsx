@@ -306,7 +306,7 @@ export function AppShell({
               className={cn(
                 "flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors",
                 isActive
-                  ? "text-[var(--c-accent)]"
+                  ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                   : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
                 collapsed && "justify-center px-0"
               )}

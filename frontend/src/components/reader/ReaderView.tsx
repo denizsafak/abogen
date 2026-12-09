@@ -1404,7 +1404,7 @@ export function ReaderView({
                         className={cn(
                           "flex items-center justify-between gap-2 rounded-sm px-2.5 py-2 text-xs transition-colors",
                           isCur
-                            ? "text-[var(--c-accent)]"
+                            ? "bg-[var(--c-accent-soft)]/70"
                             : "hover:bg-[var(--c-hover)]",
                         )}
                       >
