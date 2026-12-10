@@ -284,6 +284,19 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
         api_cfg = api_configs_by_id.get(manifest.id) if source == "api" else None
 
         if api_cfg is not None:
+            resolved = api_cfg.resolved_models()
+            # Clean up catalogues saved before speech-model filtering
+            # existed: known presets only ever offer their TTS models.
+            preset_entry = API_PROVIDER_PRESETS.get(api_cfg.preset.strip()) or {}
+            preset_model_ids = {
+                str(m.get("id") or "").strip()
+                for m in (preset_entry.get("models") or [])
+                if isinstance(m, dict) and str(m.get("id") or "").strip()
+            }
+            if preset_model_ids:
+                filtered = [m for m in resolved if m.id in preset_model_ids]
+                if filtered:
+                    resolved = filtered
             models = [
                 {
                     "id": m.id,
@@ -291,9 +304,13 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                     "description": m.description,
                     "free": False,
                 }
-                for m in api_cfg.resolved_models()
+                for m in resolved
             ]
-            provider_default_model = api_cfg.default_model or (models[0]["id"] if models else "")
+            provider_default_model = (
+                api_cfg.default_model
+                if api_cfg.default_model and any(m["id"] == api_cfg.default_model for m in models)
+                else (models[0]["id"] if models else "")
+            )
             provider_default_voice = api_cfg.default_voice or (voices[0]["id"] if voices else "")
         else:
             models = _BUILTIN_MODELS.get(

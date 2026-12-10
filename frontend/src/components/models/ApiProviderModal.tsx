@@ -168,16 +168,12 @@ export function ApiProviderModal({
       if (res.ok) {
         setFetchedCatalogue(true);
         if (res.models.length > 0) {
-          // Fetched catalogue first (authoritative), then any known
-          // extras the provider did not return this time.
-          setKnownModels((prev) => {
-            const byId = new Map<string, { id: string; name?: string; description?: string }>();
-            for (const model of [...res.models, ...prev]) {
-              if (model.id && !byId.has(model.id)) byId.set(model.id, model);
-            }
-            return Array.from(byId.values());
-          });
-          if (!defaultModel.trim()) setDefaultModel(res.models[0].id);
+          // The fetched catalogue is authoritative: replace (not merge)
+          // so stale non-TTS entries from earlier saves disappear.
+          setKnownModels(res.models);
+          if (!res.models.some((m) => m.id === defaultModel.trim())) {
+            setDefaultModel(res.models[0].id);
+          }
         }
         if (res.voices.length > 0) {
           setKnownVoices(res.voices);

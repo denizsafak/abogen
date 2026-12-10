@@ -14,7 +14,6 @@ import {
   FolderPlus,
   Globe,
   Headphones,
-  KeyRound,
   Mic2,
   PlugZap,
   Plus,
@@ -1388,16 +1387,6 @@ export function SettingsPage({
                               </div>
                               {description && (
                                 <p className="text-xs text-[var(--c-ink-2)]">{description}</p>
-                              )}
-                              {configured && configured.has_api_key && (
-                                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--c-ink-3)]">
-                                  {configured.has_api_key && (
-                                    <span className="inline-flex items-center gap-1 font-mono">
-                                      <KeyRound className="h-3 w-3" />
-                                      {configured.api_key_masked}
-                                    </span>
-                                  )}
-                                </div>
                               )}
                               {testResult && !testResult.ok && (
                                 <p className="text-xs text-red-500">{testResult.message}</p>

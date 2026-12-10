@@ -1484,7 +1484,11 @@ class GoogleAiStudioAdapter(ApiAdapter):
                     "content": [{"type": "text", "text": text}],
                 }
             ],
-            "response_format": {"type": "audio", "mime_type": "audio/wav"},
+            # No forced mime_type: gemini-3.8 returns WAV by default on
+            # unary requests, but older preview models (3.1/2.5) reject
+            # audio/wav and return raw PCM instead. _wrap_pcm16_wav
+            # normalizes either shape before decoding.
+            "response_format": {"type": "audio"},
             "generation_config": {
                 "speech_config": [{"voice": voice_id}],
             },
@@ -1784,6 +1788,63 @@ def _infer_adapter_id(base_url: str, preset: str = "") -> str:
     return "openai-compatible"
 
 
+_TTS_MODEL_HINTS = (
+    "tts",
+    "orpheus",
+    "kokoro",
+    "speech",
+    "aura-",
+    "playai",
+    "sonic",
+    "eleven",
+    "cosyvoice",
+    "chattts",
+    "f5-tts",
+    "parler",
+    "fish-speech",
+    "minimax",
+)
+_NON_TTS_MODEL_HINTS = ("whisper", "guard", "embed", "moderation", "safety", "transcri")
+
+
+def _filter_speech_models(
+    models: List[Dict[str, str]],
+    preset_entry: Any,
+    adapter_id: str,
+) -> List[Dict[str, str]]:
+    """Keep only speech-capable models from a discovered catalogue.
+
+    Preset intersection wins when the preset has a curated TTS list.
+    Otherwise (custom OpenAI-compatible gateways that return every model
+    the account can see), a conservative id heuristic drops chat /
+    whisper / guard / embedding models. Falls back to the full list when
+    nothing matches, so exotic local servers are never emptied.
+    """
+    if not models:
+        return models
+    preset_models = preset_entry.get("models") if isinstance(preset_entry, Mapping) else None
+    if isinstance(preset_models, list) and preset_models:
+        preset_model_ids = {
+            str(m.get("id") or "").strip()
+            for m in preset_models
+            if isinstance(m, Mapping) and str(m.get("id") or "").strip()
+        }
+        filtered = [m for m in models if m.get("id") in preset_model_ids]
+        if filtered:
+            return filtered
+    if adapter_id == "openai-compatible":
+        def _looks_like_speech(model_id: str) -> bool:
+            lowered = model_id.lower()
+            if any(hint in lowered for hint in _NON_TTS_MODEL_HINTS):
+                return False
+            return any(hint in lowered for hint in _TTS_MODEL_HINTS)
+
+        filtered = [m for m in models if _looks_like_speech(str(m.get("id") or ""))]
+        if filtered:
+            return filtered
+    return models
+
+
 def test_api_provider(
     base_url: str,
     api_key: str = "",
@@ -1862,19 +1923,10 @@ def test_api_provider(
 
     # Curated presets (OpenAI, Groq) list only their TTS models, while
     # their /v1/models endpoints return every model the account can see
-    # (chat models included). When the provider was chosen from a preset
-    # with a known TTS model list, keep only the intersection so the
-    # voice picker never offers chat models as speech models.
-    preset_models = preset_entry.get("models") if isinstance(preset_entry, Mapping) else None
-    if isinstance(preset_models, list) and preset_models and discovered_models:
-        preset_model_ids = {
-            str(m.get("id") or "").strip()
-            for m in preset_models
-            if isinstance(m, Mapping) and str(m.get("id") or "").strip()
-        }
-        filtered = [m for m in discovered_models if m.get("id") in preset_model_ids]
-        if filtered:
-            discovered_models = filtered
+    # (chat, whisper, guard models included). Keep only speech models so
+    # model pickers never offer non-TTS models: preset intersection when
+    # the preset is known, otherwise a conservative TTS-id heuristic.
+    discovered_models = _filter_speech_models(discovered_models, preset_entry, resolved_adapter_id)
 
     msg = f"Connected successfully ({len(discovered_models)} models discovered"
     if discovered_voices:

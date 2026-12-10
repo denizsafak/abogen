@@ -359,7 +359,9 @@ class TestGoogleAiStudioAdapter:
             )
 
         monkeypatch.setattr(httpx.Client, "post", _fake_post)
-        result = _synthesize(self._cfg())
+        # The older preview model is the one that rejects audio/wav and
+        # returns raw PCM; synthesizing through it must still decode.
+        result = _synthesize(self._cfg(), model="gemini-3.1-flash-tts-preview")
         assert len(result.segments) == 1
         expected = int(round(0.2 * 24000))
         actual = len(result.segments[0].audio) // 4
@@ -398,7 +400,7 @@ class TestGoogleAiStudioAdapter:
         assert call["json"]["model"] == "gemini-3.8-flash-tts"
         assert call["json"]["input"][0]["content"][0]["text"] == "Hello from the adapter test."
         assert call["json"]["generation_config"]["speech_config"] == [{"voice": "Kore"}]
-        assert call["json"]["response_format"] == {"type": "audio", "mime_type": "audio/wav"}
+        assert call["json"]["response_format"] == {"type": "audio"}
         assert "speed" not in str(call["json"]).lower()
 
     def test_malformed_response_without_audio_step(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -750,6 +752,32 @@ class TestSharedAdapterBehavior:
         )
         assert voice_models_for(openai, "marin") == ["gpt-4o-mini-tts"]
         assert voice_models_for(openai, "nova") == ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
+
+    def test_custom_gateway_models_are_filtered_to_speech_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _fake_get(self, url, headers=None, **kwargs):  # noqa: ANN001
+            if str(url).endswith("/models"):
+                return _FakeResponse(
+                    200,
+                    json_payload={
+                        "data": [
+                            {"id": "whisper-large-v3"},
+                            {"id": "gpt-4o"},
+                            {"id": "canopylabs/orpheus-v1-english"},
+                            {"id": "llama-guard-3"},
+                        ]
+                    },
+                )
+            return _FakeResponse(404, text="no voices endpoint here")
+
+        monkeypatch.setattr(httpx.Client, "get", _fake_get)
+        res = run_provider_test(
+            "https://gateway.example/v1",
+            "sk-test",
+            adapter_id="openai-compatible",
+            provider_name="Gateway",
+        )
+        assert res["ok"] is True
+        assert [m["id"] for m in res["models"]] == ["canopylabs/orpheus-v1-english"]
 
     def test_adapter_resolution_from_preset_and_host(self) -> None:
         assert api_providers.get_adapter("elevenlabs").id == "elevenlabs"

@@ -219,7 +219,8 @@ test("api providers render as a Settings list; the modal configures one provider
   assert.ok(!settings.includes("<Badge>Configured</Badge>"), "configured is plain green text, not a badge container");
   assert.ok(settings.includes("text-emerald-500"), "configured providers show a green icon (no Configured text)");
   assert.ok(!settings.includes("Set Default"), "no Set Default action in the API providers list");
-  assert.ok(settings.includes("min-w-0 flex-1"), "description/API key section extends to full width");
+  assert.ok(settings.includes("min-w-0 flex-1"), "description section extends to full width");
+  assert.ok(!settings.includes("api_key_masked"), "no API key preview in the providers list");
   assert.ok(settings.includes("Configure"), "unconfigured rows offer Configure");
   assert.ok(settings.includes("divide-y divide-[var(--c-border)] border-y"), "rows use the Local Voice Engines list design");
   assert.ok(settings.includes("API Providers ({apiProviders.length})"), "heading count counts configured providers only");
