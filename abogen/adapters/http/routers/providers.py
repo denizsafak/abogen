@@ -17,6 +17,8 @@ from abogen.tts_plugin.api_providers import (
     ApiProviderConfig,
     ApiProviderStore,
     test_api_provider,
+    voice_language_tag,
+    voice_models_for,
 )
 from abogen.tts_plugin.plugin_manager import (
     get_plugin_manager,
@@ -57,6 +59,8 @@ class ApiProviderUpsertRequest(BaseModel):
     timeout: float = 60.0
     enabled: bool = True
     preset: str = ""
+    adapter: str = ""
+    max_chars: int = 0
 
 
 class ApiProviderTestRequest(BaseModel):
@@ -66,6 +70,8 @@ class ApiProviderTestRequest(BaseModel):
     headers: Dict[str, str] = Field(default_factory=dict)
     timeout: float = 15.0
     use_saved_key: bool = True
+    adapter: str = ""
+    preset: str = ""
 
 
 class ApiProviderImportRequest(BaseModel):
@@ -75,6 +81,60 @@ class ApiProviderImportRequest(BaseModel):
 
 def _get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
+
+
+_LANGUAGE_LABELS: Dict[str, str] = {
+    "en": "English",
+    "en-US": "American English",
+    "en-GB": "British English",
+    "ar": "Arabic",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+    "it": "Italian",
+    "ja": "Japanese",
+    "zh": "Chinese",
+    "pt-BR": "Brazilian Portuguese",
+    "hi": "Hindi",
+    "ko": "Korean",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "ru": "Russian",
+    "sv": "Swedish",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "vi": "Vietnamese",
+    "id": "Indonesian",
+    "ms": "Malay",
+    "th": "Thai",
+    "cs": "Czech",
+    "da": "Danish",
+    "fi": "Finnish",
+    "el": "Greek",
+    "hu": "Hungarian",
+    "nb": "Norwegian Bokmal",
+    "ro": "Romanian",
+    "sk": "Slovak",
+    "bg": "Bulgarian",
+    "ca": "Catalan",
+    "hr": "Croatian",
+    "lt": "Lithuanian",
+    "lv": "Latvian",
+    "sl": "Slovenian",
+    "sr": "Serbian",
+    "bn": "Bengali",
+    "ta": "Tamil",
+    "ur": "Urdu",
+    "fa": "Persian",
+    "he": "Hebrew",
+}
+
+_LANGUAGE_TAG_RE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
+
+
+def _language_label(code: str) -> str:
+    """Human label for a language code (exact locale first, then base language)."""
+    return _LANGUAGE_LABELS.get(code) or _LANGUAGE_LABELS.get(code.split("-")[0]) or code
 
 
 def _provider_supported_languages(
@@ -138,12 +198,24 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
 
     raw_voices = getattr(manifest, "voices", None)
     if raw_voices is not None:
+        def _voice_language(voice: Any) -> str:
+            # API-provider manifests tag each voice with its language;
+            # fall back to any language-shaped tag, then English.
+            for tag in voice.tags or ():
+                if _LANGUAGE_TAG_RE.match(str(tag)):
+                    return str(tag)
+            return "en"
+
         return [
             {
                 "id": v.id,
                 "display_name": v.name or v.id,
-                "language": next((t for t in v.tags if t not in ("male", "female")), "en"),
-                "language_label": "Multilingual" if "multilingual" in v.tags else "Built-in",
+                "language": _voice_language(v),
+                "language_label": (
+                    "Multilingual"
+                    if "multilingual" in v.tags
+                    else _language_label(_voice_language(v))
+                ),
                 "gender": "Female" if "female" in v.tags else ("Male" if "male" in v.tags else "Neutral"),
                 "tags": list(v.tags),
             }
@@ -159,7 +231,7 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
             "id": vid,
             "display_name": vid,
             "language": "en",
-            "language_label": "Built-in",
+            "language_label": _language_label("en"),
             "gender": "Neutral",
             "tags": [],
         }
@@ -257,6 +329,22 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             "supported_languages": _provider_supported_languages(manifest.id, kokoro_catalog),
         }
         if api_cfg is not None:
+            # Each voice carries the models that can speak it, so the
+            # Voices catalog can list voice+model combinations directly
+            # instead of making users pick a model first.
+            for voice in voices:
+                voice["models"] = voice_models_for(api_cfg, str(voice.get("id") or ""))
+            # Supported languages follow the voices actually offered,
+            # so the Voices language filter works per provider.
+            seen_langs: Dict[str, str] = {}
+            for voice in voices:
+                code = str(voice.get("language") or "").strip()
+                if code and code not in seen_langs:
+                    seen_langs[code] = str(voice.get("language_label") or _language_label(code))
+            if seen_langs:
+                entry["supported_languages"] = [
+                    {"code": code, "label": label} for code, label in seen_langs.items()
+                ]
             pub = api_cfg.to_public_dict()
             entry.update(
                 {
@@ -267,6 +355,8 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                     "timeout": pub["timeout"],
                     "enabled": pub["enabled"],
                     "preset": pub["preset"],
+                    "adapter": pub.get("adapter", ""),
+                    "max_chars": pub.get("max_chars", 0),
                 }
             )
         providers.append(entry)
@@ -303,10 +393,11 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                     {
                         "id": v,
                         "display_name": v,
-                        "language": "en",
-                        "language_label": "API",
+                        "language": voice_language_tag(api_cfg, v),
+                        "language_label": _language_label(voice_language_tag(api_cfg, v)),
                         "gender": "Neutral",
-                        "tags": ["api"],
+                        "tags": ["api", voice_language_tag(api_cfg, v)],
+                        "models": voice_models_for(api_cfg, v),
                     }
                     for v in pub["voices"]
                 ],
@@ -318,6 +409,8 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                 "timeout": pub["timeout"],
                 "enabled": pub["enabled"],
                 "preset": pub["preset"],
+                "adapter": pub.get("adapter", ""),
+                "max_chars": pub.get("max_chars", 0),
             }
         )
 
@@ -392,6 +485,8 @@ def upsert_api_provider(payload: ApiProviderUpsertRequest, request: Request) -> 
                 "timeout": payload.timeout,
                 "enabled": payload.enabled,
                 "preset": payload.preset,
+                "adapter": payload.adapter,
+                "max_chars": payload.max_chars,
             },
         )
     except ValueError as exc:
@@ -418,15 +513,32 @@ def delete_api_provider(provider_id: str, request: Request) -> Dict[str, Any]:
 @router.post("/api/test")
 def test_api_provider_endpoint(payload: ApiProviderTestRequest) -> Dict[str, Any]:
     api_key = payload.api_key
-    if not api_key.strip() and payload.use_saved_key and payload.provider_id:
+    provider_name = ""
+    adapter_id = payload.adapter
+    preset_id = payload.preset
+    default_voice = ""
+    if payload.provider_id:
         saved = ApiProviderStore().get_provider(payload.provider_id)
         if saved is not None:
-            api_key = saved.api_key
+            provider_name = saved.name
+            default_voice = saved.default_voice
+            if not adapter_id:
+                adapter_id = saved.adapter_id()
+            if not preset_id:
+                preset_id = saved.preset
+            if not api_key.strip() and payload.use_saved_key:
+                api_key = saved.api_key
+    if not provider_name and preset_id in API_PROVIDER_PRESETS:
+        provider_name = str(API_PROVIDER_PRESETS[preset_id].get("name") or "")
     return test_api_provider(
         payload.base_url,
         api_key,
         headers=payload.headers,
         timeout=payload.timeout,
+        adapter_id=adapter_id,
+        preset=preset_id,
+        provider_name=provider_name,
+        default_voice=default_voice,
     )
 
 

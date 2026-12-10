@@ -24,7 +24,11 @@ def test_settings_service_get_update_secret_preservation_and_reset() -> None:
     )
 
     current = svc.get_all()
-    assert current["output_format"] == "wav"
+    # New shared defaults apply only to settings the user never saved.
+    assert current["output_format"] == "m4b"
+    assert current["subtitle_mode"] == "Sentence + Comma"
+    assert current["subtitle_format"] == "ass_centered_narrow"
+    assert current["replace_single_newlines"] is True
     assert current["speed"] == 1.0
     assert current["integrations"]["audiobookshelf"]["api_token"] == "secret-token-123"
 
@@ -61,9 +65,16 @@ def test_settings_service_get_update_secret_preservation_and_reset() -> None:
     assert "unknown_key" in exc_info.value.errors
     assert "output_format" in exc_info.value.errors
 
-    # Reset restores defaults
+    # Saved values are never overwritten by a default change: the mp3
+    # saved above survives until an explicit reset.
+    assert svc.get_all()["output_format"] == "mp3"
+
+    # Reset restores the (new) defaults
     reset = svc.reset()
-    assert reset["output_format"] == "wav"
+    assert reset["output_format"] == "m4b"
+    assert reset["subtitle_mode"] == "Sentence + Comma"
+    assert reset["subtitle_format"] == "ass_centered_narrow"
+    assert reset["replace_single_newlines"] is True
     assert reset["integrations"]["audiobookshelf"]["enabled"] is False
 
 
@@ -85,3 +96,48 @@ def test_settings_service_schema_scopes() -> None:
     llm_entry = next(e for e in all_schema if e["key"] == "llm_api_key")
     assert llm_entry["widget"] == "secret"
     assert llm_entry["category"] == "llm"
+
+
+def test_visible_when_dependency_rules_are_in_shared_schema() -> None:
+    from abogen.domain.settings_core import is_setting_visible
+
+    svc = SettingsService(load_fn=lambda: {}, save_fn=lambda cfg: None)
+    schema = {entry["key"]: entry for entry in svc.get_schema()}
+
+    # Child settings carry the shared rule; parents carry none.
+    assert schema["merge_chapters_at_end"]["visible_when"] == {
+        "key": "save_chapters_separately",
+        "equals": True,
+    }
+    assert schema["separate_chapters_format"]["visible_when"] == {
+        "key": "save_chapters_separately",
+        "equals": True,
+    }
+    assert schema["save_chapters_separately"]["visible_when"] is None
+    assert schema["subtitle_format"]["visible_when"] == {
+        "key": "subtitle_mode",
+        "not_equals": "Disabled",
+    }
+
+    assert is_setting_visible("merge_chapters_at_end", {"save_chapters_separately": True}) is True
+    assert is_setting_visible("merge_chapters_at_end", {"save_chapters_separately": False}) is False
+    assert is_setting_visible("subtitle_format", {"subtitle_mode": "Disabled"}) is False
+    assert is_setting_visible("subtitle_format", {"subtitle_mode": "Sentence + Comma"}) is True
+    assert is_setting_visible("output_format", {}) is True
+
+
+def test_legacy_kokoro_gpu_key_migrates_to_global_use_gpu_once() -> None:
+    backing: dict = {"kokoro_use_gpu": False}
+    svc = SettingsService(
+        load_fn=lambda: dict(backing),
+        save_fn=lambda cfg: backing.clear() or backing.update(cfg),
+    )
+    assert svc.get_all()["use_gpu"] is False
+
+    # An explicitly saved global value always wins over the legacy key.
+    backing2: dict = {"kokoro_use_gpu": False, "use_gpu": True}
+    svc2 = SettingsService(
+        load_fn=lambda: dict(backing2),
+        save_fn=lambda cfg: backing2.clear() or backing2.update(cfg),
+    )
+    assert svc2.get_all()["use_gpu"] is True

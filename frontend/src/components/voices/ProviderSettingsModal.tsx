@@ -16,12 +16,14 @@ export interface ProviderSettingsModalProps {
 
 /**
  * Provider-specific configuration modal launched from a provider's gear
- * icon. Built-in engine parameters (Kokoro speed/GPU, Supertonic steps
+ * icon. Built-in engine parameters (Kokoro speed, Supertonic steps
  * and speed) are global settings, so they read and write the shared
  * settings store and apply instantly - sliders commit once when the
- * adjustment ends, like every other persisted slider. Only generic
- * plugin parameters that are not global settings keep a local draft
- * with an explicit Save in the footer.
+ * adjustment ends, like every other persisted slider. GPU acceleration
+ * is deliberately not here: it is the one global setting in Settings >
+ * System & Performance and applies to every engine that can use it.
+ * Only generic plugin parameters that are not global settings keep a
+ * local draft with an explicit Save in the footer.
  */
 export function ProviderSettingsModal({
   provider,
@@ -63,7 +65,6 @@ export function ProviderSettingsModal({
       : 8;
   const supertonicSpeed =
     typeof settingValues.supertonic_speed === "number" ? settingValues.supertonic_speed : 1.05;
-  const useGpu = settingValues.use_gpu !== false;
   const kokoroSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
 
   const handleSaveExtra = async () => {
@@ -152,23 +153,7 @@ export function ProviderSettingsModal({
 
         {isKokoro && (
           <>
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-sm font-medium text-[var(--c-ink)]">
-                  Use GPU Acceleration
-                </div>
-                <div className="text-xs text-[var(--c-ink-3)]">
-                  Use CUDA or MPS hardware acceleration when detected.
-                </div>
-              </div>
-              <Switch
-                checked={useGpu}
-                onChange={(v) => void setSetting("use_gpu", v)}
-                label="Use GPU Acceleration"
-              />
-            </div>
-
-            <div className="space-y-2 border-t border-[var(--c-border)] pt-4">
+            <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-[var(--c-ink)]">Default Speed</span>
                 <span className="font-mono text-[var(--c-accent)]">

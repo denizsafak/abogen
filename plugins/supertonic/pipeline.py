@@ -201,14 +201,26 @@ def _configure_supertonic_model_source() -> None:
 
 
 def _configure_supertonic_gpu() -> None:
-    """Patch supertonic's config to enable GPU acceleration if available."""
+    """Patch supertonic's config to enable GPU acceleration if available.
+
+    Respects the one global ``use_gpu`` setting: when it is off, only the
+    CPU provider is configured even if CUDA is present.
+    """
     try:
         import onnxruntime as ort
 
         available = ort.get_available_providers()
 
+        gpu_enabled = True
+        try:
+            from abogen.utils import load_config
+
+            gpu_enabled = bool((load_config() or {}).get("use_gpu", True))
+        except Exception:
+            gpu_enabled = True
+
         providers = []
-        if "CUDAExecutionProvider" in available:
+        if gpu_enabled and "CUDAExecutionProvider" in available:
             providers.append("CUDAExecutionProvider")
         providers.append("CPUExecutionProvider")
 

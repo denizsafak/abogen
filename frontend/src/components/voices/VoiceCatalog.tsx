@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Cpu,
   Globe,
+  Layers,
   Loader2,
   Pencil,
   Play,
@@ -134,6 +136,30 @@ export function VoiceCatalog({
   // the row classes below); the outline color transitions handle the
   // handover between rows, so no pill exit machinery is needed.
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+  // Per-provider chosen model for multi-model API providers (the Models
+  // button in each group header, mirroring the Kokoro Voice Mixer entry).
+  const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  const [openMenuPid, setOpenMenuPid] = useState<string | null>(null);
+
+  // Close the Models dropdown on outside click or Escape.
+  useEffect(() => {
+    if (!openMenuPid) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(`[data-models-for="${openMenuPid}"]`)) {
+        setOpenMenuPid(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMenuPid(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuPid]);
 
   useEffect(() => {
     if (previewError) {
@@ -145,6 +171,36 @@ export function VoiceCatalog({
   const favoriteSet = useMemo(() => new Set(favoriteVoices), [favoriteVoices]);
   const languages = useMemo(() => extractAvailableLanguages(providers), [providers]);
 
+  // Resolved model per provider: explicit user choice wins, then a model
+  // compatible with the currently selected voice, then the provider default.
+  const resolvedModelByProvider = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const provider of providers) {
+      const models = provider.models ?? [];
+      if (models.length === 0) continue;
+      const saved = modelChoices[provider.id];
+      if (saved && models.some((m) => m.id === saved)) {
+        map[provider.id] = saved;
+        continue;
+      }
+      if (provider.id === effectiveProviderId && effectiveVoiceId) {
+        const selectedVoice = (provider.voices ?? []).find((v) => v.id === effectiveVoiceId);
+        const compatible = (selectedVoice?.models ?? []).filter((m) =>
+          models.some((pm) => pm.id === m),
+        );
+        if (compatible[0]) {
+          map[provider.id] = compatible[0];
+          continue;
+        }
+      }
+      map[provider.id] =
+        provider.default_model && models.some((m) => m.id === provider.default_model)
+          ? provider.default_model
+          : models[0].id;
+    }
+    return map;
+  }, [providers, modelChoices, effectiveProviderId, effectiveVoiceId]);
+
   const groups = useMemo(
     () =>
       groupAndFilterVoices(
@@ -154,11 +210,12 @@ export function VoiceCatalog({
           language: languageFilter,
           gender: genderFilter,
           favoritesOnly,
+          modelByProvider: resolvedModelByProvider,
         },
         favoriteSet,
         profiles
       ),
-    [providers, search, languageFilter, genderFilter, favoritesOnly, favoriteSet, profiles]
+    [providers, search, languageFilter, genderFilter, favoritesOnly, favoriteSet, profiles, resolvedModelByProvider]
   );
 
   const isFiltering =
@@ -309,7 +366,7 @@ export function VoiceCatalog({
                     )}
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center text-[var(--c-ink-2)]">
                       {isApi ? (
-                        <Globe className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                        <Globe className="h-3.5 w-3.5 text-emerald-500" />
                       ) : (
                         <Cpu className="h-3.5 w-3.5 text-emerald-400" />
                       )}
@@ -323,7 +380,7 @@ export function VoiceCatalog({
                         {group.voices.length !== group.totalVoices ? `/${group.totalVoices}` : ""}
                       </span>
                       {isApi && (
-                        <span className="text-[11px] font-medium text-[var(--c-accent)]">API</span>
+                        <span className="text-[11px] font-medium text-emerald-500">API</span>
                       )}
                     </div>
                   </button>
@@ -339,6 +396,65 @@ export function VoiceCatalog({
                         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
                         {STRINGS.voices.voiceMixer}
                       </Button>
+                    )}
+
+                    {isApi && (group.provider.models?.length ?? 0) > 1 && (
+                      <div className="relative" data-models-for={pid}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-expanded={openMenuPid === pid}
+                          aria-haspopup="menu"
+                          aria-label={`${group.displayName} models`}
+                          title={`Model: ${group.provider.models?.find((m) => m.id === resolvedModelByProvider[pid])?.name || resolvedModelByProvider[pid] || ""}`}
+                          onClick={() =>
+                            setOpenMenuPid((prev) => (prev === pid ? null : pid))
+                          }
+                          className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                        >
+                          <Layers className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                          Models
+                        </Button>
+                        {openMenuPid === pid && (
+                          <div
+                            role="menu"
+                            aria-label={`${group.displayName} model`}
+                            className="absolute right-0 top-full z-30 mt-1 w-80 max-w-[80vw] space-y-0.5 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] p-1"
+                          >
+                            {(group.provider.models ?? []).map((model) => {
+                              const active = resolvedModelByProvider[pid] === model.id;
+                              return (
+                                <button
+                                  key={model.id}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={active}
+                                  onClick={() => {
+                                    setModelChoices((prev) => ({ ...prev, [pid]: model.id }));
+                                    setOpenMenuPid(null);
+                                  }}
+                                  className={cn(
+                                    "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left cursor-pointer ds-focus",
+                                    active
+                                      ? "bg-[var(--c-active)]"
+                                      : "hover:bg-[var(--c-hover)]",
+                                  )}
+                                >
+                                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--c-ink)]">
+                                    {model.name || model.id}
+                                  </span>
+                                  <span className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
+                                    {model.id}
+                                  </span>
+                                  {active && (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     )}
 
                     {onConfigureProvider && (

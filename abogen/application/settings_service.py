@@ -75,6 +75,13 @@ def _apply_legacy_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
         merged["output_format"] = merged["selected_format"]
     if merged.get("subtitle_format") == "ass_centered":
         merged["subtitle_format"] = "ass_centered_wide"
+    # One-time migration: older Kokoro-scoped GPU toggles become the one
+    # global ``use_gpu`` setting when the global key was never saved.
+    if "use_gpu" not in merged:
+        for legacy_key in ("kokoro_use_gpu", "use_gpu_acceleration", "gpu_acceleration"):
+            if legacy_key in merged:
+                merged["use_gpu"] = merged[legacy_key]
+                break
     return merged
 
 

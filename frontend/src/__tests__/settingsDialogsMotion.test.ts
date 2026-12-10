@@ -5,6 +5,7 @@ import type { SettingSchemaItem } from "../api/types.ts";
 import {
   formatSettingValue,
   isModifiedFromDefault,
+  isSettingVisible,
   parseTextSettingValue,
   settingValuesEqual,
   validateSettingValue,
@@ -41,6 +42,33 @@ function makeItem(overrides: Partial<SettingSchemaItem>): SettingSchemaItem {
     ...overrides,
   };
 }
+
+test("settingsCore evaluates shared visible_when dependency rules", () => {
+  const merge = makeItem({
+    key: "merge_chapters_at_end",
+    type: "bool",
+    default: true,
+    valid_values: null,
+    widget: "toggle",
+    visible_when: { key: "save_chapters_separately", equals: true },
+  });
+  assert.equal(isSettingVisible(merge, { save_chapters_separately: true }), true);
+  assert.equal(isSettingVisible(merge, { save_chapters_separately: false }), false);
+  assert.equal(isSettingVisible(merge, {}), false);
+
+  const format = makeItem({
+    key: "subtitle_format",
+    type: "str",
+    default: "ass_centered_narrow",
+    valid_values: ["srt", "ass_centered_narrow"],
+    visible_when: { key: "subtitle_mode", not_equals: "Disabled" },
+  });
+  assert.equal(isSettingVisible(format, { subtitle_mode: "Disabled" }), false);
+  assert.equal(isSettingVisible(format, { subtitle_mode: "Sentence + Comma" }), true);
+
+  const plain = makeItem({});
+  assert.equal(isSettingVisible(plain, {}), true, "settings without a rule always show");
+});
 
 test("settingsCore validates values against the schema (type, range, allowed values)", () => {
   const speed = makeItem({});

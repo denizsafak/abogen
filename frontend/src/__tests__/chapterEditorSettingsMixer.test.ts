@@ -37,25 +37,59 @@ test("chapter editor selects/toggles chapters and never references a TTS engine"
   assert.ok(!modal.includes(">Sample<"), "the Sample button must be gone");
   assert.ok(!modal.includes("Default voice"), "per-chapter voice choice must be gone");
 
-  // Chapter selection and enable toggling stay wired to row and checkbox.
-  assert.match(modal, /onClick=\{\(\) => setSelectedIdx\(idx\)\}/, "rows select a chapter");
+  // Chapter selection stays wired to the shared list row and checkbox.
+  assert.ok(modal.includes("<ListRow"), "chapter rows use the shared ListRow (same colors as Saved Mixes and Voices)");
+  assert.ok(modal.includes("handleRowClick"), "rows select chapters with file-manager semantics");
   assert.match(modal, /enabled: e\.target\.checked/, "checkbox toggles chapter inclusion");
   assert.match(modal, /bulkToggleChapters\(c, "all"\)/, "Select all still works");
   assert.match(modal, /bulkToggleChapters\(c, "invert"\)/, "Invert still works");
+
+  // Selection vs checked state is explained on the listbox (no tall hint
+  // paragraph), and the bulk bar only appears for multi-selections.
+  assert.ok(modal.includes("Checked means included"), "checked vs selected is explained");
+  assert.ok(modal.includes("aria-multiselectable"), "listbox advertises multi-selection");
+  assert.ok(modal.includes("selectedCount > 1"), "bulk bar shows only for multi-selections");
+  assert.ok(!modal.includes("Highlighted means selected\n            for bulk actions"), "no tall hint paragraph");
+
+  // Shift range, Ctrl/Cmd toggle, keyboard selection and reordering.
+  assert.ok(modal.includes("rangeIndices"), "Shift range selection uses the shared helper");
+  assert.ok(modal.includes("event.ctrlKey || event.metaKey"), "Ctrl/Cmd click and Ctrl/Cmd+A supported");
+  assert.ok(modal.includes("ArrowDown") || modal.includes("ArrowUp"), "arrow-key navigation supported");
+  assert.ok(modal.includes("moveChaptersBlock"), "block reorder shared with drag and keyboard");
+
+  // Drag starts only from the grip handle; the rest of the row scrolls/taps.
+  assert.ok(modal.includes("data-chapter-grip"), "only the grip handle starts a drag");
+  assert.ok(modal.includes("touch-none"), "grip captures touch drags without scrolling");
+  assert.ok(modal.includes("setPointerCapture"), "drag uses pointer capture");
+  assert.ok(modal.includes('aria-live="polite"'), "reorders are announced to screen readers");
+
+  // Double click / double tap toggles the checked state on the row body.
+  assert.ok(modal.includes("handleRowDoubleClick"), "plain double click toggles checked state");
+  assert.ok(modal.includes("onDoubleClick"), "native double click wired on the row");
+
+  // Mobile: the list flows with the modal body (no inner scroll box),
+  // exactly like the Kokoro Voice Mixer saved-mixes list.
+  assert.ok(modal.includes("lg:overflow-y-auto"), "inner list scroll is desktop-only");
+  assert.ok(!modal.includes("max-h-[430px] divide-y"), "no fixed-height inner scroll on mobile");
+  assert.ok(modal.includes("h-[46vh] max-h-[46vh]"), "both boxes share the same height/max-height, taller on mobile");
+  assert.ok(!modal.includes("w-[3px]"), "no accent rail on chapter rows");
 
   // Spoken Preview shows cleaned text only (the processed-text endpoint).
   assert.ok(modal.includes("processedPreviewMode"), "Spoken Preview tab stays");
   assert.ok(modal.includes("previewProcessedChapters"), "spoken preview fetches cleaned text");
 
-  // The preview box mirrors the editor geometry (same padding, font,
-  // min-height and flex fill) so the two views line up text-for-text.
+  // The preview box mirrors the editor geometry through one shared class
+  // (padding, font, height and flex fill), and both boxes stay mounted -
+  // switching tabs toggles visibility instead of remounting (no flicker).
+  assert.ok(modal.includes("editorBoxClass"), "editor and preview share one geometry class");
   assert.equal(
-    modal.split("min-h-[340px] flex-1").length - 1,
-    2,
-    "editor and preview share the same height/fill geometry"
+    modal.split("editorBoxClass").length - 1 >= 3,
+    true,
+    "both boxes use the shared geometry"
   );
-  assert.ok(!modal.includes("p-3.5"), "preview must not use the old mismatched padding");
-  assert.ok(modal.includes("p-3 font-sans text-[13px]"), "preview matches editor padding and font");
+  assert.ok(modal.includes('"hidden"') || modal.includes("hidden"), "inactive box hides without unmounting");
+  assert.ok(!modal.includes("Preparing cleaned spoken text"), "no loading-placeholder flash on tab switch");
+  assert.ok(modal.includes("processedCacheRef"), "cleaned text is cached per chapter");
 
   // The New page must not pass voice/provider props into the pop-up.
   const page = readSrc("../pages/NewAudiobookPage.tsx");
@@ -97,7 +131,9 @@ test("book settings render through the shared SettingsField with no duplicated o
     "use_spacy_segmentation",
     "word_substitutions_enabled",
     "generate_epub3",
-    "use_gpu",
+    "save_chapters_separately",
+    "merge_chapters_at_end",
+    "separate_chapters_format",
   ]) {
     assert.ok(panel.includes(`"${key}"`), `panel must render schema field ${key}`);
   }
@@ -108,6 +144,15 @@ test("book settings render through the shared SettingsField with no duplicated o
   const settingsPage = readSrc("../pages/SettingsPage.tsx");
   assert.ok(settingsPage.includes("SettingsGroupHeading"), "Settings groups use the shared heading");
   assert.ok(panel.includes("SettingsGroupHeading"), "book panel groups use the shared heading");
+  // GPU acceleration is one global setting: no per-book or per-provider copy.
+  assert.ok(!panel.includes('"use_gpu"'), "GPU is not a per-book override");
+  const providerModal = readSrc("../components/voices/ProviderSettingsModal.tsx");
+  assert.ok(!providerModal.includes("Use GPU Acceleration"), "GPU switch removed from Kokoro settings");
+  // Parent/child visibility comes from the shared visible_when rule, not
+  // hand-rolled conditionals in the panel.
+  assert.ok(!panel.includes('options.subtitle_mode !== "Disabled"'), "subtitle format visibility is rule-driven");
+  assert.ok(!panel.includes('options.save_mode === "choose_output_folder"'), "output folder visibility is rule-driven");
+  assert.ok(panel.includes("valuesByKey"), "panel passes parent values to the shared rule");
   assert.ok(field.includes("getSettingOptions"), "SettingsField derives options from the schema");
   assert.ok(field.includes("item.min_value"), "slider ranges come from the schema");
   assert.ok(field.includes("item.max_value"), "slider ranges come from the schema");
@@ -165,6 +210,46 @@ test("drop box shimmer classes are restored and honour reduced motion", () => {
   const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
   assert.ok(reduced.includes(".abogen-shimmer-sweep"), "reduced motion covers the shimmer");
   assert.match(reduced, /\.abogen-shimmer-sweep\s*\{[^}]*display: none/, "reduced motion hides the sweep");
+});
+
+test("api providers render as a Settings list; the modal configures one provider", () => {
+  const settings = readSrc("../pages/SettingsPage.tsx");
+  assert.ok(settings.includes("providerListItems"), "Settings builds provider list rows from presets + configured providers");
+  assert.ok(!settings.includes("Not configured"), "unconfigured rows show no status badge");
+  assert.ok(!settings.includes("<Badge>Configured</Badge>"), "configured is plain green text, not a badge container");
+  assert.ok(settings.includes("text-emerald-500"), "configured providers show a green icon (no Configured text)");
+  assert.ok(!settings.includes("Set Default"), "no Set Default action in the API providers list");
+  assert.ok(settings.includes("min-w-0 flex-1"), "description/API key section extends to full width");
+  assert.ok(settings.includes("Configure"), "unconfigured rows offer Configure");
+  assert.ok(settings.includes("divide-y divide-[var(--c-border)] border-y"), "rows use the Local Voice Engines list design");
+  assert.ok(settings.includes("API Providers ({apiProviders.length})"), "heading count counts configured providers only");
+  assert.ok(settings.includes("configurePreset={configurePreset}"), "row Configure opens the shared modal prefilled");
+
+  const modal = readSrc("../components/models/ApiProviderModal.tsx");
+  assert.ok(!modal.includes("Quick Templates"), "preset chips are gone from the pop-up");
+  assert.ok(!modal.includes("ToggleChip"), "no template chip row remains");
+  assert.ok(modal.includes("configurePreset"), "modal accepts a preset from the Settings list");
+  assert.ok(modal.includes("common_errors"), "preset guidance (common errors) renders in the form");
+  assert.ok(modal.includes("key_help"), "per-provider key guidance renders in the form");
+  assert.ok(modal.includes('type={showApiKey ? "text" : "password"}'), "API key is masked by default");
+  assert.ok(modal.includes("`Saved: ${editingProvider.api_key_masked}`"), "saved-key text lives in the field placeholder");
+  assert.ok(!modal.includes("<Badge>Saved:"), "no Saved badge next to the API key label");
+  assert.ok(!modal.includes("setApiKey(preset.env_hint"), "preset env refs are never prefilled into the key field");
+  assert.ok(modal.includes("in .env"), "placeholder points at the .env option without displaying a reference value");
+  assert.ok(!modal.includes("sk-... or {env:"), "no env reference shown as the default field value");
+  assert.ok(modal.includes("adapter: adapterId"), "save sends the preset adapter");
+  assert.ok(modal.includes("max_chars: maxChars"), "save sends the preset chunk limit");
+  assert.ok(!modal.includes("Visual Setup"), "no Visual/JSON segmented toggle remains");
+  assert.ok(!modal.includes("JSON Config"), "no JSON config tab remains");
+  assert.ok(!modal.includes("initialTab"), "no tab plumbing remains in the modal");
+  // Models/voices come from the provider API (Test & Fetch), not hand-typed lists.
+  assert.ok(!modal.includes("Available Models (comma-separated)"), "no hand-typed models list in the main form");
+  assert.ok(!modal.includes("Available Voices (comma-separated)"), "no hand-typed voices list in the main form");
+  assert.ok(modal.includes("knownModels"), "the default model is picked from the known/fetched catalogue");
+  assert.ok(modal.includes("<Dropdown"), "the default model is a dropdown over the catalogue");
+  assert.ok(!modal.includes('ariaLabel="Default Voice"'), "no Default Voice picker in provider settings (voices are chosen in Voices)");
+  assert.ok(!modal.includes(">Default Voice</span>"), "no Default Voice field in provider settings");
+  assert.ok(modal.includes("fetchedCatalogue"), "fetched catalogue state drives the summary line");
 });
 
 test("voice mixer uses the shared list row and dialogs, with removed sections gone", () => {
@@ -234,6 +319,10 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
 
   const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
   assert.ok(catalog.includes("<ListRow"), "Voices catalog rows use the same shared ListRow");
+  assert.ok(catalog.includes("text-emerald-500"), "API provider icons in Voices use the same green as configured providers");
+  assert.ok(catalog.includes("modelChoices"), "multi-model providers get a Models chooser in Voices");
+  assert.ok(catalog.includes("openMenuPid"), "Models button opens an anchored dropdown menu");
+  assert.ok(modal.includes("ModalFooter"), "provider modal actions live in the fixed shared footer");
   const primitives = readSrc("../components/ui/primitives.tsx");
   assert.ok(primitives.includes("export function ListRow"), "ListRow is defined once in primitives");
 });

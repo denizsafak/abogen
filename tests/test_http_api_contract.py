@@ -257,7 +257,7 @@ def test_settings_models_voices_and_overrides_endpoints(tmp_path: Path) -> None:
     try:
         with TestClient(app) as client:
             # Settings
-            assert client.get("/api/settings").json()["settings"]["output_format"] == "wav"
+            assert client.get("/api/settings").json()["settings"]["output_format"] == "m4b"
             assert (
                 client.patch("/api/settings", json={"values": {"output_format": "mp3"}})
                 .json()["settings"]["output_format"]
@@ -272,7 +272,7 @@ def test_settings_models_voices_and_overrides_endpoints(tmp_path: Path) -> None:
             # restore-to-default for nested integration fields too.
             assert schema_payload["integration_defaults"]["audiobookshelf"]["timeout"] == 30.0
             assert schema_payload["integration_defaults"]["calibre_opds"]["enabled"] is False
-            assert client.post("/api/settings/reset").json()["settings"]["output_format"] == "wav"
+            assert client.post("/api/settings/reset").json()["settings"]["output_format"] == "m4b"
 
             # Models status
             ms = client.get("/api/models/status")

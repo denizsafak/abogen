@@ -237,6 +237,8 @@ export interface VoiceCatalogItem {
   gender_code?: string;
   display_name: string;
   tags?: string[];
+  /** Model IDs that can speak this voice (API providers with several models). */
+  models?: string[];
 }
 
 export interface ProviderParameterSchema {
@@ -270,6 +272,15 @@ export interface ApiProviderPreset {
   default_voice: string;
   models: ProviderModelItem[];
   voices: string[];
+  /** Adapter id the preset uses (openai-compatible, elevenlabs, ...). */
+  adapter?: string;
+  /** Per-request character (or byte, for Google) chunk limit. */
+  max_chars?: number;
+  docs_url?: string;
+  key_url?: string;
+  key_help?: string;
+  local_note?: string;
+  common_errors?: { status: string; fix: string }[];
 }
 
 export interface ProviderDescriptor {
@@ -300,6 +311,8 @@ export interface ProviderDescriptor {
   timeout?: number;
   enabled?: boolean;
   preset?: string;
+  adapter?: string;
+  max_chars?: number;
 }
 
 export interface ProvidersResponse {
@@ -340,6 +353,12 @@ export interface SettingSchemaItem {
   option_labels?: Record<string, string> | null;
   keywords?: string[];
   advanced?: boolean;
+  /**
+   * Shared parent/child dependency rule from the settings registry:
+   * the setting is shown only while the parent satisfies the rule
+   * (`equals` or `not_equals`); its saved value is kept while hidden.
+   */
+  visible_when?: { key: string; equals?: unknown; not_equals?: unknown } | null;
 }
 
 export interface ModelItemStatus {

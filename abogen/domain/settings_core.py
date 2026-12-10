@@ -50,6 +50,12 @@ class Setting:
         option_labels: Optional mapping of option value -> human-readable label.
         keywords: Extra search keywords for instant settings search.
         advanced: True if hidden under an "Advanced" disclosure by default.
+        visible_when: Optional dependency rule of the form
+            ``{"key": <parent key>, "equals": <value>}`` or
+            ``{"key": <parent key>, "not_equals": <value>}``. The setting
+            is shown only while the parent setting satisfies the rule;
+            its saved value is kept (but unused) while hidden. This is
+            the one shared parent/child mechanism for every page.
     """
     key: str
     type_: type
@@ -69,6 +75,7 @@ class Setting:
     option_labels: dict[str, str] | None = None
     keywords: tuple[str, ...] = ()
     advanced: bool = False
+    visible_when: dict[str, Any] | None = None
 
     def resolved_widget(self) -> str:
         """Return explicit ui_widget or infer a default widget from schema."""
@@ -216,7 +223,7 @@ def _norm_subtitle_mode(value: Any, default: str) -> str:
 # ── Registry ─────────────────────────────────────────────────────────
 
 def _default_output_format() -> str:
-    return "wav"
+    return "m4b"
 
 
 def _default_save_mode() -> str:
@@ -239,7 +246,7 @@ LEGACY_SAVE_MODE_MAP = {label: key for key, label in SAVE_MODE_LABELS.items()}
 
 SETTINGS_REGISTRY: list[Setting] = [
     # ── Core output ──────────────────────────────────────────────
-    Setting("output_format", str, "wav",
+    Setting("output_format", str, "m4b",
             valid_values=tuple(SUPPORTED_SOUND_FORMATS),
             category="output",
             label="Output voice format",
@@ -253,7 +260,7 @@ SETTINGS_REGISTRY: list[Setting] = [
                 "opus": "opus (best compression)",
             },
             keywords=("format", "m4b", "mp3", "wav", "flac", "opus", "audio", "file type")),
-    Setting("subtitle_format", str, "srt",
+    Setting("subtitle_format", str, "ass_centered_narrow",
             valid_values=("srt", "vtt", "ass_wide", "ass_narrow", "ass_centered_wide", "ass_centered_narrow"),
             normalizer=_norm_subtitle_format,
             category="subtitles",
@@ -268,7 +275,8 @@ SETTINGS_REGISTRY: list[Setting] = [
                 "ass_centered_wide": "ASS (Centered, wide)",
                 "ass_centered_narrow": "ASS (Centered, narrow)",
             },
-            keywords=("subtitle", "captions", "srt", "vtt", "ass", "karaoke")),
+            keywords=("subtitle", "captions", "srt", "vtt", "ass", "karaoke"),
+            visible_when={"key": "subtitle_mode", "not_equals": "Disabled"}),
     Setting("save_mode", str, _default_save_mode,
             normalizer=_norm_save_mode,
             category="output",
@@ -285,7 +293,8 @@ SETTINGS_REGISTRY: list[Setting] = [
             label="Default Output Folder",
             description="Custom folder used when saving to a chosen output folder",
             help_text="Pick a folder where finished audiobooks are saved by default when 'Choose output folder' is selected.",
-            keywords=("folder", "output", "path", "save", "directory")),
+            keywords=("folder", "output", "path", "save", "directory"),
+            visible_when={"key": "save_mode", "equals": "choose_output_folder"}),
     Setting("book_folders", list, [],
             category="output",
             label="Main Book Folders",
@@ -305,7 +314,8 @@ SETTINGS_REGISTRY: list[Setting] = [
                 "opus": "Opus (Compact)",
             },
             keywords=("chapters", "split", "format"),
-            advanced=True),
+            advanced=True,
+            visible_when={"key": "save_chapters_separately", "equals": True}),
     Setting("chunk_level", str, "paragraph",
             valid_values=("paragraph", "sentence"),
             category="text",
@@ -436,7 +446,8 @@ SETTINGS_REGISTRY: list[Setting] = [
             label="Create a merged version at the end",
             description="Merge chapters into single file",
             help_text="Creates one complete audiobook file combining all selected chapters.",
-            keywords=("merge", "combine", "single file", "audiobook")),
+            keywords=("merge", "combine", "single file", "audiobook"),
+            visible_when={"key": "save_chapters_separately", "equals": True}),
     Setting("save_as_project", bool, False,
             category="output",
             label="Save in a project folder with metadata",
@@ -456,11 +467,11 @@ SETTINGS_REGISTRY: list[Setting] = [
             category="performance",
             label="Use GPU Acceleration",
             description="Use your graphics card for faster speech generation",
-            help_text="Uses your graphics card when available to turn books into audio much faster. Turn off if you run out of graphics memory.",
+            help_text="Uses your graphics card (CUDA or Apple Silicon MPS) when one is available to turn books into audio much faster. Turn off if you run out of graphics memory. When no compatible GPU is found, engines fall back to the CPU automatically. Engines that cannot use a GPU ignore this setting.",
             keywords=("gpu", "cuda", "mps", "hardware", "speed", "performance")),
 
     # ── Text processing ──────────────────────────────────────────
-    Setting("replace_single_newlines", bool, False,
+    Setting("replace_single_newlines", bool, True,
             category="text",
             label="Replace single newlines",
             description="Replace single newlines with spaces",
@@ -720,7 +731,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Check for updates on startup",
             help_text="Periodically checks GitHub releases for newer versions of Abogen.",
             keywords=("updates", "version", "startup")),
-    Setting("subtitle_mode", str, "Sentence",
+    Setting("subtitle_mode", str, "Sentence + Comma",
             gui_only=True,
             valid_values=_SUBTITLE_MODE_VALUES,
             normalizer=_norm_subtitle_mode,
@@ -814,35 +825,40 @@ SETTINGS_REGISTRY: list[Setting] = [
             label="Word Substitution Rules",
             description="Word substitutions list",
             help_text="One rule per line in 'Original|Replacement' format (e.g. Dr.|Doctor).",
-            keywords=("substitutions", "rules", "replace")),
+            keywords=("substitutions", "rules", "replace"),
+            visible_when={"key": "word_substitutions_enabled", "equals": True}),
     Setting("case_sensitive_substitutions", bool, False,
             gui_only=True,
             category="substitutions",
             label="Case-Sensitive Word Substitutions",
             description="Case-sensitive substitutions",
             keywords=("case", "substitutions"),
-            advanced=True),
+            advanced=True,
+            visible_when={"key": "word_substitutions_enabled", "equals": True}),
     Setting("replace_all_caps", bool, False,
             gui_only=True,
             category="substitutions",
             label="Normalize ALL-CAPS Words",
             description="Replace ALL CAPS text",
             help_text="Converts standalone ALL-CAPS words to title/lower case so voices pronounce them as words instead of spelling letters.",
-            keywords=("caps", "uppercase", "substitutions")),
+            keywords=("caps", "uppercase", "substitutions"),
+            visible_when={"key": "word_substitutions_enabled", "equals": True}),
     Setting("replace_numerals", bool, False,
             gui_only=True,
             category="substitutions",
             label="Replace Roman & Inline Numerals",
             description="Replace numerals with words",
             keywords=("numerals", "roman", "substitutions"),
-            advanced=True),
+            advanced=True,
+            visible_when={"key": "word_substitutions_enabled", "equals": True}),
     Setting("fix_nonstandard_punctuation", bool, False,
             gui_only=True,
             category="substitutions",
             label="Fix Nonstandard Punctuation",
             description="Fix nonstandard punctuation",
             help_text="Replaces curly quotes, em-dashes, and unusual symbols with clean ASCII punctuation.",
-            keywords=("punctuation", "quotes", "dashes")),
+            keywords=("punctuation", "quotes", "dashes"),
+            visible_when={"key": "word_substitutions_enabled", "equals": True}),
     Setting("queue_override_settings", bool, False,
             gui_only=True,
             category="ui",
@@ -983,6 +999,26 @@ def get_setting(key: str) -> Setting | None:
     return _REGISTRY_BY_KEY.get(key)
 
 
+def is_setting_visible(key: str, values_by_key: Mapping[str, Any]) -> bool:
+    """Evaluate a setting's ``visible_when`` dependency rule against current values.
+
+    Settings without a rule are always visible. A hidden setting keeps
+    its saved value; consumers must ignore it while the rule is unmet
+    (for example the executor ignores ``merge_chapters_at_end`` while
+    ``save_chapters_separately`` is off).
+    """
+    setting = _REGISTRY_BY_KEY.get(key)
+    if setting is None or not setting.visible_when:
+        return True
+    rule = setting.visible_when
+    parent_value = values_by_key.get(str(rule.get("key") or ""))
+    if "equals" in rule:
+        return parent_value == rule["equals"]
+    if "not_equals" in rule:
+        return parent_value != rule["not_equals"]
+    return True
+
+
 def has_output_override() -> bool:
     return bool(os.environ.get("ABOGEN_OUTPUT_DIR") or os.environ.get("ABOGEN_OUTPUT_ROOT"))
 
@@ -1031,6 +1067,7 @@ def settings_schema(*, scope: Optional[str] = None) -> list[Dict[str, Any]]:
                 "option_labels": dict(s.option_labels) if s.option_labels else None,
                 "keywords": list(s.keywords),
                 "advanced": s.advanced,
+                "visible_when": dict(s.visible_when) if s.visible_when else None,
             }
         )
     return entries

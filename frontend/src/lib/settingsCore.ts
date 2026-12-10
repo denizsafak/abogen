@@ -35,6 +35,25 @@ export function settingValuesEqual(a: unknown, b: unknown): boolean {
   );
 }
 
+/**
+ * Evaluate a setting's shared ``visible_when`` dependency rule against
+ * current values (the one parent/child mechanism for every page).
+ * Settings without a rule are always visible. A hidden setting keeps
+ * its saved value; it is simply not shown or used while its parent
+ * rule is unmet.
+ */
+export function isSettingVisible(
+  item: SettingSchemaItem,
+  valuesByKey: Record<string, unknown>,
+): boolean {
+  const rule = item.visible_when;
+  if (!rule) return true;
+  const parentValue = valuesByKey[rule.key];
+  if ("equals" in rule && rule.equals !== undefined) return parentValue === rule.equals;
+  if ("not_equals" in rule && rule.not_equals !== undefined) return parentValue !== rule.not_equals;
+  return true;
+}
+
 /** True when `value` differs from the schema default for `item`. */
 export function isModifiedFromDefault(item: SettingSchemaItem, value: unknown): boolean {
   const current = value === undefined ? item.default : value;

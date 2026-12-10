@@ -7,6 +7,9 @@ import {
   estimateDurationSeconds,
   formatEstimatedDuration,
   isOptionCustomized,
+  moveChaptersBlock,
+  rangeIndices,
+  remapIndicesAfterReorder,
   reorderChapters,
 } from "../components/studio/chapterUtils.ts";
 import {
@@ -116,6 +119,43 @@ test("voiceUtils groups voices under providers and filters by search, language, 
   assert.ok(langs.some((l) => l.code === "fr"));
 });
 
+test("voiceUtils lists only the chosen model's voices for multi-model API providers", () => {
+  const groq: ProviderDescriptor = {
+    id: "groq",
+    name: "Groq",
+    version: "1.0",
+    description: "Orpheus",
+    author: "API",
+    source: "api",
+    kind: "openai-compatible",
+    capabilities: ["voice_list"],
+    parameters: [],
+    default_model: "canopylabs/orpheus-v1-english",
+    default_voice: "troy",
+    models: [
+      { id: "canopylabs/orpheus-v1-english", name: "Orpheus English" },
+      { id: "canopylabs/orpheus-arabic-saudi", name: "Orpheus Arabic" },
+    ],
+    voices: [
+      { id: "troy", display_name: "Troy", language: "en", language_label: "English", gender: "Neutral", models: ["canopylabs/orpheus-v1-english"] },
+      { id: "fahad", display_name: "Fahad", language: "ar", language_label: "Arabic", gender: "Neutral", models: ["canopylabs/orpheus-arabic-saudi"] },
+      { id: "shared", display_name: "Shared", language: "en", language_label: "English", gender: "Neutral" },
+    ],
+  };
+
+  const english = groupAndFilterVoices([groq], {}, new Set());
+  assert.deepEqual(english[0].voices.map((v) => v.id), ["troy", "shared"]);
+  assert.equal(english[0].voices[0].modelId, "canopylabs/orpheus-v1-english");
+
+  const arabic = groupAndFilterVoices(
+    [groq],
+    { modelByProvider: { groq: "canopylabs/orpheus-arabic-saudi" } },
+    new Set(),
+  );
+  assert.deepEqual(arabic[0].voices.map((v) => v.id), ["fahad", "shared"]);
+  assert.equal(arabic[0].voices[0].modelId, "canopylabs/orpheus-arabic-saudi");
+});
+
 test("chapterUtils handles word count, duration estimation, reordering, bulk toggling, and custom diffing", () => {
   assert.equal(countWords("  Hello   world  from  abogen "), 4);
   assert.equal(estimateDurationSeconds(1500, 1.0), 100);
@@ -149,6 +189,47 @@ test("chapterUtils handles word count, duration estimation, reordering, bulk tog
 
   assert.equal(isOptionCustomized(1.25, 1.0), true);
   assert.equal(isOptionCustomized(1.0, 1.0), false);
+});
+
+test("chapterUtils moves selection blocks and remaps indices after reorder", () => {
+  const mk = (id: string, n: number): ChapterEntry => ({
+    id,
+    index: n,
+    order: n,
+    title: `Chapter ${id}`,
+    text: `text-${id}`,
+    characters: 6,
+    enabled: n % 2 === 0,
+  });
+  const chapters = ["a", "b", "c", "d", "e"].map(mk);
+
+  assert.deepEqual(rangeIndices(3, 1), [1, 2, 3]);
+
+  // Move block [b,c] (original indices 1,2) before original index 4 (e).
+  const moved = moveChaptersBlock(chapters, [1, 2], 4);
+  assert.deepEqual(moved.map((c) => c.id), ["a", "d", "b", "c", "e"]);
+  assert.deepEqual(moved.map((c) => c.order), [0, 1, 2, 3, 4]);
+  // Edited text and checked state ride along untouched.
+  assert.equal(moved[2].text, "text-b");
+  assert.equal(moved[2].enabled, chapters[1].enabled);
+
+  // Move to the very end and back to the start.
+  assert.deepEqual(
+    moveChaptersBlock(chapters, [0], chapters.length).map((c) => c.id),
+    ["b", "c", "d", "e", "a"],
+  );
+  assert.deepEqual(
+    moveChaptersBlock(chapters, [4], 0).map((c) => c.id),
+    ["e", "a", "b", "c", "d"],
+  );
+
+  // No-op moves return the same array.
+  assert.equal(moveChaptersBlock(chapters, [1, 2], 1), chapters);
+  assert.equal(moveChaptersBlock(chapters, [], 2), chapters);
+
+  // Selection/focus remap follows chapters by id.
+  assert.deepEqual(remapIndicesAfterReorder(chapters, moved, [1, 2, 4]), [2, 3, 4]);
+  assert.deepEqual(remapIndicesAfterReorder(chapters, moved, [0]), [0]);
 });
 
 test("i18n strings interpolation and style policy guard", () => {

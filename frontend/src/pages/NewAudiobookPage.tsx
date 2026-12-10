@@ -44,13 +44,15 @@ const DEFAULT_STUDIO_OPTIONS: StudioOptionsState = {
   language: "en-US",
   speed: 1.0,
   supertonic_total_steps: 8,
-  output_format: "wav",
+  output_format: "m4b",
   silence_between_chapters: 2.0,
-  use_gpu: true,
   generate_epub3: false,
-  subtitle_mode: "Sentence",
-  subtitle_format: "srt",
-  replace_single_newlines: false,
+  save_chapters_separately: false,
+  merge_chapters_at_end: true,
+  separate_chapters_format: "wav",
+  subtitle_mode: "Sentence + Comma",
+  subtitle_format: "ass_centered_narrow",
+  replace_single_newlines: true,
   use_spacy_segmentation: true,
   word_substitutions_enabled: false,
   save_mode: "save_next_to_input",
@@ -112,15 +114,31 @@ function optionsFromSettings(
       "silence_between_chapters",
       DEFAULT_STUDIO_OPTIONS.silence_between_chapters
     ),
-    use_gpu: pick(
-      typeof settings.use_gpu === "boolean" ? settings.use_gpu : undefined,
-      "use_gpu",
-      DEFAULT_STUDIO_OPTIONS.use_gpu
-    ),
     generate_epub3: pick(
       typeof settings.generate_epub3 === "boolean" ? settings.generate_epub3 : undefined,
       "generate_epub3",
       DEFAULT_STUDIO_OPTIONS.generate_epub3
+    ),
+    save_chapters_separately: pick(
+      typeof settings.save_chapters_separately === "boolean"
+        ? settings.save_chapters_separately
+        : undefined,
+      "save_chapters_separately",
+      DEFAULT_STUDIO_OPTIONS.save_chapters_separately
+    ),
+    merge_chapters_at_end: pick(
+      typeof settings.merge_chapters_at_end === "boolean"
+        ? settings.merge_chapters_at_end
+        : undefined,
+      "merge_chapters_at_end",
+      DEFAULT_STUDIO_OPTIONS.merge_chapters_at_end
+    ),
+    separate_chapters_format: pick(
+      typeof settings.separate_chapters_format === "string" && settings.separate_chapters_format
+        ? settings.separate_chapters_format
+        : undefined,
+      "separate_chapters_format",
+      DEFAULT_STUDIO_OPTIONS.separate_chapters_format
     ),
     subtitle_mode:
       typeof settings.subtitle_mode === "string" && settings.subtitle_mode

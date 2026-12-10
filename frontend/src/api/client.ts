@@ -260,6 +260,8 @@ export const api = {
     timeout?: number;
     enabled?: boolean;
     preset?: string;
+    adapter?: string;
+    max_chars?: number;
   }) =>
     apiFetch<ProvidersResponse>("/api/providers/api", {
       method: "POST",
@@ -276,6 +278,8 @@ export const api = {
     headers?: Record<string, string>;
     timeout?: number;
     use_saved_key?: boolean;
+    adapter?: string;
+    preset?: string;
   }) =>
     apiFetch<ApiProviderTestResponse>("/api/providers/api/test", {
       method: "POST",

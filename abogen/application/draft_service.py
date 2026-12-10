@@ -549,6 +549,16 @@ class DraftService:
         if chunk_level not in ("paragraph", "sentence"):
             chunk_level = "paragraph"
 
+        # GPU acceleration is one global setting (Settings > System &
+        # Performance); per-book overrides no longer exist, so a stored
+        # per-book ``use_gpu`` in draft options is intentionally ignored.
+        try:
+            from abogen.domain.settings_core import load_settings
+
+            global_use_gpu = bool(load_settings().get("use_gpu", True))
+        except Exception:
+            global_use_gpu = True
+
         request = ConversionRequest(
             source_path=draft.source_path,
             direct_text=draft.direct_text,
@@ -559,12 +569,12 @@ class DraftService:
             voice=str(default_voice or "M1"),
             voice_profile=opts.get("voice_profile"),
             speed=float(opts.get("speed", 1.0)),
-            use_gpu=bool(opts.get("use_gpu", True)),
+            use_gpu=global_use_gpu,
             supertonic_total_steps=int(opts.get("supertonic_total_steps", 8)),
-            output_format=_parse_output_format(opts.get("output_format", "wav")),
+            output_format=_parse_output_format(opts.get("output_format", "m4b")),
             silence_between_chapters=float(opts.get("silence_between_chapters", 2.0)),
             chapter_intro_delay=float(opts.get("chapter_intro_delay", 0.0)),
-            replace_single_newlines=bool(opts.get("replace_single_newlines", False)),
+            replace_single_newlines=bool(opts.get("replace_single_newlines", True)),
             use_spacy_segmentation=bool(opts.get("use_spacy_segmentation", True)),
             read_title_intro=bool(opts.get("read_title_intro", False)),
             read_closing_outro=bool(opts.get("read_closing_outro", True)),
@@ -574,10 +584,10 @@ class DraftService:
             ),
             metadata_tags=dict(draft.metadata_tags),
             subtitle=SubtitleConfig(
-                mode=_parse_subtitle_mode(opts.get("subtitle_mode", "Disabled")),
-                format=_parse_subtitle_format(opts.get("subtitle_format", "srt")),
+                mode=_parse_subtitle_mode(opts.get("subtitle_mode", "Sentence + Comma")),
+                format=_parse_subtitle_format(opts.get("subtitle_format", "ass_centered_narrow")),
                 max_words=int(opts.get("max_subtitle_words", 50)),
-                style=str(opts.get("subtitle_format", "srt") or "srt"),
+                style=str(opts.get("subtitle_format", "ass_centered_narrow") or "ass_centered_narrow"),
             ),
             save=SaveConfig(
                 mode=save_mode_parsed,

@@ -2,7 +2,12 @@ import { useState, type ReactNode } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import type { SettingSchemaItem } from "../../api/types";
 import { isModifiedFromDefault, useSettings } from "../../lib/settings";
-import { getSettingOptions, parseTextSettingValue, settingValuesEqual } from "../../lib/settingsCore";
+import {
+  getSettingOptions,
+  isSettingVisible,
+  parseTextSettingValue,
+  settingValuesEqual,
+} from "../../lib/settingsCore";
 import { FolderPicker } from "../FolderPicker";
 import {
   Badge,
@@ -97,6 +102,18 @@ export interface SettingsFieldProps {
   onValueChange?: (next: unknown) => void;
   /** Global value this override restores to (defaults to the schema default). */
   restoreValue?: unknown;
+  /**
+   * Parent values used to evaluate this setting's shared `visible_when`
+   * rule in controlled (per-book override) mode, keyed by registry key.
+   * In store mode the live global values are used instead.
+   */
+  valuesByKey?: Record<string, unknown>;
+  /**
+   * Always show this field, ignoring its `visible_when` rule. Used by
+   * Settings search results so a matching child setting stays reachable
+   * even while its parent is currently off.
+   */
+  forceVisible?: boolean;
 }
 
 /**
@@ -121,6 +138,8 @@ export function SettingsField({
   value: controlledValue,
   onValueChange,
   restoreValue,
+  valuesByKey,
+  forceVisible = false,
 }: SettingsFieldProps) {
   const { values, setValue } = useSettings();
   const [sliderPreview, setSliderPreview] = useState<number | null>(null);
@@ -418,18 +437,38 @@ export function SettingsField({
     ? !settingValuesEqual(value ?? restoreValue, restoreValue ?? item.default)
     : isModifiedFromDefault(item, value);
 
+  // Shared parent/child visibility: a child setting (one with a
+  // `visible_when` rule in the registry) animates open/closed with its
+  // parent and sits indented under it. The field stays mounted either
+  // way so its saved value is never lost; while collapsed it is inert
+  // and hidden from assistive tech.
+  const dependencyValues = controlled ? (valuesByKey ?? {}) : values;
+  const dependencyVisible = forceVisible || isSettingVisible(item, dependencyValues);
+  const isChildSetting = Boolean(item.visible_when);
+
   return (
     <div
       className={cn(
+        "grid transition-[grid-template-rows,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
+        dependencyVisible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
         // First/last rows drop their outer padding so the surrounding
-        // container's own padding is the only inset on every edge:
-        // top and bottom then match the left/right edges exactly.
-        "flex gap-3 border-b border-[var(--c-border)] py-4 first:pt-0 last:border-b-0 last:pb-0",
+        // container's own padding is the only inset on every edge.
+        "first:[&>div>div]:pt-0 last:[&>div>div]:border-b-0 last:[&>div>div]:pb-0",
+      )}
+      aria-hidden={!dependencyVisible || undefined}
+      inert={!dependencyVisible}
+    >
+      <div className="min-h-0 overflow-hidden">
+    <div
+      className={cn(
+        "flex gap-3 border-b border-[var(--c-border)] py-4",
         // Toggles stay on the title row at every width (switch right-aligned);
         // other controls stack below the label on mobile for full width.
         isToggle
           ? "flex-row items-center justify-between"
           : "flex-col sm:flex-row sm:items-start sm:justify-between",
+        // Child settings indent under their parent with a hairline rail.
+        isChildSetting && "ml-4 border-l border-[var(--c-border-strong)] pl-4 sm:ml-6 sm:pl-5",
       )}
     >
       <div className="min-w-0 flex-1 sm:pr-6">
@@ -451,6 +490,8 @@ export function SettingsField({
 
       <div className={isToggle ? "shrink-0" : "w-full shrink-0 sm:w-72 sm:pt-0.5"}>
         {renderControl()}
+      </div>
+    </div>
       </div>
     </div>
   );

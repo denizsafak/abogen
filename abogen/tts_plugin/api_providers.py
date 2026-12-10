@@ -1,21 +1,31 @@
-"""JSON-configured API TTS provider registry and OpenAI-compatible engine.
+"""JSON-configured API TTS provider registry and synthesizer adapters.
 
 Allows users to add, configure, test, and export/import remote or local
-OpenAI-compatible speech APIs (OpenAI, Kokoro-FastAPI, Speaches, Groq, or any
-custom ``/v1/audio/speech`` endpoint) without writing Python plugin code.
+speech APIs (OpenAI, Kokoro-FastAPI, Speaches, Groq, ElevenLabs, Azure
+Speech, Google Cloud, Cartesia, Deepgram, or any custom
+``/v1/audio/speech`` endpoint) without writing Python plugin code.
+
+Each provider style lives behind one adapter (:class:`ApiAdapter`):
+the preset only chooses the adapter plus its catalogue data (models,
+voices, guidance). Adapters own chunking to the provider's per-request
+limit, retries with backoff, voice discovery, and request/response
+shapes, so no provider-specific code leaks into shared paths.
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib import parse
+from xml.sax.saxutils import escape as _xml_escape
 
 import httpx
 import numpy as np
@@ -87,6 +97,18 @@ API_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
             "sage",
             "shimmer",
             "verse",
+            "marin",
+            "cedar",
+        ],
+        "adapter": "openai-compatible",
+        "max_chars": 3800,
+        "docs_url": "https://platform.openai.com/docs/guides/text-to-speech",
+        "key_url": "https://platform.openai.com/api-keys",
+        "key_help": "Paste your OpenAI API key (starts with sk-). Marin and cedar are the highest-quality voices and only work with gpt-4o-mini-tts; tts-1 and tts-1-hd use the smaller voice set.",
+        "common_errors": [
+            {"status": "401", "fix": "Wrong or revoked API key. Create a new key in the OpenAI dashboard settings."},
+            {"status": "404", "fix": "Model or voice not found for this model: marin/cedar need gpt-4o-mini-tts."},
+            {"status": "429", "fix": "Rate limit or insufficient quota. Wait, or add billing/raise limits in the dashboard."},
         ],
     },
     "kokoro_fastapi": {
@@ -114,6 +136,16 @@ API_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
             "bf_emma",
             "bm_george",
         ],
+        "adapter": "openai-compatible",
+        "max_chars": 3800,
+        "docs_url": "https://github.com/remsky/Kokoro-FastAPI",
+        "key_help": "No key needed for a default local server. If the server was started with API_KEYS set, paste one of those keys here.",
+        "local_note": "Start it with Docker: docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest (or the -gpu image). From inside another Docker container, localhost points at that container, not your host - use host.docker.internal:8880 or the service name instead. Test & Fetch loads the full voice list from /v1/audio/voices.",
+        "common_errors": [
+            {"status": "connection", "fix": "Server unreachable: is Kokoro-FastAPI running on port 8880? Check the Docker container is up."},
+            {"status": "401", "fix": "The server requires an API key (API_KEYS env var). Paste one of its keys into the API key field."},
+            {"status": "404 /v1/audio/voices", "fix": "Older server version without the voices endpoint. The preset voices still work for synthesis."},
+        ],
     },
     "speaches": {
         "id": "speaches",
@@ -131,30 +163,312 @@ API_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
             },
         ],
         "voices": ["af_heart", "af_bella", "am_adam"],
+        "adapter": "openai-compatible",
+        "max_chars": 3800,
+        "docs_url": "https://speaches.ai/usage/text-to-speech/",
+        "key_help": "No key needed: Speaches does not require authentication by default.",
+        "local_note": "Start it with Docker: docker run --rm -p 8000:8000 ghcr.io/speaches-ai/speaches:latest-cpu, then download a TTS model with: uvx speaches-cli model download speaches-ai/Kokoro-82M-v1.0-ONNX. From inside another Docker container, use host.docker.internal:8000 or the service name instead of localhost. OpenAI SDKs need a non-empty API key value, but this app sends none.",
+        "common_errors": [
+            {"status": "connection", "fix": "Server unreachable: is Speaches running on port 8000?"},
+            {"status": "404 model", "fix": "Model not downloaded yet. Run the speaches-cli model download command from the local note, then test again."},
+        ],
     },
     "groq": {
         "id": "groq",
         "name": "Groq",
-        "description": "Ultra-fast PlayAI speech synthesis on Groq",
+        "description": "Canopy Labs Orpheus speech synthesis on Groq (English and Saudi Arabic)",
         "base_url": "https://api.groq.com/openai/v1",
         "env_hint": "GROQ_API_KEY",
-        "default_model": "playai-tts",
-        "default_voice": "Fritz-PlayAI",
+        "default_model": "canopylabs/orpheus-v1-english",
+        "default_voice": "troy",
         "models": [
             {
-                "id": "playai-tts",
-                "name": "PlayAI TTS",
-                "description": "Ultra-fast cloud speech via Groq",
+                "id": "canopylabs/orpheus-v1-english",
+                "name": "Orpheus v1 English",
+                "description": "Expressive English TTS with vocal direction support",
+            },
+            {
+                "id": "canopylabs/orpheus-arabic-saudi",
+                "name": "Orpheus Arabic (Saudi)",
+                "description": "Authentic Saudi dialect synthesis",
             },
         ],
         "voices": [
-            "Arista-PlayAI",
-            "Atlas-PlayAI",
-            "Basil-PlayAI",
-            "Celeste-PlayAI",
-            "Fritz-PlayAI",
-            "Mason-PlayAI",
-            "Quinn-PlayAI",
+            "austin",
+            "autumn",
+            "daniel",
+            "diana",
+            "hannah",
+            "troy",
+            "abdullah",
+            "aisha",
+            "fahad",
+            "lulwa",
+            "noura",
+            "sultan",
+        ],
+        "adapter": "openai-compatible",
+        "max_chars": 180,
+        "docs_url": "https://console.groq.com/docs/text-to-speech/orpheus",
+        "key_url": "https://console.groq.com/keys",
+        "key_help": "Paste your Groq API key. Note: Groq accepts at most 200 characters per request, so long chapters are sent as many small requests automatically.",
+        "common_errors": [
+            {"status": "401", "fix": "Wrong API key. Create one at console.groq.com/keys."},
+            {"status": "404 model", "fix": "The old playai-tts model was retired. Switch the model to canopylabs/orpheus-v1-english (and the voice to one of the Orpheus voices)."},
+            {"status": "429", "fix": "Rate limit reached. Orpheus allows few requests per minute on the free tier, so long books take a while; retries happen automatically."},
+        ],
+    },
+    "elevenlabs": {
+        "id": "elevenlabs",
+        "name": "ElevenLabs",
+        "description": "ElevenLabs cloud voices (Multilingual v2 is the long-form narration favourite)",
+        "base_url": "https://api.elevenlabs.io",
+        "env_hint": "ELEVENLABS_API_KEY",
+        "default_model": "eleven_multilingual_v2",
+        "default_voice": "21m00Tcm4TlvDq8ikWAM",
+        "models": [
+            {
+                "id": "eleven_multilingual_v2",
+                "name": "Eleven Multilingual v2",
+                "description": "Most stable on long-form generations (10,000 chars per request)",
+            },
+            {
+                "id": "eleven_v4",
+                "name": "Eleven v4",
+                "description": "Most emotive model (100,000 chars per request)",
+            },
+            {
+                "id": "eleven_flash_v2_5",
+                "name": "Eleven Flash v2.5",
+                "description": "Fast and cheap (40,000 chars per request)",
+            },
+            {
+                "id": "eleven_v3",
+                "name": "Eleven v3",
+                "description": "Expressive dialogue model (5,000 chars per request)",
+            },
+        ],
+        "voices": ["21m00Tcm4TlvDq8ikWAM"],
+        "adapter": "elevenlabs",
+        "max_chars": 4500,
+        "docs_url": "https://elevenlabs.io/docs/api-reference/text-to-speech/convert",
+        "key_url": "https://elevenlabs.io/app/settings/api-keys",
+        "key_help": "Paste your ElevenLabs API key (sent in the xi-api-key header). Test & Fetch replaces the starter voice with the voices on your account, including any clones.",
+        "common_errors": [
+            {"status": "401", "fix": "Wrong API key, or the key lacks text-to-speech permission. Copy a fresh key from the ElevenLabs API keys page."},
+            {"status": "429", "fix": "Character quota or concurrency limit reached for your plan tier. Wait for the reset or upgrade the plan."},
+            {"status": "404 voice", "fix": "Voice ID not on your account. Run Test & Fetch to load your account's voice IDs."},
+        ],
+    },
+    "azure_speech": {
+        "id": "azure_speech",
+        "name": "Azure Speech",
+        "description": "Microsoft Azure neural voices - the same catalogue Edge Read Aloud uses, via the official API (100+ languages, per-character billing)",
+        "base_url": "https://eastus.tts.speech.microsoft.com",
+        "env_hint": "AZURE_SPEECH_KEY",
+        "default_model": "azure-speech",
+        "default_voice": "en-US-JennyNeural",
+        "models": [
+            {
+                "id": "azure-speech",
+                "name": "Azure Speech standard voices",
+                "description": "The voice itself carries the model; pick voices after Test & Fetch",
+            },
+        ],
+        "voices": ["en-US-JennyNeural", "en-US-GuyNeural", "en-GB-SoniaNeural"],
+        "adapter": "azure-speech",
+        "max_chars": 1500,
+        "docs_url": "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech",
+        "key_url": "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices",
+        "key_help": "Paste your Speech resource key (sent in the Ocp-Apim-Subscription-Key header). The region in the base URL host must match the resource region - your portal Keys and Endpoint page shows both.",
+        "common_errors": [
+            {"status": "401", "fix": "Key does not match this region/endpoint. Copy the key and endpoint from the same Speech resource."},
+            {"status": "400 SSML", "fix": "Voice name or language mismatch. Run Test & Fetch and pick a voice from the fetched list."},
+            {"status": "429", "fix": "Quota exceeded for the resource tier. Check usage in the Azure portal."},
+        ],
+    },
+    "google_ai_studio": {
+        "id": "google_ai_studio",
+        "name": "Google AI Studio (Gemini TTS)",
+        "description": "Gemini text-to-speech from Google AI Studio (expressive, 130+ languages, studio voices)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "env_hint": "GEMINI_API_KEY",
+        "default_model": "gemini-3.8-flash-tts",
+        "default_voice": "Kore",
+        "models": [
+            {
+                "id": "gemini-3.8-flash-tts",
+                "name": "Gemini 3.8 Flash TTS",
+                "description": "Maximum fidelity and expressive control; built for long-form narration",
+            },
+            {
+                "id": "gemini-3.8-flash-lite-tts",
+                "name": "Gemini 3.8 Flash-Lite TTS",
+                "description": "Fast, cost-efficient workhorse for bulk production",
+            },
+            {
+                "id": "gemini-3.1-flash-tts-preview",
+                "name": "Gemini 3.1 Flash TTS Preview",
+                "description": "Previous flash preview model",
+            },
+            {
+                "id": "gemini-2.5-pro-preview-tts",
+                "name": "Gemini 2.5 Pro Preview TTS",
+                "description": "Previous pro preview model",
+            },
+        ],
+        "voices": [
+            "Zephyr",
+            "Puck",
+            "Charon",
+            "Kore",
+            "Fenrir",
+            "Leda",
+            "Orus",
+            "Aoede",
+            "Callirrhoe",
+            "Autonoe",
+            "Enceladus",
+            "Iapetus",
+            "Umbriel",
+            "Algieba",
+            "Despina",
+            "Erinome",
+            "Algenib",
+            "Rasalgethi",
+            "Laomedeia",
+            "Achernar",
+            "Alnilam",
+            "Schedar",
+            "Gacrux",
+            "Pulcherrima",
+            "Achird",
+            "Zubenelgenubi",
+            "Vindemiatrix",
+            "Sadachbia",
+            "Sadaltager",
+            "Sulafat",
+        ],
+        "adapter": "google-ai-studio",
+        "max_chars": 4000,
+        "docs_url": "https://ai.google.dev/gemini-api/docs/speech-generation",
+        "key_url": "https://aistudio.google.com/apikey",
+        "key_help": "Paste a Gemini API key from Google AI Studio (or set GEMINI_API_KEY in .env). Voices are language-agnostic - the model detects the input language. There is no speed setting; pacing is part of the voice's delivery.",
+        "common_errors": [
+            {"status": "400 API key", "fix": "Key invalid or Gemini API not enabled for the project. Create a fresh key in AI Studio."},
+            {"status": "404 model", "fix": "Model name not available to this key/region. Use gemini-3.8-flash-tts or run Test & Fetch to list your models."},
+            {"status": "429", "fix": "Per-minute quota reached for the model (free tier is small). The app retries automatically; paid tiers raise the limit."},
+        ],
+    },
+    "google_cloud": {
+        "id": "google_cloud",
+        "name": "Google Cloud Text-to-Speech",
+        "description": "Google Cloud neural and Studio voices (API key auth, 5,000 bytes per request)",
+        "base_url": "https://texttospeech.googleapis.com",
+        "env_hint": "GOOGLE_API_KEY",
+        "default_model": "google-cloud-tts",
+        "default_voice": "en-US-Neural2-C",
+        "models": [
+            {
+                "id": "google-cloud-tts",
+                "name": "Cloud Text-to-Speech",
+                "description": "Voice names (for example en-US-Neural2-C) select the actual voice",
+            },
+        ],
+        "voices": ["en-US-Neural2-C", "en-GB-Neural2-A", "en-US-Wavenet-D"],
+        "adapter": "google-cloud",
+        "max_chars": 4500,
+        "docs_url": "https://cloud.google.com/text-to-speech/docs",
+        "key_url": "https://console.cloud.google.com/apis/credentials",
+        "key_help": "Paste a Google Cloud API key with the Cloud Text-to-Speech API enabled (sent in the x-goog-api-key header). Billing must be enabled on the project. Long text is chunked to Google's 5,000-byte request limit automatically.",
+        "common_errors": [
+            {"status": "401/403", "fix": "API key invalid, Text-to-Speech API not enabled, or billing disabled on the project."},
+            {"status": "400 voice", "fix": "Voice name not available for its language code. Run Test & Fetch and choose from the fetched voices."},
+            {"status": "429", "fix": "Per-minute request quota for the voice family reached (see quotas in the Cloud console)."},
+        ],
+    },
+    "cartesia": {
+        "id": "cartesia",
+        "name": "Cartesia",
+        "description": "Cartesia Sonic voices (fast, expressive, 44 languages on Sonic 3.6)",
+        "base_url": "https://api.cartesia.ai",
+        "env_hint": "CARTESIA_API_KEY",
+        "default_model": "sonic-3.6",
+        "default_voice": "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+        "models": [
+            {
+                "id": "sonic-3.6",
+                "name": "Sonic 3.6",
+                "description": "Most natural Cartesia model (44 languages)",
+            },
+            {
+                "id": "sonic-3.5",
+                "name": "Sonic 3.5",
+                "description": "Previous Sonic generation",
+            },
+            {
+                "id": "sonic-3",
+                "name": "Sonic 3",
+                "description": "Sonic 3 with generation controls",
+            },
+            {
+                "id": "sonic-latest",
+                "name": "Sonic latest",
+                "description": "Always the newest stable Sonic snapshot",
+            },
+        ],
+        "voices": [
+            "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+            "47c38ca4-5f35-497b-b1a3-415245fb35e1",
+            "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc",
+        ],
+        "adapter": "cartesia",
+        "max_chars": 4000,
+        "docs_url": "https://docs.cartesia.ai/api-reference/tts/bytes",
+        "key_url": "https://play.cartesia.ai/keys",
+        "key_help": "Paste your Cartesia API key (starts with sk_car_). Test & Fetch loads the voices available to your account from the Voice Library.",
+        "common_errors": [
+            {"status": "401", "fix": "Wrong API key. Create one at play.cartesia.ai/keys."},
+            {"status": "404 voice", "fix": "Voice ID not accessible to this account. Run Test & Fetch to load your voices."},
+            {"status": "400 version", "fix": "Cartesia-Version header rejected. This app sends the current documented version (2026-08-14)."},
+        ],
+    },
+    "deepgram": {
+        "id": "deepgram",
+        "name": "Deepgram Aura",
+        "description": "Deepgram Aura-2 voices (voice is the model name, 2,000 chars per request)",
+        "base_url": "https://api.deepgram.com",
+        "env_hint": "DEEPGRAM_API_KEY",
+        "default_model": "aura-2",
+        "default_voice": "aura-2-thalia-en",
+        "models": [
+            {
+                "id": "aura-2",
+                "name": "Aura-2",
+                "description": "The selected voice name (for example aura-2-thalia-en) is the model sent to Deepgram",
+            },
+        ],
+        "voices": [
+            "aura-2-thalia-en",
+            "aura-2-andromeda-en",
+            "aura-2-helena-en",
+            "aura-2-apollo-en",
+            "aura-2-arcas-en",
+            "aura-2-aries-en",
+            "aura-2-asteria-en",
+            "aura-2-athena-en",
+            "aura-2-cordelia-en",
+            "aura-2-draco-en",
+        ],
+        "adapter": "deepgram",
+        "max_chars": 1800,
+        "docs_url": "https://developers.deepgram.com/docs/text-to-speech",
+        "key_url": "https://console.deepgram.com/",
+        "key_help": "Paste your Deepgram API key (sent as Authorization: Token). Deepgram has no voices endpoint, so Test & Fetch runs one tiny paid request (the word Hello) to verify the key, and the preset voice list is used.",
+        "common_errors": [
+            {"status": "401", "fix": "Wrong API key. Create one in the Deepgram console under API Keys."},
+            {"status": "413", "fix": "Text over the 2,000-character Aura limit. This app chunks to 1,800 characters, so this should not happen unless the limit was lowered."},
+            {"status": "404 model", "fix": "Unknown Aura voice name. Use a full model-style name such as aura-2-thalia-en."},
         ],
     },
     "custom": {
@@ -167,8 +481,25 @@ API_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "default_voice": "alloy",
         "models": [],
         "voices": ["alloy"],
+        "adapter": "openai-compatible",
+        "max_chars": 3800,
+        "docs_url": "",
+        "key_help": "Paste the endpoint API key, or an environment reference such as {env:MY_API_KEY}. Leave blank for local servers that need no key.",
+        "common_errors": [],
     },
 }
+
+
+#: Adapter ids understood by :func:`get_adapter`.
+ADAPTER_IDS = (
+    "openai-compatible",
+    "elevenlabs",
+    "azure-speech",
+    "google-cloud",
+    "google-ai-studio",
+    "cartesia",
+    "deepgram",
+)
 
 
 def resolve_secret_value(raw: str) -> str:
@@ -234,6 +565,15 @@ def _build_headers(api_key: str, extra_headers: Optional[Mapping[str, str]] = No
     return headers
 
 
+def _coerce_max_chars(raw: Any) -> int:
+    """Per-request character/byte chunk limit from config (0 = adapter default)."""
+    try:
+        value = int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+    return value if 0 < value <= 100_000 else 0
+
+
 @dataclass
 class ApiModelEntry:
     """Single TTS model offered by an API provider."""
@@ -284,6 +624,20 @@ class ApiProviderConfig:
     timeout: float = 60.0
     enabled: bool = True
     preset: str = ""
+    adapter: str = ""
+    max_chars: int = 0
+
+    def adapter_id(self) -> str:
+        """Resolve the adapter id: explicit adapter, preset default, kind, else OpenAI-compatible."""
+        if self.adapter.strip():
+            return self.adapter.strip().lower()
+        preset = API_PROVIDER_PRESETS.get(self.preset.strip())
+        if preset and preset.get("adapter"):
+            return str(preset["adapter"]).lower()
+        kind = (self.kind or "").strip().lower()
+        if kind in ADAPTER_IDS:
+            return kind
+        return "openai-compatible"
 
     def resolved_models(self) -> List[ApiModelEntry]:
         items = list(self.models)
@@ -318,6 +672,8 @@ class ApiProviderConfig:
             "timeout": self.timeout,
             "enabled": self.enabled,
             "preset": self.preset,
+            "adapter": self.adapter_id(),
+            "max_chars": self.max_chars,
         }
 
     def to_public_dict(self) -> Dict[str, Any]:
@@ -337,6 +693,8 @@ class ApiProviderConfig:
             "timeout": self.timeout,
             "enabled": self.enabled,
             "preset": self.preset,
+            "adapter": self.adapter_id(),
+            "max_chars": self.max_chars,
         }
 
     @classmethod
@@ -396,6 +754,8 @@ class ApiProviderConfig:
             timeout=timeout,
             enabled=bool(data.get("enabled", True)),
             preset=str(data.get("preset") or "").strip(),
+            adapter=str(data.get("adapter") or "").strip().lower(),
+            max_chars=_coerce_max_chars(data.get("max_chars")),
         )
 
 
@@ -531,71 +891,990 @@ class ApiProviderStore:
         return imported
 
 
-def test_api_provider(
-    base_url: str,
-    api_key: str = "",
-    *,
-    headers: Optional[Mapping[str, str]] = None,
-    timeout: float = 15.0,
-) -> Dict[str, Any]:
-    """Test an OpenAI-compatible speech endpoint and discover models/voices."""
-    if not (base_url or "").strip():
-        return {"ok": False, "message": "Base URL is required.", "models": [], "voices": []}
-
-    req_headers = _build_headers(api_key, headers)
-    discovered_models: List[Dict[str, str]] = []
-    discovered_voices: List[str] = []
-
+def _error_detail(body_text: str) -> str:
+    """Best-effort human detail from a provider error body (JSON message or raw text)."""
+    text = (body_text or "").strip()
+    if not text:
+        return ""
     try:
-        models_url = _build_url(base_url, "v1/models")
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.get(models_url, headers=req_headers)
-            if resp.status_code >= 400:
-                detail = resp.text.strip()[:240]
-                return {
-                    "ok": False,
-                    "message": f"HTTP {resp.status_code} from {models_url}: {detail or resp.reason_phrase}",
-                    "models": [],
-                    "voices": [],
-                }
+        payload = json.loads(text)
+    except Exception:
+        return text[:240]
+    if isinstance(payload, Mapping):
+        error = payload.get("error")
+        if isinstance(error, Mapping):
+            msg = str(error.get("message") or error.get("detail") or "").strip()
+            if msg:
+                return msg[:240]
+        elif isinstance(error, str) and error.strip():
+            return error.strip()[:240]
+        for key in ("detail", "message"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()[:240]
+    return text[:240]
+
+
+def _scrub_secret(text: str, secret: str = "") -> str:
+    """Remove any occurrence of the resolved API key from a message."""
+    token = (secret or "").strip()
+    if token and len(token) >= 6:
+        return text.replace(token, "***")
+    return text
+
+
+def _friendly_http_error(
+    provider_name: str, status_code: int, body_text: str, *, secret: str = ""
+) -> str:
+    """Specific failure message per HTTP status (never includes secrets)."""
+    detail = _scrub_secret(_error_detail(body_text), secret)
+    suffix = f": {detail}" if detail else ""
+    if status_code in (401, 403) or "api key" in detail.lower():
+        hint = "authentication failed - check the API key (wrong, expired, or missing a required permission)"
+    elif status_code == 404:
+        hint = "endpoint, model, or voice not found - check the base URL, model ID, and voice ID"
+    elif status_code == 400:
+        hint = "bad request - the provider rejected the request shape or a field value"
+    elif status_code == 413:
+        hint = "input too large for one request"
+    elif status_code == 429:
+        hint = "rate limited or out of quota - wait and retry (this app retries automatically)"
+    elif status_code >= 500:
+        hint = "provider server error"
+    else:
+        hint = "request failed"
+    return f"{provider_name}: {hint} (HTTP {status_code}){suffix}"
+
+
+class ApiDiscoveryError(Exception):
+    """Connection-test failure with an HTTP status (0 for network errors)."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _check_not_cancelled(is_cancelled: Optional[Callable[[], bool]]) -> None:
+    if is_cancelled is not None and is_cancelled():
+        raise EngineError("API synthesis cancelled")
+
+
+def _request_with_retries(
+    call: Callable[[], Any],
+    *,
+    is_cancelled: Optional[Callable[[], bool]] = None,
+    sleep: Callable[[float], None] = time.sleep,
+    max_retries: int = 3,
+) -> Any:
+    """Run one HTTP call with backoff on 429/5xx and transient network errors.
+
+    Honors a ``Retry-After`` header (seconds, capped) when present and
+    checks cancellation before every attempt.
+    """
+    attempt = 0
+    while True:
+        _check_not_cancelled(is_cancelled)
+        try:
+            response = call()
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError):
+            if attempt >= max_retries:
+                raise
+            sleep(min(30.0, float(2**attempt)))
+            attempt += 1
+            continue
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status in _RETRYABLE_STATUSES and attempt < max_retries:
+            headers = getattr(response, "headers", None) or {}
+            retry_after = headers.get("Retry-After") or headers.get("retry-after")
+            try:
+                wait = float(retry_after) if retry_after else float(2**attempt)
+            except (TypeError, ValueError):
+                wait = float(2**attempt)
+            sleep(min(30.0, max(0.5, wait)))
+            attempt += 1
+            continue
+        return response
+
+
+def _hard_split_by_bytes(text: str, max_bytes: int) -> List[str]:
+    """Split text into pieces of at most ``max_bytes`` UTF-8 bytes (never mid-character)."""
+    if len(text.encode("utf-8")) <= max_bytes:
+        return [text] if text else []
+    parts: List[str] = []
+    current = ""
+    current_bytes = 0
+    for char in text:
+        char_bytes = len(char.encode("utf-8"))
+        if current and current_bytes + char_bytes > max_bytes:
+            parts.append(current)
+            current = char
+            current_bytes = char_bytes
+        else:
+            current += char
+            current_bytes += char_bytes
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _split_api_text_bytes(text: str, split_pattern: Optional[str], max_bytes: int) -> List[str]:
+    """Sentence-aware chunking measured in UTF-8 bytes (Google's 5,000-byte limit)."""
+    parts = _split_api_text(text, split_pattern, max_chars=max_bytes)
+    # _split_api_text measures characters; re-pack by bytes for safety.
+    chunks: List[str] = []
+    buf = ""
+    for part in parts:
+        for piece in _hard_split_by_bytes(part, max_bytes):
+            candidate = f"{buf} {piece}".strip() if buf else piece
+            if len(candidate.encode("utf-8")) <= max_bytes:
+                buf = candidate
+            else:
+                if buf:
+                    chunks.append(buf)
+                buf = piece
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def _strip_path_suffix(base_url: str, suffixes: Tuple[str, ...]) -> str:
+    """Strip trailing path pieces (for example a user-pasted ``/v1``) from a base URL."""
+    root = (base_url or "").strip().rstrip("/")
+    lowered = root.lower()
+    for suffix in suffixes:
+        if lowered.endswith(suffix):
+            root = root[: -len(suffix)].rstrip("/")
+            lowered = root.lower()
+    return root
+
+
+def _language_from_voice(voice_id: str) -> str:
+    """Infer a BCP-47 language tag from a voice name such as ``en-US-JennyNeural``."""
+    match = re.match(r"^([a-z]{2}-[A-Z]{2})(?:-|$)", voice_id or "")
+    return match.group(1) if match else "en-US"
+
+
+class ApiAdapter:
+    """One adapter per API style. Presets choose the adapter; nothing else changes."""
+
+    id = "openai-compatible"
+    default_max_chars = 3800
+    uses_byte_limit = False
+
+    def chunk_limit(self, cfg: "ApiProviderConfig", model_id: str = "") -> int:
+        del model_id
+        return cfg.max_chars or self.default_max_chars
+
+    def chunk_text(
+        self,
+        cfg: "ApiProviderConfig",
+        text: str,
+        split_pattern: Optional[str],
+        model_id: str = "",
+    ) -> List[str]:
+        limit = self.chunk_limit(cfg, model_id)
+        if self.uses_byte_limit:
+            return _split_api_text_bytes(text, split_pattern, limit)
+        return _split_api_text(text, split_pattern, max_chars=limit)
+
+    def synthesize_chunk(
+        self,
+        client: httpx.Client,
+        cfg: "ApiProviderConfig",
+        *,
+        model_id: str,
+        voice_id: str,
+        text: str,
+        speed: float,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+    ) -> bytes:
+        raise NotImplementedError
+
+    def discover(
+        self,
+        client: httpx.Client,
+        cfg: "ApiProviderConfig",
+        *,
+        timeout: float,
+    ) -> Tuple[List[Dict[str, str]], List[str]]:
+        """Discover (models, voices) for the connection test. Raises ApiDiscoveryError."""
+        raise NotImplementedError
+
+
+class OpenAICompatibleAdapter(ApiAdapter):
+    """Any ``/v1/audio/speech`` endpoint (OpenAI, Kokoro-FastAPI, Speaches, Groq, custom)."""
+
+    id = "openai-compatible"
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        url = _build_url(cfg.base_url, "v1/audio/speech")
+        headers = _build_headers(cfg.api_key, cfg.headers)
+        payload = {
+            "model": model_id,
+            "input": text,
+            "voice": voice_id,
+            "speed": speed,
+            "response_format": "wav",
+        }
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=headers, json=payload),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        return resp.content
+
+    def discover(self, client, cfg, *, timeout):
+        url = _build_url(cfg.base_url, "v1/models")
+        headers = _build_headers(cfg.api_key, cfg.headers)
+        resp = client.get(url, headers=headers, timeout=timeout)
+        if resp.status_code >= 400:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                _friendly_http_error(cfg.name or "Provider", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+            )
+        try:
             payload = resp.json()
-            data = payload.get("data") if isinstance(payload, Mapping) else None
-            if isinstance(data, list):
-                for entry in data:
-                    if not isinstance(entry, Mapping):
-                        continue
+        except Exception as exc:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                f"{cfg.name or 'Provider'}: unexpected response format from {url} (expected JSON model list)",
+            ) from exc
+        models: List[Dict[str, str]] = []
+        data = payload.get("data") if isinstance(payload, Mapping) else None
+        if isinstance(data, list):
+            for entry in data:
+                if isinstance(entry, Mapping):
                     mid = str(entry.get("id") or "").strip()
                     if mid:
-                        discovered_models.append(
+                        models.append(
                             {
                                 "id": mid,
                                 "name": str(entry.get("name") or mid).strip(),
                                 "description": str(entry.get("description") or "").strip(),
                             }
                         )
+        voices: List[str] = []
+        try:
+            voices_url = _build_url(cfg.base_url, "v1/audio/voices")
+            v_resp = client.get(voices_url, headers=headers, timeout=min(5.0, timeout))
+            if v_resp.status_code == 200:
+                v_data = v_resp.json()
+                raw_v = v_data.get("voices") if isinstance(v_data, Mapping) else v_data
+                if isinstance(raw_v, list):
+                    for item in raw_v:
+                        if isinstance(item, str) and item.strip():
+                            voices.append(item.strip())
+                        elif isinstance(item, Mapping) and item.get("id"):
+                            voices.append(str(item["id"]).strip())
+        except Exception:
+            pass
+        return models, voices
 
-            # Optional Kokoro-FastAPI / Speaches voice discovery endpoint
+
+class ElevenLabsAdapter(ApiAdapter):
+    """ElevenLabs REST: ``xi-api-key`` header, voice in the path, WAV output format."""
+
+    id = "elevenlabs"
+    default_max_chars = 4500
+
+    # Documented per-model request limits (elevenlabs.io/docs/overview/models).
+    _MODEL_LIMITS = {
+        "eleven_v4": 100_000,
+        "eleven_flash_v2_5": 40_000,
+        "eleven_flash_v2": 30_000,
+        "eleven_multilingual_v2": 10_000,
+        "eleven_v3": 5_000,
+    }
+
+    def chunk_limit(self, cfg, model_id=""):
+        configured = cfg.max_chars or self.default_max_chars
+        model_cap = self._MODEL_LIMITS.get(model_id.strip(), 0)
+        if model_cap:
+            # Stay comfortably under the hard cap so a chunk can never
+            # straddle the limit after sentence packing.
+            return min(configured, max(500, model_cap - 500))
+        return configured
+
+    def _headers(self, cfg) -> Dict[str, str]:
+        headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "audio/*"}
+        for key, value in (cfg.headers or {}).items():
+            if str(key).strip():
+                headers[str(key).strip()] = resolve_secret_value(str(value))
+        token = resolve_secret_value(cfg.api_key)
+        if token and not any(k.lower() == "xi-api-key" for k in headers):
+            headers["xi-api-key"] = token
+        return headers
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/v1",))
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        url = (
+            f"{self._root(cfg)}/v1/text-to-speech/{parse.quote(voice_id, safe='')}"
+            "?output_format=wav_24000"
+        )
+        payload = {
+            "text": text,
+            "model_id": model_id,
+            "voice_settings": {"speed": max(0.25, min(4.0, speed))},
+        }
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        return resp.content
+
+    def discover(self, client, cfg, *, timeout):
+        headers = self._headers(cfg)
+        voices: List[str] = []
+        # Paginate the account voice list (100 per page, up to 5 pages)
+        # via next_page_token so large accounts are fully discovered.
+        next_page_token: Optional[str] = None
+        status_code = 200
+        for _page in range(5):
+            url = f"{self._root(cfg)}/v2/voices?page_size=100"
+            if next_page_token:
+                url += f"&next_page_token={parse.quote(next_page_token)}"
+            resp = client.get(url, headers=headers, timeout=timeout)
+            status_code = resp.status_code
+            if resp.status_code >= 400:
+                if not voices:
+                    raise ApiDiscoveryError(
+                        resp.status_code,
+                        _friendly_http_error(cfg.name or "ElevenLabs", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+                    )
+                break
             try:
-                voices_url = _build_url(base_url, "v1/audio/voices")
-                v_resp = client.get(voices_url, headers=req_headers, timeout=min(5.0, timeout))
-                if v_resp.status_code == 200:
-                    v_data = v_resp.json()
-                    raw_v = v_data.get("voices") if isinstance(v_data, Mapping) else v_data
-                    if isinstance(raw_v, list):
-                        for item in raw_v:
-                            if isinstance(item, str) and item.strip():
-                                discovered_voices.append(item.strip())
-                            elif isinstance(item, Mapping) and item.get("id"):
-                                discovered_voices.append(str(item["id"]).strip())
+                payload = resp.json()
+            except Exception as exc:
+                if voices:
+                    break
+                raise ApiDiscoveryError(
+                    resp.status_code,
+                    "ElevenLabs: unexpected response format (expected a JSON voice list)",
+                ) from exc
+            raw = payload.get("voices") if isinstance(payload, Mapping) else None
+            if isinstance(raw, list):
+                for entry in raw:
+                    if isinstance(entry, Mapping) and entry.get("voice_id"):
+                        voices.append(str(entry["voice_id"]).strip())
+            if not (isinstance(payload, Mapping) and payload.get("has_more")):
+                break
+            next_page_token = payload.get("next_page_token")
+            if not next_page_token:
+                break
+        del status_code
+        models: List[Dict[str, str]] = []
+        try:
+            m_resp = client.get(
+                f"{self._root(cfg)}/v1/models", headers=headers, timeout=min(5.0, timeout)
+            )
+            if m_resp.status_code == 200:
+                m_payload = m_resp.json()
+                raw_models = m_payload.get("models") if isinstance(m_payload, Mapping) else None
+                if isinstance(raw_models, list):
+                    for entry in raw_models:
+                        if not isinstance(entry, Mapping):
+                            continue
+                        if entry.get("can_do_text_to_speech") is False:
+                            continue
+                        mid = str(entry.get("model_id") or entry.get("id") or "").strip()
+                        if mid:
+                            models.append(
+                                {
+                                    "id": mid,
+                                    "name": str(entry.get("name") or mid).strip(),
+                                    "description": "",
+                                }
+                            )
+        except Exception:
+            pass
+        return models, voices
+
+
+class AzureSpeechAdapter(ApiAdapter):
+    """Azure Speech REST: subscription-key header, SSML body, WAV (riff) output."""
+
+    id = "azure-speech"
+    default_max_chars = 1500
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/cognitiveservices/v1",))
+
+    def _headers(self, cfg) -> Dict[str, str]:
+        headers: Dict[str, str] = {
+            "Content-Type": "application/ssml+xml",
+            "Accept": "audio/wav",
+            "X-Microsoft-OutputFormat": "riff-24khz-16bit-mono-pcm",
+            "User-Agent": "Abogen TTS API provider",
+        }
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["Ocp-Apim-Subscription-Key"] = token
+        return headers
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        del model_id
+        lang = _language_from_voice(voice_id)
+        escaped = _xml_escape(text)
+        if abs(speed - 1.0) > 0.001:
+            escaped = f'<prosody rate="{speed:.2f}">{escaped}</prosody>'
+        ssml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<speak version="1.0" xml:lang="{lang}" xmlns="http://www.w3.org/2001/10/synthesis">'
+            f'<voice name="{_xml_escape(voice_id, {chr(34): "&quot;"})}">{escaped}</voice></speak>'
+        )
+        url = f"{self._root(cfg)}/cognitiveservices/v1"
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg), content=ssml.encode("utf-8")),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        return resp.content
+
+    def discover(self, client, cfg, *, timeout):
+        url = f"{self._root(cfg)}/tts/cognitiveservices/voices/list"
+        headers = {"Accept": "application/json"}
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["Ocp-Apim-Subscription-Key"] = token
+        resp = client.get(url, headers=headers, timeout=timeout)
+        if resp.status_code >= 400:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                _friendly_http_error(cfg.name or "Azure Speech", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+            )
+        try:
+            payload = resp.json()
+        except Exception as exc:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                "Azure Speech: unexpected response format (expected a JSON voice list)",
+            ) from exc
+        voices: List[str] = []
+        if isinstance(payload, list):
+            for entry in payload:
+                if isinstance(entry, Mapping) and entry.get("ShortName"):
+                    voices.append(str(entry["ShortName"]).strip())
+        models = [{"id": "azure-speech", "name": "Azure Speech standard voices", "description": ""}]
+        return models, voices
+
+
+class GoogleCloudAdapter(ApiAdapter):
+    """Google Cloud TTS: ``x-goog-api-key`` header, base64 LINEAR_16 audio in JSON."""
+
+    id = "google-cloud"
+    default_max_chars = 4500
+    uses_byte_limit = True
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/v1",))
+
+    def _headers(self, cfg) -> Dict[str, str]:
+        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["x-goog-api-key"] = token
+        return headers
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        del model_id
+        payload = {
+            "input": {"text": text},
+            "voice": {
+                "languageCode": _language_from_voice(voice_id),
+                "name": voice_id,
+            },
+            "audioConfig": {
+                "audioEncoding": "LINEAR_16",
+                "sampleRateHertz": SAMPLE_RATE,
+                "speakingRate": max(0.25, min(4.0, speed)),
+            },
+        }
+        url = f"{self._root(cfg)}/v1/text:synthesize"
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        try:
+            payload_json = resp.json()
+            audio_content = payload_json.get("audioContent") if isinstance(payload_json, Mapping) else None
+            if not audio_content:
+                raise ValueError("missing audioContent")
+            return base64.b64decode(audio_content)
+        except Exception as exc:
+            raise EngineError(
+                f"{cfg.name}: malformed response (expected JSON with base64 audioContent)"
+            ) from exc
+
+    def discover(self, client, cfg, *, timeout):
+        url = f"{self._root(cfg)}/v1/voices"
+        headers = self._headers(cfg)
+        resp = client.get(url, headers=headers, timeout=timeout)
+        if resp.status_code >= 400:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                _friendly_http_error(cfg.name or "Google Cloud", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+            )
+        try:
+            payload = resp.json()
+        except Exception as exc:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                "Google Cloud: unexpected response format (expected a JSON voice list)",
+            ) from exc
+        voices: List[str] = []
+        raw = payload.get("voices") if isinstance(payload, Mapping) else None
+        if isinstance(raw, list):
+            for entry in raw:
+                if isinstance(entry, Mapping) and entry.get("name"):
+                    voices.append(str(entry["name"]).strip())
+        models = [{"id": "google-cloud-tts", "name": "Cloud Text-to-Speech", "description": ""}]
+        return models, voices
+
+
+class GoogleAiStudioAdapter(ApiAdapter):
+    """Gemini TTS via the Interactions API (Google AI Studio keys).
+
+    Unary requests return a complete WAV (24 kHz, mono, 16-bit PCM)
+    base64-encoded in the last audio step of the response. Voices are
+    language-agnostic (auto-detected), so there is no language/speed
+    parameter to send.
+    """
+
+    id = "google-ai-studio"
+    default_max_chars = 4000
+
+    # Documented prebuilt studio voices (ai.google.dev speech-generation).
+    PREBUILT_VOICES = (
+        "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
+        "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba",
+        "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
+        "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird",
+        "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+    )
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/v1beta/interactions", "/interactions", "/v1beta"))
+
+    def _headers(self, cfg) -> Dict[str, str]:
+        headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["x-goog-api-key"] = token
+        return headers
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        del speed  # Gemini TTS has no speaking-rate parameter.
+        payload = {
+            "model": model_id,
+            "input": [
+                {
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": text}],
+                }
+            ],
+            "response_format": {"type": "audio", "mime_type": "audio/wav"},
+            "generation_config": {
+                "speech_config": [{"voice": voice_id}],
+            },
+        }
+        url = f"{self._root(cfg)}/v1beta/interactions"
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        try:
+            payload_json = resp.json()
+        except Exception as exc:
+            raise EngineError(
+                f"{cfg.name}: malformed response (expected JSON with base64 WAV audio)"
+            ) from exc
+        audio_data: Optional[str] = None
+        steps = payload_json.get("steps") if isinstance(payload_json, Mapping) else None
+        if isinstance(steps, list):
+            for step in steps:
+                if not isinstance(step, Mapping):
+                    continue
+                content = step.get("content")
+                if not isinstance(content, list):
+                    continue
+                for item in content:
+                    if isinstance(item, Mapping) and item.get("type") == "audio" and item.get("data"):
+                        audio_data = str(item["data"])
+        if not audio_data:
+            raise EngineError(
+                f"{cfg.name}: malformed response (no audio step in the response)"
+            )
+        try:
+            decoded = base64.b64decode(audio_data)
+        except Exception as exc:
+            raise EngineError(
+                f"{cfg.name}: malformed response (audio step is not valid base64)"
+            ) from exc
+        # Unary Gemini responses are WAV, but tolerate raw PCM audio/l16
+        # payloads by wrapping them before the shared decoder sees them.
+        return _wrap_pcm16_wav(decoded)
+
+    def discover(self, client, cfg, *, timeout):
+        headers = self._headers(cfg)
+        root = self._root(cfg)
+        name = cfg.name or "Google AI Studio"
+        # Voices: Extended Voice Library (custom voices first, then the
+        # prebuilt catalogue). Fall back to the documented prebuilt list
+        # when the library endpoint is unavailable for this key.
+        voices: List[str] = []
+        voices_url = f"{root}/v1beta/voices?page_size=100"
+        page_token: Optional[str] = None
+        voices_status = 0
+        voices_error_text = ""
+        for _page in range(3):
+            url = voices_url + (f"&page_token={parse.quote(page_token)}" if page_token else "")
+            resp = client.get(url, headers=headers, timeout=timeout)
+            voices_status = resp.status_code
+            voices_error_text = resp.text
+            if resp.status_code >= 400:
+                break
+            try:
+                payload = resp.json()
             except Exception:
-                pass
-    except Exception as exc:
+                break
+            raw = payload.get("voices") if isinstance(payload, Mapping) else None
+            if isinstance(raw, list):
+                for entry in raw:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    vid = str(entry.get("id") or entry.get("name") or "").strip()
+                    if vid.startswith("voices/"):
+                        vid = vid[len("voices/"):]
+                    if vid and vid not in voices:
+                        voices.append(vid)
+            page_token = payload.get("nextPageToken") if isinstance(payload, Mapping) else None
+            if not page_token:
+                break
+        if not voices:
+            if voices_status >= 400 and voices_status != 404:
+                raise ApiDiscoveryError(
+                    voices_status,
+                    _friendly_http_error(name, voices_status, voices_error_text, secret=resolve_secret_value(cfg.api_key)),
+                )
+            voices = list(self.PREBUILT_VOICES)
+        # Models: list endpoint, filtered to TTS models. Empty on any
+        # failure so the preset model list survives in the UI.
+        models: List[Dict[str, str]] = []
+        try:
+            m_resp = client.get(
+                f"{root}/v1beta/models?pageSize=100", headers=headers, timeout=min(5.0, timeout)
+            )
+            if m_resp.status_code == 200:
+                m_payload = m_resp.json()
+                raw_models = m_payload.get("models") if isinstance(m_payload, Mapping) else None
+                if isinstance(raw_models, list):
+                    for entry in raw_models:
+                        if not isinstance(entry, Mapping):
+                            continue
+                        mid = str(entry.get("name") or "").strip()
+                        if mid.startswith("models/"):
+                            mid = mid[len("models/"):]
+                        if mid and "tts" in mid.lower():
+                            models.append({"id": mid, "name": mid, "description": ""})
+        except Exception:
+            pass
+        return models, voices
+
+
+class CartesiaAdapter(ApiAdapter):
+    """Cartesia Sonic: Bearer key + Cartesia-Version header, ``/tts/bytes`` WAV."""
+
+    id = "cartesia"
+    default_max_chars = 4000
+
+    # Current documented API version header value (docs.cartesia.ai: the
+    # enum contains exactly one date). Older 2024-06-10 servers accept
+    # the same header name with their pinned version; the bearer key is
+    # what actually authenticates.
+    API_VERSION = "2026-08-14"
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/v1", "/tts/bytes"))
+
+    def _headers(self, cfg) -> Dict[str, str]:
+        headers: Dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "audio/*",
+            "Cartesia-Version": self.API_VERSION,
+        }
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        payload = {
+            "model_id": model_id,
+            "transcript": text,
+            "voice": {"id": voice_id},
+            "output_format": {
+                "container": "wav",
+                "encoding": "pcm_s16le",
+                "sample_rate": SAMPLE_RATE,
+            },
+            "generation_config": {"speed": max(0.6, min(1.5, speed))},
+        }
+        url = f"{self._root(cfg)}/tts/bytes"
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        return resp.content
+
+    def discover(self, client, cfg, *, timeout):
+        headers = self._headers(cfg)
+        voices: List[str] = []
+        starting_after: Optional[str] = None
+        url_base = f"{self._root(cfg)}/voices?limit=100"
+        for _ in range(3):
+            url = url_base + (f"&starting_after={parse.quote(starting_after)}" if starting_after else "")
+            resp = client.get(url, headers=headers, timeout=timeout)
+            if resp.status_code >= 400:
+                if not voices:
+                    raise ApiDiscoveryError(
+                        resp.status_code,
+                        _friendly_http_error(cfg.name or "Cartesia", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+                    )
+                break
+            try:
+                payload = resp.json()
+            except Exception as exc:
+                raise ApiDiscoveryError(
+                    resp.status_code,
+                    "Cartesia: unexpected response format (expected a JSON voice list)",
+                ) from exc
+            raw = payload.get("data") if isinstance(payload, Mapping) else None
+            if isinstance(raw, list):
+                for entry in raw:
+                    if isinstance(entry, Mapping) and entry.get("id"):
+                        voices.append(str(entry["id"]).strip())
+            if not (isinstance(payload, Mapping) and payload.get("has_more")):
+                break
+            starting_after = payload.get("next_page")
+            if not starting_after:
+                break
+        return [], voices
+
+
+class DeepgramAdapter(ApiAdapter):
+    """Deepgram Aura speak REST: ``Authorization: Token``, voice name is the model."""
+
+    id = "deepgram"
+    default_max_chars = 1800
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/v1/speak", "/v1"))
+
+    def _headers(self, cfg) -> Dict[str, str]:
+        headers: Dict[str, str] = {"Content-Type": "application/json"}
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["Authorization"] = f"Token {token}"
+        return headers
+
+    def _speak_url(self, cfg, voice_id: str) -> str:
+        model = parse.quote(voice_id, safe="")
+        return f"{self._root(cfg)}/v1/speak?model={model}&encoding=linear16&container=wav"
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        del model_id, speed  # Aura carries no speed control; voice name is the model.
+        url = self._speak_url(cfg, voice_id)
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg), json={"text": text}),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        return resp.content
+
+    def discover(self, client, cfg, *, timeout):
+        # Deepgram has no voices endpoint: verify the key with one tiny
+        # paid request (the word "Hello") and report the preset voices.
+        # The dataclass default "alloy" is not an Aura model name, so
+        # fall back to the preset starter voice when it shows up here.
+        voice = cfg.default_voice.strip()
+        if not voice or voice == "alloy":
+            voice = "aura-2-thalia-en"
+        url = self._speak_url(cfg, voice)
+        resp = client.post(
+            url,
+            headers=self._headers(cfg),
+            json={"text": "Hello"},
+            timeout=timeout,
+        )
+        if resp.status_code >= 400:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                _friendly_http_error(cfg.name or "Deepgram", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+            )
+        preset = API_PROVIDER_PRESETS.get("deepgram", {})
+        voices = [str(v) for v in preset.get("voices", []) if v]
+        models = [
+            {"id": str(m.get("id")), "name": str(m.get("name") or m.get("id")), "description": ""}
+            for m in preset.get("models", [])
+            if isinstance(m, Mapping) and m.get("id")
+        ]
+        return models, voices
+
+
+_ADAPTERS: Dict[str, ApiAdapter] = {
+    "openai-compatible": OpenAICompatibleAdapter(),
+    "elevenlabs": ElevenLabsAdapter(),
+    "azure-speech": AzureSpeechAdapter(),
+    "google-cloud": GoogleCloudAdapter(),
+    "google-ai-studio": GoogleAiStudioAdapter(),
+    "cartesia": CartesiaAdapter(),
+    "deepgram": DeepgramAdapter(),
+}
+
+
+def get_adapter(cfg_or_id: Any) -> ApiAdapter:
+    """Resolve an adapter from a config, an adapter id, or a preset id."""
+    adapter_id = ""
+    if isinstance(cfg_or_id, ApiProviderConfig):
+        adapter_id = cfg_or_id.adapter_id()
+    elif isinstance(cfg_or_id, str):
+        raw = cfg_or_id.strip().lower()
+        if raw in _ADAPTERS:
+            adapter_id = raw
+        elif raw in API_PROVIDER_PRESETS:
+            adapter_id = str(API_PROVIDER_PRESETS[raw].get("adapter") or "openai-compatible")
+    return _ADAPTERS.get(adapter_id, _ADAPTERS["openai-compatible"])
+
+
+def _infer_adapter_id(base_url: str, preset: str = "") -> str:
+    """Infer the adapter for a connection test from preset or base-URL host."""
+    preset_key = (preset or "").strip().lower()
+    if preset_key in API_PROVIDER_PRESETS:
+        return str(API_PROVIDER_PRESETS[preset_key].get("adapter") or "openai-compatible")
+    host = parse.urlparse(base_url or "").netloc.lower()
+    if "elevenlabs.io" in host:
+        return "elevenlabs"
+    if "speech.microsoft.com" in host or "cognitiveservices.azure.com" in host:
+        return "azure-speech"
+    if "generativelanguage.googleapis.com" in host:
+        return "google-ai-studio"
+    if "googleapis.com" in host:
+        return "google-cloud"
+    if "cartesia.ai" in host:
+        return "cartesia"
+    if "deepgram.com" in host:
+        return "deepgram"
+    return "openai-compatible"
+
+
+def test_api_provider(
+    base_url: str,
+    api_key: str = "",
+    *,
+    headers: Optional[Mapping[str, str]] = None,
+    timeout: float = 15.0,
+    adapter_id: str = "",
+    preset: str = "",
+    provider_name: str = "",
+    default_voice: str = "",
+) -> Dict[str, Any]:
+    """Test a speech endpoint via its adapter and discover models/voices.
+
+    Failures are specific: authentication, wrong URL/model, rate limit,
+    unreachable server, timeout, and malformed responses each get their
+    own message (and never echo the API key).
+    """
+    if not (base_url or "").strip():
+        return {"ok": False, "message": "Base URL is required.", "models": [], "voices": []}
+
+    resolved_adapter_id = (adapter_id or "").strip().lower()
+    if resolved_adapter_id not in _ADAPTERS:
+        resolved_adapter_id = _infer_adapter_id(base_url, preset)
+    adapter = _ADAPTERS[resolved_adapter_id]
+    name = provider_name.strip() or "Provider"
+    preset_entry = API_PROVIDER_PRESETS.get(preset.strip()) or {}
+    probe_cfg = ApiProviderConfig(
+        id="connection_test",
+        name=name,
+        base_url=base_url.strip(),
+        api_key=api_key or "",
+        kind=resolved_adapter_id,
+        headers=dict(headers or {}),
+        timeout=timeout,
+        preset=preset.strip(),
+        adapter=resolved_adapter_id,
+        default_voice=default_voice.strip()
+        or str(preset_entry.get("default_voice") or "").strip(),
+    )
+
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            discovered_models, discovered_voices = adapter.discover(
+                client, probe_cfg, timeout=timeout
+            )
+    except ApiDiscoveryError as exc:
         return {
             "ok": False,
-            "message": f"Connection failed: {exc}",
+            "message": _scrub_secret(exc.message, resolve_secret_value(api_key)),
             "models": [],
             "voices": [],
         }
+    except httpx.TimeoutException:
+        return {
+            "ok": False,
+            "message": f"{name}: connection timed out - the server did not answer within {timeout:g}s. Check the base URL and that the server is running.",
+            "models": [],
+            "voices": [],
+        }
+    except (httpx.ConnectError, httpx.NetworkError):
+        return {
+            "ok": False,
+            "message": f"{name}: server unreachable - could not connect to {base_url.strip()}. Check the URL, port, and that the server is running.",
+            "models": [],
+            "voices": [],
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "message": _scrub_secret(
+                f"{name}: connection failed: {exc}", resolve_secret_value(api_key)
+            ),
+            "models": [],
+            "voices": [],
+        }
+
+    # Curated presets (OpenAI, Groq) list only their TTS models, while
+    # their /v1/models endpoints return every model the account can see
+    # (chat models included). When the provider was chosen from a preset
+    # with a known TTS model list, keep only the intersection so the
+    # voice picker never offers chat models as speech models.
+    preset_models = preset_entry.get("models") if isinstance(preset_entry, Mapping) else None
+    if isinstance(preset_models, list) and preset_models and discovered_models:
+        preset_model_ids = {
+            str(m.get("id") or "").strip()
+            for m in preset_models
+            if isinstance(m, Mapping) and str(m.get("id") or "").strip()
+        }
+        filtered = [m for m in discovered_models if m.get("id") in preset_model_ids]
+        if filtered:
+            discovered_models = filtered
 
     msg = f"Connected successfully ({len(discovered_models)} models discovered"
     if discovered_voices:
@@ -687,9 +1966,11 @@ def _decode_audio_to_24k_mono(raw_bytes: bytes) -> np.ndarray:
         )
         out, err = proc.communicate(input=raw_bytes)
         if proc.returncode != 0 or not out:
-            raise EngineError(
-                f"Failed to decode API audio response: {err.decode('utf-8', 'ignore')[:200]}"
-            )
+            # ffmpeg prints its banner first; the actual failure reason is
+            # at the tail of stderr, so surface the end, not the start.
+            err_text = err.decode("utf-8", "ignore").strip()
+            detail = err_text[-300:] if err_text else "empty response"
+            raise EngineError(f"Failed to decode API audio response: {detail}")
         return np.frombuffer(out, dtype=np.float32)
 
     if audio.ndim > 1:
@@ -706,11 +1987,25 @@ def _decode_audio_to_24k_mono(raw_bytes: bytes) -> np.ndarray:
     return np.ascontiguousarray(audio, dtype=np.float32)
 
 
-class OpenAICompatibleSession(EngineSession):
-    """Stateful synthesis session calling an OpenAI-compatible ``/audio/speech`` endpoint."""
+class ApiProviderSession(EngineSession):
+    """Stateful synthesis session driven by the provider's adapter.
 
-    def __init__(self, config: ApiProviderConfig, *, default_model: Optional[str] = None) -> None:
+    The adapter owns chunking (to the provider's per-request limit),
+    request shape, retries with backoff, and cancellation between
+    chunks (via an ``is_cancelled`` callable in the request parameters
+    when the host provides one). One ``AudioSegment`` is yielded per
+    chunk, exactly like the local engines.
+    """
+
+    def __init__(
+        self,
+        config: ApiProviderConfig,
+        *,
+        default_model: Optional[str] = None,
+        adapter: Optional[ApiAdapter] = None,
+    ) -> None:
         self._config = config
+        self._adapter = adapter or get_adapter(config)
         self._default_model = (default_model or config.default_model or config.resolved_models()[0].id).strip()
         self._client = httpx.Client(timeout=config.timeout, follow_redirects=True)
 
@@ -721,8 +2016,13 @@ class OpenAICompatibleSession(EngineSession):
         split_pattern = params.get("split_pattern")
         model_id = str(params.get("model") or self._default_model or "tts-1").strip()
         voice_id = str(request.voice.key or self._config.default_voice or "alloy").strip()
+        is_cancelled = params.get("is_cancelled")
+        if not callable(is_cancelled):
+            is_cancelled = None
 
-        chunks = _split_api_text(request.text, split_pattern)
+        chunks = self._adapter.chunk_text(
+            self._config, request.text, split_pattern, model_id=model_id
+        )
         if not chunks:
             return SynthesizedAudio(
                 data=b"",
@@ -731,33 +2031,28 @@ class OpenAICompatibleSession(EngineSession):
                 segments=(),
             )
 
-        url = _build_url(self._config.base_url, "v1/audio/speech")
-        headers = _build_headers(self._config.api_key, self._config.headers)
-
         segments: List[AudioSegment] = []
         audio_parts: List[np.ndarray] = []
         total_seconds = 0.0
 
         for chunk_text in chunks:
-            payload = {
-                "model": model_id,
-                "input": chunk_text,
-                "voice": voice_id,
-                "speed": speed,
-                "response_format": "wav",
-            }
+            _check_not_cancelled(is_cancelled)
             try:
-                resp = self._client.post(url, headers=headers, json=payload)
+                raw_audio = self._adapter.synthesize_chunk(
+                    self._client,
+                    self._config,
+                    model_id=model_id,
+                    voice_id=voice_id,
+                    text=chunk_text,
+                    speed=speed,
+                    is_cancelled=is_cancelled,
+                )
+            except EngineError:
+                raise
             except Exception as exc:
                 raise EngineError(f"{self._config.name} API request failed: {exc}") from exc
 
-            if resp.status_code >= 400:
-                detail = resp.text.strip()[:300]
-                raise EngineError(
-                    f"{self._config.name} returned HTTP {resp.status_code}: {detail or resp.reason_phrase}"
-                )
-
-            samples = _decode_audio_to_24k_mono(resp.content)
+            samples = _decode_audio_to_24k_mono(raw_audio)
             pcm = samples.tobytes()
             total_seconds += samples.shape[0] / float(SAMPLE_RATE)
             audio_parts.append(samples)
@@ -785,8 +2080,19 @@ class OpenAICompatibleSession(EngineSession):
             pass
 
 
-class OpenAICompatibleTTSEngine(Engine):
-    """TTS Engine backed by an OpenAI-compatible HTTP speech endpoint."""
+class OpenAICompatibleSession(ApiProviderSession):
+    """Backwards-compatible name for the OpenAI-compatible adapter session."""
+
+    def __init__(self, config: ApiProviderConfig, *, default_model: Optional[str] = None) -> None:
+        super().__init__(
+            config,
+            default_model=default_model,
+            adapter=OpenAICompatibleAdapter(),
+        )
+
+
+class ApiProviderEngine(Engine):
+    """TTS Engine backed by a configured API provider (adapter chosen by config)."""
 
     def __init__(self, config: ApiProviderConfig, *, default_model: Optional[str] = None) -> None:
         self._config = config
@@ -800,16 +2106,94 @@ class OpenAICompatibleTTSEngine(Engine):
         return [AudioFormat(mime="audio/pcm", extension="pcm")]
 
     def createSession(self) -> EngineSession:
-        return OpenAICompatibleSession(self._config, default_model=self._default_model)
+        return ApiProviderSession(self._config, default_model=self._default_model)
 
     def dispose(self) -> None:
         return None
 
 
+class OpenAICompatibleTTSEngine(ApiProviderEngine):
+    """Backwards-compatible name for the OpenAI-compatible API engine."""
+
+    def createSession(self) -> EngineSession:
+        return OpenAICompatibleSession(self._config, default_model=self._default_model)
+
+
+_GROQ_ENGLISH_VOICES = frozenset({"austin", "autumn", "daniel", "diana", "hannah", "troy"})
+_GROQ_ARABIC_VOICES = frozenset({"abdullah", "aisha", "fahad", "lulwa", "noura", "sultan"})
+
+
+def voice_language_tag(cfg: ApiProviderConfig, voice_id: str) -> str:
+    """Best language tag for a provider voice, from its name/adapter conventions.
+
+    Azure and Google voice names start with their locale (``en-US-...``),
+    Deepgram Aura names end with the language code (``aura-2-draco-en``),
+    and Groq Orpheus voices belong to one of the two documented sets.
+    Everything else defaults to English, which is also what the voice
+    picker showed before this tag existed - except it previously
+    labelled every API voice "Built-in" instead of its language.
+    """
+    voice = (voice_id or "").strip()
+    adapter = cfg.adapter_id()
+    if adapter in ("azure-speech", "google-cloud"):
+        match = re.match(r"^([a-z]{2}-[A-Z]{2})", voice)
+        return match.group(1) if match else "en-US"
+    if adapter == "deepgram":
+        match = re.search(r"-([a-z]{2})$", voice)
+        return match.group(1) if match else "en"
+    if cfg.preset.strip().lower() == "groq" or cfg.id == "groq":
+        return "ar" if voice.lower() in _GROQ_ARABIC_VOICES else "en"
+    return "en"
+
+
+def voice_models_for(cfg: ApiProviderConfig, voice_id: str) -> List[str]:
+    """Model IDs a voice can be spoken by, from the provider's catalogue rules.
+
+    Most providers share one voice list across models. The exceptions are
+    documented catalogues: Groq Orpheus splits voices by model language,
+    and OpenAI's ``marin``/``cedar`` voices only work with gpt-4o-mini-tts
+    (tts-1/tts-1-hd support the smaller voice set).
+    """
+    models = [m.id for m in cfg.resolved_models() if m.id]
+    if not models:
+        return []
+    voice = (voice_id or "").strip()
+    if cfg.preset.strip().lower() == "groq" or cfg.id == "groq":
+        arabic = [m for m in models if "arabic" in m.lower()]
+        english = [m for m in models if "arabic" not in m.lower()]
+        if voice_language_tag(cfg, voice) == "ar" and arabic:
+            return arabic
+        return english or models
+    if cfg.preset.strip().lower() == "openai" or (
+        cfg.adapter_id() == "openai-compatible"
+        and "gpt-4o-mini-tts" in models
+    ):
+        if voice in ("marin", "cedar"):
+            mini = [m for m in models if m == "gpt-4o-mini-tts"]
+            if mini:
+                return mini
+    return models
+
+
+def _wrap_pcm16_wav(raw: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Wrap headerless 16-bit little-endian mono PCM in a WAV container.
+
+    Some Gemini responses arrive as raw ``audio/l16`` PCM despite a WAV
+    request; the shared decoder needs a container, so normalize here at
+    the adapter boundary instead of failing in the generic decoder.
+    """
+    if raw.startswith(b"RIFF"):
+        return raw
+    pcm = np.frombuffer(raw[: len(raw) - (len(raw) % 2)], dtype="<i2")
+    buf = io.BytesIO()
+    sf.write(buf, pcm, sample_rate, format="WAV", subtype="PCM_16")
+    return buf.getvalue()
+
+
 def build_api_provider_manifest(cfg: ApiProviderConfig) -> PluginManifest:
     """Build a :class:`PluginManifest` representing a configured API provider."""
     voices = tuple(
-        VoiceManifest(id=v, name=v, tags=("api", cfg.id))
+        VoiceManifest(id=v, name=v, tags=("api", cfg.id, voice_language_tag(cfg, v)))
         for v in cfg.resolved_voices()
     )
     return PluginManifest(
@@ -817,7 +2201,7 @@ def build_api_provider_manifest(cfg: ApiProviderConfig) -> PluginManifest:
         name=cfg.name,
         version="1.0.0",
         api_version="1.0",
-        description=cfg.description or f"OpenAI-compatible API ({cfg.base_url})",
+        description=cfg.description or f"{cfg.adapter_id()} API ({cfg.base_url})",
         author="API Provider",
         capabilities=("voice_list",),
         requires=RequirementManifest(internet=True),
@@ -859,21 +2243,35 @@ def build_api_provider_factory(
         config: EngineConfig,
     ) -> Engine:
         del context, model_path
-        return OpenAICompatibleTTSEngine(cfg, default_model=config.model)
+        return ApiProviderEngine(cfg, default_model=config.model)
 
     return _create_engine
 
 
 __all__ = [
+    "ADAPTER_IDS",
     "API_PROVIDER_PRESETS",
+    "ApiAdapter",
     "ApiModelEntry",
     "ApiProviderConfig",
+    "ApiProviderEngine",
+    "ApiProviderSession",
     "ApiProviderStore",
+    "AzureSpeechAdapter",
+    "CartesiaAdapter",
+    "DeepgramAdapter",
+    "ElevenLabsAdapter",
+    "GoogleAiStudioAdapter",
+    "GoogleCloudAdapter",
+    "OpenAICompatibleAdapter",
     "OpenAICompatibleSession",
     "OpenAICompatibleTTSEngine",
     "build_api_provider_factory",
     "build_api_provider_manifest",
+    "get_adapter",
     "get_api_providers_path",
+    "voice_language_tag",
+    "voice_models_for",
     "mask_secret",
     "resolve_secret_value",
     "test_api_provider",

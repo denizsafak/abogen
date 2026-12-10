@@ -141,11 +141,22 @@ its own copy of a list or range. The server validates every write
 against the same registry and rejects unknown keys, wrong types, and
 out-of-range or not-allowed values.
 
+Child settings (shown only while a parent setting has a certain value,
+for example "Create a merged version at the end" under "Save each
+chapter separately") declare a `visible_when` rule in the registry
+(`{"key": ..., "equals": ...}` or `{"key": ..., "not_equals": ...}`).
+`SettingsField` evaluates it everywhere - store mode and per-book
+override mode alike - animating the child open/closed, indented under
+its parent, while keeping its saved value. Never hand-roll
+parent/child conditionals in page code, and backend consumers ignore a
+child value while its rule is unmet.
+
 Adding a setting:
 
 1. Add one `Setting(...)` entry to `SETTINGS_REGISTRY` with key, type,
    default, label, help text, and (for choices) `valid_values` +
-   `option_labels` or (for numbers) `min_value`/`max_value`.
+   `option_labels` or (for numbers) `min_value`/`max_value`. Add a
+   `visible_when` rule when the setting belongs under a parent.
 2. Place `SettingsField` with that schema item where it belongs. For a
    slider, add a presentation-only entry (unit/presets) to
    `NUMERIC_SLIDERS` in `SettingsField.tsx`; the range still comes

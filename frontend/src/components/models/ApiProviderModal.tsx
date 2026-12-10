@@ -2,24 +2,31 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
-  Code2,
+  ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   PlugZap,
   Plus,
-  Sparkles,
   Trash2,
   XCircle,
 } from "lucide-react";
 import { api, type ApiProviderPreset, type ProviderDescriptor } from "../../api/client";
-import { Badge, Button, Checkbox, Input, Modal, SegmentedControl, Switch, Textarea, ToggleChip, cn } from "../ui";
+import { Button, Dropdown, Input, Modal, ModalFooter, Switch, cn } from "../ui";
 
 interface ApiProviderModalProps {
   open: boolean;
   onClose: () => void;
   presets: ApiProviderPreset[];
   editingProvider?: ProviderDescriptor | null;
-  initialTab?: "visual" | "json";
+  /**
+   * Preset to prefill when configuring a new provider from its Settings
+   * card. The modal itself never lists presets - cards live in Settings;
+   * this pop-up only configures one provider (a preset, an edit, or a
+   * custom OpenAI-compatible endpoint).
+   */
+  configurePreset?: ApiProviderPreset | null;
   onSaved?: (providerId: string, modelId?: string) => void;
 }
 
@@ -28,11 +35,10 @@ export function ApiProviderModal({
   onClose,
   presets,
   editingProvider,
-  initialTab = "visual",
+  configurePreset = null,
   onSaved,
 }: ApiProviderModalProps) {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"visual" | "json">(initialTab);
 
   const [id, setId] = useState("");
   const [name, setName] = useState("");
@@ -41,12 +47,26 @@ export function ApiProviderModal({
   const [description, setDescription] = useState("");
   const [defaultModel, setDefaultModel] = useState("");
   const [defaultVoice, setDefaultVoice] = useState("alloy");
-  const [modelsText, setModelsText] = useState("");
-  const [voicesText, setVoicesText] = useState("alloy");
+  // Known catalogue (preset lists, then API-fetched lists after Test &
+  // Fetch). The default model is picked from a dropdown built on this
+  // list. There is deliberately no Default Voice field: voices are
+  // chosen in the Voices tab; the saved config's default voice is simply
+  // the first known/fetched voice. Comma-separated fields survive only
+  // as an advanced fallback for providers that cannot list theirs.
+  const [knownModels, setKnownModels] = useState<
+    { id: string; name?: string; description?: string }[]
+  >([]);
+  const [knownVoices, setKnownVoices] = useState<string[]>([]);
+  const [manualModelsText, setManualModelsText] = useState("");
+  const [manualVoicesText, setManualVoicesText] = useState("");
+  const [fetchedCatalogue, setFetchedCatalogue] = useState(false);
   const [timeoutSec, setTimeoutSec] = useState("60");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [presetKey, setPresetKey] = useState("");
+  const [adapterId, setAdapterId] = useState("openai-compatible");
+  const [maxChars, setMaxChars] = useState(0);
+  const [showApiKey, setShowApiKey] = useState(false);
 
   const [testResult, setTestResult] = useState<{
     ok: boolean;
@@ -56,15 +76,12 @@ export function ApiProviderModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [jsonText, setJsonText] = useState("");
-  const [jsonReplace, setJsonReplace] = useState(false);
-
   useEffect(() => {
     if (!open) return;
-    setTab(initialTab);
     setError(null);
     setTestResult(null);
 
+    setShowApiKey(false);
     if (editingProvider) {
       setId(editingProvider.id);
       setName(editingProvider.name);
@@ -73,64 +90,63 @@ export function ApiProviderModal({
       setDescription(editingProvider.description || "");
       setDefaultModel(editingProvider.default_model || "");
       setDefaultVoice(editingProvider.default_voice || "alloy");
-      setModelsText((editingProvider.models ?? []).map((m) => m.id).join(", "));
-      setVoicesText((editingProvider.voices ?? []).map((v) => v.id).join(", "));
+      setKnownModels(editingProvider.models ?? []);
+      setKnownVoices((editingProvider.voices ?? []).map((v) => v.id));
+      setManualModelsText("");
+      setManualVoicesText("");
+      setFetchedCatalogue(false);
       setTimeoutSec(String(editingProvider.timeout ?? 60));
       setEnabled(editingProvider.enabled !== false);
       setPresetKey(editingProvider.preset || "");
+      setAdapterId(editingProvider.adapter || "openai-compatible");
+      setMaxChars(editingProvider.max_chars ?? 0);
+    } else if (configurePreset) {
+      applyPreset(configurePreset);
     } else {
-      const openai = presets[0];
-      if (openai) {
-        applyPreset(openai);
-      } else {
-        setId("custom_api");
-        setName("Custom API");
-        setBaseUrl("");
-        setApiKey("");
-        setDescription("");
-        setDefaultModel("");
-        setDefaultVoice("alloy");
-        setModelsText("");
-        setVoicesText("alloy");
-        setTimeoutSec("60");
-        setEnabled(true);
-        setPresetKey("custom");
-      }
+      // No preset chosen: a custom OpenAI-compatible endpoint.
+      setId("custom_api");
+      setName("Custom API");
+      setBaseUrl("");
+      setApiKey("");
+      setDescription("");
+      setDefaultModel("");
+      setDefaultVoice("alloy");
+      setKnownModels([]);
+      setKnownVoices([]);
+      setManualModelsText("");
+      setManualVoicesText("");
+      setFetchedCatalogue(false);
+      setTimeoutSec("60");
+      setEnabled(true);
+      setPresetKey("custom");
+      setAdapterId("openai-compatible");
+      setMaxChars(0);
     }
 
-    if (initialTab === "json") {
-      void api
-        .exportApiProvidersConfig()
-        .then((res) => setJsonText(JSON.stringify(res.config, null, 2)))
-        .catch(() =>
-          setJsonText(JSON.stringify({ version: 1, providers: {} }, null, 2))
-        );
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editingProvider, initialTab]);
-
-  useEffect(() => {
-    if (open && tab === "json" && !jsonText.trim()) {
-      void api
-        .exportApiProvidersConfig()
-        .then((res) => setJsonText(JSON.stringify(res.config, null, 2)))
-        .catch(() => {});
-    }
-  }, [open, tab, jsonText]);
+  }, [open, editingProvider]);
 
   const applyPreset = (preset: ApiProviderPreset) => {
     setId(preset.id);
     setName(preset.name);
     setBaseUrl(preset.base_url);
-    setApiKey(preset.env_hint ? `{env:${preset.env_hint}}` : "");
+    // The key field always starts empty: paste a plain key, or leave it
+    // blank and reference the preset's environment variable instead
+    // (see .env.example). Stored env references keep working unchanged.
+    setApiKey("");
     setDescription(preset.description);
     setDefaultModel(preset.default_model);
     setDefaultVoice(preset.default_voice || preset.voices[0] || "alloy");
-    setModelsText(preset.models.map((m) => m.id).join(", "));
-    setVoicesText(preset.voices.join(", "));
+    setKnownModels(preset.models);
+    setKnownVoices(preset.voices);
+    setManualModelsText("");
+    setManualVoicesText("");
+    setFetchedCatalogue(false);
     setTimeoutSec("60");
     setEnabled(true);
     setPresetKey(preset.id);
+    setAdapterId(preset.adapter || "openai-compatible");
+    setMaxChars(preset.max_chars ?? 0);
     setTestResult(null);
     setError(null);
   };
@@ -145,24 +161,30 @@ export function ApiProviderModal({
         base_url: baseUrl.trim(),
         api_key: apiKey.trim(),
         use_saved_key: Boolean(editingProvider),
+        adapter: adapterId,
+        preset: presetKey,
       });
       setTestResult({ ok: res.ok, message: res.message });
-      if (res.ok && res.models.length > 0) {
-        const merged = Array.from(
-          new Set([
-            ...modelsText
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean),
-            ...res.models.map((m) => m.id),
-          ])
-        );
-        setModelsText(merged.join(", "));
-        if (!defaultModel.trim()) setDefaultModel(res.models[0].id);
-      }
-      if (res.ok && res.voices.length > 0) {
-        setVoicesText(res.voices.join(", "));
-        if (!defaultVoice.trim()) setDefaultVoice(res.voices[0]);
+      if (res.ok) {
+        setFetchedCatalogue(true);
+        if (res.models.length > 0) {
+          // Fetched catalogue first (authoritative), then any known
+          // extras the provider did not return this time.
+          setKnownModels((prev) => {
+            const byId = new Map<string, { id: string; name?: string; description?: string }>();
+            for (const model of [...res.models, ...prev]) {
+              if (model.id && !byId.has(model.id)) byId.set(model.id, model);
+            }
+            return Array.from(byId.values());
+          });
+          if (!defaultModel.trim()) setDefaultModel(res.models[0].id);
+        }
+        if (res.voices.length > 0) {
+          setKnownVoices(res.voices);
+          if (!res.voices.includes(defaultVoice.trim())) {
+            setDefaultVoice(res.voices[0]);
+          }
+        }
       }
     } catch (err) {
       setTestResult({
@@ -178,18 +200,30 @@ export function ApiProviderModal({
     setError(null);
     setSaving(true);
     try {
-      const modelsList = modelsText
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .map((mid) => ({ id: mid, name: mid }));
-      const voicesList = voicesText
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const parseManualList = (text: string) =>
+        text
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      const modelsList: { id: string; name: string; description?: string }[] = (
+        knownModels.length > 0
+          ? knownModels.map((m) => ({ id: m.id, name: m.name || m.id, description: m.description || "" }))
+          : parseManualList(manualModelsText).map((mid) => ({ id: mid, name: mid }))
+      );
+      const voicesList =
+        knownVoices.length > 0 ? [...knownVoices] : parseManualList(manualVoicesText);
 
       const resolvedModel = defaultModel.trim() || modelsList[0]?.id || "tts-1";
-      const resolvedVoice = defaultVoice.trim() || voicesList[0] || "alloy";
+      const resolvedVoice =
+        defaultVoice.trim() ||
+        voicesList[0] ||
+        (adapterId === "openai-compatible" ? "alloy" : "");
+      if (resolvedModel && !modelsList.some((m) => m.id === resolvedModel)) {
+        modelsList.unshift({ id: resolvedModel, name: resolvedModel, description: "" });
+      }
+      if (resolvedVoice && !voicesList.includes(resolvedVoice)) {
+        voicesList.unshift(resolvedVoice);
+      }
 
       await api.saveApiProvider({
         id: id.trim(),
@@ -204,6 +238,8 @@ export function ApiProviderModal({
         timeout: Number(timeoutSec) || 60,
         enabled,
         preset: presetKey,
+        adapter: adapterId,
+        max_chars: maxChars,
       });
 
       await queryClient.invalidateQueries({ queryKey: ["providers"] });
@@ -216,60 +252,56 @@ export function ApiProviderModal({
     }
   };
 
-  const handleImportJson = async () => {
-    setError(null);
-    setSaving(true);
-    try {
-      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-      await api.importApiProvidersConfig(parsed, jsonReplace);
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
-      onSaved?.("");
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Invalid JSON provider config");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const presetEnvHint = presets.find((p) => p.id === presetKey)?.env_hint || "";
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={editingProvider ? `Edit Provider · ${editingProvider.name}` : "Add API Provider"}
-      subtitle="Connect any OpenAI-compatible TTS endpoint (OpenAI, Kokoro-FastAPI, Speaches, Groq, or custom)."
+      title={
+        editingProvider
+          ? `Edit Provider · ${editingProvider.name}`
+          : configurePreset
+            ? `Configure ${configurePreset.name}`
+            : "Add Custom API Provider"
+      }
+      subtitle="Configure one speech provider. Presets live as cards in Settings > API Providers; this pop-up is for a custom OpenAI-compatible endpoint unless a preset was chosen there."
       maxWidth="max-w-2xl"
+      footer={
+        <ModalFooter
+          start={
+            editingProvider ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-red-500 hover:bg-red-500/10 hover:text-red-500"
+                onClick={async () => {
+                  await api.deleteApiProvider(editingProvider.id);
+                  await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                  onClose();
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Remove
+              </Button>
+            ) : undefined
+          }
+        >
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={saving || !id.trim() || !baseUrl.trim()}
+            onClick={() => void handleSaveVisual()}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {saving ? "Saving..." : editingProvider ? "Save Changes" : "Add Provider"}
+          </Button>
+        </ModalFooter>
+      }
     >
       <div className="space-y-4">
-        {/* Mode Tabs */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--c-border)] pb-3">
-          <SegmentedControl
-            ariaLabel="Provider setup mode"
-            className="w-auto shrink-0"
-            value={tab}
-            onChange={(v) => setTab(v as typeof tab)}
-            options={[
-              { value: "visual", label: "Visual Setup", icon: <Sparkles className="h-3.5 w-3.5" /> },
-              { value: "json", label: "JSON Config", icon: <Code2 className="h-3.5 w-3.5" /> },
-            ]}
-          />
-
-          {editingProvider && (
-            <Button
-              size="sm"
-              variant="ghost"
-              className="text-red-500 hover:bg-red-500/10 hover:text-red-500"
-              onClick={async () => {
-                await api.deleteApiProvider(editingProvider.id);
-                await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                onClose();
-              }}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Remove
-            </Button>
-          )}
-        </div>
 
         {error && (
           <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-500">
@@ -277,27 +309,62 @@ export function ApiProviderModal({
           </div>
         )}
 
-        {tab === "visual" ? (
-          <div className="space-y-4">
-            {/* Quick Presets */}
-            {!editingProvider && presets.length > 0 && (
-              <div className="space-y-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-                  Quick Templates
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {presets.map((p) => (
-                    <ToggleChip
-                      key={p.id}
-                      active={presetKey === p.id}
-                      onClick={() => applyPreset(p)}
+        <div className="space-y-4">
+          {(() => {
+            const activePreset = presets.find((p) => p.id === presetKey);
+            if (!activePreset) return null;
+            return (
+              <div className="space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/45 px-3.5 py-3 text-xs leading-relaxed text-[var(--c-ink-2)]">
+                {activePreset.key_help && (
+                  <p>
+                    {activePreset.key_help}{" "}
+                    {activePreset.key_url && (
+                      <a
+                        href={activePreset.key_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--c-accent)] hover:underline"
+                      >
+                        Get an API key
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </p>
+                )}
+                {activePreset.local_note && <p>{activePreset.local_note}</p>}
+                {!!activePreset.max_chars && activePreset.max_chars < 3800 && (
+                  <p>
+                    Long text is sent in chunks of at most {activePreset.max_chars}{" "}
+                    {activePreset.id === "google_cloud" ? "bytes" : "characters"} per request,
+                    automatically.
+                  </p>
+                )}
+                {activePreset.common_errors && activePreset.common_errors.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4">
+                    {activePreset.common_errors.map((err) => (
+                      <li key={`${err.status}-${err.fix}`}>
+                        <span className="font-medium text-[var(--c-ink)]">{err.status}:</span>{" "}
+                        {err.fix}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {activePreset.docs_url && (
+                  <p>
+                    <a
+                      href={activePreset.docs_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-[var(--c-accent)] hover:underline"
                     >
-                      {p.name}
-                    </ToggleChip>
-                  ))}
-                </div>
+                      Official documentation
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  </p>
+                )}
               </div>
-            )}
+            );
+          })()}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="space-y-1">
@@ -322,21 +389,96 @@ export function ApiProviderModal({
 
               <label className="space-y-1 sm:col-span-2">
                 <span className="text-xs font-medium text-[var(--c-ink-2)]">
-                  API Base URL (OpenAI-compatible)
+                  API Base URL
                 </span>
-                <div className="flex gap-2">
+                <Input
+                  value={baseUrl}
+                  onChange={(e) => {
+                    setBaseUrl(e.target.value);
+                    setTestResult(null);
+                  }}
+                  placeholder="https://api.openai.com/v1 or http://localhost:8880/v1"
+                  className="font-mono text-xs"
+                />
+              </label>
+
+              <label className="space-y-1 sm:col-span-2">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1 text-xs font-medium text-[var(--c-ink-2)]">
+                    <KeyRound className="h-3 w-3" />
+                    API Key or Env Reference
+                  </span>
+                </div>
+                <div className="relative">
                   <Input
-                    value={baseUrl}
-                    onChange={(e) => {
-                      setBaseUrl(e.target.value);
-                      setTestResult(null);
-                    }}
-                    placeholder="https://api.openai.com/v1 or http://localhost:8880/v1"
-                    className="font-mono text-xs"
+                    type={showApiKey ? "text" : "password"}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder={
+                      editingProvider?.has_api_key
+                        ? `Saved: ${editingProvider.api_key_masked}`
+                        : presetEnvHint
+                          ? `Paste API key, or set ${presetEnvHint} in .env`
+                          : "Paste API key (leave empty if no key is needed)"
+                    }
+                    className="pr-10 font-mono text-xs"
+                    autoComplete="off"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey((v) => !v)}
+                    aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                    title={showApiKey ? "Hide API key" : "Show API key"}
+                    className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus"
+                  >
+                    {showApiKey ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                <span className="block text-[11px] text-[var(--c-ink-3)]">
+                  Paste a plain API key, or keep it out of the UI by setting the matching
+                  variable in your .env file (see .env.example) and referencing that variable
+                  here instead. Leave blank for local servers that need no key.
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="space-y-1 sm:col-span-2">
+                <span className="text-xs font-medium text-[var(--c-ink-2)]">Default Model</span>
+                <div className="flex gap-2">
+                  <div className="min-w-0 flex-1">
+                    {knownModels.length > 0 ? (
+                      <Dropdown
+                        value={defaultModel}
+                        onValueChange={setDefaultModel}
+                        ariaLabel="Default Model"
+                        options={[
+                          ...(defaultModel.trim() && !knownModels.some((m) => m.id === defaultModel)
+                            ? [{ value: defaultModel, label: defaultModel }]
+                            : []),
+                          ...knownModels.map((m) => ({
+                            value: m.id,
+                            label: m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id,
+                          })),
+                        ]}
+                      />
+                    ) : (
+                      <Input
+                        value={defaultModel}
+                        onChange={(e) => setDefaultModel(e.target.value)}
+                        placeholder="gpt-4o-mini-tts"
+                        className="font-mono text-xs"
+                      />
+                    )}
+                  </div>
                   <Button
                     type="button"
                     variant="secondary"
+                    className="shrink-0"
                     disabled={testing || !baseUrl.trim()}
                     onClick={() => void handleTest()}
                   >
@@ -350,33 +492,12 @@ export function ApiProviderModal({
                 </div>
               </label>
 
-              <label className="space-y-1 sm:col-span-2">
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1 text-xs font-medium text-[var(--c-ink-2)]">
-                    <KeyRound className="h-3 w-3" />
-                    API Key or Env Reference
-                  </span>
-                  {editingProvider?.has_api_key && (
-                    <Badge>Saved: {editingProvider.api_key_masked}</Badge>
-                  )}
-                </div>
-                <Input
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={
-                    editingProvider?.has_api_key
-                      ? "Leave blank to keep saved key, or enter new / {env:OPENAI_API_KEY}"
-                      : "sk-... or {env:OPENAI_API_KEY}"
-                  }
-                  className="font-mono text-xs"
-                />
-                <span className="block text-[11px] text-[var(--c-ink-3)]">
-                  Supports environment variable references like{" "}
-                  <code className="font-mono">{"{env:OPENAI_API_KEY}"}</code> or{" "}
-                  <code className="font-mono">$OPENAI_API_KEY</code>. Leave blank for local servers.
-                </span>
-              </label>
             </div>
+            <p className="text-[11px] text-[var(--c-ink-3)]">
+              {fetchedCatalogue
+                ? `Fetched from the provider: ${knownModels.length} models, ${knownVoices.length} voices.`
+                : "Use Test & Fetch to load this provider's models and voices automatically."}
+            </p>
 
             {testResult && (
               <div
@@ -395,52 +516,6 @@ export function ApiProviderModal({
                 <span>{testResult.message}</span>
               </div>
             )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span className="text-xs font-medium text-[var(--c-ink-2)]">Default Model ID</span>
-                <Input
-                  value={defaultModel}
-                  onChange={(e) => setDefaultModel(e.target.value)}
-                  placeholder="gpt-4o-mini-tts"
-                  className="font-mono text-xs"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <span className="text-xs font-medium text-[var(--c-ink-2)]">Default Voice</span>
-                <Input
-                  value={defaultVoice}
-                  onChange={(e) => setDefaultVoice(e.target.value)}
-                  placeholder="nova"
-                  className="font-mono text-xs"
-                />
-              </label>
-
-              <label className="space-y-1 sm:col-span-2">
-                <span className="text-xs font-medium text-[var(--c-ink-2)]">
-                  Available Models (comma-separated)
-                </span>
-                <Input
-                  value={modelsText}
-                  onChange={(e) => setModelsText(e.target.value)}
-                  placeholder="gpt-4o-mini-tts, tts-1, tts-1-hd"
-                  className="font-mono text-xs"
-                />
-              </label>
-
-              <label className="space-y-1 sm:col-span-2">
-                <span className="text-xs font-medium text-[var(--c-ink-2)]">
-                  Available Voices (comma-separated)
-                </span>
-                <Input
-                  value={voicesText}
-                  onChange={(e) => setVoicesText(e.target.value)}
-                  placeholder="alloy, nova, onyx, shimmer"
-                  className="font-mono text-xs"
-                />
-              </label>
-            </div>
 
             <div className="flex items-center justify-between rounded-md border border-[var(--c-border)] px-3.5 py-2.5">
               <div>
@@ -485,61 +560,44 @@ export function ApiProviderModal({
                       className="font-mono text-xs"
                     />
                   </label>
+                  {knownModels.length === 0 && (
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="text-xs font-medium text-[var(--c-ink-2)]">
+                        Models (comma-separated)
+                      </span>
+                      <Input
+                        value={manualModelsText}
+                        onChange={(e) => setManualModelsText(e.target.value)}
+                        placeholder="gpt-4o-mini-tts, tts-1, tts-1-hd"
+                        className="font-mono text-xs"
+                      />
+                      <span className="block text-[11px] text-[var(--c-ink-3)]">
+                        Only needed when this provider cannot list its models. Test &amp; Fetch
+                        fills the dropdowns automatically when it can.
+                      </span>
+                    </label>
+                  )}
+                  {knownVoices.length === 0 && (
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="text-xs font-medium text-[var(--c-ink-2)]">
+                        Voices (comma-separated)
+                      </span>
+                      <Input
+                        value={manualVoicesText}
+                        onChange={(e) => setManualVoicesText(e.target.value)}
+                        placeholder="alloy, nova, onyx, shimmer"
+                        className="font-mono text-xs"
+                      />
+                      <span className="block text-[11px] text-[var(--c-ink-3)]">
+                        Only needed when this provider cannot list its voices.
+                      </span>
+                    </label>
+                  )}
                 </div>
               )}
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                disabled={saving || !id.trim() || !baseUrl.trim()}
-                onClick={() => void handleSaveVisual()}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {saving ? "Saving..." : editingProvider ? "Save Changes" : "Add Provider"}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <p className="text-xs text-[var(--c-ink-2)]">
-              Paste or edit your <code className="font-mono">api_providers.json</code> configuration
-              below. Supports{" "}
-              <code className="font-mono">{"{env:VAR}"}</code> secrets.
-            </p>
-            <Textarea
-              rows={13}
-              value={jsonText}
-              onChange={(e) => setJsonText(e.target.value)}
-              spellCheck={false}
-              className="font-mono text-xs leading-relaxed"
-            />
-            <div className="flex items-center justify-between gap-3">
-              <label className="flex items-center gap-2 text-xs text-[var(--c-ink-2)]">
-                <Checkbox
-                  checked={jsonReplace}
-                  onChange={(e) => setJsonReplace(e.target.checked)}
-                />
-                Replace all existing API providers
-              </label>
-              <div className="flex gap-2">
-                <Button variant="ghost" onClick={onClose}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="primary"
-                  disabled={saving || !jsonText.trim()}
-                  onClick={() => void handleImportJson()}
-                >
-                  {saving ? "Applying..." : "Apply JSON Config"}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
+        </div>
       </div>
     </Modal>
   );

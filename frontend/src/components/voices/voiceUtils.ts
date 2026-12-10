@@ -33,6 +33,8 @@ export interface VoiceFilterOptions {
   language?: string;
   gender?: string;
   favoritesOnly?: boolean;
+  /** Chosen model per provider ID (multi-model API providers). */
+  modelByProvider?: Record<string, string>;
 }
 
 const KOKORO_CODE_TO_ISO: Record<string, { code: string; label: string }> = {
@@ -191,7 +193,22 @@ export function groupAndFilterVoices(
     const modelId = provider.default_model || provider.models?.[0]?.id || "";
 
     const rawVoices = provider.voices ?? [];
-    const baseItems: EnrichedVoiceItem[] = rawVoices.map((v) => {
+    // Multi-model API providers list only the voices of the chosen model
+    // (picked via the group's Models button, defaulting to the provider's
+    // default model). Voices without model metadata always show.
+    const providerModels = provider.models ?? [];
+    const chosenModelId = filters.modelByProvider?.[provider.id];
+    const effectiveModelId =
+      chosenModelId && providerModels.some((m) => m.id === chosenModelId)
+        ? chosenModelId
+        : modelId;
+    const visibleVoices =
+      isApi && providerModels.length > 1
+        ? rawVoices.filter(
+            (v) => !v.models?.length || v.models.includes(effectiveModelId),
+          )
+        : rawVoices;
+    const baseItems: EnrichedVoiceItem[] = visibleVoices.map((v) => {
       const key = makeVoiceKey(provider.id, v.id);
       return {
         ...v,
@@ -199,7 +216,7 @@ export function groupAndFilterVoices(
         providerId: provider.id,
         providerName: displayName,
         providerKind: isApi ? "openai-compatible" : "local",
-        modelId,
+        modelId: effectiveModelId,
         accentLabel: deriveAccentLabel(v),
         isFavorite: favoriteKeys.has(key),
       };
@@ -229,6 +246,7 @@ export function groupAndFilterVoices(
           ...(item.languages ?? []),
           item.gender,
           item.accentLabel,
+          item.modelId,
           displayName,
           provider.id,
           item.formula ?? "",

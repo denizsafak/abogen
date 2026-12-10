@@ -25,8 +25,10 @@ export interface StudioOptionsState {
   supertonic_total_steps: number;
   output_format: string;
   silence_between_chapters: number;
-  use_gpu: boolean;
   generate_epub3: boolean;
+  save_chapters_separately: boolean;
+  merge_chapters_at_end: boolean;
+  separate_chapters_format: string;
   subtitle_mode: string;
   subtitle_format: string;
   replace_single_newlines: boolean;
@@ -264,6 +266,19 @@ export function BookSettingsPanel({
    * (registry: `default_output_folder`). Returns null until the schema
    * has loaded, exactly like the Settings page.
    */
+  // Parent values for the shared `visible_when` dependency rules, keyed
+  // by registry key (per-book values, since this panel edits overrides).
+  // Child settings such as "Create a merged version at the end" show and
+  // hide through the same mechanism as the Settings page - no page-local
+  // conditional rendering.
+  const dependencyValues: Record<string, unknown> = {
+    save_mode: options.save_mode,
+    subtitle_mode: options.subtitle_mode,
+    save_chapters_separately: options.save_chapters_separately,
+    word_substitutions_enabled: options.word_substitutions_enabled,
+    default_output_folder: options.output_folder,
+  };
+
   const overrideField = (schemaKey: string, bookKey: keyof StudioOptionsState) => {
     const item = schemaByKey.get(schemaKey);
     if (!item) return null;
@@ -273,6 +288,7 @@ export function BookSettingsPanel({
         item={item}
         value={options[bookKey]}
         restoreValue={defaults[bookKey]}
+        valuesByKey={dependencyValues}
         onValueChange={(next) =>
           onChange(bookKey, next as StudioOptionsState[typeof bookKey])
         }
@@ -427,8 +443,10 @@ export function BookSettingsPanel({
         <div>
           {overrideField("output_format", "output_format")}
           {overrideField("save_mode", "save_mode")}
-          {options.save_mode === "choose_output_folder" &&
-            overrideField("default_output_folder", "output_folder")}
+          {overrideField("default_output_folder", "output_folder")}
+          {overrideField("save_chapters_separately", "save_chapters_separately")}
+          {overrideField("merge_chapters_at_end", "merge_chapters_at_end")}
+          {overrideField("separate_chapters_format", "separate_chapters_format")}
           {overrideField("generate_epub3", "generate_epub3")}
         </div>
       </div>
@@ -438,20 +456,20 @@ export function BookSettingsPanel({
         <SettingsGroupHeading>Subtitles &amp; Text</SettingsGroupHeading>
         <div>
           {overrideField("subtitle_mode", "subtitle_mode")}
-          {options.subtitle_mode !== "Disabled" &&
-            overrideField("subtitle_format", "subtitle_format")}
+          {overrideField("subtitle_format", "subtitle_format")}
           {overrideField("replace_single_newlines", "replace_single_newlines")}
           {overrideField("use_spacy_segmentation", "use_spacy_segmentation")}
           {overrideField("word_substitutions_enabled", "word_substitutions_enabled")}
         </div>
       </div>
 
-      {/* Chapters & performance */}
+      {/* Chapters & pauses. GPU acceleration is one global setting
+          (Settings > System & Performance), so it is not overridable
+          per book here. */}
       <div>
-        <SettingsGroupHeading>Chapters &amp; Performance</SettingsGroupHeading>
+        <SettingsGroupHeading>Chapters &amp; Pauses</SettingsGroupHeading>
         <div>
           {overrideField("silence_between_chapters", "silence_between_chapters")}
-          {overrideField("use_gpu", "use_gpu")}
         </div>
       </div>
     </section>

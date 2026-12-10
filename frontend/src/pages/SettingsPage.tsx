@@ -5,11 +5,9 @@ import {
   AlertTriangle,
   Archive,
   BookOpen,
-  Check,
   CheckCircle2,
   ChevronRight,
   CircleDashed,
-  Code2,
   Cpu,
   Download,
   FolderOpen,
@@ -30,7 +28,12 @@ import {
   Upload,
   Volume2,
 } from "lucide-react";
-import { api, type ProviderDescriptor, type SettingSchemaItem } from "../api/client";
+import {
+  api,
+  type ApiProviderPreset,
+  type ProviderDescriptor,
+  type SettingSchemaItem,
+} from "../api/client";
 import type { ModelDownloadNotice } from "../api/sse";
 import { FolderPicker } from "../components/FolderPicker";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
@@ -315,10 +318,13 @@ export function SettingsPage({
 
   // Providers & Cache state
   const [apiModalOpen, setApiModalOpen] = useState(false);
-  const [apiModalTab, setApiModalTab] = useState<"visual" | "json">("visual");
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
+  const [configurePreset, setConfigurePreset] = useState<ApiProviderPreset | null>(null);
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [providerTestResults, setProviderTestResults] = useState<
+    Record<string, { ok: boolean; message: string }>
+  >({});
   const [providerBusy, setProviderBusy] = useState(false);
 
   // Developer plugin scaffold state
@@ -497,6 +503,27 @@ export function SettingsPage({
   const localProviders = providers.filter((p) => p.source !== "api");
   const apiProviders = providers.filter((p) => p.source === "api");
   const presets = providersData?.presets ?? [];
+  // Provider list rows: every preset gets a row (Configure when not set
+  // up, Configured + actions once configured); configured providers
+  // without a matching preset (custom endpoints) get their own row too.
+  // The heading count below counts configured providers only.
+  const providerListItems: { preset?: ApiProviderPreset; configured?: ProviderDescriptor }[] = [
+    ...presets
+      .filter((p) => p.id !== "custom_api")
+      .map((preset) => ({
+        preset,
+        configured: apiProviders.find((p) => p.preset === preset.id || p.id === preset.id),
+      })),
+    ...apiProviders
+      .filter(
+        (p) =>
+          !presets.some(
+            (preset) =>
+              preset.id !== "custom_api" && (p.preset === preset.id || p.id === preset.id),
+          ),
+      )
+      .map((configured) => ({ configured })),
+  ];
   const defaultProviderId = String(settingValues.default_tts_provider || "kokoro");
   const defaultVoiceId = String(settingValues.default_voice || "af_heart");
   const activeProviderMeta = providers.find((p) => p.id === defaultProviderId);
@@ -719,6 +746,7 @@ export function SettingsPage({
                           categoryLabel={matchedSec?.label ?? item.category}
                           speakerPresetNames={speakerPresetNames}
                           llmModelChoices={llmModels}
+                          forceVisible
                         />
                       );
                     })}
@@ -1306,155 +1334,163 @@ export function SettingsPage({
                       </Button>
                       <Button
                         size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setEditingProvider(null);
-                          setApiModalTab("json");
-                          setApiModalOpen(true);
-                        }}
-                      >
-                        <Code2 className="h-3.5 w-3.5" />
-                        Edit JSON
-                      </Button>
-                      <Button
-                        size="sm"
                         variant="accent"
                         onClick={() => {
                           setEditingProvider(null);
-                          setApiModalTab("visual");
+                          setConfigurePreset(null);
                           setApiModalOpen(true);
                         }}
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        Add API Provider
+                        Add Custom Provider
                       </Button>
                     </div>
                   </div>
 
-                  {/* Connected APIs (Single-column hairline list) */}
+                  {/* API Providers: same single-column hairline list design
+                      as Local Voice Engines below. Every preset gets a row
+                      (Configure while unconfigured); configured ones show a
+                      green icon once configured. The count counts configured only. */}
                   <div className="space-y-2.5">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
                       API Providers ({apiProviders.length})
                     </h3>
-                    {apiProviders.length === 0 ? (
-                      <div className="border-y border-[var(--c-border)] py-5 text-xs text-[var(--c-ink-3)]">
-                        No API providers connected yet. Click &ldquo;Add API Provider&rdquo; to connect OpenAI or any compatible endpoint.
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-                        {apiProviders.map((p) => (
+                    <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
+                      {providerListItems.map((item) => {
+                        const configured = item.configured;
+                        const preset = item.preset;
+                        const title = configured?.name || preset?.name || "API Provider";
+                        const description = configured?.description || preset?.description || "";
+                        const testResult = configured
+                          ? providerTestResults[configured.id]
+                          : undefined;
+                        return (
                           <div
-                            key={p.id}
-                            className="flex flex-wrap items-center justify-between gap-3 py-3"
+                            key={configured?.id || preset?.id || title}
+                            className="flex items-start justify-between gap-4 py-3"
                           >
-                            <div className="min-w-0 flex-1 space-y-1">
+                            <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <Globe className="h-4 w-4 shrink-0 text-[var(--c-accent)]" />
-                                <span className="truncate text-sm font-medium text-[var(--c-ink)]">
-                                  {p.name}
+                                <Globe
+                                  className={cn(
+                                    "h-4 w-4 shrink-0",
+                                    configured ? "text-emerald-500" : "text-[var(--c-accent)]",
+                                  )}
+                                />
+                                <span className="text-sm font-medium text-[var(--c-ink)]">
+                                  {title}
                                 </span>
-                                {p.id === defaultProviderId && (
-                                  <Badge tone="success">
-                                    <Check className="h-3 w-3" /> Default
-                                  </Badge>
-                                )}
-                                <span className="text-xs text-[var(--c-ink-3)]">
-                                  {p.voices.length} voices
-                                </span>
-                                {p.has_api_key && (
-                                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--c-ink-3)]">
-                                    <KeyRound className="h-3 w-3" />
-                                    {p.api_key_masked}
+                                {configured && (
+                                  <span className="text-xs text-[var(--c-ink-3)]">
+                                    {configured.voices.length} voices
                                   </span>
                                 )}
                               </div>
-                              <div className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
-                                {p.base_url}
-                              </div>
+                              {description && (
+                                <p className="text-xs text-[var(--c-ink-2)]">{description}</p>
+                              )}
+                              {configured && configured.has_api_key && (
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--c-ink-3)]">
+                                  {configured.has_api_key && (
+                                    <span className="inline-flex items-center gap-1 font-mono">
+                                      <KeyRound className="h-3 w-3" />
+                                      {configured.api_key_masked}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {testResult && !testResult.ok && (
+                                <p className="text-xs text-red-500">{testResult.message}</p>
+                              )}
                             </div>
-
-                            <div className="flex shrink-0 items-center gap-1">
-                              {p.id !== defaultProviderId && (
+                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                              {!configured && preset && (
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  onClick={async () => {
-                                    await api.setDefaultProvider(
-                                      p.id,
-                                      p.default_voice || undefined,
-                                      p.default_model || undefined,
-                                    );
-                                    await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                                    await queryClient.invalidateQueries({ queryKey: ["settings"] });
-                                    success(`Default provider set to ${p.name}.`);
+                                  onClick={() => {
+                                    setEditingProvider(null);
+                                    setConfigurePreset(preset);
+                                    setApiModalOpen(true);
                                   }}
                                 >
-                                  Set Default
+                                  <SettingsIcon className="h-3.5 w-3.5" />
+                                  Configure
                                 </Button>
                               )}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={testingId === p.id}
-                                onClick={async () => {
-                                  setTestingId(p.id);
-                                  try {
-                                    const res = await api.testApiProvider({
-                                      provider_id: p.id,
-                                      base_url: p.base_url || "",
-                                      use_saved_key: true,
-                                    });
-                                    if (res.ok) success(`${p.name}: ${res.message}`);
-                                    else toastError(`${p.name}: ${res.message}`);
-                                  } finally {
-                                    setTestingId(null);
-                                  }
-                                }}
-                              >
-                                <PlugZap className="h-3.5 w-3.5" />
-                                {testingId === p.id ? "Testing..." : "Test"}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                aria-label={`Configure ${p.name}`}
-                                title="Provider settings"
-                                onClick={() => {
-                                  setEditingProvider(p);
-                                  setApiModalTab("visual");
-                                  setApiModalOpen(true);
-                                }}
-                              >
-                                <SettingsIcon className="h-3.5 w-3.5" />
-                                Settings
-                              </Button>
-                              <button
-                                type="button"
-                                aria-label={`Remove ${p.name}`}
-                                title="Remove API provider"
-                                onClick={async () => {
-                                  await confirm({
-                                    title: `Remove "${p.name}"?`,
-                                    description:
-                                      "This API provider and its saved connection settings will be removed.",
-                                    confirmLabel: "Remove Provider",
-                                    destructive: true,
-                                    onConfirm: async () => {
-                                      await api.deleteApiProvider(p.id);
-                                      await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                                      success(`Removed ${p.name}.`);
-                                    },
-                                  });
-                                }}
-                                className="rounded-sm p-1.5 text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              {configured && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={testingId === configured.id}
+                                    onClick={async () => {
+                                      setTestingId(configured.id);
+                                      try {
+                                        const res = await api.testApiProvider({
+                                          provider_id: configured.id,
+                                          base_url: configured.base_url || "",
+                                          adapter: configured.adapter,
+                                          preset: configured.preset,
+                                          use_saved_key: true,
+                                        });
+                                        setProviderTestResults((prev) => ({
+                                          ...prev,
+                                          [configured.id]: { ok: res.ok, message: res.message },
+                                        }));
+                                        if (res.ok) success(`${configured.name}: ${res.message}`);
+                                        else toastError(`${configured.name}: ${res.message}`);
+                                      } finally {
+                                        setTestingId(null);
+                                      }
+                                    }}
+                                  >
+                                    <PlugZap className="h-3.5 w-3.5" />
+                                    {testingId === configured.id ? "Testing..." : "Test"}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={`Edit ${configured.name}`}
+                                    title="Edit provider"
+                                    onClick={() => {
+                                      setConfigurePreset(null);
+                                      setEditingProvider(configured);
+                                      setApiModalOpen(true);
+                                    }}
+                                  >
+                                    <SettingsIcon className="h-3.5 w-3.5" />
+                                    Edit
+                                  </Button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${configured.name}`}
+                                    title="Remove API provider"
+                                    onClick={async () => {
+                                      await confirm({
+                                        title: `Remove "${configured.name}"?`,
+                                        description:
+                                          "This API provider and its saved connection settings will be removed.",
+                                        confirmLabel: "Remove Provider",
+                                        destructive: true,
+                                        onConfirm: async () => {
+                                          await api.deleteApiProvider(configured.id);
+                                          await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                                          success(`Removed ${configured.name}.`);
+                                        },
+                                      });
+                                    }}
+                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 ds-focus"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        );
+                      })}
+                    </div>
                   </div>
 
                   {/* Local Voice Engines (Single-column hairline list) */}
@@ -2020,7 +2056,7 @@ export function SettingsPage({
         onClose={() => setApiModalOpen(false)}
         presets={presets}
         editingProvider={editingProvider}
-        initialTab={apiModalTab}
+        configurePreset={configurePreset}
         onSaved={() => {
           success("API provider configuration saved.");
         }}
