@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   Cpu,
-  Globe,
+  Cloud,
   Layers,
   Loader2,
   Pencil,
@@ -21,7 +20,7 @@ import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Input, ListRow, SegmentedControl, cn } from "../ui";
+import { Button, Dropdown, Input, ListRow, SegmentedControl, cn } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import {
   GenderIcon,
@@ -137,29 +136,8 @@ export function VoiceCatalog({
   // handover between rows, so no pill exit machinery is needed.
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
   // Per-provider chosen model for multi-model API providers (the Models
-  // button in each group header, mirroring the Kokoro Voice Mixer entry).
+  // dropdown in each group header, using the shared Dropdown component).
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
-  const [openMenuPid, setOpenMenuPid] = useState<string | null>(null);
-
-  // Close the Models dropdown on outside click or Escape.
-  useEffect(() => {
-    if (!openMenuPid) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (!target?.closest(`[data-models-for="${openMenuPid}"]`)) {
-        setOpenMenuPid(null);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenMenuPid(null);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [openMenuPid]);
 
   useEffect(() => {
     if (previewError) {
@@ -366,95 +344,57 @@ export function VoiceCatalog({
                     )}
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center text-[var(--c-ink-2)]">
                       {isApi ? (
-                        <Globe className="h-3.5 w-3.5 text-emerald-500" />
+                        <Cloud className="h-3.5 w-3.5 text-emerald-500" />
                       ) : (
                         <Cpu className="h-3.5 w-3.5 text-emerald-400" />
                       )}
                     </span>
                     <div className="flex min-w-0 items-baseline gap-2">
-                      <span className="truncate text-[13.5px] font-semibold text-[var(--c-ink)]">
+                      <span className="min-w-0 truncate text-[13.5px] font-semibold text-[var(--c-ink)]">
                         {group.displayName}
                       </span>
-                      <span className="font-mono text-[11px] text-[var(--c-ink-3)]">
+                      <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-[var(--c-ink-3)]">
                         {group.voices.length}
                         {group.voices.length !== group.totalVoices ? `/${group.totalVoices}` : ""}
                       </span>
                       {isApi && (
-                        <span className="text-[11px] font-medium text-emerald-500">API</span>
+                        <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-emerald-500">API</span>
                       )}
                     </div>
                   </button>
 
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex min-w-0 flex-1 items-center justify-end gap-1 sm:flex-none">
                     {isKokoro && onOpenVoiceMixer && (
                       <Button
                         size="sm"
                         variant="ghost"
                         onClick={() => onOpenVoiceMixer()}
+                        aria-label={STRINGS.voices.voiceMixer}
+                        title={STRINGS.voices.voiceMixer}
                         className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
-                        {STRINGS.voices.voiceMixer}
+                        <span className="hidden sm:inline">{STRINGS.voices.voiceMixer}</span>
                       </Button>
                     )}
 
                     {isApi && (group.provider.models?.length ?? 0) > 1 && (
-                      <div className="relative" data-models-for={pid}>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-expanded={openMenuPid === pid}
-                          aria-haspopup="menu"
-                          aria-label={`${group.displayName} models`}
-                          title={`Model: ${group.provider.models?.find((m) => m.id === resolvedModelByProvider[pid])?.name || resolvedModelByProvider[pid] || ""}`}
-                          onClick={() =>
-                            setOpenMenuPid((prev) => (prev === pid ? null : pid))
-                          }
-                          className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
-                        >
-                          <Layers className="h-3.5 w-3.5 text-[var(--c-accent)]" />
-                          Models
-                        </Button>
-                        {openMenuPid === pid && (
-                          <div
-                            role="menu"
-                            aria-label={`${group.displayName} model`}
-                            className="absolute right-0 top-full z-30 mt-1 w-80 max-w-[80vw] space-y-0.5 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] p-1"
-                          >
-                            {(group.provider.models ?? []).map((model) => {
-                              const active = resolvedModelByProvider[pid] === model.id;
-                              return (
-                                <button
-                                  key={model.id}
-                                  type="button"
-                                  role="menuitemradio"
-                                  aria-checked={active}
-                                  onClick={() => {
-                                    setModelChoices((prev) => ({ ...prev, [pid]: model.id }));
-                                    setOpenMenuPid(null);
-                                  }}
-                                  className={cn(
-                                    "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left cursor-pointer ds-focus",
-                                    active
-                                      ? "bg-[var(--c-active)]"
-                                      : "hover:bg-[var(--c-hover)]",
-                                  )}
-                                >
-                                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--c-ink)]">
-                                    {model.name || model.id}
-                                  </span>
-                                  <span className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
-                                    {model.id}
-                                  </span>
-                                  {active && (
-                                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
+                      <Dropdown
+                        value={resolvedModelByProvider[pid] || ""}
+                        onValueChange={(modelId) =>
+                          setModelChoices((prev) => ({ ...prev, [pid]: modelId }))
+                        }
+                        ariaLabel={`${group.displayName} model`}
+                        className="min-w-0 flex-1 sm:w-auto sm:min-w-52 sm:flex-none"
+                        triggerClassName="h-7 rounded-sm border-transparent bg-transparent px-2.5 text-xs text-[var(--c-ink-2)] hover:border-transparent hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
+                        options={(group.provider.models ?? []).map((model) => ({
+                          value: model.id,
+                          label: model.name || model.id,
+                          icon: (
+                            <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" />
+                          ),
+                        }))}
+                      />
                     )}
 
                     {onConfigureProvider && (
@@ -467,7 +407,7 @@ export function VoiceCatalog({
                         className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
                       >
                         <Settings className="h-3.5 w-3.5" />
-                        Settings
+                        <span className="hidden sm:inline">Settings</span>
                       </Button>
                     )}
                   </div>

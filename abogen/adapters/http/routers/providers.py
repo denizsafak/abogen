@@ -84,6 +84,7 @@ def _get_runtime(request: Request) -> AppRuntime:
 
 
 _LANGUAGE_LABELS: Dict[str, str] = {
+    "na": "Multilingual",
     "en": "English",
     "en-US": "American English",
     "en-GB": "British English",
@@ -130,6 +131,14 @@ _LANGUAGE_LABELS: Dict[str, str] = {
 }
 
 _LANGUAGE_TAG_RE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
+
+# Major language codes multilingual voices (tagged "na") can speak; used
+# for language filtering so they surface under each of these languages.
+_MULTILINGUAL_LANGUAGES = [
+    "en", "es", "fr", "de", "it", "pt", "ja", "zh", "ko", "hi", "ar", "ru",
+    "nl", "pl", "sv", "tr", "uk", "id", "vi", "th", "cs", "da", "fi", "el",
+    "he", "hu", "ms", "no", "ro", "bg", "sk", "hr", "fa", "ur", "bn", "ta",
+]
 
 
 def _language_label(code: str) -> str:
@@ -206,21 +215,27 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
                     return str(tag)
             return "en"
 
-        return [
-            {
-                "id": v.id,
-                "display_name": v.name or v.id,
-                "language": _voice_language(v),
+        def _serialize_generic(voice: Any) -> Dict[str, Any]:
+            lang = _voice_language(voice)
+            entry: Dict[str, Any] = {
+                "id": voice.id,
+                "display_name": voice.name or voice.id,
+                "language": lang,
                 "language_label": (
                     "Multilingual"
-                    if "multilingual" in v.tags
-                    else _language_label(_voice_language(v))
+                    if "multilingual" in voice.tags or lang == "na"
+                    else _language_label(lang)
                 ),
-                "gender": "Female" if "female" in v.tags else ("Male" if "male" in v.tags else "Neutral"),
-                "tags": list(v.tags),
+                # Empty when the provider does not publish a gender: the
+                # UI hides the slot instead of showing a fake "Neutral".
+                "gender": "Female" if "female" in voice.tags else ("Male" if "male" in voice.tags else ""),
+                "tags": list(voice.tags),
             }
-            for v in raw_voices
-        ]
+            if lang == "na":
+                entry["languages"] = list(_MULTILINGUAL_LANGUAGES)
+            return entry
+
+        return [_serialize_generic(v) for v in raw_voices]
 
     try:
         ids = get_voices(plugin_id)
@@ -232,7 +247,7 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
             "display_name": vid,
             "language": "en",
             "language_label": _language_label("en"),
-            "gender": "Neutral",
+            "gender": "",
             "tags": [],
         }
         for vid in ids
@@ -412,9 +427,14 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                         "display_name": v,
                         "language": voice_language_tag(api_cfg, v),
                         "language_label": _language_label(voice_language_tag(api_cfg, v)),
-                        "gender": "Neutral",
+                        "gender": "",
                         "tags": ["api", voice_language_tag(api_cfg, v)],
                         "models": voice_models_for(api_cfg, v),
+                        "languages": (
+                            list(_MULTILINGUAL_LANGUAGES)
+                            if voice_language_tag(api_cfg, v) == "na"
+                            else []
+                        ),
                     }
                     for v in pub["voices"]
                 ],

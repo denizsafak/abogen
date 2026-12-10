@@ -690,7 +690,7 @@ class TestSharedAdapterBehavior:
             preset="groq",
             default_model="canopylabs/orpheus-v1-english",
             default_voice="troy",
-            voices=["troy", "fahad"],
+            voices=["troy", "fahad", "autumn", "lulwa"],
         )
         serialized = _serialize_provider_voices("groq", build_api_provider_manifest(groq), [])
         by_id = {v["id"]: v for v in serialized}
@@ -699,6 +699,11 @@ class TestSharedAdapterBehavior:
         assert by_id["fahad"]["language"] == "ar"
         assert by_id["fahad"]["language_label"] == "Arabic"
         assert all(v["language_label"] != "Built-in" for v in serialized)
+        # Documented Groq genders are real; unknown providers get "" (hidden), never a fake "Neutral".
+        assert by_id["troy"]["gender"] == "Male"
+        assert by_id["autumn"]["gender"] == "Female"
+        assert by_id["fahad"]["gender"] == "Male"
+        assert by_id["lulwa"]["gender"] == "Female"
 
         azure = ApiProviderConfig(
             id="azure_speech",
@@ -716,6 +721,53 @@ class TestSharedAdapterBehavior:
         )
         assert azure_voices[0]["language"] == "en-GB"
         assert azure_voices[0]["language_label"] == "British English"
+
+        # Multilingual-by-design providers are tagged "na" (rendered as
+        # Multilingual with a globe), never a hard-coded English.
+        for adapter, preset, voice in [
+            ("elevenlabs", "elevenlabs", "21m00Tcm4TlvDq8ikWAM"),
+            ("cartesia", "cartesia", "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"),
+            ("google-ai-studio", "google_ai_studio", "Kore"),
+            ("openai-compatible", "openai", "nova"),
+        ]:
+            cfg = ApiProviderConfig(
+                id=preset,
+                name=preset,
+                base_url="https://example.invalid",
+                api_key="k",
+                adapter=adapter,
+                preset=preset,
+                default_model="m",
+                default_voice=voice,
+                voices=[voice],
+            )
+            serialized = _serialize_provider_voices(
+                preset, build_api_provider_manifest(cfg), []
+            )
+            assert serialized[0]["language"] == "na", (adapter, serialized[0])
+            assert serialized[0]["language_label"] == "Multilingual"
+            assert serialized[0]["gender"] == "", "unknown genders stay empty instead of a fake Neutral"
+            assert "es" in serialized[0].get("languages", [])
+            assert "ja" in serialized[0].get("languages", [])
+
+        # Kokoro-family voice names encode their language in the prefix.
+        kokoro_cfg = ApiProviderConfig(
+            id="kokoro_fastapi",
+            name="Kokoro-FastAPI (Local)",
+            base_url="http://localhost:8880/v1",
+            preset="kokoro_fastapi",
+            default_model="kokoro",
+            default_voice="af_heart",
+            voices=["af_heart", "ef_dora", "jf_alpha", "zf_xiaobei"],
+        )
+        kokoro_voices = _serialize_provider_voices(
+            "kokoro_fastapi", build_api_provider_manifest(kokoro_cfg), []
+        )
+        langs = {v["id"]: (v["language"], v["language_label"]) for v in kokoro_voices}
+        assert langs["af_heart"] == ("en-US", "American English")
+        assert langs["ef_dora"] == ("es", "Spanish")
+        assert langs["jf_alpha"] == ("ja", "Japanese")
+        assert langs["zf_xiaobei"] == ("zh", "Chinese")
 
     def test_voice_models_chat_groq_and_openai_rules(self) -> None:
         from abogen.tts_plugin.api_providers import ApiModelEntry, voice_models_for

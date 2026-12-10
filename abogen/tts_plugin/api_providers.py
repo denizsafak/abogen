@@ -2173,6 +2173,40 @@ class OpenAICompatibleTTSEngine(ApiProviderEngine):
 
 _GROQ_ENGLISH_VOICES = frozenset({"austin", "autumn", "daniel", "diana", "hannah", "troy"})
 _GROQ_ARABIC_VOICES = frozenset({"abdullah", "aisha", "fahad", "lulwa", "noura", "sultan"})
+# Documented Groq Orpheus voice genders (console.groq.com/docs/text-to-speech/orpheus).
+_GROQ_FEMALE_VOICES = frozenset({"autumn", "diana", "hannah", "aisha", "lulwa", "noura"})
+_GROQ_MALE_VOICES = frozenset({"austin", "daniel", "troy", "abdullah", "fahad", "sultan"})
+
+
+def voice_gender_tag(cfg: ApiProviderConfig, voice_id: str) -> str:
+    """Documented gender for a voice, or "" when the provider does not publish one.
+
+    Only catalogues with official gender data are mapped (Groq Orpheus
+    sets). Everything else returns "" so the UI hides the gender slot
+    instead of showing a placeholder "Neutral" that was never real.
+    """
+    voice = (voice_id or "").strip().lower()
+    if cfg.preset.strip().lower() == "groq" or cfg.id == "groq":
+        if voice in _GROQ_FEMALE_VOICES:
+            return "female"
+        if voice in _GROQ_MALE_VOICES:
+            return "male"
+    return ""
+
+
+# Kokoro-family voice names encode language in the first letter
+# (af_heart = American English female, ef_dora = Spanish female, ...).
+_KOKORO_VOICE_LANGUAGES = {
+    "a": "en-US",
+    "b": "en-GB",
+    "e": "es",
+    "f": "fr",
+    "h": "hi",
+    "i": "it",
+    "j": "ja",
+    "p": "pt-BR",
+    "z": "zh",
+}
 
 
 def voice_language_tag(cfg: ApiProviderConfig, voice_id: str) -> str:
@@ -2180,13 +2214,22 @@ def voice_language_tag(cfg: ApiProviderConfig, voice_id: str) -> str:
 
     Azure and Google voice names start with their locale (``en-US-...``),
     Deepgram Aura names end with the language code (``aura-2-draco-en``),
-    and Groq Orpheus voices belong to one of the two documented sets.
-    Everything else defaults to English, which is also what the voice
-    picker showed before this tag existed - except it previously
-    labelled every API voice "Built-in" instead of its language.
+    Groq Orpheus voices belong to one of the two documented sets, and
+    Kokoro-family names encode the language in the first letter
+    (``ef_dora``). Providers whose voices speak many languages by design
+    (ElevenLabs, Cartesia, Gemini TTS, OpenAI) are tagged ``na``
+    (language-agnostic), which the UI renders as "Multilingual" with a
+    globe icon - labelling them "English" would be wrong. Everything
+    else defaults to English, which is also what the voice picker showed
+    before this tag existed - except it previously labelled every API
+    voice "Built-in" instead of its language.
     """
     voice = (voice_id or "").strip()
     adapter = cfg.adapter_id()
+    if adapter in ("elevenlabs", "cartesia", "google-ai-studio"):
+        return "na"
+    if cfg.preset.strip().lower() == "openai":
+        return "na"
     if adapter in ("azure-speech", "google-cloud"):
         match = re.match(r"^([a-z]{2}-[A-Z]{2})", voice)
         return match.group(1) if match else "en-US"
@@ -2195,6 +2238,10 @@ def voice_language_tag(cfg: ApiProviderConfig, voice_id: str) -> str:
         return match.group(1) if match else "en"
     if cfg.preset.strip().lower() == "groq" or cfg.id == "groq":
         return "ar" if voice.lower() in _GROQ_ARABIC_VOICES else "en"
+    if adapter == "openai-compatible":
+        match = re.match(r"^([abefhijkpz])[fm]_", voice)
+        if match:
+            return _KOKORO_VOICE_LANGUAGES.get(match.group(1), "en")
     return "en"
 
 
@@ -2245,7 +2292,15 @@ def _wrap_pcm16_wav(raw: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
 def build_api_provider_manifest(cfg: ApiProviderConfig) -> PluginManifest:
     """Build a :class:`PluginManifest` representing a configured API provider."""
     voices = tuple(
-        VoiceManifest(id=v, name=v, tags=("api", cfg.id, voice_language_tag(cfg, v)))
+        VoiceManifest(
+            id=v,
+            name=v,
+            tags=tuple(
+                tag
+                for tag in ("api", cfg.id, voice_language_tag(cfg, v), voice_gender_tag(cfg, v))
+                if tag
+            ),
+        )
         for v in cfg.resolved_voices()
     )
     return PluginManifest(
@@ -2322,6 +2377,7 @@ __all__ = [
     "build_api_provider_manifest",
     "get_adapter",
     "get_api_providers_path",
+    "voice_gender_tag",
     "voice_language_tag",
     "voice_models_for",
     "mask_secret",

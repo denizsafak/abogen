@@ -43,6 +43,8 @@ interface MenuPosition {
   /** Scroll offset that centers the anchored (selected) row in the menu. */
   scrollTop: number;
   triggerTop: number;
+  /** True only when the option list actually overflows the menu height. */
+  scrollable: boolean;
 }
 
 const MENU_MAX_HEIGHT = 288;
@@ -144,7 +146,16 @@ function measureMenu(
         )
       : 0;
 
-  return { left, top, width, maxHeight, placement, scrollTop, triggerTop: rect.top };
+  return {
+    left,
+    top,
+    width,
+    maxHeight,
+    placement,
+    scrollTop,
+    triggerTop: rect.top,
+    scrollable: contentHeight > maxHeight + 1,
+  };
 }
 
 /**
@@ -243,19 +254,38 @@ export function Dropdown({
     [options, onValueChange, closeMenu],
   );
 
-  // Keep the menu anchored while open (window resize/scroll, layout shifts).
+  // Keep the menu anchored while open. A rAF loop watches the trigger
+  // rect and re-measures only when it actually moved - this covers
+  // CSS-transform entrance animations on hosting panels (modal/drawer),
+  // which fire no scroll/resize events. Scroll/resize listeners handle
+  // the common cases immediately; the loop stops when the menu closes.
   useLayoutEffect(() => {
     if (!open) return;
-    const update = () => {
+    let raf = 0;
+    let lastRectKey = "";
+    const update = (force = false) => {
       const trigger = triggerRef.current;
-      if (trigger) setPosition(measureMenu(trigger, options, anchorRef.current));
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const rectKey = `${rect.top}:${rect.left}:${rect.width}:${rect.height}`;
+      if (force || rectKey !== lastRectKey) {
+        lastRectKey = rectKey;
+        setPosition(measureMenu(trigger, options, anchorRef.current));
+      }
     };
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
+    update(true);
+    const loop = () => {
+      update();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    const onScrollOrResize = () => update(true);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
     return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
     };
   }, [open, options]);
 
@@ -435,7 +465,7 @@ export function Dropdown({
             // arrow keys work without extra tab stops on every option.
             onMouseDown={(event) => event.preventDefault()}
             className={cn(
-              "corner-outer-md corner-gap-15 fixed z-[120] overflow-x-hidden overflow-y-auto rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
+              "corner-outer-md corner-gap-15 fixed z-[120] overflow-x-hidden rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
               closing ? "animate-dropdown-out pointer-events-none" : "animate-dropdown-in",
               menuClassName,
             )}
@@ -444,6 +474,10 @@ export function Dropdown({
               top: position.top,
               width: position.width,
               maxHeight: position.maxHeight,
+              // Scrollbar only when the list actually overflows; a
+              // permanently scrollable menu shows a stray scrollbar
+              // track on platforms with classic scrollbars.
+              overflowY: position.scrollable ? "auto" : "hidden",
               transformOrigin: position.placement === "above" ? "bottom center" : "top center",
             }}
           >

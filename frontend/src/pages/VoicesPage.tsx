@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { api, type ProviderDescriptor } from "../api/client";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { Button, Input, UnderlineTabs } from "../components/ui";
+import { Button, Input, UnderlineTabs, useDialog } from "../components/ui";
 import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
@@ -34,6 +34,7 @@ const CAST_LANGUAGES = [
 export function VoicesPage() {
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
+  const { confirm } = useDialog();
 
   const [tab, setTab] = useState<VoicesTab>("catalog");
   const [sampleText, setSampleText] = useState(
@@ -106,10 +107,19 @@ export function VoicesPage() {
   };
 
   const handleDeleteProfile = async (profileName: string) => {
+    // Same confirmation as the Kokoro Voice Mixer pop-up: deleting a
+    // saved custom mix from Voices asks first, with identical copy.
+    const ok = await confirm({
+      title: `Delete mix "${profileName}"?`,
+      description: "The saved mix will be permanently deleted. This cannot be undone.",
+      confirmLabel: "Delete mix",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteVoiceProfile(profileName);
       await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
-      success(`Deleted voice profile "${profileName}".`);
+      success(`Deleted mix "${profileName}".`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to delete voice profile");
     }

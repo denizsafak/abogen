@@ -12,7 +12,7 @@ import {
   Download,
   FolderOpen,
   FolderPlus,
-  Globe,
+  Cloud,
   Headphones,
   Mic2,
   PlugZap,
@@ -106,7 +106,7 @@ const SETTINGS_SECTIONS: {
     label: "Providers & Models",
     description: "Local voice engines, connected OpenAI-compatible APIs, and offline model caches.",
     categories: [],
-    icon: Globe,
+    icon: Cloud,
   },
   {
     id: "folders",
@@ -1370,7 +1370,7 @@ export function SettingsPage({
                           >
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <Globe
+                                <Cloud
                                   className={cn(
                                     "h-4 w-4 shrink-0",
                                     configured ? "text-emerald-500" : "text-[var(--c-accent)]",

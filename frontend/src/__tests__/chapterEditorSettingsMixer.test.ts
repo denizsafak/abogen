@@ -322,8 +322,20 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(catalog.includes("<ListRow"), "Voices catalog rows use the same shared ListRow");
   assert.ok(catalog.includes("text-emerald-500"), "API provider icons in Voices use the same green as configured providers");
   assert.ok(catalog.includes("modelChoices"), "multi-model providers get a Models chooser in Voices");
-  assert.ok(catalog.includes("openMenuPid"), "Models button opens an anchored dropdown menu");
+  assert.ok(catalog.includes("<Dropdown"), "model choice uses the shared Dropdown component");
+  assert.ok(!catalog.includes("createPortal"), "no hand-rolled portal menu in the catalog");
   assert.ok(modal.includes("ModalFooter"), "provider modal actions live in the fixed shared footer");
+
+  // Deleting a custom mix from Voices uses the same confirmation dialog
+  // (identical copy) as the Kokoro Voice Mixer pop-up.
+  const voicesPage = readSrc("../pages/VoicesPage.tsx");
+  assert.ok(voicesPage.includes("useDialog"), "Voices page uses the shared dialog system for mix deletion");
+  assert.ok(voicesPage.includes('`Delete mix "${profileName}"?`'), "Voices delete dialog matches the mixer title");
+  assert.ok(voicesPage.includes("The saved mix will be permanently deleted. This cannot be undone."), "Voices delete dialog matches the mixer description");
+  assert.ok(
+    voicesPage.indexOf("await confirm(") < voicesPage.indexOf("api.deleteVoiceProfile(profileName)"),
+    "confirmation happens before any deletion",
+  );
   const primitives = readSrc("../components/ui/primitives.tsx");
   assert.ok(primitives.includes("export function ListRow"), "ListRow is defined once in primitives");
 });

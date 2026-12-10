@@ -458,7 +458,7 @@ export function ApiProviderModal({
                             : []),
                           ...knownModels.map((m) => ({
                             value: m.id,
-                            label: m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id,
+                            label: m.name || m.id,
                           })),
                         ]}
                       />
