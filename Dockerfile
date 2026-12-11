@@ -80,4 +80,11 @@ RUN useradd -m -u 1000 abogen \
 USER abogen
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["abogen-web"]
+# The container binds 0.0.0.0 (ABOGEN_HOST above), so the server refuses
+# to start without a sign-in token. --random-auth-token generates one
+# once and persists it in the settings dir (/config volume); open the
+# sign-in URL printed in `docker compose logs` once per browser. Set
+# ABOGEN_AUTH_TOKEN to supply your own token instead (it takes
+# precedence), or override the command with --no-auth only on trusted
+# networks.
+CMD ["abogen-web", "--random-auth-token"]

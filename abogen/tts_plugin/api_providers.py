@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import os
 import re
 import subprocess
@@ -32,6 +33,7 @@ import numpy as np
 import soundfile as sf
 
 from abogen.domain.audio_buffer import SAMPLE_RATE
+from abogen.domain.url_guard import strip_userinfo, validate_base_url
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.host_context import HostContext
@@ -502,6 +504,33 @@ ADAPTER_IDS = (
 )
 
 
+_log = logging.getLogger("abogen.tts_plugin.api_providers")
+_warned_blocked_env: set = set()
+
+
+def is_env_reference(raw: str) -> bool:
+    """True when ``raw`` is exactly a ``{env:VAR}`` or ``$VAR`` reference."""
+    trimmed = (raw or "").strip()
+    return bool(_ENV_BRACE_RE.match(trimmed) or _ENV_DOLLAR_RE.match(trimmed))
+
+
+def _resolve_env_name(name: str) -> str:
+    # ``ABOGEN_*`` variables hold this server's own secrets (above all
+    # the sign-in token): a provider config referencing them and
+    # pointing at an attacker server would exfiltrate the process
+    # environment to that server, so they never resolve.
+    if name.upper().startswith("ABOGEN_"):
+        if name not in _warned_blocked_env:
+            _warned_blocked_env.add(name)
+            _log.warning(
+                "Refusing to resolve environment reference %s for a provider "
+                "secret (ABOGEN_* variables are never exposed to providers)",
+                name,
+            )
+        return ""
+    return os.environ.get(name, "").strip()
+
+
 def resolve_secret_value(raw: str) -> str:
     """Resolve environment variable ``{env:VAR}`` or ``$VAR`` secret references."""
     trimmed = (raw or "").strip()
@@ -509,11 +538,45 @@ def resolve_secret_value(raw: str) -> str:
         return ""
     m = _ENV_BRACE_RE.match(trimmed)
     if m:
-        return os.environ.get(m.group(1), "").strip()
+        return _resolve_env_name(m.group(1))
     m = _ENV_DOLLAR_RE.match(trimmed)
     if m:
-        return os.environ.get(m.group(1), "").strip()
+        return _resolve_env_name(m.group(1))
     return trimmed
+
+
+_SENSITIVE_HEADER_TOKENS = frozenset({
+    "authorization",
+    "auth",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "credential",
+    "credentials",
+    "cookie",
+    "key",
+    "apikey",
+})
+
+
+def is_sensitive_header_name(name: str) -> bool:
+    """True when a custom header name looks like it carries a secret.
+
+    Matches whole ``-``/``_`` separated tokens (``x-goog-api-key``,
+    ``Ocp-Apim-Subscription-Key``, ``X-Custom-Auth``) rather than a
+    fixed denylist, so provider-specific key headers are covered.
+    """
+    tokens = {t for t in re.split(r"[^a-z0-9]+", (name or "").strip().lower()) if t}
+    return bool(tokens & _SENSITIVE_HEADER_TOKENS)
+
+
+def mask_headers(headers: Mapping[str, str]) -> Dict[str, str]:
+    """Mask values of secret-looking headers; env references stay readable."""
+    return {
+        str(k): (mask_secret(str(v)) if is_sensitive_header_name(str(k)) else str(v))
+        for k, v in (headers or {}).items()
+    }
 
 
 def mask_secret(raw: str) -> str:
@@ -689,7 +752,7 @@ class ApiProviderConfig:
             "default_voice": self.default_voice or (self.resolved_voices()[0]),
             "models": [m.to_dict() for m in self.resolved_models()],
             "voices": self.resolved_voices(),
-            "headers": dict(self.headers),
+            "headers": mask_headers(self.headers),
             "timeout": self.timeout,
             "enabled": self.enabled,
             "preset": self.preset,
@@ -796,10 +859,18 @@ class ApiProviderStore:
         return {"version": 1, "providers": {}}
 
     def _write_raw(self, payload: Mapping[str, Any]) -> None:
+        # The file holds literal API keys: create the temp file 0600 so
+        # secrets are never world-readable, even briefly, then replace.
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2, ensure_ascii=False))
         os.replace(tmp, self._path)
+        try:
+            os.chmod(self._path, 0o600)
+        except OSError:
+            pass
 
     def list_providers(self, *, enabled_only: bool = False) -> List[ApiProviderConfig]:
         raw = self._read_raw()
@@ -834,10 +905,36 @@ class ApiProviderStore:
     ) -> ApiProviderConfig:
         raw = self._read_raw()
         providers = dict(raw.get("providers") or {})
-        if preserve_existing_key and not config.api_key.strip():
-            prev = providers.get(config.id)
-            if isinstance(prev, Mapping) and str(prev.get("api_key") or "").strip():
-                config.api_key = str(prev["api_key"]).strip()
+        prev = providers.get(config.id)
+        if preserve_existing_key and isinstance(prev, Mapping):
+            prev_key = str(prev.get("api_key") or "").strip()
+            incoming_key = str(config.api_key or "").strip()
+            # Empty or masked round-trips keep the stored secret; only
+            # an explicitly entered new key replaces it.
+            if prev_key and (
+                not incoming_key
+                or "•" in incoming_key
+                or incoming_key == mask_secret(prev_key)
+            ):
+                config.api_key = prev_key
+            # Secret-looking headers round-trip through masked public
+            # payloads: an empty, masked, or omitted value means "keep
+            # the stored secret", never "store the mask".
+            prev_headers = prev.get("headers")
+            if isinstance(prev_headers, Mapping):
+                merged_headers = dict(config.headers)
+                for h_name, h_value in prev_headers.items():
+                    if not is_sensitive_header_name(str(h_name)):
+                        continue
+                    stored = str(h_value or "")
+                    incoming = str(merged_headers.get(h_name) or "")
+                    if (
+                        not incoming.strip()
+                        or "•" in incoming
+                        or incoming == mask_secret(stored)
+                    ):
+                        merged_headers[str(h_name)] = stored
+                config.headers = merged_headers
         providers[config.id] = config.to_storage_dict()
         self._write_raw({"version": 1, "providers": providers})
         return config
@@ -857,6 +954,7 @@ class ApiProviderStore:
             entry = cfg.to_storage_dict()
             if include_masked_only:
                 entry["api_key"] = mask_secret(cfg.api_key)
+                entry["headers"] = mask_headers(cfg.headers)
             providers_map[cfg.id] = entry
         return {"version": 1, "providers": providers_map}
 
@@ -884,6 +982,13 @@ class ApiProviderStore:
                 prev_key = str(prev.get("api_key") or "").strip()
                 if prev_key:
                     cfg.api_key = prev_key
+            if isinstance(prev, Mapping) and isinstance(prev.get("headers"), Mapping):
+                for h_name, h_value in prev["headers"].items():
+                    if not is_sensitive_header_name(str(h_name)):
+                        continue
+                    incoming = str((cfg.headers or {}).get(h_name) or "")
+                    if not incoming.strip() or "•" in incoming:
+                        cfg.headers[str(h_name)] = str(h_value or "")
             current[cfg.id] = cfg.to_storage_dict()
             imported.append(cfg)
 
@@ -921,6 +1026,22 @@ def _scrub_secret(text: str, secret: str = "") -> str:
     if token and len(token) >= 6:
         return text.replace(token, "***")
     return text
+
+
+def _scrub_secrets(text: str, secrets: Any) -> str:
+    """Scrub every configured secret value (API key + resolved headers)."""
+    cleaned = text
+    for secret in secrets or ():
+        cleaned = _scrub_secret(cleaned, str(secret or ""))
+    return cleaned
+
+
+def _resolved_secret_values(cfg: ApiProviderConfig) -> List[str]:
+    values = [resolve_secret_value(cfg.api_key)]
+    values.extend(
+        resolve_secret_value(str(v)) for v in (cfg.headers or {}).values()
+    )
+    return [v for v in values if v]
 
 
 def _friendly_http_error(
@@ -1864,6 +1985,16 @@ def test_api_provider(
     """
     if not (base_url or "").strip():
         return {"ok": False, "message": "Base URL is required.", "models": [], "voices": []}
+    try:
+        base_url = validate_base_url(base_url)
+    except ValueError as exc:
+        return {"ok": False, "message": str(exc), "models": [], "voices": []}
+    # Clamp caller-supplied timeouts so a test call cannot pin a worker
+    # thread (or hang a paid probe) indefinitely.
+    try:
+        timeout = max(1.0, min(float(timeout or 15.0), 120.0))
+    except (TypeError, ValueError):
+        timeout = 15.0
 
     resolved_adapter_id = (adapter_id or "").strip().lower()
     if resolved_adapter_id not in _ADAPTERS:
@@ -1893,7 +2024,7 @@ def test_api_provider(
     except ApiDiscoveryError as exc:
         return {
             "ok": False,
-            "message": _scrub_secret(exc.message, resolve_secret_value(api_key)),
+            "message": _scrub_secrets(exc.message, _resolved_secret_values(probe_cfg)),
             "models": [],
             "voices": [],
         }
@@ -1907,15 +2038,16 @@ def test_api_provider(
     except (httpx.ConnectError, httpx.NetworkError):
         return {
             "ok": False,
-            "message": f"{name}: server unreachable - could not connect to {base_url.strip()}. Check the URL, port, and that the server is running.",
+            "message": f"{name}: server unreachable - could not connect to {strip_userinfo(base_url.strip())}. Check the URL, port, and that the server is running.",
             "models": [],
             "voices": [],
         }
     except Exception as exc:
         return {
             "ok": False,
-            "message": _scrub_secret(
-                f"{name}: connection failed: {exc}", resolve_secret_value(api_key)
+            "message": _scrub_secrets(
+                f"{name}: connection failed: {strip_userinfo(str(exc))}",
+                _resolved_secret_values(probe_cfg),
             ),
             "models": [],
             "voices": [],
@@ -2016,7 +2148,12 @@ def _decode_audio_to_24k_mono(raw_bytes: bytes) -> np.ndarray:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        out, err = proc.communicate(input=raw_bytes)
+        try:
+            out, err = proc.communicate(input=raw_bytes, timeout=600)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise EngineError("Failed to decode API audio response: ffmpeg timed out")
         if proc.returncode != 0 or not out:
             # ffmpeg prints its banner first; the actual failure reason is
             # at the tail of stderr, so surface the end, not the start.
@@ -2057,6 +2194,16 @@ class ApiProviderSession(EngineSession):
         adapter: Optional[ApiAdapter] = None,
     ) -> None:
         self._config = config
+        # Fail fast on scheme-less or metadata/link-local base URLs
+        # instead of fetching them per chunk.
+        self._config.base_url = validate_base_url(config.base_url)
+        # Privacy notice in every log surface (web job log, CLI, PyQt):
+        # synthesis sends book text to this endpoint.
+        _log.info(
+            "API provider %s: book text will be sent to %s",
+            self._config.name,
+            strip_userinfo(self._config.base_url),
+        )
         self._adapter = adapter or get_adapter(config)
         self._default_model = (default_model or config.default_model or config.resolved_models()[0].id).strip()
         self._client = httpx.Client(timeout=config.timeout, follow_redirects=True)
@@ -2102,7 +2249,13 @@ class ApiProviderSession(EngineSession):
             except EngineError:
                 raise
             except Exception as exc:
-                raise EngineError(f"{self._config.name} API request failed: {exc}") from exc
+                raise EngineError(
+                    f"{self._config.name} API request failed: "
+                    + _scrub_secrets(
+                        strip_userinfo(str(exc)),
+                        _resolved_secret_values(self._config),
+                    )
+                ) from exc
 
             samples = _decode_audio_to_24k_mono(raw_audio)
             pcm = samples.tobytes()

@@ -18,6 +18,23 @@ export function formatLanguageBadgeLabel(code?: string, fallback?: string): stri
 }
 
 /**
+ * Green "API" marker shown next to voices that belong to an API
+ * provider (as opposed to a built-in local engine).
+ */
+export function ApiVoiceBadge({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "shrink-0 whitespace-nowrap text-[11px] font-medium text-emerald-500",
+        className,
+      )}
+    >
+      API
+    </span>
+  );
+}
+
+/**
  * Crisp colored gender icon (Venus / Mars / Blend / Neutral).
  */
 export function GenderIcon({

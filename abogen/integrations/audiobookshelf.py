@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import httpx
 
 from abogen.domain.metadata_helpers import normalize_series_sequence
+from abogen.domain.url_guard import validate_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ class AudiobookshelfConfig:
         base = (self.base_url or "").strip()
         if not base:
             raise ValueError("Audiobookshelf base URL is required")
+        base = validate_base_url(base, field="Audiobookshelf base URL")
         normalized = base.rstrip("/")
         # The web UI historically suggested including '/api' in the base URL; trim
         # it here so we can safely append `/api/...` endpoints below.
@@ -86,6 +88,14 @@ class AudiobookshelfClient:
     ) -> Dict[str, Any]:
         if not audio_path.exists():
             raise AudiobookshelfUploadError(f"Audio path does not exist: {audio_path}")
+
+        from abogen.domain.url_guard import strip_userinfo
+
+        logger.info(
+            "Audiobookshelf: uploading %s to %s",
+            audio_path.name,
+            strip_userinfo(self._base_url),
+        )
 
         form_fields = self._build_upload_fields(audio_path, metadata, chapters)
         file_entries = self._build_file_entries(audio_path, cover_path, subtitles)
@@ -316,13 +326,18 @@ class AudiobookshelfClient:
             seen_routes.add(route)
             requests.append((route, params))
 
+        from urllib.parse import quote as _quote
+
         if folder_token:
             _append(
-                self._api_path(f"folders/{folder_token}/items"),
+                self._api_path(f"folders/{_quote(folder_token, safe='')}/items"),
                 {"library": library_id, "search": query},
             )
 
-        _append(self._api_path(f"libraries/{library_id}/items"), {"search": query})
+        _append(
+            self._api_path(f"libraries/{_quote(str(library_id), safe='')}/items"),
+            {"search": query},
+        )
         _append(self._api_path("items"), {"library": library_id, "search": query})
         _append(
             self._api_path("search"),
@@ -332,9 +347,14 @@ class AudiobookshelfClient:
         return requests
 
     def _delete_single_item(self, client: httpx.Client, item_id: str) -> None:
+        from urllib.parse import quote as _quote
+
+        quoted_item = _quote(str(item_id), safe="")
         routes = [
-            self._api_path(f"items/{item_id}"),
-            self._api_path(f"libraries/{self._config.library_id}/items/{item_id}"),
+            self._api_path(f"items/{quoted_item}"),
+            self._api_path(
+                f"libraries/{_quote(str(self._config.library_id), safe='')}/items/{quoted_item}"
+            ),
         ]
 
         for route in routes:
@@ -438,9 +458,15 @@ class AudiobookshelfClient:
         )
 
     def _load_library_metadata(self) -> Tuple[str, List[Mapping[str, Any]]]:
+        from urllib.parse import quote as _quote
+
         try:
             with self._open_client() as client:
-                response = client.get(self._api_path(f"libraries/{self._config.library_id}"))
+                response = client.get(
+                    self._api_path(
+                        f"libraries/{_quote(str(self._config.library_id), safe='')}"
+                    )
+                )
                 response.raise_for_status()
                 payload = response.json()
         except httpx.HTTPStatusError as exc:

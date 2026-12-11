@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import SettingsPatchRequest
+from abogen.adapters.http.security import resolve_allowed_path
 from abogen.application.settings_backup import export_settings_backup, import_settings_backup
 from abogen.application.settings_service import SettingsValidationError
 from abogen.domain.settings_core import integration_defaults
@@ -25,9 +26,30 @@ def get_settings(request: Request) -> dict:
     return {"settings": _get_runtime(request).settings_service.get_public_all()}
 
 
+def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -> None:
+    """Remote mode: path settings must stay inside the operator jail.
+
+    ``book_folders`` and ``default_output_folder`` are settings data an
+    API caller controls; without this check, PATCHing them would let a
+    remote caller expand the filesystem jail to arbitrary directories.
+    """
+    if runtime.local_machine:
+        return
+    folders = values.get("book_folders")
+    if isinstance(folders, list):
+        for folder in folders:
+            if isinstance(folder, str) and folder.strip():
+                resolve_allowed_path(folder, runtime)
+    default_output = values.get("default_output_folder")
+    if isinstance(default_output, str) and default_output.strip():
+        resolve_allowed_path(default_output, runtime)
+
+
 @router.patch("")
 def patch_settings(payload: SettingsPatchRequest, request: Request) -> dict:
-    svc = _get_runtime(request).settings_service
+    runtime = _get_runtime(request)
+    svc = runtime.settings_service
+    _assert_settings_paths_jailed(runtime, dict(payload.values or {}))
     try:
         svc.update(payload.values)
     except SettingsValidationError as exc:
@@ -81,6 +103,11 @@ def import_settings(
 ) -> dict:
     """Validate and atomically import a settings backup JSON payload."""
     runtime = _get_runtime(request)
+    if isinstance(payload, dict):
+        candidate_settings = payload.get("settings")
+        if not isinstance(candidate_settings, dict):
+            candidate_settings = payload
+        _assert_settings_paths_jailed(runtime, dict(candidate_settings))
     try:
         result = import_settings_backup(runtime.settings_service, payload)
     except SettingsValidationError as exc:

@@ -84,13 +84,15 @@ def create_api_app(
 
     @app.exception_handler(Exception)
     async def _log_unhandled_exception(request: Request, exc: Exception):
+        # Details (paths, upstream bodies) stay in the server log; the
+        # client gets a generic message that cannot leak internals.
         _api_log.exception(
             "Unhandled error on %s %s",
             request.method,
             request.url.path,
             exc_info=exc,
         )
-        return JSONResponse({"detail": str(exc) or "Internal server error"}, status_code=500)
+        return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
     class _LogServerErrorsMiddleware:
         """Pure-ASGI 5xx logger.

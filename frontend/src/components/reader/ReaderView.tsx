@@ -32,6 +32,7 @@ import type {
   ReaderManifest,
 } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
+import { ApiVoiceBadge } from "../voices/VoiceIcons";
 import { useSettings } from "../../lib/settings";
 import { Button, Input, Modal, SegmentedControl, Slider, Switch, ToggleChip, cn } from "../ui";
 import {
@@ -95,6 +96,7 @@ export interface ReaderViewProps {
   isListenOnly?: boolean;
   listenOnlyActiveCueId?: number | null;
   listenOnlyVoiceLabel?: string;
+  listenOnlyVoiceIsApi?: boolean;
   playing: boolean;
   waitingForChunk: boolean;
   currentTime: number;
@@ -377,6 +379,7 @@ export function ReaderView({
   isListenOnly = false,
   listenOnlyActiveCueId = null,
   listenOnlyVoiceLabel,
+  listenOnlyVoiceIsApi = false,
   playing,
   waitingForChunk,
   currentTime,
@@ -962,6 +965,11 @@ export function ReaderView({
               <span className="hidden sm:inline max-w-28 truncate">
                 {listenOnlyVoiceLabel || "Voice"}
               </span>
+              {listenOnlyVoiceIsApi && (
+                <span className="hidden sm:inline">
+                  <ApiVoiceBadge />
+                </span>
+              )}
             </Button>
           )}
 
@@ -1304,6 +1312,11 @@ export function ReaderView({
                 <div className="flex items-center justify-between border-t border-[var(--c-border)] pt-3">
                   <span className="truncate text-[var(--c-ink-2)]">
                     Voice: <strong className="text-[var(--c-ink)]">{listenOnlyVoiceLabel}</strong>
+                    {listenOnlyVoiceIsApi && (
+                      <span className="ml-1.5">
+                        <ApiVoiceBadge />
+                      </span>
+                    )}
                   </span>
                   <Button size="sm" variant="secondary" onClick={onChangeListenOnlyVoice}>
                     Change

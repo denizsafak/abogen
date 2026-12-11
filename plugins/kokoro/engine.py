@@ -182,6 +182,14 @@ class KokoroSession:
 
     def _results(self, requests: Iterable[SynthesisRequest]) -> Iterator[tuple[int, Any]]:
         """Yield (request index, Kokoro result), batched when possible."""
+        from abogen.domain.voice_loader import validate_voice_spec
+
+        requests = list(requests)
+        for _request in requests:
+            try:
+                validate_voice_spec(_request.voice.key or "")
+            except ValueError as exc:
+                raise EngineError(str(exc)) from exc
         calls = (
             dict(
                 text=request.text,

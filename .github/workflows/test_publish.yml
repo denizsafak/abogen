@@ -10,20 +10,32 @@ on:
   # TODO - enable build on pull requests if build times can be reduced
   # pull_request:
   workflow_dispatch:
+    inputs:
+      push:
+        description: "Push the built image to GHCR (overwrites the tag)"
+        type: boolean
+        default: false
 
 env:
   IMAGE_REPOSITORY: ghcr.io/denizsafak/abogen
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
 
     - name: Login to Github Container Registry
-      # Only if we need to push an image
-      # if: ${{ github.event_name == 'release' && github.event.action == 'published' }}
-      uses: docker/login-action@v3
+      if: ${{ inputs.push }}
+      uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
       with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -31,11 +43,11 @@ jobs:
 
     # Setup for buildx
     - name: Set up QEMU
-      uses: docker/setup-qemu-action@v3
+      uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
     - name: Set up Docker Buildx
       id: buildx
-      uses: docker/setup-buildx-action@v3
+      uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
     # Debugging information
     - name: Docker info
@@ -46,16 +58,17 @@ jobs:
 
     # Build and (optionally) push the image
     - name: Build image
-      uses: docker/build-push-action@v6
+      uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
       with:
-        context: ./abogen
-        file: ./abogen/Dockerfile
+        context: .
+        file: ./Dockerfile
         # platforms: linux/amd64,linux/arm/v7,linux/arm64,linux/ppc64le,linux/s390x
         # platforms: linux/amd64,linux/arm64
         platforms: linux/amd64 # using the solution mentioned in https://github.com/denizsafak/abogen/issues/46
-        # Only push if we are publishing a release
-        # push: ${{ github.event_name == 'release' && github.event.action == 'published' }}
-        push: true
+        # Only push when explicitly requested via the workflow input,
+        # so a plain dispatch acts as a build smoke test and cannot
+        # overwrite the published :latest image.
+        push: ${{ inputs.push }}
         # Use a 'temp' tag, that won't be pushed, for non-release builds
         tags: ${{ env.IMAGE_REPOSITORY }}:${{ github.event.release.tag_name || 'latest' }}
         # Use a cache to reduce build times

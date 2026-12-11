@@ -10,6 +10,9 @@
     "test": "node --test src/__tests__/studioLogic.test.ts src/__tests__/readerAndVoices.test.ts src/__tests__/sliderAndDesignTokens.test.ts src/__tests__/settingsDialogsMotion.test.ts src/__tests__/connectionGate.test.ts src/__tests__/chapterEditorSettingsMixer.test.ts",
     "preview": "vite preview"
   },
+  "overrides": {
+    "@xmldom/xmldom": "^0.9.12"
+  },
   "dependencies": {
     "@fontsource/inter": "^5.1.1",
     "@fontsource/jetbrains-mono": "^5.1.1",

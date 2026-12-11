@@ -279,5 +279,13 @@ def ffmpeg_time_stretch(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    out, _ = proc.communicate(input=audio.tobytes())
+    # Bounded wait: a hung ffmpeg must not pin the conversion forever.
+    seconds = audio.size / float(sample_rate or 24000)
+    timeout = min(3600.0, 60.0 + seconds * 3.0)
+    try:
+        out, _ = proc.communicate(input=audio.tobytes(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise RuntimeError("ffmpeg tempo conversion timed out")
     return np.frombuffer(out, dtype="float32")

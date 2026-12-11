@@ -47,6 +47,10 @@ def save_configs(configs: Dict[str, Dict[str, Any]]) -> None:
         sanitized[name] = _sanitize_config(entry)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump({_CONFIG_WRAPPER_KEY: sanitized}, handle, indent=2, sort_keys=True)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def get_config(name: str) -> Optional[Dict[str, Any]]:

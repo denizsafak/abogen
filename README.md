@@ -467,6 +467,9 @@ If you still receive `Cannot GET /api/...`, the proxy is rewriting paths. Double
 
 A JSON response confirming the libraries list means the proxy is routing API calls correctly. You can then use **Browse folders** to confirm the library contents, run **Test connection** in Abogen’s settings (it verifies the library and resolves the folder), and use the “Send to Audiobookshelf” button on completed jobs.
 
+## `Security & privacy`
+Abogen is local-first: core conversion makes no outbound connections, there is no telemetry, and the web server fails closed without a sign-in token on non-loopback binds. The full model (auth, filesystem jail, secret storage, outbound destinations, plugin trust, and known residual risks) is documented in [`docs/security-and-privacy.md`](docs/security-and-privacy.md).
+
 ## `JSON endpoints`
 Need machine-readable status updates? The dashboard calls a small set of helper endpoints you can reuse:
 - `GET /api/jobs/<id>` returns job metadata, progress, and log lines in JSON.

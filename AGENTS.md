@@ -122,6 +122,7 @@ share a GPU pass. It must never change segment boundaries, order or tokens.
 - `tests/test_desktop_and_cli.py` - DesktopHost launcher, CLI subcommands, and PyPI packaging guards.
 - `tests/test_api_providers.py` - API provider store, synthesis engine, and HTTP endpoints.
 - `tests/test_live_reader.py` - Subtitle parser, live WAV chunk streaming, and reader manifest endpoints.
+- `tests/test_security_hardening.py` - Scaffold injection, derived session cookie, security headers, FS-jail bypasses, OPDS origin lock, secret masking/permissions, parser caps (see `docs/security-and-privacy.md`).
 - Full suite: `.venv/bin/pytest tests/ -q` (expect 1765+ passing).
 
 ## Project Architecture Map

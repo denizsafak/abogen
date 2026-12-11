@@ -1,3 +1,4 @@
+import html
 import os
 import time
 import sys
@@ -1695,8 +1696,7 @@ class abogen(QWidget):
             fd, tmp = tempfile.mkstemp(
                 prefix=f"{base_name}_", suffix=".txt", dir=cache_dir
             )
-            os.close(fd)
-            with open(tmp, "w", encoding="utf-8") as f:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(chapters_text)
             self.selected_file = tmp
             self.selected_book_path = book_path
@@ -1769,8 +1769,7 @@ class abogen(QWidget):
                     fd, tmp = tempfile.mkstemp(
                         prefix="abogen_", suffix=".txt", dir=cache_dir
                     )
-                    os.close(fd)
-                    with open(tmp, "w", encoding="utf-8") as f:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
                         f.write(text)
                     self.selected_file = tmp
                     self.selected_file_type = "txt"
@@ -2527,28 +2526,31 @@ class abogen(QWidget):
             eff_merge = getattr(item, "merge_chapters_at_end", None)
 
             # --- Construct Display Block ---
+            # File names/paths are book-derived: escape all interpolated
+            # values before they reach setHtml().
+            _esc = lambda v: html.escape(str(v))
             summary_html += (
-                f"<span style='color:{COLORS['GREEN']}; font-weight:bold;'>{idx}) {os.path.basename(eff_input)}</span><br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Language:</span> {eff_lang}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Voice:</span> {eff_voice}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Speed:</span> {eff_speed}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Characters:</span> {eff_chars}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Format:</span> {eff_format}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Subtitle Mode:</span> {eff_sub_mode}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Method:</span> {eff_method}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Silent Gaps:</span> {eff_silent}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Repl. Newlines:</span> {eff_newlines}<br>"
+                f"<span style='color:{COLORS['GREEN']}; font-weight:bold;'>{idx}) {_esc(os.path.basename(str(eff_input)))}</span><br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Language:</span> {_esc(eff_lang)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Voice:</span> {_esc(eff_voice)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Speed:</span> {_esc(eff_speed)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Characters:</span> {_esc(eff_chars)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Format:</span> {_esc(eff_format)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Subtitle Mode:</span> {_esc(eff_sub_mode)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Method:</span> {_esc(eff_method)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Silent Gaps:</span> {_esc(eff_silent)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Repl. Newlines:</span> {_esc(eff_newlines)}<br>"
             )
 
             # Book/Chapter specific options
             if eff_save_sep is not None:
-                summary_html += f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Split Chapters:</span> {eff_save_sep}<br>"
+                summary_html += f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Split Chapters:</span> {_esc(eff_save_sep)}<br>"
                 if eff_save_sep and eff_merge is not None:
-                    summary_html += f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Merge End:</span> {eff_merge}<br>"
+                    summary_html += f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Merge End:</span> {_esc(eff_merge)}<br>"
 
             summary_html += (
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Input:</span> {eff_input}<br>"
-                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Output:</span> {eff_output}<br><br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Input:</span> {_esc(eff_input)}<br>"
+                f"<span style='color:{COLORS['LIGHT_DISABLED']};'>Output:</span> {_esc(eff_output)}<br><br>"
             )
 
         summary_html += "</body></html>"

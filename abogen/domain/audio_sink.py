@@ -181,13 +181,21 @@ def open_audio_sink(
         write_error = None
         if not process.stdin.closed:
             write_error = writer.close(discard=_is_cancelled())
-        returncode = process.wait()
+        # stdin is closed, so ffmpeg only needs to flush its trailer;
+        # bound the wait so a hung encoder cannot pin the job forever.
+        timeout_note = ""
+        try:
+            returncode = process.wait(timeout=600)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            returncode = process.wait()
+            timeout_note = "ffmpeg timed out while finalizing and was killed. "
         tail = ""
         if not stderr_file.closed:
             if returncode != 0:
                 stderr_file.seek(0)
                 lines = stderr_file.read().decode("utf-8", errors="replace").splitlines()
-                tail = "\n".join(lines[-25:])
+                tail = timeout_note + "\n".join(lines[-25:])
             stderr_file.close()
         if returncode != 0:
             # Surface the real ffmpeg failure instead of letting a truncated

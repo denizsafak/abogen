@@ -52,4 +52,6 @@ services:
     # Runtime flag is only honored by legacy docker-compose (v1) CLI.
     # Uncomment if you're still using it:
     # runtime: nvidia
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped

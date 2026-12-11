@@ -2148,6 +2148,17 @@ _LLM_ALLOWED_REGEX_FLAGS = {
     "DOTALL": re.DOTALL,
 }
 
+# Bounds on model-produced regexes. The model is reachable with
+# attacker-controlled book text (prompt injection), so its output is
+# treated as untrusted: capped counts/lengths, no catastrophic
+# nested-quantifier patterns, and matches must stay token-sized.
+_LLM_MAX_REPLACEMENTS = 20
+_LLM_MAX_PATTERN_LEN = 200
+_LLM_MAX_REPLACEMENT_LEN = 200
+_LLM_MAX_MATCH_LEN = 64
+_LLM_CATASTROPHIC_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*]\)[*+]")
+_APOSTROPHE_CHARS = ("'", "\u2019", "\u2018", "`")
+
 
 def _render_mustache(template: str, context: Mapping[str, str]) -> str:
     if not template:
@@ -2186,6 +2197,17 @@ def _normalize_with_llm(
     if not llm_config.is_configured():
         raise LLMClientError("LLM configuration is incomplete")
 
+    # Privacy notice (once per process): apostrophe-bearing sentences
+    # are transmitted to the configured LLM endpoint.
+    if not getattr(_normalize_with_llm, "_abogen_privacy_notice_logged", False):
+        _normalize_with_llm._abogen_privacy_notice_logged = True  # type: ignore[attr-defined]
+        from abogen.domain.url_guard import strip_userinfo
+
+        logger.info(
+            "AI cleanup: sentences containing apostrophes will be sent to %s",
+            strip_userinfo(llm_config.base_url),
+        )
+
     prompt_template = str(settings.get("llm_prompt") or DEFAULT_LLM_PROMPT)
     lines = text.splitlines(keepends=True)
     if not lines:
@@ -2217,6 +2239,12 @@ def _normalize_with_llm(
         paragraph_context = core
         rewritten_sentences: List[str] = []
         for sentence in sentences:
+            # Prefilter: this pass only fixes apostrophes/contractions,
+            # so sentences without any apostrophe-like character never
+            # leave the machine (privacy + cost + latency).
+            if not any(ch in sentence for ch in _APOSTROPHE_CHARS):
+                rewritten_sentences.append(sentence)
+                continue
             prompt_context = {
                 "text": sentence,
                 "sentence": sentence,
@@ -2295,12 +2323,18 @@ def _coerce_replacement_list(raw: Any) -> List[Dict[str, Any]]:
 
     replacements: List[Dict[str, Any]] = []
     for item in candidates:
+        if len(replacements) >= _LLM_MAX_REPLACEMENTS:
+            break
         if not isinstance(item, Mapping):
             continue
         pattern = str(item.get("pattern") or "").strip()
-        if not pattern:
+        if not pattern or len(pattern) > _LLM_MAX_PATTERN_LEN:
+            continue
+        if _LLM_CATASTROPHIC_RE.search(pattern):
             continue
         replacement = str(item.get("replacement") or "")
+        if len(replacement) > _LLM_MAX_REPLACEMENT_LEN:
+            continue
         entry: Dict[str, Any] = {"pattern": pattern, "replacement": replacement}
 
         flags = _normalize_flag_field(item.get("flags"))
@@ -2367,7 +2401,24 @@ def _apply_single_regex_replacement(text: str, spec: Mapping[str, Any]) -> str:
     count_value = count if isinstance(count, int) and count >= 0 else 0
 
     try:
-        return re.sub(pattern, replacement, text, count=count_value, flags=flags_value)
+        compiled = re.compile(pattern, flags_value)
+    except re.error:
+        return text
+    # Enforce the "single token" contract the system prompt asks for:
+    # zero-width or sentence-sized matches mean the model went rogue.
+    try:
+        examined = 0
+        for match in compiled.finditer(text):
+            examined += 1
+            if examined > 100:
+                break
+            match_len = match.end() - match.start()
+            if match_len == 0 or match_len > _LLM_MAX_MATCH_LEN:
+                return text
+    except Exception:
+        return text
+    try:
+        return compiled.sub(replacement, text, count=count_value)
     except re.error:
         return text
 

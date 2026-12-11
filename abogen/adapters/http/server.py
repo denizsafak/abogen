@@ -31,6 +31,14 @@ from abogen.utils import get_user_settings_dir
 
 DEFAULT_WEB_PORT = 8808
 
+_LOOPBACK_BIND_HOSTS = {"", "127.0.0.1", "::1", "localhost"}
+
+
+def is_loopback_bind_host(host: str) -> bool:
+    """True when ``host`` binds only this machine (loopback)."""
+    normalized = (host or "").strip().lower()
+    return normalized in _LOOPBACK_BIND_HOSTS or normalized.startswith("127.")
+
 
 def is_port_available(host: str, port: int) -> bool:
     """Return True if ``(host, port)`` can be bound cleanly."""
@@ -171,13 +179,17 @@ def run_http_server(
                 len(auth_token),
             )
         allowed: Set[str] = {
-            f"{host}:{resolved_port}",
             f"127.0.0.1:{resolved_port}",
             f"localhost:{resolved_port}",
-            host,
             "127.0.0.1",
             "localhost",
         }
+        # The bind address is a legitimate Host value only when it names
+        # a specific interface; wildcard binds (0.0.0.0/::) must not make
+        # "Host: 0.0.0.0" requests pass validation.
+        if (host or "").strip() and host.strip() not in {"0.0.0.0", "::"}:
+            allowed.add(host)
+            allowed.add(f"{host}:{resolved_port}")
         extra = os.environ.get("ABOGEN_ALLOWED_HOSTS", "")
         for item in extra.split(","):
             if item.strip():
@@ -189,6 +201,34 @@ def run_http_server(
             loopback_auto_login=resolve_loopback_auto_login(loopback_auto_login),
             allowed_hosts=allowed,
         )
+
+    # Fail closed: a server reachable from other machines must never
+    # silently run without authentication. Loopback binds are exempt
+    # (desktop launcher, local-only use); off-loopback binds require a
+    # sign-in token unless the operator explicitly passed --no-auth,
+    # and short tokens are rejected outright instead of warned about.
+    _effective_token = resolved_auth_token if own_runtime else runtime.auth_token
+    if not is_loopback_bind_host(host):
+        if _effective_token and len(_effective_token) < 16:
+            raise ValueError(
+                f"Auth token is too short ({len(_effective_token)} chars) for a "
+                f"non-loopback bind ({host}). Use at least 16 characters "
+                "(32+ recommended), e.g. --random-auth-token or ABOGEN_AUTH_TOKEN."
+            )
+        if not _effective_token and not disable_auth:
+            raise ValueError(
+                f"Refusing to bind {host} without authentication: anyone who can "
+                "reach this server could use it. Configure a sign-in token "
+                "(--auth-token, ABOGEN_AUTH_TOKEN, --auth-token-file, or "
+                "--random-auth-token), bind 127.0.0.1 for local-only use, or "
+                "pass --no-auth to explicitly accept the risk."
+            )
+        if disable_auth:
+            logging.getLogger("abogen.runtime").warning(
+                "WARNING: authentication explicitly disabled (--no-auth) while "
+                "binding %s - anyone who can reach this server has full control.",
+                host,
+            )
 
     unsubscribe = attach_event_bus_logger(runtime.event_bus)
     try:
@@ -246,6 +286,11 @@ def run_http_server(
             log_config=None,
             access_log=verbose,
             timeout_graceful_shutdown=2.0,
+            # Never trust X-Forwarded-* by default: a same-host reverse
+            # proxy would otherwise make every remote visitor look like
+            # a loopback client (auto-login / local-machine trust).
+            proxy_headers=False,
+            forwarded_allow_ips="",
         )
         server = _AbogenServer(config)
         server.run()
@@ -272,6 +317,8 @@ def start_background_server(
         log_config=None,
         access_log=verbose,
         timeout_graceful_shutdown=2.0,
+        proxy_headers=False,
+        forwarded_allow_ips="",
     )
     server = _AbogenServer(config)
     thread = threading.Thread(target=server.run, name="abogen-http", daemon=True)
@@ -292,8 +339,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     )
     parser.add_argument(
         "--host",
-        default=os.environ.get("ABOGEN_HOST", "0.0.0.0"),
-        help="Network address to listen on (default: $ABOGEN_HOST or 0.0.0.0)",
+        default=os.environ.get("ABOGEN_HOST", "127.0.0.1"),
+        help="Network address to listen on (default: $ABOGEN_HOST or 127.0.0.1)",
     )
     parser.add_argument(
         "--port",
@@ -374,6 +421,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 __all__ = [
     "DEFAULT_WEB_PORT",
     "ScrubTokenAccessFilter",
+    "is_loopback_bind_host",
     "is_port_available",
     "main",
     "resolve_server_port",

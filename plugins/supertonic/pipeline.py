@@ -297,11 +297,18 @@ class SupertonicPipeline:
             self._tts = TTS(auto_download=auto_download)
 
     def _resolve_voice_style(self, voice_name: str) -> Any:
-        candidate = Path(voice_name).expanduser()
-        if voice_name.lower().endswith(".json") and candidate.is_file():
-            loader = getattr(self._tts, "get_voice_style_from_path", None)
-            if callable(loader):
-                return loader(str(candidate))
+        # A voice name ending in .json (or containing path separators)
+        # would be read from a local file by upstream; voice names are
+        # built-in catalog names (M1, F1, ...), never file paths.
+        if (
+            "/" in voice_name
+            or "\\" in voice_name
+            or ".." in voice_name
+            or voice_name.lower().endswith((".json", ".pt", ".pth"))
+        ):
+            raise ValueError(
+                f"Invalid voice name {voice_name!r}: voices are catalog names, not file paths"
+            )
         return self._tts.get_voice_style(voice_name=voice_name)
 
     def __call__(

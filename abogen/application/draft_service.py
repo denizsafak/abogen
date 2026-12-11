@@ -83,7 +83,9 @@ def _build_chapter_entries(
 def analyze_source(path: Path) -> SourceAnalysis:
     """Inspect a source file and return extracted chapters, metadata, and type."""
     source_path = Path(path)
-    if not source_path.exists():
+    if not source_path.is_file():
+        # Directories are never valid book sources here: ebooklib's
+        # directory mode would follow OPF hrefs outside the directory.
         raise FileNotFoundError(f"Source file not found: {source_path}")
 
     fmt = InputFormat.from_path(source_path)

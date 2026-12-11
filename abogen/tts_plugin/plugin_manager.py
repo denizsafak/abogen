@@ -24,10 +24,15 @@ _log = logging.getLogger("abogen.plugins")
 
 
 def get_builtin_plugins_dir() -> Path:
-    """Return the built-in ``plugins/`` directory shipped with abogen."""
-    cwd_plugins = Path("plugins")
-    if cwd_plugins.is_dir():
-        return cwd_plugins.resolve()
+    """Return the built-in ``plugins/`` directory shipped with abogen.
+
+    Deliberately package-relative only: a ``plugins/`` directory in the
+    process working directory is never trusted implicitly, because
+    launching abogen from an untrusted extracted folder (downloaded
+    project, book bundle) would otherwise execute its ``__init__.py``
+    at first plugin listing. User plugins belong in the settings
+    directory or ``ABOGEN_PLUGINS_DIR`` (see get_plugin_search_dirs).
+    """
     return (Path(__file__).resolve().parent.parent.parent / "plugins").resolve()
 
 
@@ -99,6 +104,12 @@ class PluginManager:
                 if not entry.is_dir() or not (entry / "__init__.py").exists():
                     continue
                 try:
+                    if source_kind == "user":
+                        _log.info(
+                            "Loading user plugin %s from %s (plugins are trusted local code)",
+                            entry.name,
+                            entry,
+                        )
                     result = load_plugin_from_dir(entry)
                     if result.success and result.manifest is not None:
                         self._plugins[result.manifest.id] = {

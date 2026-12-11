@@ -234,10 +234,20 @@ def _read_epub_quick_meta(path: Path) -> tuple[str, str, bool]:
     has_cover = False
     try:
         with zipfile.ZipFile(path, "r") as zf:
+            if len(zf.infolist()) > 10_000:
+                return title, author, has_cover
             names = zf.namelist()
             has_cover = any("cover" in n.lower() and n.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) for n in names)
             opf_name = next((n for n in names if n.lower().endswith(".opf")), None)
             if opf_name:
+                # A crafted OPF entry must not balloon RAM during a
+                # background library scan of an untrusted folder.
+                try:
+                    opf_size = zf.getinfo(opf_name).file_size
+                except KeyError:
+                    opf_size = 0
+                if opf_size > 16 * 1024 * 1024:
+                    return title, author, has_cover
                 raw = zf.read(opf_name)
                 tree = ET.fromstring(raw)
                 for elem in tree.iter():

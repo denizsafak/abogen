@@ -123,6 +123,11 @@ def _to_job_response(job: ManagedJob) -> JobResponse:
 
 
 def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) -> ConversionRequest:
+    if payload.save_mode == "save_to_desktop" and not runtime.local_machine:
+        raise HTTPException(
+            status_code=403,
+            detail="save_to_desktop is not available in remote mode",
+        )
     source_path: Optional[Path] = None
     if payload.source_path:
         source_path = resolve_allowed_path(payload.source_path, runtime)
@@ -198,7 +203,16 @@ def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) ->
             separate_chapters_format=_parse_output_format(payload.separate_chapters_format),
             save_as_project=payload.save_as_project,
         ),
-        cover=CoverConfig(path=cover_path, mime=payload.cover_image_mime),
+        cover=CoverConfig(
+            path=cover_path,
+            # Caller-declared cover MIME is never trusted verbatim.
+            mime=(
+                payload.cover_image_mime.lower()
+                if (payload.cover_image_mime or "").lower()
+                in {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
+                else None
+            ),
+        ),
         pronunciation=PronunciationConfig(
             pronunciation_overrides=list(payload.pronunciation_overrides),
             manual_overrides=list(payload.manual_overrides),
@@ -337,17 +351,22 @@ def get_job_cover(job_id: str, request: Request) -> Response:
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    from abogen.domain.cover_image import safe_cover_media_type
+
     if job.request.cover.data:
         return Response(
             content=job.request.cover.data,
-            media_type=job.request.cover.mime or "image/jpeg",
+            media_type=safe_cover_media_type(
+                job.request.cover.mime, job.request.cover.data
+            ),
             headers={"Cache-Control": "no-store"},
         )
 
     if job.request.cover.path and Path(job.request.cover.path).is_file():
+        cover_data = Path(job.request.cover.path).read_bytes()
         return Response(
-            content=Path(job.request.cover.path).read_bytes(),
-            media_type=job.request.cover.mime or "image/jpeg",
+            content=cover_data,
+            media_type=safe_cover_media_type(job.request.cover.mime, cover_data),
             headers={"Cache-Control": "no-store"},
         )
 
@@ -357,7 +376,9 @@ def get_job_cover(job_id: str, request: Request) -> Response:
             try:
                 from ebooklib import epub
                 from abogen.domain.metadata_extraction import extract_book_metadata_epub
+                from abogen.utils import validate_epub_archive
 
+                validate_epub_archive(src)
                 book = epub.read_epub(str(src))
                 meta = extract_book_metadata_epub(book)
                 cover_bytes = meta.get("cover_image")

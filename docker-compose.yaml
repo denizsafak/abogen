@@ -8,6 +8,14 @@
 #
 # Access the web interface at http://localhost:8808
 #
+# Authentication: the image starts with --random-auth-token, so a
+# sign-in token is generated once, stored in the /config volume, and
+# its sign-in URL is printed in `docker compose logs`. Open that URL
+# once per browser. To manage the token yourself, set ABOGEN_AUTH_TOKEN
+# in .env (it takes precedence). Never expose this port to the internet
+# without a token; for LAN use, prefer binding the published port to a
+# specific interface (e.g. "127.0.0.1:8808:8808" for local-only access).
+#
 # Network modes:
 #   - Set ABOGEN_NETWORK_MODE=host in .env to use host networking
 #     (required for accessing LAN resources like Calibre OPDS)
@@ -59,4 +67,6 @@ services:
     # Runtime flag is only honored by legacy docker-compose (v1) CLI.
     # Uncomment if you're still using it:
     # runtime: nvidia
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped

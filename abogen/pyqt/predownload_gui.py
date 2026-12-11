@@ -140,7 +140,13 @@ class PreDownloadWorker(QThread):
                 "voice", "downloading", f"{idx}/{len(voice_list)}: {voice}..."
             )
             try:
-                hf_hub_download(repo_id=self._repo_id, filename=filename)
+                from abogen.domain.model_paths import KOKORO_REPO_REVISION
+
+                hf_hub_download(
+                    repo_id=self._repo_id,
+                    filename=filename,
+                    revision=KOKORO_REPO_REVISION,
+                )
                 self.progress.emit("voice", "downloaded", f"{voice} downloaded")
             except Exception as exc:
                 self.progress.emit(
@@ -171,7 +177,13 @@ class PreDownloadWorker(QThread):
                 continue
             self.progress.emit(category, "downloading", f"file {fname}...")
             try:
-                hf_hub_download(repo_id=self._repo_id, filename=fname)
+                from abogen.domain.model_paths import KOKORO_REPO_REVISION
+
+                hf_hub_download(
+                    repo_id=self._repo_id,
+                    filename=fname,
+                    revision=KOKORO_REPO_REVISION,
+                )
                 self.progress.emit(category, "downloaded", f"file {fname} downloaded")
             except Exception as exc:
                 self.progress.emit(

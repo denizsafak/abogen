@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 from typing import Callable, Dict, Iterable, Optional, Set, Tuple
 
+from abogen.domain.model_paths import KOKORO_REPO_ID, KOKORO_REPO_REVISION
 from abogen.tts_plugin.utils import get_voices
 
 _CACHE_LOCK = threading.Lock()
@@ -126,10 +127,12 @@ def _ensure_single_voice_asset(
         raise RuntimeError("huggingface_hub is required to cache voices")
 
     filename = f"voices/{voice_id}.pt"
-    common_kwargs = {
+    common_kwargs: Dict[str, object] = {
         "repo_id": repo_id,
         "filename": filename,
     }
+    if repo_id == KOKORO_REPO_ID:
+        common_kwargs["revision"] = KOKORO_REPO_REVISION
     if cache_dir is not None:
         common_kwargs["cache_dir"] = cache_dir
 

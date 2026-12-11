@@ -180,6 +180,25 @@ def create_engine(
             # If a specific model path is provided, use it as repo_id
             repo_id = str(model_path)
 
+        if repo_id == "hexgrad/Kokoro-82M":
+            # Upstream KPipeline (kokoro 0.9.4) has no revision
+            # parameter and resolves the mutable main branch. Fetch
+            # the pinned revision first so the cache-first HF tracker
+            # serves those exact files to KPipeline's own downloads.
+            try:
+                from huggingface_hub import hf_hub_download
+
+                from abogen.domain.model_paths import KOKORO_REPO_REVISION
+
+                for _fname in ("config.json", "kokoro-v1_0.pth"):
+                    hf_hub_download(
+                        repo_id=repo_id,
+                        filename=_fname,
+                        revision=KOKORO_REPO_REVISION,
+                    )
+            except Exception:
+                pass  # KPipeline below surfaces the real load error
+
         kokoro_code = engine_language(config.language)
         pipeline = KPipeline(
             lang_code=kokoro_code,

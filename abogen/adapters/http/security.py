@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Set
-from urllib.parse import urlparse
+from typing import Dict, List, Optional, Set
+from urllib.parse import unquote, urlparse
 
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -16,18 +20,69 @@ from abogen.adapters.http.runtime import AppRuntime
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
+# Applied to every HTTP response unless the handler set its own value.
+# ``img-src``/``media-src`` allow ``blob:`` for reader-generated object
+# URLs (EPUB contents, audio previews) but no remote http(s) origins, so
+# book content cannot phone home to third-party trackers and scripts can
+# only load from this origin (clickjacking via ``frame-ancestors`` and
+# MIME sniffing via ``nosniff`` are covered too).
+_SECURITY_HEADERS = (
+    (b"referrer-policy", b"no-referrer"),
+    (
+        b"content-security-policy",
+        (
+            b"default-src 'self'; script-src 'self'; "
+            b"style-src 'self' 'unsafe-inline'; "
+            b"img-src 'self' data: blob:; media-src 'self' blob: data:; "
+            b"font-src 'self' data:; connect-src 'self'; "
+            b"worker-src 'self' blob:; object-src 'none'; "
+            b"base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        ),
+    ),
+    (b"x-frame-options", b"DENY"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+)
+
+
+def derive_session_value(auth_token: str) -> str:
+    """Derive the browser session-cookie value from the launch token.
+
+    The cookie never carries the master token itself: a leaked or
+    intercepted cookie (or one minted by loopback auto-login) cannot be
+    replayed as the bearer token and does not disclose the long-term
+    credential. Rotating the launch token invalidates every cookie.
+    """
+    return hmac.new(
+        auth_token.encode("utf-8"), b"abogen-session-v1", hashlib.sha256
+    ).hexdigest()
+
+
+def _session_cookie_valid(value: str, auth_token: str) -> bool:
+    """Accept the derived session value (and, for upgrade compatibility
+    with cookies minted before derivation existed, the raw token)."""
+    if not value:
+        return False
+    if hmac.compare_digest(value, derive_session_value(auth_token)):
+        return True
+    return hmac.compare_digest(value, auth_token)
+
 
 def _safe_next_redirect(raw_next: Optional[str]) -> str:
     """Validate an optional post-login relative redirect target (prevents open redirects)."""
     if not raw_next:
         return "/"
-    if "\r" in raw_next or "\n" in raw_next:
-        return "/"
-    if not raw_next.startswith("/") or raw_next.startswith("//") or raw_next.startswith("/\\"):
-        return "/"
-    parsed = urlparse(raw_next)
-    if parsed.scheme or parsed.netloc:
-        return "/"
+    # Validate the percent-decoded form as well: ``/%2fevil.com`` must not
+    # slip a protocol-relative target past the checks below.
+    decoded = unquote(raw_next)
+    for candidate in (raw_next, decoded):
+        if "\r" in candidate or "\n" in candidate or "\\" in candidate:
+            return "/"
+        if not candidate.startswith("/") or candidate.startswith("//"):
+            return "/"
+        parsed = urlparse(candidate)
+        if parsed.scheme or parsed.netloc:
+            return "/"
     return raw_next
 
 
@@ -67,14 +122,26 @@ def _is_loopback_host(host_header: str) -> bool:
     return bare in {"127.0.0.1", "localhost", "::1"} or bare.startswith("127.")
 
 
+def _bare_host(normalized: str) -> str:
+    """Strip an optional port (and IPv6 brackets) from a Host value."""
+    value = normalized.strip().lower()
+    if value.startswith("["):
+        end = value.find("]")
+        return value[1:end] if end > 0 else value
+    if value.count(":") == 1:
+        return value.split(":", 1)[0]
+    return value
+
+
 def _is_host_allowed(host_header: str, allowed_hosts: Set[str]) -> bool:
     if not host_header:
         return False
     normalized = host_header.strip().lower()
-    if normalized in allowed_hosts:
+    allowed_lower = {entry.strip().lower() for entry in allowed_hosts}
+    if normalized in allowed_lower:
         return True
-    bare_host = normalized.split(":", 1)[0]
-    return bare_host in allowed_hosts
+    bare = _bare_host(normalized)
+    return bare in allowed_lower or bare in {_bare_host(e) for e in allowed_lower}
 
 
 class AbogenSecurityMiddleware:
@@ -93,25 +160,53 @@ class AbogenSecurityMiddleware:
     cancellation and disconnects propagate cleanly.
     """
 
+    # Token-exchange brute-force guard: at most this many failed
+    # attempts per client address inside the window, then HTTP 429.
+    _TOKEN_FAIL_LIMIT = 10
+    _TOKEN_FAIL_WINDOW_SEC = 60.0
+
     def __init__(self, app, config: SecurityConfig) -> None:
         self.app = app
         self._config = config
+        self._token_failures: Dict[str, List[float]] = {}
 
-    def _session_cookie_header(self) -> str:
-        """Set-Cookie value matching the token-exchange cookie attributes."""
+    def _token_attempt_blocked(self, client_key: str) -> bool:
+        now = time.monotonic()
+        attempts = [
+            t for t in self._token_failures.get(client_key, [])
+            if now - t < self._TOKEN_FAIL_WINDOW_SEC
+        ]
+        self._token_failures[client_key] = attempts
+        return len(attempts) >= self._TOKEN_FAIL_LIMIT
+
+    def _record_token_failure(self, client_key: str) -> None:
+        self._token_failures.setdefault(client_key, []).append(time.monotonic())
+
+    def _session_cookie_header(self, *, secure: bool = False) -> str:
+        """Set-Cookie value matching the token-exchange cookie attributes.
+
+        Carries the derived session value, never the master token.
+        """
         from http.cookies import SimpleCookie
 
         cookie = SimpleCookie()
-        cookie[self._config.cookie_name] = self._config.auth_token or ""
+        cookie[self._config.cookie_name] = derive_session_value(
+            self._config.auth_token or ""
+        )
         morsel = cookie[self._config.cookie_name]
         morsel["httponly"] = ""
         morsel["max-age"] = str(365 * 24 * 3600)
         morsel["path"] = "/"
         morsel["samesite"] = "Lax"
+        if secure:
+            morsel["secure"] = ""
         header = cookie.output(header="").strip()
         # SimpleCookie omits valueless flags in some Python versions.
+        suffix = "; Secure" if secure else ""
         if "httponly" not in header.lower():
-            header += "; HttpOnly"
+            header += "; HttpOnly" + suffix
+        elif secure and "secure" not in header.lower():
+            header += suffix
         return header
 
     async def __call__(self, scope, receive, send) -> None:
@@ -135,18 +230,26 @@ class AbogenSecurityMiddleware:
             and request.url.path == "/"
             and token_param is not None
         ):
+            client = scope.get("client") or []
+            client_key = str(client[0]) if client else "unknown"
+            if self._token_attempt_blocked(client_key):
+                await JSONResponse({"detail": "Too many failed sign-in attempts"}, status_code=429)(scope, receive, send)
+                return
             if not hmac.compare_digest(token_param, self._config.auth_token):
+                self._record_token_failure(client_key)
                 await JSONResponse({"detail": "Invalid launch token"}, status_code=401)(scope, receive, send)
                 return
+            self._token_failures.pop(client_key, None)
             target = _safe_next_redirect(request.query_params.get("next"))
             redirect = RedirectResponse(url=target, status_code=303)
             redirect.set_cookie(
                 key=self._config.cookie_name,
-                value=self._config.auth_token,
+                value=derive_session_value(self._config.auth_token),
                 max_age=365 * 24 * 3600,
                 httponly=True,
                 samesite="lax",
                 path="/",
+                secure=request.url.scheme == "https",
             )
             redirect.headers["Referrer-Policy"] = "no-referrer"
             await redirect(scope, receive, send)
@@ -164,7 +267,7 @@ class AbogenSecurityMiddleware:
 
             if bearer_val and hmac.compare_digest(bearer_val, self._config.auth_token):
                 used_cookie_auth = False
-            elif cookie_val and hmac.compare_digest(cookie_val, self._config.auth_token):
+            elif cookie_val and _session_cookie_valid(cookie_val, self._config.auth_token):
                 used_cookie_auth = True
             else:
                 await JSONResponse({"detail": "Authentication required"}, status_code=401)(scope, receive, send)
@@ -208,24 +311,49 @@ class AbogenSecurityMiddleware:
             and not path.startswith("/assets/")
             and _is_loopback_client(scope)
             and _is_loopback_host(host_header)
-            and not hmac.compare_digest(
+            and not _session_cookie_valid(
                 request.cookies.get(self._config.cookie_name, ""),
                 self._config.auth_token,
             )
         ):
-            auto_login_cookie = self._session_cookie_header()
+            auto_login_cookie = self._session_cookie_header(
+                secure=scope.get("scheme") == "https"
+            )
 
         async def send_with_headers(message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers") or [])
-                if not any(k.lower() == b"referrer-policy" for k, _v in headers):
-                    headers.append((b"referrer-policy", b"no-referrer"))
+                present = {k.lower() for k, _v in headers}
+                for name, value in _SECURITY_HEADERS:
+                    if name.lower() not in present:
+                        headers.append((name, value))
                 if auto_login_cookie:
                     headers.append((b"set-cookie", auto_login_cookie.encode("latin-1")))
                 message = {**message, "headers": headers}
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+_ephemeral_dir_lock = threading.Lock()
+_ephemeral_dir_cache: Optional[Path] = None
+
+
+def get_ephemeral_upload_dir() -> Path:
+    """Per-process private (0700) directory for ephemeral uploads.
+
+    ``tempfile.mkdtemp`` creates a uniquely-named 0700 directory, so a
+    pre-planted symlink in the shared temp dir cannot redirect writes
+    and other local users cannot read uploaded books while a draft or
+    OPDS import exists.
+    """
+    global _ephemeral_dir_cache
+    with _ephemeral_dir_lock:
+        if _ephemeral_dir_cache is None or not _ephemeral_dir_cache.is_dir():
+            _ephemeral_dir_cache = Path(
+                tempfile.mkdtemp(prefix="abogen-uploads-")
+            )
+        return _ephemeral_dir_cache
 
 
 def resolve_allowed_path(raw_path: str, runtime: AppRuntime) -> Path:
@@ -246,5 +374,7 @@ def resolve_allowed_path(raw_path: str, runtime: AppRuntime) -> Path:
 __all__ = [
     "AbogenSecurityMiddleware",
     "SecurityConfig",
+    "derive_session_value",
+    "get_ephemeral_upload_dir",
     "resolve_allowed_path",
 ]

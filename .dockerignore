@@ -19,3 +19,7 @@ abogen/adapters/http/static
 .uv_cache
 .codegraph
 python_embedded
+.env
+config
+storage
+data

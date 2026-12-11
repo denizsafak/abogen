@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib import error, parse, request
 
+from abogen.domain.url_guard import is_blocked_host, origin_of, strip_userinfo, validate_base_url
+
 
 class LLMClientError(RuntimeError):
     """Raised when an LLM request fails."""
@@ -40,12 +42,45 @@ _DEFAULT_HEADERS = {
 
 
 def _normalized_base_url(base_url: str) -> str:
-    trimmed = (base_url or "").strip()
-    if not trimmed:
+    if not (base_url or "").strip():
         raise LLMClientError("LLM base URL is required")
+    try:
+        trimmed = validate_base_url(base_url, field="LLM base URL")
+    except ValueError as exc:
+        raise LLMClientError(strip_userinfo(str(exc))) from exc
     if not trimmed.endswith("/"):
         trimmed += "/"
     return trimmed
+
+
+class _SafeRedirectHandler(request.HTTPRedirectHandler):
+    """Redirect policy for authenticated LLM calls.
+
+    ``urllib``'s default handler rebuilds requests preserving every
+    header, so a compromised or plain-HTTP endpoint could 302 the
+    bearer token to any host. Cross-origin hops lose credential
+    headers, https-to-http downgrades are refused, and metadata /
+    link-local targets are blocked.
+    """
+
+    _CREDENTIAL_HEADERS = ("Authorization", "Cookie", "X-Api-Key", "Api-Key", "X-Auth-Token")
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_request is None:
+            return None
+        old_origin = origin_of(req.full_url)
+        new_origin = origin_of(newurl)
+        if old_origin and new_origin:
+            if old_origin[0] == "https" and new_origin[0] == "http":
+                return None
+            if new_origin != old_origin:
+                for header in self._CREDENTIAL_HEADERS:
+                    new_request.remove_header(header)
+        host = parse.urlparse(newurl).hostname or ""
+        if is_blocked_host(host):
+            return None
+        return new_request
 
 
 def _build_url(base_url: str, path: str) -> str:
@@ -83,10 +118,18 @@ def _perform_request(
         url, data=data_bytes, headers=request_headers, method=method.upper()
     )
     try:
-        with request.urlopen(req, timeout=timeout) as response:
-            body = response.read()
+        timeout = max(1.0, min(float(timeout or 30.0), 120.0))
+    except (TypeError, ValueError):
+        timeout = 30.0
+    opener = request.build_opener(_SafeRedirectHandler())
+    try:
+        with opener.open(req, timeout=timeout) as response:
+            body = response.read(10_000_001)
+            if len(body) > 10_000_000:
+                raise LLMClientError("LLM response was too large")
     except error.HTTPError as exc:  # pragma: no cover - defensive network guard
-        message = exc.read().decode("utf-8", "ignore") if exc.fp else exc.reason
+        raw_message = exc.read().decode("utf-8", "ignore") if exc.fp else str(exc.reason)
+        message = strip_userinfo(raw_message)[:240]
         raise LLMClientError(f"LLM request failed ({exc.code}): {message}") from exc
     except error.URLError as exc:  # pragma: no cover - defensive network guard
         raise LLMClientError(f"LLM request failed: {exc.reason}") from exc

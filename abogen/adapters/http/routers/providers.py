@@ -39,10 +39,12 @@ class SetDefaultProviderRequest(BaseModel):
 
 
 class ScaffoldProviderRequest(BaseModel):
-    id: str = Field(..., description="Lowercase plugin ID, e.g. my_custom_tts")
-    name: str = Field(..., description="Human-readable display name")
-    description: str = Field(default="Custom text-to-speech plugin for Abogen")
-    author: str = Field(default="User")
+    id: str = Field(..., max_length=32, description="Lowercase plugin ID, e.g. my_custom_tts")
+    name: str = Field(..., max_length=120, description="Human-readable display name")
+    description: str = Field(
+        default="Custom text-to-speech plugin for Abogen", max_length=500
+    )
+    author: str = Field(default="User", max_length=120)
 
 
 class ApiProviderUpsertRequest(BaseModel):
@@ -564,6 +566,20 @@ def test_api_provider_endpoint(payload: ApiProviderTestRequest) -> Dict[str, Any
             if not preset_id:
                 preset_id = saved.preset
             if not api_key.strip() and payload.use_saved_key:
+                # A saved key is only ever sent to the origin it was
+                # saved for; testing a different server requires the
+                # key to be entered explicitly for that request.
+                from abogen.domain.url_guard import same_origin
+
+                if saved.base_url and not same_origin(payload.base_url, saved.base_url):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "Saved API key can only be used with the provider's "
+                            "configured base URL. Enter the key explicitly to "
+                            "test a different server."
+                        ),
+                    )
                 api_key = saved.api_key
     if not provider_name and preset_id in API_PROVIDER_PRESETS:
         provider_name = str(API_PROVIDER_PRESETS[preset_id].get("name") or "")
@@ -599,7 +615,7 @@ def import_api_providers_config(payload: ApiProviderImportRequest, request: Requ
     return build_providers_payload(_get_runtime(request))
 
 
-_INIT_TEMPLATE = '''"""Custom Abogen TTS plugin: {name}."""
+_INIT_TEMPLATE = '''"""Custom Abogen TTS plugin."""
 
 from __future__ import annotations
 
@@ -622,12 +638,12 @@ from abogen.tts_plugin.types import EngineConfig
 from .engine import CustomEngine
 
 PLUGIN_MANIFEST = PluginManifest(
-    id="{plugin_id}",
-    name="{name}",
+    id={plugin_id!r},
+    name={name!r},
     version="0.1.0",
     api_version="1.0",
-    description="{description}",
-    author="{author}",
+    description={description!r},
+    author={author!r},
     capabilities=("voice_list",),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
@@ -671,7 +687,7 @@ def create_engine(
     return CustomEngine()
 '''
 
-_ENGINE_TEMPLATE = '''"""Starter Engine/EngineSession implementation for {name}."""
+_ENGINE_TEMPLATE = '''"""Starter Engine/EngineSession implementation."""
 
 from __future__ import annotations
 
@@ -689,7 +705,7 @@ from abogen.tts_plugin.types import (
 
 
 class CustomSession(EngineSession):
-    """Stateful synthesis session for {name}."""
+    """Stateful synthesis session."""
 
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
         # TODO: Replace this placeholder audio generator with your TTS model inference.
@@ -749,10 +765,26 @@ def scaffold_provider(payload: ScaffoldProviderRequest, request: Request) -> Dic
     if target_dir.exists():
         raise HTTPException(status_code=409, detail=f"Directory already exists: {target_dir}")
 
+    # Values are embedded into generated Python source exclusively via
+    # ``repr()`` (the ``!r`` format conversions in the templates), never by
+    # manual quote escaping: escaping only ``"`` lets a backslash in the
+    # input terminate the string literal and inject arbitrary code that
+    # ``manager.reload()`` would then execute at plugin import time.
+    # Control characters are rejected outright as defense in depth.
+    for field_name, value in (
+        ("name", payload.name),
+        ("description", payload.description),
+        ("author", payload.author),
+    ):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise HTTPException(
+                status_code=400, detail=f"Plugin {field_name} must not contain control characters."
+            )
+
     target_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = payload.name.strip().replace('"', '\\"') or plugin_id
-    safe_desc = payload.description.strip().replace('"', '\\"') or "Custom TTS plugin"
-    safe_author = payload.author.strip().replace('"', '\\"') or "User"
+    safe_name = payload.name.strip() or plugin_id
+    safe_desc = payload.description.strip() or "Custom TTS plugin"
+    safe_author = payload.author.strip() or "User"
 
     (target_dir / "__init__.py").write_text(
         _INIT_TEMPLATE.format(
@@ -764,7 +796,7 @@ def scaffold_provider(payload: ScaffoldProviderRequest, request: Request) -> Dic
         encoding="utf-8",
     )
     (target_dir / "engine.py").write_text(
-        _ENGINE_TEMPLATE.format(name=safe_name),
+        _ENGINE_TEMPLATE.format(),
         encoding="utf-8",
     )
 

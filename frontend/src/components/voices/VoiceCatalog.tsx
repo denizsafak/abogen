@@ -23,6 +23,7 @@ import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { Button, Dropdown, Input, ListRow, SegmentedControl, cn } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import {
+  ApiVoiceBadge,
   GenderIcon,
   LanguageFlagIcon,
   formatLanguageBadgeLabel,
@@ -357,9 +358,7 @@ export function VoiceCatalog({
                         {group.voices.length}
                         {group.voices.length !== group.totalVoices ? `/${group.totalVoices}` : ""}
                       </span>
-                      {isApi && (
-                        <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-emerald-500">API</span>
-                      )}
+                      {isApi && <ApiVoiceBadge />}
                     </div>
                   </button>
 

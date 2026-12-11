@@ -228,7 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
     # web / serve
     for name in ("web", "serve"):
         p_web = sub.add_parser(name, help="Start the standalone Abogen HTTP/SPA server")
-        p_web.add_argument("--host", default=os.environ.get("ABOGEN_HOST", "0.0.0.0"), help="Bind address")
+        p_web.add_argument("--host", default=os.environ.get("ABOGEN_HOST", "127.0.0.1"), help="Bind address")
         p_web.add_argument(
             "--port",
             type=int,
@@ -236,6 +236,11 @@ def build_parser() -> argparse.ArgumentParser:
             help=f"Port number (default: $ABOGEN_PORT, saved setting, or {DEFAULT_WEB_PORT})",
         )
         p_web.add_argument("--no-host-check", action="store_true", help="Disable HTTP Host header check")
+        p_web.add_argument("--auth-token", default=None, help="Browser sign-in token (default: $ABOGEN_AUTH_TOKEN)")
+        p_web.add_argument("--no-auth", action="store_true", help="Explicitly disable token sign-in (required for non-loopback binds without a token)")
+        p_web.add_argument("--auth-token-file", default=None, help="Read the sign-in token from this file")
+        p_web.add_argument("--random-auth-token", action="store_true", help="Generate and reuse a persisted sign-in token from the settings directory")
+        p_web.add_argument("--no-loopback-auto-login", action="store_true", help="Require the sign-in token in every browser, including same-machine ones")
         p_web.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")
 
     # convert
@@ -304,12 +309,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             verbose=bool(args.verbose),
         )
     if args.command in ("web", "serve"):
-        run_http_server(
-            host=args.host,
-            port=args.port,
-            enforce_host=not args.no_host_check,
-            verbose=bool(args.verbose),
-        )
+        try:
+            run_http_server(
+                host=args.host,
+                port=args.port,
+                enforce_host=not args.no_host_check,
+                verbose=bool(args.verbose),
+                auth_token=args.auth_token,
+                auth_token_file=args.auth_token_file,
+                random_auth_token=bool(args.random_auth_token),
+                disable_auth=bool(args.no_auth),
+                loopback_auto_login=(
+                    False if args.no_loopback_auto_login else None
+                ),
+            )
+        except (RuntimeError, ValueError) as exc:
+            print(f"Failed to start Abogen web server: {exc}", file=sys.stderr)
+            return 1
         return 0
     if args.command == "convert":
         return _run_convert_command(args)

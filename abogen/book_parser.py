@@ -413,6 +413,9 @@ class EpubParser(BaseBookParser):
         return "epub"
 
     def load(self):
+        from abogen.utils import validate_epub_archive
+
+        validate_epub_archive(self.book_path)
         try:
             self.book = epub.read_epub(self.book_path)
         except KeyError as e:

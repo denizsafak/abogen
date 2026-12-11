@@ -9,11 +9,12 @@ import { SettingsField, SettingsGroupHeading } from "../settings/SettingsField";
 import { RestoreDefaultButton, Select, cn } from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
 import {
+  ApiVoiceBadge,
   GenderIcon,
   LanguageFlagIcon,
   formatLanguageBadgeLabel,
 } from "../voices/VoiceIcons";
-import { formatProviderName } from "../voices/voiceUtils";
+import { formatProviderName, isApiProvider } from "../voices/voiceUtils";
 import { isOptionCustomized } from "./chapterUtils";
 
 export interface StudioOptionsState {
@@ -374,6 +375,7 @@ export function BookSettingsPanel({
               ) : activeVoice?.gender ? (
                 <GenderIcon gender={activeVoice.gender} className="h-3.5 w-3.5" />
               ) : null}
+              {isApiProvider(activeProvider) && <ApiVoiceBadge />}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
               <span>{providerLabel}</span>

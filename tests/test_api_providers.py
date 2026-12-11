@@ -69,14 +69,18 @@ def _make_runtime(tmp_path: Path):
 
 class TestSecretHelpers:
     def test_resolve_and_mask_env_refs(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("ABOGEN_TEST_API_KEY", "sk-secret-value-123456")
-        assert resolve_secret_value("{env:ABOGEN_TEST_API_KEY}") == "sk-secret-value-123456"
-        assert resolve_secret_value("$ABOGEN_TEST_API_KEY") == "sk-secret-value-123456"
-        assert resolve_secret_value("{env:ABOGEN_UNSET_VAR}") == ""
+        monkeypatch.setenv("MY_PROVIDER_KEY", "sk-secret-value-123456")
+        assert resolve_secret_value("{env:MY_PROVIDER_KEY}") == "sk-secret-value-123456"
+        assert resolve_secret_value("$MY_PROVIDER_KEY") == "sk-secret-value-123456"
+        assert resolve_secret_value("{env:UNSET_PROVIDER_VAR_XYZ}") == ""
         assert resolve_secret_value("literal-token") == "literal-token"
+        # ABOGEN_* variables hold this server's own secrets (sign-in
+        # token etc.) and must never resolve into a provider secret.
+        monkeypatch.setenv("ABOGEN_AUTH_TOKEN", "server-secret-value")
+        assert resolve_secret_value("{env:ABOGEN_AUTH_TOKEN}") == ""
 
-        assert mask_secret("{env:ABOGEN_TEST_API_KEY}") == "{env:ABOGEN_TEST_API_KEY}"
-        assert mask_secret("$ABOGEN_TEST_API_KEY") == "$ABOGEN_TEST_API_KEY"
+        assert mask_secret("{env:MY_PROVIDER_KEY}") == "{env:MY_PROVIDER_KEY}"
+        assert mask_secret("$MY_PROVIDER_KEY") == "$MY_PROVIDER_KEY"
         assert mask_secret("sk-1234567890abcd") == "sk-•••abcd"
         assert mask_secret("short") == "••••"
         assert mask_secret("") == ""

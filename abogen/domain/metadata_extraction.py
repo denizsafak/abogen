@@ -419,7 +419,19 @@ def extract_book_metadata_pdf(pdf_doc: Any) -> Dict[str, Any]:
     if len(pdf_doc) > 0:
         try:
             import fitz
-            pix = pdf_doc[0].get_pixmap(matrix=fitz.Matrix(2, 2))
+
+            # Clamp the render: a crafted PDF page with an enormous
+            # mediabox must not force a gigantic pixmap allocation.
+            page = pdf_doc[0]
+            rect = page.rect
+            zoom = 2.0
+            max_dim_pt = 2000.0  # rendered edge cap at the clamped zoom
+            width_pt = max(float(rect.width), 1.0)
+            height_pt = max(float(rect.height), 1.0)
+            zoom = min(zoom, max_dim_pt / max(width_pt, height_pt))
+            if zoom <= 0:
+                zoom = 0.01
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
             metadata["cover_image"] = pix.tobytes("png")
         except Exception:
             pass

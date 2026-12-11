@@ -6,17 +6,7 @@
     <link rel="icon" type="image/png" href="/icon.png" />
     <link rel="alternate icon" type="image/x-icon" href="/favicon.ico" />
     <title>abogen · Audiobook &amp; Subtitle Studio</title>
-    <script>
-      // Apply the cached theme before first paint to avoid a flash of the
-      // wrong theme while settings load. The server setting stays the
-      // source of truth; ThemeProvider syncs this cache on every change.
-      try {
-        var t = localStorage.getItem("abogen.theme");
-        if (t === "dark" || (t !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
-          document.documentElement.classList.add("dark");
-        }
-      } catch (e) {}
-    </script>
+    <script src="/theme-bootstrap.js"></script>
   </head>
   <body>
     <div id="root"></div>

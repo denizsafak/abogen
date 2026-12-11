@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import tempfile
+import os
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -21,9 +21,20 @@ from abogen.adapters.http.schemas import (
     PreviewProcessedChaptersRequest,
     UpdateDraftRequest,
 )
-from abogen.adapters.http.security import resolve_allowed_path
+from abogen.adapters.http.security import get_ephemeral_upload_dir, resolve_allowed_path
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
+
+# Upload caps (override with ABOGEN_MAX_UPLOAD_MB / ABOGEN_MAX_COVER_MB).
+def _env_cap_mb(name: str, default_mb: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, "") or default_mb))
+    except (TypeError, ValueError):
+        return default_mb
+
+
+_MAX_UPLOAD_BYTES = _env_cap_mb("ABOGEN_MAX_UPLOAD_MB", 2048) * 1024 * 1024
+_MAX_COVER_BYTES = _env_cap_mb("ABOGEN_MAX_COVER_MB", 25) * 1024 * 1024
 
 
 def _get_runtime(request: Request) -> AppRuntime:
@@ -43,20 +54,40 @@ async def create_draft_from_upload(
 ) -> DraftResponse:
     runtime = _get_runtime(request)
     raw_name = Path(file.filename or "upload.txt").name
-    tmp_dir = Path(tempfile.gettempdir()) / "abogen_ephemeral_uploads"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    dest = tmp_dir / f"{uuid.uuid4().hex}_{raw_name}"
-    content = await file.read()
-    dest.write_bytes(content)
+    dest = get_ephemeral_upload_dir() / f"{uuid.uuid4().hex}_{raw_name}"
+    # Stream to disk with a hard cap instead of loading the whole
+    # upload into RAM; the temp file is removed on every failure path.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    total = 0
     try:
+        with dest.open("wb") as fh:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Uploaded file is too large",
+                    )
+                fh.write(chunk)
         draft = runtime.draft_service.create_from_path(
             dest,
             original_filename=raw_name,
             ephemeral_source=True,
         )
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
     except ValueError as exc:
         dest.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400, detail="Could not parse the uploaded file."
+        ) from exc
     return DraftResponse(**draft.to_dict())
 
 
@@ -64,7 +95,7 @@ async def create_draft_from_upload(
 def create_draft_from_path(payload: CreatePathDraftRequest, request: Request) -> DraftResponse:
     runtime = _get_runtime(request)
     path = resolve_allowed_path(payload.path, runtime)
-    if not path.exists():
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="Source file not found")
     try:
         draft = runtime.draft_service.create_from_path(
@@ -174,21 +205,26 @@ def analyze_draft_entities(draft_id: str, request: Request) -> DraftResponse:
 
 @router.get("/{draft_id}/cover")
 def get_draft_cover(draft_id: str, request: Request) -> Response:
+    from abogen.domain.cover_image import safe_cover_media_type
+
     draft = _get_runtime(request).draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Cover image not found")
     if draft.cover_bytes:
         return Response(
             content=draft.cover_bytes,
-            media_type=draft.cover_image_mime or "image/jpeg",
+            media_type=safe_cover_media_type(
+                draft.cover_image_mime, draft.cover_bytes
+            ),
             headers={"Cache-Control": "no-store"},
         )
     if draft.cover_image_path:
         cover_path = Path(draft.cover_image_path)
         if cover_path.is_file():
+            data = cover_path.read_bytes()
             return Response(
-                content=cover_path.read_bytes(),
-                media_type=draft.cover_image_mime or "image/jpeg",
+                content=data,
+                media_type=safe_cover_media_type(draft.cover_image_mime, data),
                 headers={"Cache-Control": "no-store"},
             )
     raise HTTPException(status_code=404, detail="Cover image not found")
@@ -209,8 +245,19 @@ async def upload_draft_cover(
     if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
         raise HTTPException(status_code=400, detail="Unsupported cover format (use JPG, PNG, or WebP)")
 
-    cover_bytes = await file.read()
-    mime = file.content_type or ("image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg"))
+    from abogen.domain.cover_image import sniff_cover_media_type
+
+    cover_bytes = await file.read(_MAX_COVER_BYTES + 1)
+    if len(cover_bytes) > _MAX_COVER_BYTES:
+        raise HTTPException(status_code=413, detail="Cover image is too large")
+    # The declared content type is caller-controlled and ignored; the
+    # stored/served type comes from the bytes (stored-XSS prevention).
+    mime = sniff_cover_media_type(cover_bytes)
+    if mime is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Cover file is not a supported image (use JPG, PNG, or WebP)",
+        )
     updated = runtime.draft_service.update(
         draft_id,
         {"cover_bytes": cover_bytes, "cover_image_path": None, "cover_image_mime": mime},
@@ -294,6 +341,40 @@ def commit_draft(
     try:
         overrides = dict(payload.overrides or {})
         base_settings = runtime.settings_service.get_all()
+        if not runtime.local_machine:
+            # Remote mode: every possible source of the commit output
+            # folder (request overrides, draft options, saved settings)
+            # must stay inside the operator's filesystem jail, and the
+            # host Desktop is not a writable target.
+            draft_for_check = runtime.draft_service.get(draft_id)
+            draft_options = (
+                dict(draft_for_check.options or {})
+                if draft_for_check is not None
+                else {}
+            )
+            save_modes = {
+                str(overrides.get("save_mode") or ""),
+                str(draft_options.get("save_mode") or ""),
+                str(base_settings.get("save_mode") or ""),
+            }
+            if "save_to_desktop" in save_modes and (
+                overrides.get("save_mode") == "save_to_desktop"
+                or draft_options.get("save_mode") == "save_to_desktop"
+                or (
+                    not overrides.get("save_mode")
+                    and not draft_options.get("save_mode")
+                    and base_settings.get("save_mode") == "save_to_desktop"
+                )
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="save_to_desktop is not available in remote mode",
+                )
+            for source in (overrides, draft_options, base_settings):
+                for key in ("output_folder", "default_output_folder"):
+                    candidate = source.get(key)
+                    if candidate:
+                        resolve_allowed_path(str(candidate), runtime)
         if not overrides.get("output_folder") and overrides.get("save_mode", base_settings.get("save_mode")) == "save_next_to_input":
             # Ensure browser uploads also respect runtime.outputs_dir when user has no output/book folder configured
             if not base_settings.get("default_output_folder") and not (base_settings.get("book_folders") or []):

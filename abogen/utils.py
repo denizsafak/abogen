@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import warnings
+import zipfile
 from contextlib import contextmanager
 from threading import Thread
 from typing import Dict, Optional
@@ -189,8 +190,10 @@ def detect_encoding(file_path):
     except ImportError:  # pragma: no cover - optional dependency
         charset_normalizer = None  # type: ignore[assignment]
 
+    # Encoding detection only needs a sample; reading a whole (possibly
+    # multi-GB) book into RAM just to guess its encoding is wasteful.
     with open(file_path, "rb") as f:
-        raw_data = f.read()
+        raw_data = f.read(1024 * 1024)
     detected_encoding = None
     for detectors in (charset_normalizer, chardet):
         if detectors is None:
@@ -204,6 +207,40 @@ def detect_encoding(file_path):
             break
     encoding = detected_encoding if detected_encoding else "utf-8"
     return encoding.lower()
+
+
+# EPUB decompression-bomb guardrails. ebooklib's read_epub loads every
+# manifest entry fully decompressed into RAM, so a small crafted EPUB
+# could otherwise exhaust memory. Caps are generous for legitimate
+# books (large image-heavy EPUBs included) while stopping bombs.
+EPUB_MAX_ENTRIES = 10_000
+EPUB_MAX_ENTRY_BYTES = 1024 * 1024 * 1024
+EPUB_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
+
+
+def validate_epub_archive(path) -> None:
+    """Raise ValueError when an EPUB zip exceeds sane size limits.
+
+    Non-file paths (e.g. extracted EPUB directories) are skipped -
+    callers that accept directories reject them separately.
+    """
+    file_path = os.fspath(path)
+    if not os.path.isfile(file_path):
+        return
+    try:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            infos = zf.infolist()
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise ValueError("Invalid EPUB archive") from exc
+    if len(infos) > EPUB_MAX_ENTRIES:
+        raise ValueError("EPUB archive has too many entries")
+    total = 0
+    for info in infos:
+        if info.file_size > EPUB_MAX_ENTRY_BYTES:
+            raise ValueError("EPUB archive contains an oversized entry")
+        total += info.file_size
+        if total > EPUB_MAX_TOTAL_BYTES:
+            raise ValueError("EPUB archive decompresses to too much data")
 
 
 def get_resource_path(package, resource):
@@ -582,9 +619,34 @@ def load_config():
 
 
 def save_config(config):
+    """Persist ``config.json`` atomically with owner-only permissions.
+
+    The file holds integration secrets (LLM key, Audiobookshelf token,
+    Calibre password), so it is written via a 0600 temp file in the same
+    directory and ``os.replace``d into place - never truncated in place
+    with default (potentially world-readable) permissions.
+    """
     try:
-        with open(get_user_config_path(), "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2)
+        path = get_user_config_path()
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp_path = f"{path}.{os.getpid()}.tmp"
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(config, f, indent=2)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+        os.replace(tmp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     except Exception:
         pass
 

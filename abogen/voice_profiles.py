@@ -38,6 +38,10 @@ def save_profiles(profiles):
     with open(path, "w", encoding="utf-8") as f:
         # always save with abogen_voice_profiles wrapper
         json.dump({"abogen_voice_profiles": profiles}, f, indent=2)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def delete_profile(name):

@@ -13,6 +13,14 @@ from pathlib import Path
 from typing import Iterable, List, Optional
 
 
+# Pinned Kokoro weights revision (hexgrad/Kokoro-82M main as of
+# 2025-04-10). Abogen's own downloads always pass this revision so a
+# later upstream change cannot silently swap model/config/voice files
+# for existing installs. Bump deliberately, with a changelog note.
+KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
+KOKORO_REPO_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987"
+
+
 def _user_home_dir() -> Path:
     home = os.environ.get("HOME")
     if home:
@@ -265,6 +273,8 @@ def resolve_supertonic_cache_dir(settings_dir: Optional[Path] = None) -> Path:
 
 
 __all__ = [
+    "KOKORO_REPO_ID",
+    "KOKORO_REPO_REVISION",
     "find_cached_hf_file",
     "find_cached_supertonic_dir",
     "is_supertonic_dir_populated",

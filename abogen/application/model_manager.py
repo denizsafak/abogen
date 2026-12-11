@@ -13,11 +13,14 @@ from dataclasses import asdict, dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from abogen.application.events import EventBus, ModelDownloadEvent
-from abogen.domain.model_paths import find_cached_hf_file
+from abogen.domain.model_paths import (
+    KOKORO_REPO_ID,
+    KOKORO_REPO_REVISION,
+    find_cached_hf_file,
+)
 from abogen.spacy_utils import SPACY_MODELS
 from abogen.tts_plugin.utils import get_voices
 
-KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
 KOKORO_MODEL_FILES = ("kokoro-v1_0.pth", "config.json")
 
 
@@ -101,7 +104,11 @@ class ModelManager:
                 lambda repo_id, filename: find_cached_hf_file(repo_id, filename) is not None
             )
             dl_fn = self._hf_download or (
-                lambda repo_id, filename: hf_hub_download(repo_id=repo_id, filename=filename)
+                lambda repo_id, filename: hf_hub_download(
+                    repo_id=repo_id,
+                    filename=filename,
+                    revision=KOKORO_REPO_REVISION if repo_id == KOKORO_REPO_ID else None,
+                )
             )
             return cache_fn, dl_fn
         except Exception:

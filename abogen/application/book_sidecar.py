@@ -53,14 +53,25 @@ def _rel_or_str(target: Optional[Path], base_dir: Path) -> Optional[str]:
 
 
 def _resolve_sibling(raw_value: Any, base_dir: Path) -> Optional[Path]:
+    """Resolve a sidecar-referenced sibling file, contained to ``base_dir``.
+
+    A malicious sidecar (``<stem>.abogen.json`` shipped with a downloaded
+    book bundle) must not be able to point cover/subtitle/epub paths at
+    arbitrary files on disk: absolute paths and ``../`` escapes are
+    rejected, and symlink targets are resolved before the check.
+    """
     if not raw_value:
         return None
     candidate = Path(str(raw_value))
     if not candidate.is_absolute():
         candidate = base_dir / candidate
     try:
-        if candidate.is_file():
-            return candidate
+        resolved_base = base_dir.resolve()
+        resolved = candidate.resolve()
+        if resolved != resolved_base and not resolved.is_relative_to(resolved_base):
+            return None
+        if resolved.is_file():
+            return resolved
     except OSError:
         return None
     return None

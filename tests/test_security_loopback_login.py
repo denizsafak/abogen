@@ -12,7 +12,11 @@ from __future__ import annotations
 import asyncio
 from typing import List, Optional, Tuple
 
-from abogen.adapters.http.security import AbogenSecurityMiddleware, SecurityConfig
+from abogen.adapters.http.security import (
+    AbogenSecurityMiddleware,
+    SecurityConfig,
+    derive_session_value,
+)
 
 TOKEN = "test-launch-token-0123456789abcdef"
 
@@ -98,7 +102,10 @@ def test_loopback_entry_reissues_cookie_after_clear() -> None:
     assert status == 200
     cookie = _set_cookie(headers)
     assert cookie is not None
-    assert cookie.startswith(f"abogen_session={TOKEN}")
+    # The minted cookie carries the derived session value, never the
+    # master launch token itself.
+    assert cookie.startswith(f"abogen_session={derive_session_value(TOKEN)}")
+    assert f"abogen_session={TOKEN}" not in cookie
     assert "Max-Age=31536000" in cookie
     assert "HttpOnly" in cookie
 
@@ -112,7 +119,9 @@ def test_loopback_deep_link_and_stale_cookie_self_heal() -> None:
     status, headers = _run(_scope("/", cookie="stale-old-token"))
     assert status == 200
     cookie = _set_cookie(headers)
-    assert cookie is not None and cookie.startswith(f"abogen_session={TOKEN}")
+    assert cookie is not None and cookie.startswith(
+        f"abogen_session={derive_session_value(TOKEN)}"
+    )
 
 
 def test_loopback_valid_cookie_is_not_reissued() -> None:

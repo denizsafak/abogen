@@ -50,6 +50,14 @@ const KOKORO_CODE_TO_ISO: Record<string, { code: string; label: string }> = {
 };
 
 /**
+ * True when a provider descriptor describes a user-configured API
+ * provider rather than a built-in local engine.
+ */
+export function isApiProvider(provider?: ProviderDescriptor | null): boolean {
+  return Boolean(provider && (provider.source === "api" || provider.kind === "openai-compatible"));
+}
+
+/**
  * Normalize provider display labels into calm human-readable names.
  */
 export function formatProviderName(provider: ProviderDescriptor): string {

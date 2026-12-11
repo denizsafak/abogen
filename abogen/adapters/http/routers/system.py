@@ -112,6 +112,11 @@ def list_fs(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     children.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
+    # Bound the response (and the stat calls) for huge directories.
+    _FS_LIST_LIMIT = 2000
+    truncated = len(children) > _FS_LIST_LIMIT
+    if truncated:
+        children = children[:_FS_LIST_LIMIT]
     for child in children:
         if child.name.startswith("."):
             continue
@@ -138,7 +143,9 @@ def list_fs(
         ):
             parent = str(target.parent)
 
-    return FsListResponse(path=str(target), parent=parent, entries=entries)
+    return FsListResponse(
+        path=str(target), parent=parent, entries=entries, truncated=truncated
+    )
 
 
 class MkdirRequest(BaseModel):

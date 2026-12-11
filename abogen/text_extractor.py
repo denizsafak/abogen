@@ -407,6 +407,9 @@ def _extract_epub(path: Path) -> ExtractionResult:
 
 class EpubExtractor:
     def __init__(self, path: Path) -> None:
+        from abogen.utils import validate_epub_archive
+
+        validate_epub_archive(path)
         self.path = path
         self.book = epub.read_epub(str(path))
         self.doc_content: Dict[str, str] = {}

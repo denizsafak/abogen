@@ -40,14 +40,52 @@ def _get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
 
 
+def _library_roots(runtime: AppRuntime) -> List[Path]:
+    """Configured book folders a progress write may target.
+
+    In remote mode only folders inside the operator filesystem jail
+    count, so this endpoint cannot create sidecars next to arbitrary
+    files on the host.
+    """
+    folders = configured_book_folders(runtime.settings_service.get_all())
+    roots: List[Path] = []
+    for folder in folders:
+        try:
+            resolved = Path(folder).expanduser().resolve()
+        except OSError:
+            continue
+        if not runtime.local_machine:
+            jail = [Path(r).resolve() for r in runtime.fs_roots]
+            if not any(
+                resolved == root or resolved.is_relative_to(root) for root in jail
+            ):
+                continue
+        roots.append(resolved)
+    return roots
+
+
 def _resolve_audio_path_for_progress(
     runtime: AppRuntime,
     payload: ProgressUpsertRequest,
 ) -> Optional[Path]:
     if payload.audio_path:
+        from abogen.application.book_folders import SUPPORTED_AUDIO_EXTENSIONS
+
         p = Path(payload.audio_path).expanduser()
-        if p.is_file():
-            return p
+        try:
+            resolved = p.resolve()
+            inside = any(
+                resolved == root or resolved.is_relative_to(root)
+                for root in _library_roots(runtime)
+            )
+        except OSError:
+            inside = False
+        if (
+            inside
+            and resolved.is_file()
+            and resolved.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+        ):
+            return resolved
 
     job_id = (payload.job_id or "").strip()
     if not job_id and payload.book_id.startswith("job:"):
@@ -58,7 +96,7 @@ def _resolve_audio_path_for_progress(
             return Path(job.result.audio_path)
 
     # Search configured folders for matching book_id
-    folders = configured_book_folders(runtime.settings_service.get_all())
+    folders = [str(p) for p in _library_roots(runtime)]
     if folders:
         scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
         for item in scan.books:
@@ -68,7 +106,7 @@ def _resolve_audio_path_for_progress(
 
 
 def _collect_folder_progress(runtime: AppRuntime) -> Dict[str, Dict[str, Any]]:
-    folders = configured_book_folders(runtime.settings_service.get_all())
+    folders = [str(p) for p in _library_roots(runtime)]
     items: Dict[str, Dict[str, Any]] = {}
     if folders:
         scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
@@ -173,7 +211,7 @@ async def delete_progress(book_id: str, request: Request) -> Dict[str, Any]:
             deleted = True
 
     def _clear_sidecar() -> bool:
-        folders = configured_book_folders(runtime.settings_service.get_all())
+        folders = [str(p) for p in _library_roots(runtime)]
         if not folders:
             return False
         scan = scan_book_folders_detailed(folders, kind_filter="audiobook")

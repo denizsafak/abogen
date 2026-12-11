@@ -1346,6 +1346,16 @@ export function SettingsPage({
                     </div>
                   </div>
 
+                  <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+                    Privacy notice: Cloud API providers receive your book&apos;s text (in
+                    chunks) and your API key every time you synthesize with them, and may
+                    log or retain that text under their own privacy policy. Local servers
+                    (for example a Kokoro-FastAPI or Speaches instance on your own machine
+                    or LAN) keep the text inside your network. Built-in offline engines
+                    never send book text anywhere; downloading their models or voices
+                    contacts Hugging Face with only the model names (no book text).
+                  </p>
+
                   {/* API Providers: same single-column hairline list design
                       as Local Voice Engines below. Every preset gets a row
                       (Configure while unconfigured); configured ones show a

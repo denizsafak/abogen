@@ -49,6 +49,7 @@ class FsListResponse(BaseModel):
     path: str
     parent: Optional[str] = None
     entries: List[FsEntry]
+    truncated: bool = False
 
 
 # ─── Jobs ────────────────────────────────────────────────────────────

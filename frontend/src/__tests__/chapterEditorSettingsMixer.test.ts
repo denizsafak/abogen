@@ -339,3 +339,45 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   const primitives = readSrc("../components/ui/primitives.tsx");
   assert.ok(primitives.includes("export function ListRow"), "ListRow is defined once in primitives");
 });
+
+test("external API privacy notice lives only in Providers & Models", () => {
+  // The single grey notice in the Providers & Models settings section
+  // is the one place users are told that cloud providers receive book
+  // text; notices must not be repeated across other surfaces.
+  const settings = readSrc("../pages/SettingsPage.tsx");
+  assert.ok(
+    settings.includes("Cloud API providers receive your book"),
+    "providers section carries the grey privacy text",
+  );
+  assert.ok(!settings.includes("<PrivacyNotice"), "no notice callouts elsewhere in Settings");
+
+  const providerModal = readSrc("../components/models/ApiProviderModal.tsx");
+  assert.ok(!providerModal.includes("PrivacyNotice"), "provider modal carries no notice");
+
+  const studio = readSrc("../pages/NewAudiobookPage.tsx");
+  assert.ok(!studio.includes("PrivacyNotice"), "studio intake carries no notice");
+});
+
+test("API voices carry the green API badge in picker and selected-voice labels", () => {
+  const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
+  assert.ok(catalog.includes("ApiVoiceBadge"), "catalog renders the shared API badge");
+  assert.ok(
+    !catalog.includes('v.providerKind === "openai-compatible" &&'),
+    "no per-voice badge on rows under provider groups (the group header already marks API)",
+  );
+
+  const panel = readSrc("../components/studio/BookSettingsPanel.tsx");
+  assert.ok(panel.includes("isApiProvider(activeProvider)"), "studio narrator label detects API provider");
+  assert.ok(panel.includes("<ApiVoiceBadge />"), "studio narrator label shows the badge");
+  assert.ok(
+    panel.indexOf("<GenderIcon gender={activeVoice.gender}") < panel.indexOf("<ApiVoiceBadge />"),
+    "studio badge sits after the gender icon",
+  );
+
+  const reader = readSrc("../components/reader/ReaderView.tsx");
+  assert.ok(reader.includes("listenOnlyVoiceIsApi"), "reader accepts the API flag for its voice label");
+  assert.ok(reader.includes("<ApiVoiceBadge />"), "reader voice label shows the badge");
+
+  const icons = readSrc("../components/voices/VoiceIcons.tsx");
+  assert.ok(icons.includes("export function ApiVoiceBadge"), "shared badge component exists");
+});

@@ -1431,6 +1431,22 @@ class ConversionThread(QThread):
             )
             args = build_ffmpeg_metadata_args(metadata, actual_filename)
             cover_path = metadata.get("cover_path")
+            if cover_path:
+                # The cover tag comes from book text: only honor an
+                # image file sitting next to the book itself, never an
+                # arbitrary path elsewhere on disk (which would embed
+                # a private local image into a shared output, or hang
+                # ffmpeg on a FIFO).
+                candidate = Path(str(cover_path)).expanduser().resolve()
+                book_dir = Path(str(filename)).expanduser().resolve().parent
+                if (
+                    candidate.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}
+                    or not candidate.is_relative_to(book_dir)
+                    or not candidate.is_file()
+                ):
+                    cover_path = None
+                else:
+                    cover_path = str(candidate)
             return args, cover_path
         except Exception as e:
             self.log_updated.emit(

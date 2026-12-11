@@ -48,19 +48,33 @@ def _get_folders(runtime: AppRuntime) -> List[str]:
     return configured_book_folders(runtime.settings_service.get_all())
 
 
-def _ensure_roots_include(runtime: AppRuntime, folder_path: Path) -> None:
-    try:
-        resolved = folder_path.resolve()
-    except OSError:
-        return
-    if all(Path(r).resolve() != resolved for r in runtime.fs_roots):
-        runtime.fs_roots.append(resolved)
+def _jailed_folders(runtime: AppRuntime, folders: List[str]) -> List[str]:
+    """Configured book folders usable in this mode.
+
+    In remote (non-local) mode the filesystem jail is anchored to the
+    operator-supplied ``fs_roots`` (uploads/outputs/media roots from the
+    environment). Book folders are settings data an API caller can
+    PATCH, so they must never *expand* the jail: folders outside the
+    roots are ignored rather than appended to ``runtime.fs_roots``.
+    """
+    if runtime.local_machine:
+        return list(folders)
+    roots = [Path(r).resolve() for r in runtime.fs_roots]
+    usable: List[str] = []
+    for item in folders:
+        try:
+            resolved = Path(item).expanduser().resolve()
+        except OSError:
+            continue
+        if any(resolved == root or resolved.is_relative_to(root) for root in roots):
+            usable.append(item)
+    return usable
 
 
 @router.get("/folders")
 async def list_book_folders(request: Request) -> Dict[str, Any]:
     runtime = _get_runtime(request)
-    folders = _get_folders(runtime)
+    folders = _jailed_folders(runtime, _get_folders(runtime))
     infos = await asyncio.to_thread(summarize_book_folders, folders)
     return {"folders": [info.to_dict() for info in infos]}
 
@@ -79,7 +93,6 @@ async def add_book_folder(payload: AddBookFolderRequest, request: Request) -> Di
     if resolved_str not in current:
         current.append(resolved_str)
         runtime.settings_service.update({"book_folders": current})
-    _ensure_roots_include(runtime, target)
     runtime.event_bus.publish(LibraryChangedEvent(reason="folders_updated"))
     infos = await asyncio.to_thread(summarize_book_folders, current)
     return {"folders": [info.to_dict() for info in infos]}
@@ -108,14 +121,7 @@ async def list_folder_books(
     kind: Optional[str] = Query(default=None),
 ) -> Dict[str, Any]:
     runtime = _get_runtime(request)
-    folders = _get_folders(runtime)
-    for item in folders:
-        p = Path(item).expanduser()
-        try:
-            if p.is_dir():
-                _ensure_roots_include(runtime, p)
-        except OSError:
-            pass
+    folders = _jailed_folders(runtime, _get_folders(runtime))
     scan = await asyncio.to_thread(
         scan_book_folders_detailed,
         folders,
@@ -130,9 +136,8 @@ async def list_folder_books(
 
 
 def _get_allowed_library_roots(runtime: AppRuntime) -> List[Path]:
-    raw_folders = _get_folders(runtime)
     roots: List[Path] = []
-    for f in raw_folders:
+    for f in _jailed_folders(runtime, _get_folders(runtime)):
         try:
             roots.append(Path(f).expanduser().resolve())
         except OSError:
@@ -156,14 +161,7 @@ async def list_library_books(
 ) -> Dict[str, Any]:
     """Dynamically scan ONLY the user's configured Main Book Folders using ``.abogen.json``."""
     runtime = _get_runtime(request)
-    folders = _get_folders(runtime)
-    for item in folders:
-        p = Path(item).expanduser()
-        try:
-            if p.is_dir():
-                _ensure_roots_include(runtime, p)
-        except OSError:
-            pass
+    folders = _jailed_folders(runtime, _get_folders(runtime))
 
     scan = await asyncio.to_thread(
         scan_book_folders_detailed,
@@ -302,10 +300,19 @@ def _locate_folder_cover(
                 for k in tags.keys():
                     if str(k).startswith("APIC"):
                         apic = tags[k]
+                        declared = (getattr(apic, "mime", "") or "").lower()
+                        # Never trust the tag-declared MIME type: a crafted
+                        # audiobook could declare text/html and get script
+                        # execution on direct navigation to the cover URL.
+                        media_type = (
+                            declared
+                            if declared in _COVER_MEDIA_TYPES
+                            else "application/octet-stream"
+                        )
                         return (
                             None,
                             bytes(getattr(apic, "data", b"")),
-                            getattr(apic, "mime", "image/jpeg") or "image/jpeg",
+                            media_type,
                         )
         except Exception:
             pass
@@ -314,7 +321,9 @@ def _locate_folder_cover(
         try:
             from ebooklib import epub
             from abogen.domain.metadata_extraction import extract_book_metadata_epub
+            from abogen.utils import validate_epub_archive
 
+            validate_epub_archive(candidate)
             book = epub.read_epub(str(candidate))
             meta = extract_book_metadata_epub(book)
             cover_bytes = meta.get("cover_image")
@@ -324,6 +333,20 @@ def _locate_folder_cover(
             pass
 
     return None
+
+
+_COVER_MEDIA_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+}
+
+
+def _safe_cover_media_type(declared: Optional[str]) -> str:
+    normalized = (declared or "").lower()
+    return normalized if normalized in _COVER_MEDIA_TYPES else "application/octet-stream"
 
 
 @router.get("/folders/cover")
@@ -338,8 +361,12 @@ def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
         raise HTTPException(status_code=404, detail="Cover image not found")
 
     file_path, image_bytes, media_type = cover
+    media_type = _safe_cover_media_type(media_type)
     if file_path is not None:
-        return FileResponse(file_path, media_type=media_type)
+        # Re-jail the resolved file (sidecar pointers and symlinks must
+        # stay inside the configured book folders) like audio/epub do.
+        jailed = _assert_inside_library_roots(Path(file_path), runtime)
+        return FileResponse(jailed, media_type=media_type)
     return Response(content=image_bytes or b"", media_type=media_type)
 
 
@@ -370,26 +397,34 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
     author = str(sidecar.get("author") or "")
     chapters = list(sidecar.get("chapters") or [])
 
+    def _inside_library(candidate_path: Path) -> Optional[Path]:
+        """Resolved path when it (and any symlink target) stays inside
+        the configured book folders; sidecar pointers get no free pass."""
+        try:
+            return _assert_inside_library_roots(candidate_path, runtime)
+        except HTTPException:
+            return None
+
     subtitle_path: Optional[Path] = None
     if sidecar.get("subtitle_path"):
-        sp = Path(sidecar["subtitle_path"])
-        if sp.is_file():
+        sp = _inside_library(Path(sidecar["subtitle_path"]))
+        if sp is not None and sp.is_file():
             subtitle_path = sp
     if subtitle_path is None:
         for ext in (".srt", ".vtt", ".ass"):
-            sib = candidate.with_suffix(ext)
-            if sib.is_file():
+            sib = _inside_library(candidate.with_suffix(ext))
+            if sib is not None and sib.is_file():
                 subtitle_path = sib
                 break
 
     epub_path: Optional[Path] = None
     if sidecar.get("epub_path"):
-        ep = Path(sidecar["epub_path"])
-        if ep.is_file():
+        ep = _inside_library(Path(sidecar["epub_path"]))
+        if ep is not None and ep.is_file():
             epub_path = ep
     if epub_path is None:
-        sib_ep = candidate.with_suffix(".epub")
-        if sib_ep.is_file():
+        sib_ep = _inside_library(candidate.with_suffix(".epub"))
+        if sib_ep is not None and sib_ep.is_file():
             epub_path = sib_ep
 
     cues: List[Dict[str, Any]] = []

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import dataclasses
 import html
 import re
@@ -12,6 +13,13 @@ from typing import Any, Deque, Dict, Iterable, Iterator, List, Mapping, Optional
 from urllib.parse import quote, urljoin, urlparse
 
 import httpx
+
+from abogen.domain.url_guard import (
+    assert_fetch_url,
+    is_blocked_host,
+    same_origin,
+    validate_base_url,
+)
 
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
@@ -154,15 +162,17 @@ class CalibreOPDSClient:
     ) -> None:
         if not base_url:
             raise ValueError("Calibre OPDS base URL is required")
-        normalized = base_url.strip()
-        if not normalized:
-            raise ValueError("Calibre OPDS base URL is required")
+        normalized = validate_base_url(
+            base_url, field="Calibre OPDS base URL"
+        )
         # Store the original URL without forcing a trailing slash.
         # Some servers (e.g., Booklore) return 404 for URLs with trailing slashes.
         self._base_url = normalized.rstrip("/")
-        self._auth = None
-        if username:
-            self._auth = httpx.BasicAuth(username, password or "")
+        # Credentials are attached per-request only to the configured
+        # origin (see _fetch_bounded), never by a shared client auth to
+        # whatever absolute href a feed or caller supplies.
+        self._username = username or None
+        self._password = password or ""
         self._timeout = timeout
         self._verify = verify
         self._headers = {
@@ -177,11 +187,24 @@ class CalibreOPDSClient:
         cleaned = _TAG_STRIP_RE.sub("", value)
         return html.unescape(cleaned).strip() or None
 
-    def _make_url(self, href: Optional[str]) -> str:
+    def _make_url(self, href: Optional[str], *, allow_cross_origin: bool = False) -> str:
         if not href:
             return self._base_url
         href = href.strip()
         if href.startswith("http://") or href.startswith("https://"):
+            # Absolute hrefs come from callers (the ?href= feed/import
+            # parameters) and from remotely served feeds. Without an
+            # origin lock they are an SSRF primitive that also carries
+            # the configured catalogue credentials to arbitrary hosts.
+            parsed_absolute = urlparse(href)
+            if is_blocked_host(parsed_absolute.hostname or ""):
+                raise CalibreOPDSError(
+                    "OPDS link points to a blocked metadata/link-local address"
+                )
+            if not allow_cross_origin and not same_origin(href, self._base_url):
+                raise CalibreOPDSError(
+                    "OPDS link points outside the configured catalogue origin"
+                )
             return href
         if href.startswith("/"):
             # Absolute path - join with origin only
@@ -197,19 +220,82 @@ class CalibreOPDSClient:
         base_with_slash = self._base_url if self._base_url.endswith("/") else f"{self._base_url}/"
         return urljoin(base_with_slash, href)
 
+    _MAX_FEED_BYTES = 10 * 1024 * 1024
+    _MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
+
     def _open_client(self) -> httpx.Client:
+        # No client-level auth: credentials are attached per request
+        # by _fetch_bounded only for same-origin targets.
         return httpx.Client(
-            auth=self._auth,
             headers=dict(self._headers),
             timeout=self._timeout,
             verify=self._verify,
         )
 
+    def _fetch_bounded(
+        self,
+        client: httpx.Client,
+        target: str,
+        *,
+        params: Optional[Mapping[str, Any]] = None,
+        max_bytes: int = _MAX_FEED_BYTES,
+        require_same_origin: bool = True,
+    ) -> httpx.Response:
+        """GET with manual redirect handling, a size cap, and
+        same-origin-only credential attachment."""
+        base_for_check = self._base_url if require_same_origin else None
+        try:
+            current = assert_fetch_url(target, base_for_check)
+        except ValueError as exc:
+            raise CalibreOPDSError(str(exc)) from exc
+        for hop in range(6):
+            headers: Dict[str, str] = {}
+            if self._username and same_origin(current, self._base_url):
+                token = base64.b64encode(
+                    f"{self._username}:{self._password}".encode("utf-8")
+                ).decode("ascii")
+                headers["Authorization"] = f"Basic {token}"
+            with client.stream(
+                "GET",
+                current,
+                params=params if hop == 0 else None,
+                headers=headers or None,
+                follow_redirects=False,
+            ) as response:
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        return httpx.Response(
+                            response.status_code,
+                            content=response.read(),
+                            headers=response.headers,
+                        )
+                    try:
+                        current = assert_fetch_url(
+                            urljoin(current, location), base_for_check
+                        )
+                    except ValueError as exc:
+                        raise CalibreOPDSError(str(exc)) from exc
+                    continue
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > max_bytes:
+                        raise CalibreOPDSError(
+                            "Calibre OPDS response exceeded the size limit"
+                        )
+                return httpx.Response(
+                    response.status_code,
+                    content=bytes(body),
+                    headers=response.headers,
+                )
+        raise CalibreOPDSError("Calibre OPDS request redirected too many times")
+
     def fetch_feed(self, href: Optional[str] = None, *, params: Optional[Mapping[str, Any]] = None) -> OPDSFeed:
         target = self._make_url(href)
         try:
             with self._open_client() as client:
-                response = client.get(target, params=params, follow_redirects=True)
+                response = self._fetch_bounded(client, target, params=params)
                 response.raise_for_status()
         except httpx.HTTPStatusError as exc:  # pragma: no cover - thin wrapper
             raise CalibreOPDSError(f"Calibre OPDS request failed: {exc.response.status_code}") from exc
@@ -222,7 +308,7 @@ class CalibreOPDSClient:
         target = self._make_url(href)
         try:
             with self._open_client() as client:
-                response = client.get(target, follow_redirects=True)
+                response = self._fetch_bounded(client, target)
                 response.raise_for_status()
             
             # Simple XML parsing to find the Url template
@@ -406,7 +492,10 @@ class CalibreOPDSClient:
             href = (next_link.href or "").strip()
             if not href:
                 break
-            absolute = self._make_url(href)
+            try:
+                absolute = self._make_url(href)
+            except CalibreOPDSError:
+                break
             if absolute in visited:
                 break
             visited.add(absolute)
@@ -509,7 +598,10 @@ class CalibreOPDSClient:
             href = (link.href or "").strip()
             if not href:
                 return
-            absolute = self._make_url(href)
+            try:
+                absolute = self._make_url(href)
+            except CalibreOPDSError:
+                return
             if absolute in queued or absolute in visited:
                 return
             queued.add(absolute)
@@ -545,10 +637,19 @@ class CalibreOPDSClient:
     def download(self, href: str) -> DownloadedResource:
         if not href:
             raise ValueError("Download link missing")
-        target = self._make_url(href)
+        # Acquisition links may legitimately live on another host
+        # (e.g. a public-domain archive); cross-origin downloads are
+        # allowed but never carry catalogue credentials, and
+        # metadata/link-local targets stay blocked.
+        target = self._make_url(href, allow_cross_origin=True)
         try:
             with self._open_client() as client:
-                response = client.get(target, follow_redirects=True)
+                response = self._fetch_bounded(
+                    client,
+                    target,
+                    max_bytes=self._MAX_DOWNLOAD_BYTES,
+                    require_same_origin=False,
+                )
                 response.raise_for_status()
         except httpx.HTTPStatusError as exc:  # pragma: no cover - thin wrapper
             raise CalibreOPDSError(
@@ -590,6 +691,10 @@ class CalibreOPDSClient:
         return ""
 
     def _parse_feed(self, xml_payload: str, *, base_url: str) -> OPDSFeed:
+        # OPDS feeds never need a DTD; reject internal-subset DOCTYPEs
+        # outright instead of relying on expat's entity-expansion caps.
+        if re.search(r"<!DOCTYPE[^>]*\[", xml_payload[:4096]):
+            raise CalibreOPDSError("OPDS feed contains a DTD internal subset")
         try:
             root = ET.fromstring(xml_payload)
         except ET.ParseError as exc:

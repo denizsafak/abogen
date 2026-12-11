@@ -1,3 +1,4 @@
+import html
 import re
 import base64
 from bs4 import BeautifulSoup, NavigableString
@@ -910,18 +911,20 @@ class HandlerDialog(QDialog):
                 )
                 html_content += "width='300' style='object-fit: contain;' /></div>"
             except Exception as e:
-                html_content += f"<p>Error displaying cover image: {str(e)}</p>"
+                html_content += f"<p>Error displaying cover image: {html.escape(str(e))}</p>"
 
+        # Book metadata is attacker-controlled (crafted EPUB/PDF):
+        # escape everything interpolated into preview HTML.
         title = self.book_metadata.get("title")
         if title:
             html_content += (
-                f"<h2 style='text-align: center;'>{title}</h2>"
+                f"<h2 style='text-align: center;'>{html.escape(str(title))}</h2>"
             )
 
         authors = self.book_metadata.get("authors")
         if authors:
-            authors_text = ", ".join(authors)
-            html_content += f"<p style='text-align: center; font-style: italic;'>By {authors_text}</p>"
+            authors_text = ", ".join(str(a) for a in authors)
+            html_content += f"<p style='text-align: center; font-style: italic;'>By {html.escape(authors_text)}</p>"
 
         publisher = self.book_metadata.get("publisher")
         pub_year = self.book_metadata.get("publication_year")
@@ -929,9 +932,9 @@ class HandlerDialog(QDialog):
         if publisher or pub_year:
             pub_info = []
             if publisher:
-                pub_info.append(f"Published by {publisher}")
+                pub_info.append(f"Published by {html.escape(str(publisher))}")
             if pub_year:
-                pub_info.append(f"Year: {pub_year}")
+                pub_info.append(f"Year: {html.escape(str(pub_year))}")
             html_content += f"<p style='text-align: center;'>{' | '.join(pub_info)}</p>"
 
         html_content += "<hr/>"
@@ -940,7 +943,7 @@ class HandlerDialog(QDialog):
         if description:
             # Use pre-compiled pattern for better performance
             desc = _HTML_TAG_PATTERN.sub("", description)
-            html_content += f"<h3>Description:</h3><p>{desc}</p>"
+            html_content += f"<h3>Description:</h3><p>{html.escape(desc)}</p>"
 
         if self.parser.file_type == "pdf":
             # Access pdf_doc from parser if available

@@ -259,11 +259,15 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
       );
     }
 
-    const activeVoiceMeta = providers
-      .find((p) => p.id === listenSession.tts_provider)
-      ?.voices.find((v) => v.id === listenSession.voice);
+    const activeProvider = providers.find((p) => p.id === listenSession.tts_provider);
+    const activeVoiceMeta = activeProvider?.voices.find(
+      (v) => v.id === listenSession.voice,
+    );
     const listenVoiceLabel =
       activeVoiceMeta?.display_name || listenSession.voice;
+    const listenVoiceIsApi =
+      activeProvider?.source === "api" ||
+      activeProvider?.kind === "openai-compatible";
 
     return (
       <>
@@ -275,6 +279,7 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
           isListenOnly
           listenOnlyActiveCueId={listenCursor}
           listenOnlyVoiceLabel={listenVoiceLabel}
+          listenOnlyVoiceIsApi={listenVoiceIsApi}
           playing={playing}
           waitingForChunk={waitingForChunk}
           currentTime={listenSentenceTime}

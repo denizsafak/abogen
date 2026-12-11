@@ -41,6 +41,34 @@ class VoiceCache:
         return self.contains(voice_spec)
 
 
+def validate_voice_spec(voice_spec: str) -> str:
+    """Reject voice specs that would be treated as local file paths.
+
+    Upstream, a plain Kokoro voice ending in ``.pt`` is ``torch.load``ed
+    from that path and a Supertonic voice ending in ``.json`` is read
+    from disk. Voice names arriving over the HTTP API must be catalog
+    names (or ``,``-mixed catalog names, or ``*`` formulas whose terms
+    are allowlisted in voice_formulas), never filesystem paths.
+    """
+    spec = str(voice_spec or "")
+    if "*" in spec:
+        return spec
+    for token in spec.split(","):
+        name = token.strip()
+        if not name:
+            continue
+        if (
+            "/" in name
+            or "\\" in name
+            or ".." in name
+            or name.lower().endswith((".pt", ".pth", ".json"))
+        ):
+            raise ValueError(
+                f"Invalid voice name {name!r}: voices are catalog names, not file paths"
+            )
+    return spec
+
+
 def resolve_voice(
     voice_spec: str,
     pipeline: Any,
@@ -63,6 +91,8 @@ def resolve_voice(
     Returns:
         Loaded voice tensor (for formulas) or voice name string.
     """
+    validate_voice_spec(voice_spec)
+
     # Check cache first
     if cache and cache.contains(voice_spec):
         return cache.get(voice_spec)
@@ -109,6 +139,8 @@ def load_voice_cached(
                 return cache.get(voice_name)
         elif voice_name in cache:
             return cache[voice_name]
+
+    validate_voice_spec(voice_name)
 
     # Load voice
     if "*" in voice_name:
