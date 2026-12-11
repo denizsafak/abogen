@@ -41,7 +41,7 @@ class VoiceCache:
         return self.contains(voice_spec)
 
 
-def validate_voice_spec(voice_spec: str) -> str:
+def validate_voice_spec(voice_spec: Any) -> Any:
     """Reject voice specs that would be treated as local file paths.
 
     Upstream, a plain Kokoro voice ending in ``.pt`` is ``torch.load``ed
@@ -49,7 +49,14 @@ def validate_voice_spec(voice_spec: str) -> str:
     from disk. Voice names arriving over the HTTP API must be catalog
     names (or ``,``-mixed catalog names, or ``*`` formulas whose terms
     are allowlisted in voice_formulas), never filesystem paths.
+
+    Non-string specs (already-resolved voice tensors from the formula
+    path) pass through untouched: they were produced by our own
+    allowlisted formula resolution, never named by a caller as a path.
+    This check must never evaluate a tensor as a boolean/string.
     """
+    if not isinstance(voice_spec, str):
+        return voice_spec
     spec = str(voice_spec or "")
     if "*" in spec:
         return spec

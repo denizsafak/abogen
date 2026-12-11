@@ -1,5 +1,7 @@
 import { useEffect, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Loader2, Play, Square } from "lucide-react";
+import { api } from "../../api/client";
 import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { useSettings } from "../../lib/settings";
@@ -14,7 +16,13 @@ import {
   LanguageFlagIcon,
   formatLanguageBadgeLabel,
 } from "../voices/VoiceIcons";
-import { formatProviderName, isApiProvider } from "../voices/voiceUtils";
+import {
+  buildKokoroFormula,
+  formatProviderName,
+  isApiProvider,
+  resolveProfileLanguageInfo,
+  type KokoroProfileEntry,
+} from "../voices/voiceUtils";
 import { isOptionCustomized } from "./chapterUtils";
 
 export interface StudioOptionsState {
@@ -196,13 +204,36 @@ export function BookSettingsPanel({
   const providerLabel = activeProvider
     ? formatProviderName(activeProvider)
     : options.tts_provider;
-  const activeVoiceLangCode = activeVoice?.language || options.language || "en-US";
-  const activeVoiceLangLabel = isProfileVoice
-    ? "Custom Mix"
-    : formatLanguageBadgeLabel(
-        activeVoiceLangCode,
-        activeVoice?.language_label || formatLanguageOption(activeVoiceLangCode),
-      );
+  // Custom-mix profiles carry the same fields as in the voice catalog:
+  // the formula recipe and the profile's language/count summary.
+  const { data: profilesData } = useQuery({
+    queryKey: ["voice-profiles"],
+    queryFn: api.getVoiceProfiles,
+    enabled: isProfileVoice,
+    staleTime: 30_000,
+  });
+  const profileEntry = isProfileVoice
+    ? ((profilesData?.profiles ?? {}) as Record<string, KokoroProfileEntry>)[
+        voiceLabel
+      ]
+    : undefined;
+  const profileFormula = profileEntry?.voices
+    ? buildKokoroFormula(profileEntry.voices)
+    : "";
+  const profileLangInfo = profileEntry
+    ? resolveProfileLanguageInfo(profileEntry.language)
+    : null;
+  const activeVoiceLangCode = profileLangInfo
+    ? profileLangInfo.code
+    : activeVoice?.language || options.language || "en-US";
+  const activeVoiceLangLabel = profileLangInfo
+    ? `${profileLangInfo.label} · ${profileEntry?.voices?.length ?? 0} voices`
+    : isProfileVoice
+      ? "Custom Mix"
+      : formatLanguageBadgeLabel(
+          activeVoiceLangCode,
+          activeVoice?.language_label || formatLanguageOption(activeVoiceLangCode),
+        );
 
   const languageOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -366,16 +397,22 @@ export function BookSettingsPanel({
           </button>
 
           <div className="min-w-0 flex-1">
+            {/* Same fields as a voice catalog row: name, then Custom Mix
+                (profiles) or the mono voice id. */}
             <div className="flex items-center gap-2">
               <span className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
                 {voiceLabel}
               </span>
               {isProfileVoice ? (
-                <GenderIcon gender="Mixed" className="h-3.5 w-3.5" />
-              ) : activeVoice?.gender ? (
-                <GenderIcon gender={activeVoice.gender} className="h-3.5 w-3.5" />
-              ) : null}
-              {isApiProvider(activeProvider) && <ApiVoiceBadge />}
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-amber-400">
+                  <GenderIcon gender="Mixed" className="h-3 w-3" />
+                  Custom Mix
+                </span>
+              ) : (
+                <span className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
+                  {activeVoice?.id || options.voice}
+                </span>
+              )}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
               <span>{providerLabel}</span>
@@ -385,6 +422,18 @@ export function BookSettingsPanel({
                 label={activeVoiceLangLabel}
               />
               <span className="truncate">{activeVoiceLangLabel}</span>
+              {!isProfileVoice && activeVoice?.gender && (
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                  <GenderIcon gender={activeVoice.gender} className="h-3 w-3" />
+                  <span>{activeVoice.gender}</span>
+                </span>
+              )}
+              {isApiProvider(activeProvider) && <ApiVoiceBadge />}
+              {isProfileVoice && profileFormula && (
+                <span className="min-w-0 truncate font-mono text-[10.5px] opacity-80">
+                  {profileFormula}
+                </span>
+              )}
             </div>
           </div>
           <span className="inline-flex shrink-0 items-center gap-0.5 pr-1.5 text-xs font-medium text-[var(--c-ink-3)] transition-colors group-hover:text-[var(--c-accent)]">

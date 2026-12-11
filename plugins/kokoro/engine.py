@@ -187,7 +187,10 @@ class KokoroSession:
         requests = list(requests)
         for _request in requests:
             try:
-                validate_voice_spec(_request.voice.key or "")
+                # ``voice.key`` may be a resolved tensor for formula
+                # voices; validate_voice_spec passes those through
+                # without evaluating them as booleans/strings.
+                validate_voice_spec(_request.voice.key)
             except ValueError as exc:
                 raise EngineError(str(exc)) from exc
         calls = (

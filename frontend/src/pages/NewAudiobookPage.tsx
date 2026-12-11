@@ -277,9 +277,10 @@ export function NewAudiobookPage() {
     () => optionsFromSettings(settingValues, schemaByKey),
     [settingValues, schemaByKey]
   );
-  const [options, setOptions] = useState<StudioOptionsState>(
-    () => savedSession.options ?? DEFAULT_STUDIO_OPTIONS
-  );
+  const [options, setOptions] = useState<StudioOptionsState>(() => ({
+    ...DEFAULT_STUDIO_OPTIONS,
+    ...(savedSession.options ?? {}),
+  }));
   const [optionsInitialized, setOptionsInitialized] = useState(
     () => savedSession.options !== null || savedSession.optionsCustomized
   );
@@ -302,7 +303,9 @@ export function NewAudiobookPage() {
   // made while this page was unmounted (e.g. a new default voice set on
   // the Voices page) are reconciled on remount instead of being lost.
   const previousDefaultsRef = useRef<StudioOptionsState>(
-    savedSession.optionsBase ?? defaultOptions,
+    savedSession.optionsBase
+      ? { ...DEFAULT_STUDIO_OPTIONS, ...savedSession.optionsBase }
+      : defaultOptions,
   );
   useEffect(() => {
     const previous = previousDefaultsRef.current;
@@ -334,11 +337,16 @@ export function NewAudiobookPage() {
       pasteTitle,
       pasteText,
       options,
-      optionsBase: defaultOptions,
+      // Only persist the defaults baseline once the real settings have
+      // loaded; before that defaultOptions is the hardcoded fallback
+      // and would clobber the baseline restored from localStorage.
+      ...(Object.keys(settingValues).length > 0
+        ? { optionsBase: defaultOptions }
+        : {}),
       calibreQuery,
       calibreHref,
     });
-  }, [intakeTab, stagedDraft, pasteTitle, pasteText, options, defaultOptions, calibreQuery, calibreHref]);
+  }, [intakeTab, stagedDraft, pasteTitle, pasteText, options, defaultOptions, settingValues, calibreQuery, calibreHref]);
 
   // Load draft from route param if present
   useEffect(() => {

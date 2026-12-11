@@ -381,3 +381,19 @@ test("API voices carry the green API badge in picker and selected-voice labels",
   const icons = readSrc("../components/voices/VoiceIcons.tsx");
   assert.ok(icons.includes("export function ApiVoiceBadge"), "shared badge component exists");
 });
+
+test("studio options persist across page refresh; narrator panel mirrors catalog fields", () => {
+  const session = readSrc("../lib/studioSession.ts");
+  assert.ok(session.includes("abogen.studioOptions.v1"), "options persist under a versioned localStorage key");
+  assert.ok(session.includes("loadPersistedOptions"), "persisted options load on startup");
+  assert.ok(
+    session.includes("options: sessionState.options") && session.includes("optionsBase: sessionState.optionsBase"),
+    "only options (no book text) are written to storage",
+  );
+
+  const panel = readSrc("../components/studio/BookSettingsPanel.tsx");
+  assert.ok(panel.includes("Custom Mix"), "narrator panel shows the Custom Mix label like the catalog");
+  assert.ok(panel.includes("buildKokoroFormula"), "narrator panel shows the profile formula like the catalog");
+  assert.ok(panel.includes("activeVoice?.id || options.voice"), "narrator panel shows the mono voice id");
+  assert.ok(panel.includes("<GenderIcon gender={activeVoice.gender}"), "narrator panel shows gender like the catalog");
+});
