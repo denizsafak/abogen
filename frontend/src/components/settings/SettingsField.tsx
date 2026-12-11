@@ -1,5 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { Suspense, lazy, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Monitor, Moon, Sun } from "lucide-react";
+import { api } from "../../api/client";
 import type { SettingSchemaItem } from "../../api/types";
 import { isModifiedFromDefault, useSettings } from "../../lib/settings";
 import {
@@ -11,6 +13,7 @@ import {
 import { FolderPicker } from "../FolderPicker";
 import {
   Badge,
+  Button,
   RestoreDefaultButton,
   SegmentedControl,
   Select,
@@ -23,27 +26,6 @@ import { LanguageFlagIcon } from "../voices/VoiceIcons";
 import { CommitSlider } from "./CommitSlider";
 import { DeferredValueInput } from "./DeferredValueInput";
 
-const SEGMENTED_KEYS = new Set([
-  "theme",
-  "chunk_level",
-  "subtitle_speed_method",
-  "normalization_apostrophe_mode",
-  "normalization_numbers_year_style",
-]);
-
-const DEFAULT_LANGUAGE_OPTIONS = [
-  { code: "en-US", label: "English (US)" },
-  { code: "en-GB", label: "English (UK)" },
-  { code: "es", label: "Spanish" },
-  { code: "fr", label: "French" },
-  { code: "de", label: "German" },
-  { code: "hi", label: "Hindi" },
-  { code: "it", label: "Italian" },
-  { code: "ja", label: "Japanese" },
-  { code: "pt-BR", label: "Portuguese (BR)" },
-  { code: "zh", label: "Chinese" },
-];
-
 interface NumericSliderSpec {
   min: number;
   max: number;
@@ -52,19 +34,13 @@ interface NumericSliderSpec {
   presets?: number[];
 }
 
-/** Presentation specs for slider-backed numeric settings (the persisted
- *  range itself comes from the schema; these add units and presets). */
-const NUMERIC_SLIDERS: Record<string, NumericSliderSpec> = {
-  speed: { min: 0.5, max: 3.0, step: 0.05, unit: "x", presets: [0.85, 1.0, 1.15, 1.25] },
-  supertonic_speed: { min: 0.7, max: 2.0, step: 0.05, unit: "x", presets: [0.9, 1.0, 1.15] },
-  supertonic_total_steps: { min: 2, max: 15, step: 1, unit: " steps", presets: [4, 5, 8, 12] },
-  silence_between_chapters: { min: 0.0, max: 10.0, step: 0.25, unit: "s", presets: [0.5, 1.5, 2.0, 3.0] },
-  chapter_intro_delay: { min: 0.0, max: 4.0, step: 0.25, unit: "s", presets: [0.0, 0.5, 1.0, 1.5] },
-  max_subtitle_words: { min: 1, max: 500, step: 5, unit: " words", presets: [15, 30, 50, 80] },
-  speaker_analysis_threshold: { min: 1, max: 25, step: 1, unit: " lines", presets: [2, 3, 5, 10] },
-  llm_timeout: { min: 1, max: 120, step: 5, unit: "s", presets: [15, 30, 60] },
-  log_window_max_lines: { min: 100, max: 10000, step: 200, unit: " lines", presets: [500, 2000, 5000] },
-};
+const SEGMENTED_KEYS = new Set([
+  "theme",
+  "chunk_level",
+  "subtitle_speed_method",
+  "normalization_apostrophe_mode",
+  "normalization_numbers_year_style",
+]);
 
 /**
  * The one settings group title: a semibold heading at setting-title
@@ -82,6 +58,48 @@ export function SettingsGroupHeading({ children }: { children: ReactNode }) {
       <span className="h-px flex-1 bg-[var(--c-border)]" aria-hidden="true" />
     </div>
   );
+}
+
+const VoicePickerModal = lazy(async () => {
+  const mod = await import("../voices/VoicePickerModal");
+  return { default: mod.VoicePickerModal };
+});
+
+/** Wrap case-insensitive matches of any search term in <mark>. */
+function highlightMatches(text: string, query?: string): ReactNode {
+  const terms = (query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return text;
+  const parts: ReactNode[] = [];
+  let rest = text;
+  let key = 0;
+  for (;;) {
+    const lower = rest.toLowerCase();
+    let bestIdx = -1;
+    let bestTerm = "";
+    for (const term of terms) {
+      const idx = lower.indexOf(term);
+      if (idx >= 0 && (bestIdx < 0 || idx < bestIdx)) {
+        bestIdx = idx;
+        bestTerm = term;
+      }
+    }
+    if (bestIdx < 0) {
+      parts.push(rest);
+      break;
+    }
+    if (bestIdx > 0) parts.push(rest.slice(0, bestIdx));
+    parts.push(
+      <mark
+        key={key++}
+        className="rounded-xs bg-amber-300/50 px-px text-[var(--c-ink)] dark:bg-amber-400/30"
+      >
+        {rest.slice(bestIdx, bestIdx + bestTerm.length)}
+      </mark>,
+    );
+    rest = rest.slice(bestIdx + bestTerm.length);
+    if (!rest) break;
+  }
+  return parts;
 }
 
 export interface SettingsFieldProps {
@@ -114,6 +132,8 @@ export interface SettingsFieldProps {
    * even while its parent is currently off.
    */
   forceVisible?: boolean;
+  /** Search query to highlight inside the title and help text. */
+  highlight?: string;
 }
 
 /**
@@ -140,6 +160,7 @@ export function SettingsField({
   restoreValue,
   valuesByKey,
   forceVisible = false,
+  highlight,
 }: SettingsFieldProps) {
   const { values, setValue } = useSettings();
   const [sliderPreview, setSliderPreview] = useState<number | null>(null);
@@ -166,7 +187,7 @@ export function SettingsField({
     }
 
     // 2. Folder picker (picking commits immediately)
-    if (item.widget === "folder" || item.key === "default_output_folder") {
+    if (item.widget === "folder") {
       return (
         <FolderPicker
           value={String(value ?? "")}
@@ -177,8 +198,8 @@ export function SettingsField({
       );
     }
 
-    // 3. Default speaker preset selector
-    if (item.key === "default_speaker") {
+    // 3. Speaker preset selector
+    if (item.key === "speaker_preset") {
       const current = String(value ?? "");
       return (
         <Select
@@ -186,7 +207,7 @@ export function SettingsField({
           onChange={(e) => commit(e.target.value)}
           aria-label={title}
         >
-          <option value="">None (Use default narrator)</option>
+          <option value="">None (Use narrator voice)</option>
           {speakerPresetNames.map((name) => (
             <option key={name} value={`speaker:${name}`}>
               {name}
@@ -199,34 +220,34 @@ export function SettingsField({
       );
     }
 
-    // 3b. Default language dropdown with flag icons
-    if (item.key === "default_language") {
+    // 3b. Language dropdown with flag icons. The option list comes from
+    // the registry definition (`option_labels`), never a local copy.
+    if (item.widget === "language") {
+      const options = Object.entries(item.option_labels ?? {}).map(([code, label]) => ({
+        code,
+        label,
+      }));
       return (
         <LanguageSelect
-          value={String(value ?? item.default ?? "en-US")}
+          value={String(value ?? item.default ?? "")}
           onChange={(val) => commit(val)}
-          options={DEFAULT_LANGUAGE_OPTIONS}
+          options={options}
           ariaLabel={title}
         />
       );
     }
 
-    // 4. Random cast languages -> multi-select chips (commit immediately)
+    // 4. Random cast languages -> multi-select chips (commit immediately).
+    // Codes and labels come from the registry `option_labels`.
     if (item.key === "speaker_random_languages") {
       const selected = new Set(Array.isArray(value) ? value.map(String) : []);
+      const langOptions = Object.entries(item.option_labels ?? {}).map(([code, label]) => ({
+        code,
+        label,
+      }));
       return (
         <div className="flex flex-wrap gap-1.5">
-          {[
-            { code: "a", label: "English (US)" },
-            { code: "b", label: "English (UK)" },
-            { code: "e", label: "Spanish" },
-            { code: "f", label: "French" },
-            { code: "h", label: "Hindi" },
-            { code: "i", label: "Italian" },
-            { code: "j", label: "Japanese" },
-            { code: "p", label: "Portuguese" },
-            { code: "z", label: "Chinese" },
-          ].map((lang) => {
+          {langOptions.map((lang) => {
             const active = selected.has(lang.code);
             return (
               <ToggleChip
@@ -257,11 +278,18 @@ export function SettingsField({
           ariaLabel="Appearance theme"
           value={String(value ?? item.default ?? "system")}
           onChange={commit}
-          options={[
-            { value: "system", label: "System", icon: <Monitor className="h-3.5 w-3.5" /> },
-            { value: "dark", label: "Dark", icon: <Moon className="h-3.5 w-3.5" /> },
-            { value: "light", label: "Light", icon: <Sun className="h-3.5 w-3.5" /> },
-          ]}
+          options={getSettingOptions(item).map((opt) => ({
+            value: opt.value,
+            label: opt.label,
+            icon:
+              opt.value === "system" ? (
+                <Monitor className="h-3.5 w-3.5" />
+              ) : opt.value === "dark" ? (
+                <Moon className="h-3.5 w-3.5" />
+              ) : (
+                <Sun className="h-3.5 w-3.5" />
+              ),
+          }))}
         />
       );
     }
@@ -302,18 +330,37 @@ export function SettingsField({
       );
     }
 
+    // 6b. Narrator voice: the one voice picker, writing the one shared
+    // selection (engine + model + voice) to the store. The engine and
+    // model settings themselves are never edited on their own.
+    if (item.widget === "voice") {
+      if (item.key !== "voice") {
+        return (
+          <p className="text-xs text-[var(--c-ink-3)]">
+            Set together with the Narrator Voice.
+          </p>
+        );
+      }
+      return (
+        <VoiceSettingControl
+          title={title}
+          controlled={controlled}
+          onValueChange={onValueChange}
+        />
+      );
+    }
+
     // 7. Sliders + presets for numeric fields: preview while adjusting,
     // commit once when the adjustment ends; presets commit immediately.
-    const sliderSpec = NUMERIC_SLIDERS[item.key];
-    if (item.widget === "slider" || sliderSpec) {
-      // Range comes from the schema definition (one source of truth);
-      // the local spec only adds the unit label, step and presets.
+    // Range, step, unit and presets all come from the registry schema
+    // item - this component holds no numeric spec of its own.
+    if (item.widget === "slider") {
       const spec: NumericSliderSpec = {
-        min: item.min_value ?? sliderSpec?.min ?? 0,
-        max: item.max_value ?? sliderSpec?.max ?? 100,
-        step: sliderSpec?.step ?? (item.type === "int" ? 1 : 0.1),
-        unit: sliderSpec?.unit ?? "",
-        presets: sliderSpec?.presets,
+        min: item.min_value ?? 0,
+        max: item.max_value ?? 100,
+        step: item.step ?? (item.type === "int" ? 1 : 0.1),
+        unit: item.unit ?? "",
+        presets: item.presets ?? undefined,
       };
       const numVal = Number(value ?? item.default ?? spec.min);
       const displayVal = sliderPreview ?? numVal;
@@ -342,13 +389,13 @@ export function SettingsField({
             <SegmentedControl
               ariaLabel={`${title} presets`}
               size="sm"
-              value={String(spec.presets.find((p) => Math.abs(displayVal - p) < 0.01) ?? "")}
+              value={String(spec.presets.find((pr) => Math.abs(displayVal - pr) < 0.01) ?? "")}
               onChange={(v) => commit(toTyped(Number(v)))}
-              options={spec.presets.map((p) => ({
-                value: String(p),
+              options={spec.presets.map((pr) => ({
+                value: String(pr),
                 label: (
                   <span className="font-mono">
-                    {p}
+                    {pr}
                     {spec.unit === "x" || spec.unit === "s" ? spec.unit : ""}
                   </span>
                 ),
@@ -473,7 +520,9 @@ export function SettingsField({
     >
       <div className="min-w-0 flex-1 sm:pr-6">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[13.5px] font-medium text-[var(--c-ink)]">{title}</span>
+          <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
+            {highlightMatches(title, highlight)}
+          </span>
           {/* Always rendered (spacer when at default) so the row height
               never jumps as the value becomes customised. */}
           <RestoreDefaultButton
@@ -484,7 +533,9 @@ export function SettingsField({
           {categoryLabel && <Badge>{categoryLabel}</Badge>}
         </div>
         {help && (
-          <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">{help}</p>
+          <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
+            {highlightMatches(help, highlight)}
+          </p>
         )}
       </div>
 
@@ -496,6 +547,96 @@ export function SettingsField({
     </div>
   );
 }
+
+/**
+ * The inline narrator-voice control: shows the one selected voice and
+ * opens the shared voice picker. Selecting writes engine, model and
+ * voice together through the shared store (one `setValues` patch), so
+ * the New page, Voices page, Reader and backend always agree.
+ * In controlled (per-book override) mode only the voice id is reported;
+ * the voice is a global selection, so callers should prefer store mode.
+ */
+function VoiceSettingControl({
+  title,
+  controlled,
+  onValueChange,
+}: {
+  title: string;
+  controlled: boolean;
+  onValueChange?: (next: unknown) => void;
+}) {
+  const { values, setValues, setValue } = useSettings();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const { data: providersData } = useQuery({
+    queryKey: ["providers"],
+    queryFn: api.getProviders,
+    staleTime: 60_000,
+  });
+  const providers = providersData?.providers ?? [];
+  const providerId = String(values.tts_provider || "kokoro");
+  const voiceId = String(values.voice || "");
+  const favoriteVoices = (providersData?.favorite_voices ?? []) as string[];
+  const provider = providers.find((pr) => pr.id === providerId);
+  const voice = provider?.voices.find((v) => v.id === voiceId);
+  const label = voice
+    ? `${provider?.name ?? providerId} - ${voice.display_name || voice.id}`
+    : voiceId || "Choose a voice";
+
+  const handleSelect = async (selection: {
+    providerId: string;
+    modelId: string;
+    voiceId: string;
+  }) => {
+    setPickerOpen(false);
+    if (controlled && onValueChange) {
+      onValueChange(selection.voiceId);
+      return;
+    }
+    await setValues(
+      {
+        tts_provider: selection.providerId,
+        tts_model: selection.modelId,
+        voice: selection.voiceId,
+      },
+      { notifyTitle: "Narrator Voice updated" },
+    );
+  };
+
+  return (
+    <>
+      <Button
+        variant="secondary"
+        className="w-full justify-between"
+        onClick={() => setPickerOpen(true)}
+        aria-label={`${title}: ${label}. Change voice`}
+        title="Change narrator voice"
+      >
+        <span className="min-w-0 truncate">{label}</span>
+        <span className="shrink-0 text-xs text-[var(--c-ink-3)]">Change</span>
+      </Button>
+      {pickerOpen && (
+        <Suspense fallback={null}>
+          <VoicePickerModal
+            open={pickerOpen}
+            onClose={() => setPickerOpen(false)}
+            providers={providers}
+            selectedProviderId={providerId}
+            selectedVoiceId={voiceId}
+            favoriteVoices={favoriteVoices}
+            onSelect={(sel) => void handleSelect(sel)}
+            onToggleFavorite={(key) => {
+              const next = favoriteVoices.includes(key)
+                ? favoriteVoices.filter((k) => k !== key)
+                : [...favoriteVoices, key];
+              void setValue("favorite_voices", next, { notify: false });
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 
 // Re-exported so callers that only need the slider wrapper (for example
 // the provider settings popup) share the exact same commit behaviour.

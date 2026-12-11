@@ -141,7 +141,7 @@ if _PYQT_IMPORT_ERROR is None:
 
 
 def main():
-    """Main entry point for legacy PyQt6 GUI (abogen-pyqt)."""
+    """Main entry point for legacy PyQt6 GUI (abogen-gui)."""
     if _PYQT_IMPORT_ERROR is not None or QApplication is None or abogen is None:
         print(
             "Legacy PyQt6 UI requires optional dependencies. "

@@ -13,7 +13,7 @@ resources so they can be created once and passed as a single object.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional
 
 from abogen.domain.enums import Language
 from abogen.kokoro_text_normalization import (
@@ -25,6 +25,9 @@ from abogen.normalization_settings import (
     get_runtime_settings,
     apply_overrides as _apply_overrides,
 )
+
+if TYPE_CHECKING:
+    from abogen.domain.config_types import PronunciationConfig, SubtitleConfig
 
 _BASE_APOSTROPHE_CONFIG = ApostropheConfig()
 

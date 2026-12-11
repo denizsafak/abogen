@@ -371,13 +371,13 @@ def commit_draft(
                     detail="save_to_desktop is not available in remote mode",
                 )
             for source in (overrides, draft_options, base_settings):
-                for key in ("output_folder", "default_output_folder"):
+                for key in ("output_folder",):
                     candidate = source.get(key)
                     if candidate:
                         resolve_allowed_path(str(candidate), runtime)
         if not overrides.get("output_folder") and overrides.get("save_mode", base_settings.get("save_mode")) == "save_next_to_input":
             # Ensure browser uploads also respect runtime.outputs_dir when user has no output/book folder configured
-            if not base_settings.get("default_output_folder") and not (base_settings.get("book_folders") or []):
+            if not base_settings.get("output_folder") and not (base_settings.get("book_folders") or []):
                 draft_check = runtime.draft_service.get(draft_id)
                 if draft_check is not None and draft_check.ephemeral_source_path is not None:
                     overrides["save_mode"] = "choose_output_folder"

@@ -7,6 +7,7 @@ import { ReaderView } from "../components/reader/ReaderView";
 import { Button } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { useBookPlayer } from "../lib/bookPlayer";
+import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
 export interface ReaderPageProps {
@@ -31,6 +32,7 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
+  const { setValues: setSettingValues } = useSettings();
   const {
     activeBook,
     playing,
@@ -308,6 +310,12 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
           title="Switch Narrator Voice"
           onSelect={({ providerId, modelId, voiceId }) => {
             if (!sessionId) return;
+            // The listen-only switch writes the one global narrator
+            // selection too, so New/Voices/Settings show the same voice.
+            void setSettingValues(
+              { tts_provider: providerId, tts_model: modelId, voice: voiceId },
+              { notifyTitle: "Narrator Voice updated" },
+            );
             void updateListenOnlyVoice({
               tts_provider: providerId,
               tts_model: modelId,

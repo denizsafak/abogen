@@ -20,8 +20,8 @@ def safe_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def group_chunks_by_chapter(chunks: Iterable[Dict[str, Any]]) -> Dict[int, List[Dict[str, Any]]]:
-    grouped: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+def group_chunks_by_chapter(chunks: Iterable[Dict[str, Any]]) -> Dict[int, list[Dict[str, Any]]]:
+    grouped: Dict[int, list[Dict[str, Any]]] = defaultdict(list)
     for entry in chunks or []:
         if not isinstance(entry, dict):
             continue

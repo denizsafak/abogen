@@ -935,7 +935,7 @@ class EpubParser(BaseBookParser):
 
                 # Preserve block boundaries so adjacent paragraphs never merge
                 # with zero characters (e.g. 'it."Test'). Covers <br>,
-                # <section>, tables, etc. — not just p/div.
+                # <section>, tables, etc. - not just p/div.
                 prepare_soup_block_breaks(slice_soup)
 
                 for ol in slice_soup.find_all("ol"):

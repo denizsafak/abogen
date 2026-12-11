@@ -1,4 +1,4 @@
-"""Tests for multi-dir TTS provider discovery/scaffolding, cover uploads, Rich logging, and WebView diagnostics."""
+"""Tests for multi-dir TTS provider discovery/scaffolding, cover uploads, Rich logging."""
 
 from __future__ import annotations
 
@@ -8,8 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from abogen.adapters.desktop import hosts as desktop_hosts
-from abogen.adapters.desktop import launcher as desktop_launcher
+from abogen.adapters.http import launcher as desktop_launcher
 from abogen.adapters.http.app import create_api_app
 from abogen.adapters.http.console_log import attach_event_bus_logger, print_startup_banner
 from abogen.adapters.http.runtime import create_default_runtime
@@ -107,9 +106,9 @@ def test_providers_api_default_and_scaffold(
                 json={"provider_id": "supertonic", "default_voice": "M2"},
             )
             assert r_def.status_code == 200
-            assert r_def.json()["default_provider"] == "supertonic"
-            assert backing["default_tts_provider"] == "supertonic"
-            assert backing["default_voice"] == "M2"
+            assert r_def.json()["tts_provider"] == "supertonic"
+            assert backing["tts_provider"] == "supertonic"
+            assert backing["voice"] == "M2"
 
             r_scaf = client.post(
                 "/api/providers/scaffold",
@@ -193,32 +192,9 @@ def test_event_bus_logger_and_startup_banner(
     assert "secret_should_never_show" not in all_messages
 
 
-def test_diagnose_webview_and_clean_cli_error(
-    monkeypatch: pytest.MonkeyPatch,
+def test_removed_window_option_exits_cleanly(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-    monkeypatch.setattr(desktop_hosts, "_has_module", lambda name: name == "webview")
-    ok, msg = desktop_hosts.diagnose_webview_support("linux")
-    assert ok is False
-    assert "DISPLAY" in msg
-
-    monkeypatch.setenv("DISPLAY", ":0")
-    ok2, msg2 = desktop_hosts.diagnose_webview_support("linux")
-    assert ok2 is False
-    assert "abogen[desktop]" in msg2
-
-    monkeypatch.setattr(
-        desktop_hosts,
-        "_has_module",
-        lambda name: name in ("webview", "PyQt6.QtWebEngineWidgets", "qtpy"),
-    )
-    ok3, msg3 = desktop_hosts.diagnose_webview_support("linux")
-    assert ok3 is True
-    assert "qt" in msg3
-
-    monkeypatch.setattr(desktop_hosts, "is_pywebview_available", lambda _p=None: False)
-    rc = desktop_launcher.main(["--window", "webview"])
-    assert rc == 1
+    with pytest.raises(SystemExit):
+        desktop_launcher.main(["--window", "webview"])
     assert "Traceback" not in capsys.readouterr().err

@@ -541,6 +541,11 @@ Host
 
 ## 12. Validation Examples
 
+Speech speed is the one global setting: engines never declare a `speed`
+parameter. The host passes the global value in
+`request.parameters["speed"]`; each engine clamps it to the range it
+actually supports (see `docs/settings-single-source.md`).
+
 ### 12.1 Kokoro
 
 ```python
@@ -553,7 +558,7 @@ PLUGIN_MANIFEST = PluginManifest(
       VoiceSourceManifest(id="builtin", type="list", config={"voices": [...]}),
       VoiceSourceManifest(id="formula", type="blend", config={"syntax": "{a}*0.5+{b}*0.5"}),
     ],
-    parameters=[ParameterManifest(id="speed", type="float", default=1.0, min=0.5, max=2.0)],
+    parameters=[],
     audioFormats=[AudioFormatManifest(mime="audio/wav", extension="wav")],
   ),
 )
@@ -575,8 +580,7 @@ PLUGIN_MANIFEST = PluginManifest(
   engine=EngineManifest(
     voiceSources=[VoiceSourceManifest(id="builtin", type="list", config={"voices": [...]})],
     parameters=[
-      ParameterManifest(id="speed", type="float", default=1.0, min=0.5, max=2.0),
-      ParameterManifest(id="steps", type="int", default=20, min=5, max=50),
+      ParameterManifest(id="total_steps", type="int", default=8, min=2, max=15),
     ],
     audioFormats=[AudioFormatManifest(mime="audio/wav", extension="wav")],
   ),
@@ -620,7 +624,7 @@ PLUGIN_MANIFEST = PluginManifest(
   capabilities=[],
   engine=EngineManifest(
     voiceSources=[VoiceSourceManifest(id="downloadable", type="list", config={"models": [...]})],
-    parameters=[ParameterManifest(id="speed", type="float", default=1.0, min=0.5, max=2.0)],
+    parameters=[],
     audioFormats=[AudioFormatManifest(mime="audio/wav", extension="wav")],
   ),
 )

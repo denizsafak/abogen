@@ -158,20 +158,23 @@ Adding a setting:
    `option_labels` or (for numbers) `min_value`/`max_value`. Add a
    `visible_when` rule when the setting belongs under a parent.
 2. Place `SettingsField` with that schema item where it belongs. For a
-   slider, add a presentation-only entry (unit/presets) to
-   `NUMERIC_SLIDERS` in `SettingsField.tsx`; the range still comes
-   from the schema.
+   slider, declare `step`, `unit` and `presets` on the registry entry
+   itself; `SettingsField` holds no numeric spec of its own.
 
-Per-book overrides (the New page): a book does not copy global
-settings as "defaults". `BookSettingsPanel` renders the same schema
-fields through `SettingsField` in controlled override mode
+Per-book overrides (the New page): most fields are per-book overrides.
+`BookSettingsPanel` renders the same schema fields through
+`SettingsField` in controlled override mode
 (`value`/`onValueChange`/`restoreValue`): identical titles, help,
 options and ranges, bound to a local per-book value that stays
 separate from the global one. Untouched fields follow global changes;
 the shared restore button returns a field to the current global value.
-Only the narrator voice/model and the provider-derived language list
-are custom controls, because their options come from the chosen TTS
-provider rather than the registry. No setting anywhere hides behind a
+The exceptions are the narrator voice, language and speech speed: those
+are the global settings themselves on this page (the narrator card
+opens the one voice picker and writes the shared selection; language
+and speed write through the store), so edits there update Settings,
+Voices and the Reader immediately. The language option list on this
+page is provider-derived (the chosen engine's supported languages).
+No setting anywhere hides behind a
 collapsible "Advanced options" disclosure - the registry `advanced`
 flag is ignored by the web UI and every field shows flat, grouped by
 category.

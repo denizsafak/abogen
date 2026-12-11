@@ -10,6 +10,13 @@
 - **Never use em dashes (U+2014) in user-facing text, UI copy, documentation, comments, or commit messages.** Use ASCII hyphens (`-`), colons (`:`), or commas instead. Book-parsing, text-extraction, and TTS text-normalization logic that processes punctuation inside user books is exempt.
 - **Never mention third-party AI chat/CLI product names** (`opencode`, `chatgpt`, `gemini`) anywhere in code, UI copy, comments, documentation, or commit messages.
 
+## Agent Server Policy (testing/live verification)
+
+- **Never leave an Abogen server running in the background when you finish.** Any server started for testing or verification must be stopped before the task ends, and the final report must not claim success while a test server is still listening.
+- **Only use ports that are not already in use for your own testing.** Before starting a test server, check the port is free (for example `ss -ltnp | grep <port>` or a bind check) and pick an unused port instead of the default 8808. Never start a test instance on 8808 when something already listens there.
+- **Never kill a server you did not start during the task without checking.** If an Abogen instance is already running when you start (for example the user's own launch), leave it alone, work around it on a free port, and mention it. Only stop servers you started yourself, plus any leftover instance that blocks the user's own launch and that the user explicitly asks you to stop.
+- **Clean up every time**: stop test servers when verification is done (SIGTERM first, confirm the port is free with `ss -ltn`), delete temporary drafts/files you created through the API, and restore any settings values you changed while testing.
+
 ## Frontend Build Policy
 
 - **After editing any file under `frontend/`, ALWAYS run `npm run build` in `frontend/` before finishing the task.** The Python server serves the built assets from `abogen/adapters/http/static/`, so unbuilt frontend changes are invisible when testing in the browser. Fix any build failure before reporting the work as done, and do not leave stale built assets behind.
@@ -26,7 +33,7 @@ table.**
 `get_split_pattern(language, mode)` in `abogen/domain/split_pattern.py` is the
 default; the spaCy pre-TTS path overrides it. The unified core pipeline uses
 `spacy_pre_tts_segmentation` (`abogen/domain/conversion_pipeline.py` via
-`abogen/application/conversion_executor.py`), and legacy `abogen-pyqt`
+`abogen/application/conversion_executor.py`), and legacy `abogen-gui`
 (`abogen/pyqt/conversion.py`, ~line 860) must stay in sync.
 
 | Subtitle mode | English (en-US/en-GB) | Non-English, spaCy ON | Non-English, spaCy OFF | CJK (ja/zh) |
@@ -119,12 +126,19 @@ share a GPU pass. It must never change segment boundaries, order or tokens.
 - `tests/test_pyqt_progress.py` - bursts of progress updates don't nest.
 - `tests/test_architecture_layers.py` - single-core domain/application/infrastructure boundary checks.
 - `tests/test_http_api_contract.py` - FastAPI HTTP/SSE endpoints, security middleware, and SPA serving.
-- `tests/test_desktop_and_cli.py` - DesktopHost launcher, CLI subcommands, and PyPI packaging guards.
+- `tests/test_desktop_and_cli.py` - local server launcher, CLI subcommands, and PyPI packaging guards.
 - `tests/test_api_providers.py` - API provider store, synthesis engine, and HTTP endpoints.
 - `tests/test_live_reader.py` - Subtitle parser, live WAV chunk streaming, and reader manifest endpoints.
+- `tests/test_single_source_settings.py` - one-source settings contract: registry uniqueness, no "Default ..." keys/labels, legacy key migration (see `docs/settings-single-source.md`).
 - `tests/test_security_hardening.py` - Scaffold injection, derived session cookie, security headers, FS-jail bypasses, OPDS origin lock, secret masking/permissions, parser caps (see `docs/security-and-privacy.md`).
-- Full suite: `.venv/bin/pytest tests/ -q` (expect 1765+ passing).
+- Full suite: `.venv/bin/pytest tests/ -q` (expect 1900+ passing).
 
 ## Project Architecture Map
 
 See [docs/project-structure.md](docs/project-structure.md) for the full layout of the single-core Python backend (`domain/`, `application/`, `infrastructure/`, `tts_plugin/`, `adapters/`) and the modular React frontend (`api/`, `hooks/`, `components/{ui,layout,models,reader,settings}/`, `pages/`).
+
+
+## Settings and Licensing Docs
+
+- Settings are defined once in `SETTINGS_REGISTRY` and rendered everywhere through the shared store/field. Read [docs/settings-single-source.md](docs/settings-single-source.md) before adding or renaming any setting or label. Never define a setting, label or option list twice.
+- Before adding or changing any engine, model, API provider, voice, font, dataset or dependency, follow the mandatory procedure in [docs/licensing-and-terms.md](docs/licensing-and-terms.md): check the current official license/terms, record them in its table, implement the required measures, and refuse the addition if the terms do not allow our use.

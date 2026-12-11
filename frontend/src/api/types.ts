@@ -316,9 +316,10 @@ export interface ProviderDescriptor {
 }
 
 export interface ProvidersResponse {
-  default_provider: string;
-  default_model?: string;
-  default_voice?: string;
+  /** The one selected narrator: engine, model and voice (settings keys). */
+  tts_provider: string;
+  tts_model?: string;
+  voice?: string;
   favorite_voices?: string[];
   disabled_voices?: string[];
   plugin_dirs: string[];
@@ -346,19 +347,44 @@ export interface SettingSchemaItem {
   valid_values: string[] | null;
   scope: string;
   category: string;
-  widget: "toggle" | "select" | "slider" | "number" | "text" | "secret" | "textarea" | "list" | "folder";
+  widget:
+    | "toggle"
+    | "select"
+    | "slider"
+    | "number"
+    | "text"
+    | "secret"
+    | "textarea"
+    | "list"
+    | "folder"
+    | "voice"
+    | "language";
   description: string;
   label?: string;
   help_text?: string;
   option_labels?: Record<string, string> | null;
   keywords?: string[];
   advanced?: boolean;
+  /** Slider/stepper increment, display unit and quick presets (registry). */
+  step?: number | null;
+  unit?: string;
+  presets?: number[] | null;
+  /** Edited by a dedicated control (voice picker, engine pop-up), not a generic row. */
+  hidden_in_settings?: boolean;
   /**
    * Shared parent/child dependency rule from the settings registry:
    * the setting is shown only while the parent satisfies the rule
    * (`equals` or `not_equals`); its saved value is kept while hidden.
    */
   visible_when?: { key: string; equals?: unknown; not_equals?: unknown } | null;
+}
+
+/** A Settings tab as defined once by the backend registry. */
+export interface SettingsSectionDef {
+  id: string;
+  label: string;
+  description: string;
+  categories: string[];
 }
 
 export interface ModelItemStatus {

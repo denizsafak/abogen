@@ -269,6 +269,12 @@ class VoiceProfileDuplicateRequest(BaseModel):
     position: Optional[int] = None
 
 
+class VoiceProfileReorderRequest(BaseModel):
+    # Desired stored order (names first); unmentioned profiles keep their
+    # relative order after these.
+    order: list[str] = []
+
+
 class VoiceProfileImportRequest(BaseModel):
     data: Dict[str, Any]
     replace_existing: bool = False

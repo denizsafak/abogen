@@ -52,6 +52,29 @@ def delete_profile(name):
         save_profiles(profiles)
 
 
+def reorder_profiles(ordered_names):
+    """Rewrite the profiles file with ``ordered_names`` first, in that order.
+
+    The saved-mixes list order is the key order of the JSON object itself
+    (no separate numbering/order field): names not mentioned keep their
+    relative order after the mentioned ones. Unknown names are ignored.
+    Returns the reordered profiles dict.
+    """
+    profiles = load_profiles()
+    if not profiles:
+        return profiles
+    reordered = {}
+    for name in ordered_names or []:
+        if name in profiles and name not in reordered:
+            reordered[name] = profiles[name]
+    for key, value in profiles.items():
+        if key not in reordered:
+            reordered[key] = value
+    if list(reordered.keys()) != list(profiles.keys()):
+        save_profiles(reordered)
+    return reordered
+
+
 def duplicate_profile(src, dest):
     """Duplicate an existing profile."""
     profiles = load_profiles()
@@ -86,7 +109,7 @@ def _coerce_supertonic_steps(value: Any) -> int:
     return max(2, min(15, steps))
 
 
-def _coerce_supertonic_speed(value: Any) -> float:
+def _coerce_profile_speed(value: Any) -> float:
     try:
         speed = float(value)
     except (TypeError, ValueError):
@@ -123,7 +146,9 @@ def normalize_profile_entry(entry: Any) -> Dict[str, Any]:
                 or entry.get("supertonic_total_steps")
                 or entry.get("quality")
             ),
-            "speed": _coerce_supertonic_speed(
+            # Legacy profiles may carry "supertonic_speed"; it is the
+            # per-profile speed, unrelated to the retired global setting.
+            "speed": _coerce_profile_speed(
                 entry.get("speed") or entry.get("supertonic_speed")
             ),
         }

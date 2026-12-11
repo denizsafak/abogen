@@ -19,6 +19,7 @@ import type {
   ProvidersResponse,
   ReaderManifest,
   SettingSchemaItem,
+  SettingsSectionDef,
   SpeakerConfigEntry,
   VoiceCatalogItem,
 } from "./types";
@@ -227,15 +228,6 @@ export const api = {
   getProviders: () => apiFetch<ProvidersResponse>("/api/providers"),
   reloadProviders: () =>
     apiFetch<ProvidersResponse>("/api/providers/reload", { method: "POST" }),
-  setDefaultProvider: (providerId: string, defaultVoice?: string, defaultModel?: string) =>
-    apiFetch<ProvidersResponse>("/api/providers/default", {
-      method: "POST",
-      body: JSON.stringify({
-        provider_id: providerId,
-        default_voice: defaultVoice ?? null,
-        default_model: defaultModel ?? null,
-      }),
-    }),
   scaffoldProvider: (payload: {
     id: string;
     name: string;
@@ -300,6 +292,11 @@ export const api = {
     ),
   getVoiceProfiles: () =>
     apiFetch<{ profiles: Record<string, Record<string, unknown>> }>("/api/voices/profiles"),
+  reorderVoiceProfiles: (order: string[]) =>
+    apiFetch<{ profiles: Record<string, unknown> }>("/api/voices/profiles/reorder", {
+      method: "POST",
+      body: JSON.stringify({ order }),
+    }),
   saveVoiceProfile: (payload: Record<string, unknown>) =>
     apiFetch<{ profile: string; profiles: Record<string, Record<string, unknown>> }>(
       "/api/voices/profiles",
@@ -454,6 +451,8 @@ export const api = {
   getSettingsSchema: () =>
     apiFetch<{
       schema: SettingSchemaItem[];
+      sections: SettingsSectionDef[];
+      categories: Record<string, string>;
       integration_defaults?: Record<string, Record<string, unknown>>;
     }>("/api/settings/schema"),
   exportSettingsBackup: () => apiBlob("/api/settings/export"),

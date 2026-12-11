@@ -279,3 +279,48 @@ class TestSuperTonicParameters:
         assert isinstance(result.data, bytes)
         session.dispose()
         engine.dispose()
+
+
+def test_supertonic_global_speed_remainder_applies_tempo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Speed 2.5 = native 2.0 (pipeline) x tempo 1.25 (audio)."""
+    import numpy as np
+
+    import plugins.supertonic.engine as supertonic_engine_module
+
+    seen: dict[str, Any] = {}
+
+    class _Segment:
+        graphemes = "Hello"
+        audio = np.zeros(24000, dtype="float32")
+
+    class _Pipeline:
+        sample_rate = 24000
+
+        def __call__(self, text, voice, speed, split_pattern=None, total_steps=None):
+            seen["speed"] = speed
+            return [_Segment()]
+
+    monkeypatch.setattr(
+        supertonic_engine_module,
+        "apply_tempo",
+        lambda samples, tempo, rate: samples[::2],
+    )
+
+    engine = supertonic_engine_module.SuperTonicEngine(_Pipeline())
+    session = engine.createSession()
+    request = SynthesisRequest(
+        text="Hello",
+        voice=VoiceSelection(source="builtin", key="M1"),
+        parameters=ParameterValues(values={"speed": 2.5}),
+        format=AudioFormat(mime="audio/wav", extension="wav"),
+    )
+    result = session.synthesize(request)
+    session.dispose()
+    engine.dispose()
+
+    assert seen["speed"] == pytest.approx(2.0)
+    assert len(result.segments) == 1
+    # Segment audio was halved by the fake tempo (24000 -> 12000 samples).
+    assert len(result.segments[0].audio) == 12000 * 4

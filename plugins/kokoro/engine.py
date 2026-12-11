@@ -20,6 +20,7 @@ from abogen.tts_plugin.capabilities import VoiceLister
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.manifest import VoiceManifest
+from abogen.tts_plugin.speed import apply_tempo, split_speed
 from abogen.tts_plugin.types import (
     AudioFormat,
     AudioSegment,
@@ -30,6 +31,11 @@ from abogen.tts_plugin.types import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Real limits of Kokoro's native speed control. The global speed is
+# split: the native part goes to the pipeline, any remainder is applied
+# as a tempo change on the synthesized audio (see `split_speed`).
+KOKORO_SPEED_RANGE = (0.5, 2.0)
 
 # Sample rate for Kokoro audio
 _KOKORO_SAMPLE_RATE = 24000
@@ -135,6 +141,39 @@ def _to_audio_segment(result: Any) -> AudioSegment | None:
     )
 
 
+def _apply_residual_tempo(segment: AudioSegment, residual_tempo: float) -> AudioSegment:
+    """Apply the out-of-native-range part of the global speed to a segment.
+
+    Scales token timings by the actual duration ratio so subtitles stay
+    in sync with the tempo-changed audio. No-op when the requested speed
+    was fully inside Kokoro's native range.
+    """
+    if abs(residual_tempo - 1.0) < 0.01 or not segment.audio:
+        return segment
+    samples = np.frombuffer(segment.audio, dtype="<f4")
+    if samples.size == 0:
+        return segment
+    tempoed = apply_tempo(samples.copy(), residual_tempo, segment.sample_rate)
+    if tempoed.size == 0 or tempoed.size == samples.size:
+        return segment
+    ratio = tempoed.size / samples.size
+    tokens = tuple(
+        TokenTiming(
+            text=token.text,
+            whitespace=token.whitespace,
+            start=token.start * ratio,
+            end=token.end * ratio,
+        )
+        for token in segment.tokens
+    )
+    return AudioSegment(
+        graphemes=segment.graphemes,
+        audio=np.asarray(tempoed, dtype="float32").tobytes(),
+        sample_rate=segment.sample_rate,
+        tokens=tokens,
+    )
+
+
 class KokoroSession:
     """EngineSession implementation for Kokoro.
 
@@ -170,11 +209,18 @@ class KokoroSession:
     def _stream(
         self, requests: Iterable[SynthesisRequest]
     ) -> Iterator[tuple[int, AudioSegment]]:
+        request_list = list(requests)
+        residuals = [
+            split_speed(
+                request.parameters.values.get("speed", 1.0), KOKORO_SPEED_RANGE
+            )[1]
+            for request in request_list
+        ]
         try:
-            for index, result in self._results(requests):
+            for index, result in self._results(request_list):
                 segment = _to_audio_segment(result)
                 if segment is not None:
-                    yield index, segment
+                    yield index, _apply_residual_tempo(segment, residuals[index])
         except EngineError:
             raise
         except Exception as e:
@@ -197,7 +243,9 @@ class KokoroSession:
             dict(
                 text=request.text,
                 voice=request.voice.key,
-                speed=request.parameters.values.get("speed", 1.0),
+                speed=split_speed(
+                    request.parameters.values.get("speed", 1.0), KOKORO_SPEED_RANGE
+                )[0],
                 split_pattern=request.parameters.values.get("split_pattern", None),
             )
             for request in requests

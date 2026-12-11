@@ -7,7 +7,7 @@
 
 ## 1. Vision, Goals & Constraints
 
-Abogen adopts a **Single-Core, Web-First Architecture**. Desktop, Web, Docker, and headless CLI all execute the exact same Python core (`domain` + `application` + `infrastructure`). Desktop and Web share a single FastAPI HTTP/SSE server and a single React + TypeScript frontend; they differ only in the thin host shell that displays the UI.
+Abogen adopts a **Single-Core, Web-First Architecture**. The web server, Docker, and headless CLI all execute the exact same Python core (`domain` + `application` + `infrastructure`). The server host (local launcher or standalone) serves a single FastAPI HTTP/SSE server and a single React + TypeScript frontend; the legacy PyQt GUI (`abogen-gui`) is the second, separate host sharing the same core services.
 
 ### Goals
 - **One conversion path:** Every interface calls `application.run_conversion()`.
@@ -21,12 +21,16 @@ Abogen adopts a **Single-Core, Web-First Architecture**. Desktop, Web, Docker, a
 - All segmentation, token-granularity, GPU-batching, and `SpeechQueue` invariants in `AGENTS.md` remain strictly enforced.
 - Existing test suite (`python -m pytest tests/ -q`, 1755+ tests) stays green at every migration milestone.
 - **True offline operation:** Zero runtime CDN dependencies; all JS/CSS/fonts/libraries (including `jszip` and `epubjs`) are bundled into the static build.
-- MIT license and existing CLI entry points (`abogen`, `abogen-web`, `abogen-cli`) remain supported.
+- MIT license and existing CLI entry points (`abogen`, `abogen-web`, `abogen-cli`, `abogen-gui`) remain supported.
 
 ### Retired Upon Parity
-- `abogen/pyqt/` and legacy shims (`gui.py`, `queue_manager_gui.py`, `voice_formula_gui.py`, `queued_item.py`, duplicate `predownload_gui.py`, stale `abogen/frontend/`).
 - `abogen/webui/` Flask blueprints, Jinja templates, htmx/vanilla JS.
-- Dependencies: `PyQt6`, `pygame`, `Flask`.
+- The `Flask` dependency.
+- Legacy root shims (`gui.py`, `queue_manager_gui.py`, `voice_formula_gui.py`, `queued_item.py`, duplicate `predownload_gui.py`, stale `abogen/frontend/`).
+
+Note: `abogen/pyqt/` was **not** retired. By project decision the two
+hosts are the web server and the legacy PyQt GUI (`abogen-gui`, optional
+`abogen[pyqt]` extra), so PyQt6/pygame stay as that extra's deps.
 
 ---
 
@@ -37,9 +41,9 @@ Dependencies point strictly **downward**. An automated architecture test (extend
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
 │                         adapters/ (Delivery)                         │
-│   adapters/http/      adapters/desktop/           adapters/cli/      │
-│   FastAPI + SSE       Pluggable DesktopHost       Headless CLI       │
-│   + Built React UI    (BrowserApp / PyWebView)    & Launchers        │
+│   adapters/http/      (local launcher)            adapters/cli/      │
+│   FastAPI + SSE       server + default browser    Headless CLI       │
+│   + Built React UI                                & Launchers        │
 └──────────────────────────────────┬───────────────────────────────────┘
                                    │ depends on
 ┌──────────────────────────────────▼───────────────────────────────────┐
@@ -59,11 +63,11 @@ Dependencies point strictly **downward**. An automated architecture test (extend
 ### Layer Rules
 | Package | Responsibilities | Allowed Imports | Forbidden Imports |
 |---|---|---|---|
-| `abogen/bootstrap.py` | Process-wide env setup (`c10.dll` preload on Windows, `HF_HUB_*`, ROCm `MIOPEN_*`, Apple MPS fallback, logging, shutdown hooks) | stdlib, `abogen.utils` | `fastapi`, `flask`, `webview`, `PyQt6`, `torch` |
+| `abogen/bootstrap.py` | Process-wide env setup (`c10.dll` preload on Windows, `HF_HUB_*`, ROCm `MIOPEN_*`, Apple MPS fallback, logging, shutdown hooks) | stdlib, `abogen.utils` | `fastapi`, `flask`, `PyQt6`, `torch` |
 | `abogen/domain/` | Pure business logic, dataclasses, `SETTINGS_REGISTRY`, segmentation, subtitles, `SpeechQueue` | stdlib, `numpy`, other `domain/` modules | `application/`, `adapters/`, web/GUI libs |
-| `abogen/application/` | Orchestration, `run_conversion`, `JobManager`, `DraftService`, `ModelManager`, `SettingsService`, `EventBus`, protocols | `domain/`, `infrastructure/` & `integrations/` via ports/factories | `adapters/`, `fastapi`, `starlette`, `flask`, `webview`, `PyQt6` |
+| `abogen/application/` | Orchestration, `run_conversion`, `JobManager`, `DraftService`, `ModelManager`, `SettingsService`, `EventBus`, protocols | `domain/`, `infrastructure/` & `integrations/` via ports/factories | `adapters/`, `fastapi`, `starlette`, `flask`, `PyQt6` |
 | `abogen/infrastructure/`, `abogen/tts_plugin/`, `abogen/integrations/`, `abogen/epub3/` | Concrete I/O: ffmpeg/audio sinks, subtitle writers, M4B/EPUB3 exporters, TTS plugins, Audiobookshelf, Calibre OPDS, LLM client | `domain/`, `application/` ports, third-party engine/IO libs | `adapters/`, web/GUI libs |
-| `abogen/adapters/` | `http/` (FastAPI, Pydantic DTOs, SSE, static SPA), `desktop/` (hosts, native bridge), `cli/` (entry points) | Everything above | Nothing outside `adapters/` may import `adapters/` |
+| `abogen/adapters/` | `http/` (FastAPI, Pydantic DTOs, SSE, static SPA, local launcher), `cli/` (entry points), `pyqt/` (legacy GUI) | Everything above | Nothing outside `adapters/` may import `adapters/` |
 
 ### Built-in TTS Plugin Packaging
 Keep built-in TTS plugins (`kokoro`, `supertonic`) at top-level `plugins/` (preserving `AGENTS.md` references and `plugins.kokoro.*` / `plugins.supertonic.*` imports) and include `plugins` directly in both `[tool.hatch.build.targets.wheel] packages = ["abogen", "plugins"]` in `pyproject.toml` and `COPY plugins ./plugins` in `Dockerfile`. `PluginManager.discover()` continues scanning `plugins/` first, plus optional user-installed plugins in `<settings_dir>/plugins/` or `ABOGEN_PLUGINS_DIR`.
@@ -72,7 +76,7 @@ Keep built-in TTS plugins (`kokoro`, `supertonic`) at top-level `plugins/` (pres
 
 ## 3. Core Application Services
 
-Six cohesive services in `abogen/application/` expose the entire backend cleanly to HTTP, Desktop, and CLI without any UI coupling.
+Six cohesive services in `abogen/application/` expose the entire backend cleanly to the HTTP server, CLI, and PyQt GUI without any UI coupling.
 
 ### 3.1 `ConversionService` (`run_conversion`)
 The single conversion entry point, extended to achieve 100% feature parity with both legacy UIs:
@@ -133,43 +137,37 @@ Unifies `abogen/utils.load_config` and `webui/services/settings_service.py`:
 
 ---
 
-## 4. Process Model & Pluggable Desktop Host
+## 4. Process Model & The Two Hosts
 
 One Python process runs FastAPI + Uvicorn + the core services.
 
 ```
-Desktop Mode (`abogen [file...]`)              Web / Docker Mode (`abogen-web`)
+Local Mode (`abogen [file...]`)                Web / Docker Mode (`abogen-web`)
 ┌─────────────────────────────────────┐        ┌─────────────────────────────────────┐
 │ Single Python Process               │        │ Single Python Process               │
 │  ├─ bootstrap()                     │        │  ├─ bootstrap()                     │
 │  ├─ FastAPI + Uvicorn (bg thread)   │        │  ├─ FastAPI + Uvicorn (main thread) │
 │  │   127.0.0.1:<random_port>        │        │  │   $ABOGEN_HOST:$ABOGEN_PORT      │
 │  ├─ Core (JobManager, Torch/CUDA)   │        │  ├─ Core (JobManager, Torch/CUDA)   │
-│  └─ DesktopHost (main thread)       │        │  └─ (No GUI host)                   │
-│      ├─ PyWebViewHost (if opted/OK) │        └──────────────────▲──────────────────┘
-│      └─ BrowserAppHost (universal)  │                           │ HTTP + SSE
+│  └─ default browser tab (main thr.) │        │  └─ (No GUI host)                   │
+│                                     │        └──────────────────▲──────────────────┘
+│                                     │                           │ HTTP + SSE
 └─────────────────────────────────────┘                   User's Browser
 ```
 
-### Why a Pluggable `DesktopHost` Instead of Hard-Requiring `pywebview`
-`adapters/desktop/hosts.py` defines a minimal `DesktopHost` protocol (`start(url, on_close)`, `pick_files()`, `pick_folder()`, `close()`):
+### The local server launcher (`abogen`)
+There are exactly two Abogen hosts:
 
-1. **`BrowserAppHost` (Zero-dependency, guaranteed everywhere):**
-   - Detects installed Chromium-family browser (Edge on Windows, Chrome/Brave/Chromium on macOS/Linux) and launches `--app=http://127.0.0.1:<port>/?t=<token>` with an isolated `--user-data-dir=<cache>/app-profile` so window close terminates cleanly and never hijacks the user's normal browser session.
-   - Falls back to `webbrowser.open(...)` if no Chromium browser is installed.
-   - Lifecycle: monitors the app-window child process (or client heartbeat / explicit **Quit Server** control when running in a standard browser tab).
-   - Zero `pythonnet`, zero `PyGObject`/WebKitGTK, 100% consistent modern CSS & `<audio>` codec support (`.wav`, `.mp3`, `.flac`, `.opus`, `.m4b`).
-2. **`PyWebViewHost` (Optional native webview, `abogen[desktop]`):**
-   - Uses WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux when installed and explicitly enabled (`--host=webview`, or default on Windows/macOS *only if* Phase 0 verification passes on embedded Python + PyTorch).
-   - Exposes `window.pywebview.api` for native OS file/folder pickers and native drag-and-drop path extraction.
-3. **Future `TauriHost` (Optional standalone installer):**
-   - Can later wrap the exact same `abogen-web` backend and React UI into signed `.msi`/`.dmg`/`.AppImage` installers with zero changes to the core or frontend.
+1. **The web server** (`abogen`, `abogen-web`): the FastAPI/SPA server.
+   The `abogen` command (`adapters/http/launcher.py`) binds loopback,
+   stages any file arguments as drafts, opens the launch URL in the
+   user's default web browser (a plain browser tab - there is no app
+   window and no window-mode choice), and blocks until shutdown.
+2. **The legacy PyQt GUI** (`abogen-gui`, optional `abogen[pyqt]` extra):
+   the original desktop app, unchanged.
 
-### Host Selection Priority (`abogen` command)
-- CLI override: `abogen --host=webview|app|browser` or `ABOGEN_DESKTOP_HOST`.
-- Default: `PyWebViewHost` if `pywebview` is installed and verified for the current OS; otherwise automatic seamless fallback to `BrowserAppHost`.
-- **CLI File Arguments ("Open with Abogen"):** `abogen /path/to/book.epub` registers the path(s) as initial draft(s) before opening the window, navigating directly to `/convert?draft=<id>`.
-- **Graceful Shutdown:** Window close checks for active running jobs (prompting confirmation before stopping), halts Uvicorn, calls `JobManager.shutdown()`, terminates child `ffmpeg` processes, restores sleep prevention, and flushes CUDA memory.
+- **CLI File Arguments ("Open with Abogen"):** `abogen /path/to/book.epub` registers the path(s) as initial draft(s) before opening the browser, navigating directly to the draft.
+- **Graceful Shutdown:** Ctrl+C or the Jobs **Quit Server** control halts Uvicorn, calls `JobManager.shutdown()`, terminates child `ffmpeg` processes, restores sleep prevention, and flushes CUDA memory.
 
 ---
 
@@ -179,7 +177,7 @@ A local HTTP server on `127.0.0.1` is reachable from malicious tabs in the user'
 
 | Threat | Defense |
 |---|---|
-| **Unauthorized local access (Desktop)** | Per-launch 256-bit random token. Opening `/?t=<token>` exchanges it for an `HttpOnly`, `SameSite=Lax` session cookie and redirects (`303`) to `/` with `Referrer-Policy: no-referrer`. Access logs scrub `?t=`. |
+| **Unauthorized local access (Local server)** | Per-launch 256-bit random token. Opening `/?t=<token>` exchanges it for an `HttpOnly`, `SameSite=Lax` session cookie and redirects (`303`) to `/` with `Referrer-Policy: no-referrer`. Access logs scrub `?t=`. |
 | **DNS Rebinding** | Middleware strictly validates `Host` header against allowed bind hosts (`127.0.0.1:<port>`, `localhost:<port>`, or configured `ABOGEN_ALLOWED_HOSTS`). |
 | **Cross-Site Request Forgery (CSRF)** | Strict `Origin` / `Referer` validation on all non-`GET`/`HEAD` requests, plus required custom header `X-Abogen-Client: 1` (blocks simple cross-origin form submissions). |
 | **LAN / Docker Deployment (`0.0.0.0`)** | When bound to a non-loopback address: (a) optional/recommended `ABOGEN_AUTH_TOKEN` login gate, (b) in-app filesystem browser strictly jailed to configured roots (`ABOGEN_UPLOAD_ROOT`, `ABOGEN_OUTPUT_ROOT`, `ABOGEN_MEDIA_ROOTS`), (c) host-only actions (`reveal_in_file_manager`, `open_config_dir`, `create_desktop_shortcut`, `shutdown`) are disabled at both API and capability level. |
@@ -226,17 +224,6 @@ Served by **FastAPI** in `abogen/adapters/http/`. OpenAPI JSON (`/api/openapi.js
 - **Bundled Reader Libraries:** `epubjs` and `jszip` installed via npm (zero CDN calls)
 - **Audio:** Native HTML5 `<audio>` + Web Audio API waveform/preview bar (replaces `pygame`)
 
-### PlatformBridge (Optional Native Polish)
-```ts
-export interface PlatformBridge {
-  readonly host: 'webview' | 'app' | 'browser';
-  pickFiles?(opts?: { multiple?: boolean; accept?: string[] }): Promise<string[] | null>;
-  pickFolder?(): Promise<string | null>;
-}
-```
-- When `window.__ABOGEN_BRIDGE__` is present (`PyWebViewHost` or future `TauriHost`), file/folder buttons invoke native OS pickers and return OS paths directly.
-- Otherwise, the UI seamlessly uses the in-app filesystem browser (when `capabilities.local_machine` or `capabilities.fs_roots.length > 0`) or standard browser upload/drag-drop.
-
 ### UX Design: Progressive Disclosure ("Simple by Default, Studio When Needed")
 - **Collapsible Sidebar:**
   - Primary `+ New Conversion`
@@ -273,18 +260,18 @@ abogen/
   integrations/            # Audiobookshelf, Calibre OPDS, LLM client
   tts_plugin/              # Plugin loader, manager, host context
   adapters/
-    http/                  # FastAPI app, routers, schemas, sse, security, static/ (built UI)
-    desktop/               # launcher, hosts (BrowserAppHost, PyWebViewHost), bridge
+    http/                  # FastAPI app, local launcher, routers, schemas, sse, security, static/ (built UI)
     cli/                   # abogen / abogen-web / abogen-cli entry points
+  pyqt/                    # Legacy PyQt6 GUI (abogen-gui)
 plugins/                   # Built-in TTS plugins (kokoro, supertonic), packaged in wheel & Docker
 frontend/                  # React + Vite + TS (not included in wheel)
 ```
 
 ### Entry Points (`pyproject.toml`)
-- `abogen` (`gui-scripts`): Launches Desktop mode (`adapters.desktop.launcher:main`), accepts optional file path args (`abogen book.epub`).
-- `abogen-cli` (`scripts`): Console-attached desktop launcher (shows stdout/stderr logs for debugging) AND supports headless subcommands (`abogen-cli convert ...`).
+- `abogen` (`gui-scripts`): Starts the local server and opens the default browser (`adapters.http.launcher:main`), accepts optional file path args (`abogen book.epub`).
+- `abogen-cli` (`scripts`): Unified CLI; defaults to the local server launcher and supports headless subcommands (`abogen-cli convert ...`, `abogen-cli web ...`).
 - `abogen-web` (`scripts`): Starts HTTP server only (`adapters.http.server:main`).
-- `abogen-pyqt` (`scripts`, temporary for 1 transition release): Legacy fallback until Phase 6 deletion.
+- `abogen-gui` (`scripts`): Legacy PyQt6 GUI (`abogen.pyqt.main:main`, optional `abogen[pyqt]` extra).
 
 ### Packaging & Build Pipeline
 1. **Hatchling & `build_pypi.py`:**
@@ -306,7 +293,7 @@ frontend/                  # React + Vite + TS (not included in wheel)
 Phases 0–3 are **100% Python core improvements** that immediately eliminate PyQt/WebUI divergence and pay off regardless of shell choice. Every phase ends with the full pytest suite green.
 
 ### Phase 0 - Spike & Foundation
-- Validate `BrowserAppHost` and `PyWebViewHost` on Windows (including embedded Python + PyTorch `c10.dll`), macOS, and Linux (Wayland + X11): window open, `<audio>` playback of `.wav`/`.mp3`/`.opus`/`.m4b`, SSE streaming, cookie auth, and file picking. Decide whether Windows/macOS default to `PyWebViewHost` or `BrowserAppHost`.
+- Validate the local server launcher on Windows (including embedded Python + PyTorch `c10.dll`), macOS, and Linux: browser open, `<audio>` playback of `.wav`/`.mp3`/`.opus`/`.m4b`, SSE streaming, cookie auth, and file picking.
 - Create `abogen/bootstrap.py`, add UI-agnostic download observer to `abogen/hf_tracker.py`, delete stale `abogen/frontend/` and duplicate `abogen/predownload_gui.py`, and include `plugins/` in wheel and Docker packaging.
 
 ### Phase 1 - Unify Conversion Core & Parity
@@ -337,8 +324,8 @@ Build `frontend/` in vertical slices while legacy UI remains untouched:
 - **Gate:** Full feature parity checklist verified against every PyQt menu item and every WebUI route; offline test with network disconnected.
 
 ### Phase 5 - Desktop Launcher & Packaging
-- Implement `abogen/adapters/desktop/` (`BrowserAppHost` + optional `PyWebViewHost` + CLI file-arg handling + `PlatformBridge`).
-- Wire `abogen` to the new desktop launcher; keep PyQt available as `abogen-pyqt` for one transition release.
+- Implement the local server launcher (`adapters/http/launcher.py` + CLI file-arg handling).
+- Wire `abogen` to the local launcher; keep PyQt available as `abogen-gui`.
 - Update multi-stage `Dockerfile`, `build_pypi.py`, Hatchling wheel config, and `WINDOWS_INSTALL.bat`.
 
 ### Phase 6 - Retirement & Cleanup
@@ -351,7 +338,7 @@ Build `frontend/` in vertical slices while legacy UI remains untouched:
 
 | Topic | Original Draft | Final Architecture |
 |---|---|---|
-| **Desktop Shell** | Hard-coupled to `pywebview` | Pluggable `DesktopHost` (`BrowserAppHost` universal fallback + optional `PyWebViewHost` + future `TauriHost`) |
+| **Desktop Shell** | Hard-coupled to `pywebview` | Two hosts only: the web server (`abogen`/`abogen-web`, opens a default browser tab) and the legacy PyQt GUI (`abogen-gui`) |
 | **Persistence** | Monolithic `state.json` (v9) | Stdlib `sqlite3` (WAL mode) with automatic v8 `state.json` migration |
 | **SSE Transport** | 2 SSE streams (queue + per-job) | **1** multiplexed `/api/events` stream per tab (avoids 6-connection HTTP/1.1 deadlock) |
 | **Source Preparation** | Stateless `analyze_source(path)` | Stateful `DraftService` (SQLite-backed) + fast-path direct convert |

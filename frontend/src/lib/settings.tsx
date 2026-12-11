@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { SettingSchemaItem } from "../api/types";
+import type { SettingSchemaItem, SettingsSectionDef } from "../api/types";
 import { useToast } from "./toast";
 import {
   formatSettingValue,
@@ -33,6 +33,9 @@ interface SettingsContextValue {
   /** Schema definitions keyed by setting key, from the one registry. */
   schemaByKey: Map<string, SettingSchemaItem>;
   schema: SettingSchemaItem[];
+  /** Settings tabs and category titles, defined once by the backend registry. */
+  sections: SettingsSectionDef[];
+  categories: Record<string, string>;
   isLoading: boolean;
   getValue: (key: string) => unknown;
   /** True when the value differs from its schema default. */
@@ -124,6 +127,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     [settingsData],
   );
   const schema = useMemo(() => schemaData?.schema ?? [], [schemaData]);
+  const sections = useMemo(() => schemaData?.sections ?? [], [schemaData]);
+  const categories = useMemo(() => schemaData?.categories ?? {}, [schemaData]);
   const schemaByKey = useMemo(() => {
     const map = new Map<string, SettingSchemaItem>();
     for (const item of schema) map.set(item.key, item);
@@ -300,6 +305,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       values,
       schemaByKey,
       schema,
+      sections,
+      categories,
       isLoading,
       getValue,
       isModified,
@@ -312,6 +319,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       values,
       schemaByKey,
       schema,
+      sections,
+      categories,
       isLoading,
       getValue,
       isModified,

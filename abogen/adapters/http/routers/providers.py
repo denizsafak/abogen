@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from abogen.constants import LANGUAGE_LABELS
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.tts_plugin.api_providers import (
@@ -85,52 +86,6 @@ def _get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
 
 
-_LANGUAGE_LABELS: Dict[str, str] = {
-    "na": "Multilingual",
-    "en": "English",
-    "en-US": "American English",
-    "en-GB": "British English",
-    "ar": "Arabic",
-    "es": "Spanish",
-    "fr": "French",
-    "de": "German",
-    "it": "Italian",
-    "ja": "Japanese",
-    "zh": "Chinese",
-    "pt-BR": "Brazilian Portuguese",
-    "hi": "Hindi",
-    "ko": "Korean",
-    "nl": "Dutch",
-    "pl": "Polish",
-    "ru": "Russian",
-    "sv": "Swedish",
-    "tr": "Turkish",
-    "uk": "Ukrainian",
-    "vi": "Vietnamese",
-    "id": "Indonesian",
-    "ms": "Malay",
-    "th": "Thai",
-    "cs": "Czech",
-    "da": "Danish",
-    "fi": "Finnish",
-    "el": "Greek",
-    "hu": "Hungarian",
-    "nb": "Norwegian Bokmal",
-    "ro": "Romanian",
-    "sk": "Slovak",
-    "bg": "Bulgarian",
-    "ca": "Catalan",
-    "hr": "Croatian",
-    "lt": "Lithuanian",
-    "lv": "Latvian",
-    "sl": "Slovenian",
-    "sr": "Serbian",
-    "bn": "Bengali",
-    "ta": "Tamil",
-    "ur": "Urdu",
-    "fa": "Persian",
-    "he": "Hebrew",
-}
 
 _LANGUAGE_TAG_RE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
 
@@ -145,7 +100,7 @@ _MULTILINGUAL_LANGUAGES = [
 
 def _language_label(code: str) -> str:
     """Human label for a language code (exact locale first, then base language)."""
-    return _LANGUAGE_LABELS.get(code) or _LANGUAGE_LABELS.get(code.split("-")[0]) or code
+    return LANGUAGE_LABELS.get(code) or LANGUAGE_LABELS.get(code.split("-")[0]) or code
 
 
 def _provider_supported_languages(
@@ -280,8 +235,8 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
     """Assemble full metadata, parameters, models, and voices for all discovered TTS providers."""
     manager = get_plugin_manager()
     settings = runtime.settings_service.get_all()
-    default_provider = str(settings.get("default_tts_provider") or "kokoro")
-    default_model = str(settings.get("default_tts_model") or "")
+    default_provider = str(settings.get("tts_provider") or "kokoro")
+    default_model = str(settings.get("tts_model") or "")
     try:
         kokoro_catalog = build_voice_catalog()
     except Exception:
@@ -464,9 +419,9 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
     disabled_voices = [str(v) for v in (settings.get("disabled_voices") or []) if v]
 
     return {
-        "default_provider": default_provider,
-        "default_model": default_model,
-        "default_voice": str(settings.get("default_voice") or ""),
+        "tts_provider": default_provider,
+        "tts_model": default_model,
+        "voice": str(settings.get("voice") or ""),
         "favorite_voices": favorite_voices,
         "disabled_voices": disabled_voices,
         "plugin_dirs": [str(p) for p, _ in get_plugin_search_dirs()],
@@ -497,11 +452,11 @@ def set_default_provider(payload: SetDefaultProviderRequest, request: Request) -
     if not manager.has_plugin(provider_id):
         raise HTTPException(status_code=404, detail=f"Unknown TTS provider: {provider_id}")
 
-    patch: Dict[str, Any] = {"default_tts_provider": provider_id}
+    patch: Dict[str, Any] = {"tts_provider": provider_id}
     if payload.default_voice and payload.default_voice.strip():
-        patch["default_voice"] = payload.default_voice.strip()
+        patch["voice"] = payload.default_voice.strip()
     if payload.default_model is not None:
-        patch["default_tts_model"] = payload.default_model.strip()
+        patch["tts_model"] = payload.default_model.strip()
     runtime.settings_service.update(patch)
     return build_providers_payload(runtime)
 
@@ -627,7 +582,6 @@ from abogen.tts_plugin.manifest import (
     AudioFormatManifest,
     EngineManifest,
     ModelManifest,
-    ParameterManifest,
     PluginManifest,
     RequirementManifest,
     VoiceManifest,
@@ -655,18 +609,10 @@ PLUGIN_MANIFEST = PluginManifest(
                 config={{}},
             ),
         ),
-        parameters=(
-            ParameterManifest(
-                id="speed",
-                name="Speed",
-                description="Speech rate multiplier",
-                type="float",
-                default=1.0,
-                min=0.5,
-                max=2.0,
-                step=0.1,
-            ),
-        ),
+        # No speed parameter: speech speed is the one global setting.
+        # The host passes it via request.parameters["speed"]; clamp it
+        # to the range your engine actually supports.
+        parameters=(),
         audioFormats=(AudioFormatManifest(mime="audio/wav", extension="wav"),),
     ),
     voices=(
@@ -708,6 +654,8 @@ class CustomSession(EngineSession):
     """Stateful synthesis session."""
 
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
+        # The global speech speed arrives as request.parameters["speed"];
+        # clamp it to your engine's supported range before applying it.
         # TODO: Replace this placeholder audio generator with your TTS model inference.
         sample_rate = 24000
         duration_sec = max(0.3, min(3.0, len(request.text) * 0.04))

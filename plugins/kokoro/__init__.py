@@ -72,18 +72,8 @@ PLUGIN_MANIFEST = PluginManifest(
                 config={"voices": "See listVoices()"},
             ),
         ),
-        parameters=(
-            ParameterManifest(
-                id="speed",
-                name="Speed",
-                description="Speech speed multiplier",
-                type="float",
-                default=1.0,
-                min=0.5,
-                max=2.0,
-                step=0.1,
-            ),
-        ),
+        # Speed is the one global setting; the engine clamps it to 0.5-2.0.
+        parameters=(),
         audioFormats=(
             AudioFormatManifest(mime="audio/wav", extension="wav"),
         ),

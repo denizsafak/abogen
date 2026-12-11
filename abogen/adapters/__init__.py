@@ -1,1 +1,1 @@
-"""Interface adapters (HTTP/FastAPI, Desktop, CLI)."""
+"""Interface adapters (HTTP/FastAPI server + local launcher, CLI, PyQt GUI)."""

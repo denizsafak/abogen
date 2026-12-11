@@ -41,14 +41,14 @@ abogen/
 │   ├── engine.py              # Engine & EngineSession protocols
 │   └── utils.py               # create_pipeline(), get_voices(), Pipeline wrapper
 │
-├── adapters/                  # Delivery mechanisms (HTTP/SPA, Desktop WebView, CLI)
+├── adapters/                  # Delivery mechanisms (HTTP/SPA server + local launcher, CLI)
 │   ├── http/
 │   │   ├── app.py             # FastAPI app factory + SPA static delivery
 │   │   ├── sse.py             # Multiplexed /api/events SSE stream with replay
 │   │   ├── schemas.py         # Pydantic v2 request/response contracts
 │   │   ├── runtime.py         # AppRuntime dependency container
+│   │   ├── launcher.py        # Local server launcher (abogen command)
 │   │   └── routers/           # Focused REST routers: jobs, drafts, providers, settings, voices, ...
-│   ├── desktop/               # PyWebView desktop host launcher
 │   └── cli/                   # CLI entry points
 │
 ├── integrations/              # Audiobookshelf & Calibre OPDS clients
@@ -57,7 +57,7 @@ abogen/
 
 plugins/                       # Built-in local TTS plugins
 ├── kokoro/                    # Kokoro 82M (with CUDA batching)
-└── supertonic/                # SuperTonic v1
+└── supertonic/                # Supertonic 3
 ```
 
 ---
@@ -80,7 +80,6 @@ frontend/src/
 │
 ├── lib/
 │   ├── audio.tsx              # Global AudioDock context for voice previews & quick play
-│   ├── bridge.ts              # Desktop PyWebView vs Web browser bridge
 │   └── theme.tsx              # Light / Dark / System theme provider
 │
 ├── components/

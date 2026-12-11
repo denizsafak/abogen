@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint: ``abogen-cli`` (desktop, web server, convert, models)."""
+"""Unified CLI entrypoint: ``abogen-cli`` (local server, web server, convert, models)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from abogen.adapters.desktop.launcher import launch_desktop
+from abogen.adapters.http.launcher import launch_local_server
 from abogen.adapters.http.server import DEFAULT_WEB_PORT, run_http_server
 from abogen.application.conversion_config import Epub3ExportConfig, SaveConfig
 from abogen.application.conversion_ports import ConversionCancelled
@@ -23,7 +23,7 @@ from abogen.domain.config_types import SubtitleConfig
 from abogen.domain.enums import Language, OutputFormat, SaveMode, SubtitleFormat, SubtitleMode
 from abogen.utils import setup_console_logging
 
-_SUBCOMMANDS = frozenset({"desktop", "web", "serve", "convert", "models"})
+_SUBCOMMANDS = frozenset({"local", "web", "serve", "convert", "models"})
 _LEGACY_LANG_ALIASES = {
     "a": "en-US",
     "b": "en-GB",
@@ -192,10 +192,10 @@ def _run_models_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="abogen-cli",
-        description="Unified Abogen command-line tool for desktop, web server, conversion, and models.",
+        description="Unified Abogen command-line tool for the local server, web server, conversion, and models.",
         epilog=(
             "Examples:\n"
-            "  abogen-cli                          Open the desktop UI\n"
+            "  abogen-cli                          Start the local server and open the browser\n"
             "  abogen-cli book.epub                Open a book directly in Studio\n"
             "  abogen-cli convert book.epub        Convert headlessly in terminal\n"
             "  abogen-cli web --host 0.0.0.0       Run standalone server for LAN/Docker\n"
@@ -205,16 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
-    # desktop
-    p_desktop = sub.add_parser("desktop", help="Open the unified Abogen desktop app (default)")
-    p_desktop.add_argument(
-        "--window",
-        "--host",
-        dest="host",
-        choices=("auto", "webview", "app", "browser"),
-        default=None,
-        help="Window host mode: auto, webview, app, or browser",
-    )
+    # local server (loopback, opens the browser) - the default command
+    p_desktop = sub.add_parser("local", help="Start the local server and open the browser (default)")
     p_desktop.add_argument(
         "--port",
         type=int,
@@ -291,19 +283,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
 
-    # Preserve convenience `abogen-cli` / `abogen-cli book.epub` desktop behavior.
+    # Preserve convenience `abogen-cli` / `abogen-cli book.epub` local-server behavior.
     if not raw_args:
-        return launch_desktop()
+        return launch_local_server()
     if raw_args[0] not in _SUBCOMMANDS and not raw_args[0].startswith("-"):
-        return launch_desktop(files=raw_args)
+        return launch_local_server(files=raw_args)
 
     parser = build_parser()
     args = parser.parse_args(raw_args)
 
-    if args.command == "desktop":
-        return launch_desktop(
+    if args.command == "local":
+        return launch_local_server(
             files=args.files,
-            host_pref=args.host,
             port=args.port,
             open_browser=not args.no_browser,
             verbose=bool(args.verbose),

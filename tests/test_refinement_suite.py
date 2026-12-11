@@ -228,9 +228,9 @@ class TestPlaybackProgressAndPyQtSync:
         svc.update(
             {
                 "save_mode": "choose_output_folder",
-                "default_output_folder": str(tmp_path / "out"),
+                "output_folder": str(tmp_path / "out"),
                 "silence_between_chapters": 3.5,
-                "default_voice": "af_bella",
+                "voice": "af_bella",
                 "output_format": "mp3",
             }
         )
@@ -261,7 +261,8 @@ class TestSupertonic3AndLiveChapters:
 
         req = ConversionRequest(tts_provider="supertonic")
         assert req.supertonic_total_steps == 8
-        assert get_setting("supertonic_speed").default == 1.05
+        assert get_setting("supertonic_speed") is None
+        assert get_setting("speed").default == 1.0
 
     def test_live_stream_planned_chapters_transitions(self, tmp_path: Path) -> None:
         rec = LiveStreamRecorder(job_id="live-test", live_dir=tmp_path, sample_rate=24000)
@@ -399,3 +400,57 @@ class TestSupertonic3AndLiveChapters:
         assert captured["voice"] == "F1"
         assert captured["total_steps"] == 6
         assert captured["speed"] == 1.1
+
+    def test_kokoro_preview_llm_unconfigured_falls_back_without_error(
+        self, monkeypatch, caplog
+    ) -> None:
+        import logging
+
+        from abogen.llm_client import LLMClientError
+
+        seen_texts: list[str] = []
+
+        def _fake_normalize(text, settings=None, **kwargs):
+            if not settings:
+                raise LLMClientError("LLM configuration is incomplete")
+            assert settings.get("normalization_apostrophe_mode") == "spacy"
+            return text
+
+        monkeypatch.setattr(
+            "abogen.kokoro_text_normalization.normalize_for_pipeline",
+            _fake_normalize,
+        )
+        # The fallback re-reads runtime settings at call time via a local
+        # import, so patching the source module is enough.
+        monkeypatch.setattr(
+            "abogen.normalization_settings.get_runtime_settings",
+            lambda: {"normalization_apostrophe_mode": "llm"},
+        )
+
+        class _FakeSegment:
+            graphemes = "Hello preview."
+            audio = np.ones(2400, dtype=np.float32) * 0.05
+            sample_rate = 24000
+
+        def _fake_pipeline(text, **kwargs):
+            seen_texts.append(text)
+            return [_FakeSegment()]
+
+        monkeypatch.setattr(
+            "abogen.application.voice_preview._resolve_pipeline",
+            lambda language, use_gpu: (_fake_pipeline, False),
+        )
+
+        with caplog.at_level(logging.WARNING, logger="abogen.application.voice_preview"):
+            wav_bytes = generate_preview_wav(
+                text="Hello preview.",
+                voice_spec="af_heart",
+                language=Language.EN_US,
+                tts_provider="kokoro",
+            )
+
+        assert len(wav_bytes) > 44
+        assert seen_texts == ["Hello preview."]
+        error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert error_records == []
+        assert any("skipped LLM normalization" in r.getMessage() for r in caplog.records)

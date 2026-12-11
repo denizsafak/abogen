@@ -140,9 +140,32 @@ def generate_preview_wav(
             from abogen.kokoro_text_normalization import normalize_for_pipeline
 
             normalized_text = normalize_for_pipeline(source_text)
-        except Exception:
-            _logger.exception("Preview normalization failed; using raw text")
-            normalized_text = source_text
+        except Exception as exc:
+            from abogen.llm_client import LLMClientError
+
+            if isinstance(exc, LLMClientError):
+                # LLM mode selected but not configured (or the endpoint
+                # failed): a preview must never fail - or spam the log
+                # with a traceback - for that. Use standard normalization.
+                _logger.warning(
+                    "Preview skipped LLM normalization (%s); using standard normalization",
+                    exc,
+                )
+                try:
+                    from abogen.normalization_settings import get_runtime_settings
+
+                    fallback_settings = {
+                        **get_runtime_settings(),
+                        "normalization_apostrophe_mode": "spacy",
+                    }
+                    normalized_text = normalize_for_pipeline(
+                        source_text, settings=fallback_settings
+                    )
+                except Exception:
+                    normalized_text = source_text
+            else:
+                _logger.exception("Preview normalization failed; using raw text")
+                normalized_text = source_text
 
     preview_split = get_split_pattern(language, "Disabled")
 

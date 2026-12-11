@@ -6,15 +6,20 @@ import {
   GripVertical,
   Search,
   Sparkles,
+  Square,
+  X,
 } from "lucide-react";
 import { api, type ChapterEntry } from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
+import { selectionOnClick } from "../../lib/listSelection";
 import {
   Button,
   Checkbox,
   Input,
   ListRow,
+  DragCountPill,
   Modal,
+  SelectionPill,
   ModalFooter,
   Textarea,
   UnderlineTabs,
@@ -123,6 +128,7 @@ export function ChapterEditorModal({
   /** Drop indicator position while dragging: top offset inside the list. */
   const [dropLineTop, setDropLineTop] = useState<number | null>(null);
   const [draggedBlock, setDraggedBlock] = useState<number[]>([]);
+  const [dragCountPos, setDragCountPos] = useState<{ x: number; y: number; count: number } | null>(null);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<ChapterDragSession | null>(null);
@@ -241,19 +247,12 @@ export function ChapterEditorModal({
       suppressNextClickRef.current = false;
       return;
     }
-    if (event.shiftKey) {
-      const anchor = anchorIdx ?? focusIdx;
-      setSelectedSet(rangeIndices(anchor, idx).filter((i) => i >= 0 && i < chapters.length));
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      const allIds = chapters.map((_, i) => i);
+      const result = selectionOnClick(allIds, selectedSet, anchorIdx, idx, event);
+      setSelectedSet(result.selected);
+      if (result.anchor !== null) setAnchorIdx(result.anchor);
       setFocusIdx(idx);
-      lastTapRef.current = null;
-      return;
-    }
-    if (event.ctrlKey || event.metaKey) {
-      setSelectedSet((prev) =>
-        prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx].sort((a, b) => a - b),
-      );
-      setFocusIdx(idx);
-      setAnchorIdx(idx);
       lastTapRef.current = null;
       return;
     }
@@ -475,6 +474,7 @@ export function ChapterEditorModal({
     dragRef.current = null;
     setDropLineTop(null);
     setDraggedBlock([]);
+    setDragCountPos(null);
     if (!drag || drag.cancelled || !commit || !drag.active || drag.dropIndex === null) {
       return;
     }
@@ -515,6 +515,14 @@ export function ChapterEditorModal({
       setFocusIdx(idx);
     }
     const block = (selectedSet.includes(idx) ? selectedSet : [idx]).slice().sort((a, b) => a - b);
+    startDragSession(event, block);
+  };
+
+  /** Begin a drag session for `block` (shared by row grips and the pill grip). */
+  const startDragSession = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    block: number[],
+  ) => {
     dragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -544,6 +552,7 @@ export function ChapterEditorModal({
       setDraggedBlock(drag.block);
       runAutoScrollLoop();
     }
+    setDragCountPos({ x: event.clientX, y: event.clientY, count: drag.block.length });
     updateDropIndicator(event.clientY);
   };
 
@@ -559,24 +568,29 @@ export function ChapterEditorModal({
   };
 
   // Escape cancels an in-progress drag (second Escape still closes modal
-  // via the shared Modal handler once no drag is active).
+  // via the shared Modal handler once no drag is active). Capture phase
+  // on window so it runs before the selection pill's Escape handler and
+  // the Modal's close handler.
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       const drag = dragRef.current;
       if (event.key === "Escape" && drag && drag.active) {
+        event.preventDefault();
+        event.stopPropagation();
         drag.cancelled = true;
         suppressNextClickRef.current = true;
         setDropLineTop(null);
         setDraggedBlock([]);
+        setDragCountPos(null);
         stopAutoScroll();
         dragRef.current = null;
         announce("Drag cancelled");
       }
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       stopAutoScroll();
     };
   }, [open]);
@@ -666,61 +680,6 @@ export function ChapterEditorModal({
             </div>
           </div>
 
-          {selectedCount > 1 && (
-            <div className="flex flex-wrap items-center gap-1 rounded-md border border-[var(--c-border)] px-2 py-1">
-              <span className="text-xs font-medium text-[var(--c-ink)]">
-                {selectedCount} selected
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setEnabledFor(selectedSet, true)}
-                className="h-7 px-2 text-xs"
-              >
-                Check
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setEnabledFor(selectedSet, false)}
-                className="h-7 px-2 text-xs"
-              >
-                Uncheck
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label="Move selected chapters up"
-                title="Move selected chapters up"
-                onClick={() => moveBlockBy(-1)}
-                className="h-7 w-7 px-0 text-xs"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label="Move selected chapters down"
-                title="Move selected chapters down"
-                onClick={() => moveBlockBy(1)}
-                className="h-7 w-7 px-0 text-xs"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setSelectedSet([focusIdx]);
-                  setAnchorIdx(focusIdx);
-                }}
-                className="ml-auto h-7 px-2 text-xs"
-              >
-                Clear
-              </Button>
-            </div>
-          )}
-
           <div
             ref={listRef}
             role="listbox"
@@ -749,6 +708,7 @@ export function ChapterEditorModal({
                     onClick={(e) => handleRowClick(e, idx)}
                     onDoubleClick={(e) => handleRowDoubleClick(e, idx)}
                     data-chapter-index={idx}
+                    data-selection-anchor={idx}
                     role="option"
                     aria-selected={isSelectedRow}
                     aria-current={isFocusRow || undefined}
@@ -852,6 +812,53 @@ export function ChapterEditorModal({
                 aria-hidden="true"
               />
             )}
+            <SelectionPill
+              open={selectedCount > 1 && draggedBlock.length === 0}
+              count={selectedCount}
+              containerRef={listRef}
+              anchorId={selectedCount > 0 ? focusIdx : null}
+              ariaLabel="Selected chapters actions"
+              onClose={() => {
+                setSelectedSet([focusIdx]);
+                setAnchorIdx(focusIdx);
+              }}
+              actions={[
+                {
+                  id: "check",
+                  label: "Check selected chapters",
+                  icon: <Check className="h-4 w-4" />,
+                  onClick: () => setEnabledFor(selectedSet, true),
+                },
+                {
+                  id: "uncheck",
+                  label: "Uncheck selected chapters",
+                  icon: <Square className="h-3.5 w-3.5" />,
+                  onClick: () => setEnabledFor(selectedSet, false),
+                },
+                {
+                  id: "move-up",
+                  label: "Move selected chapters up",
+                  icon: <ArrowUp className="h-4 w-4" />,
+                  onClick: () => moveBlockBy(-1),
+                },
+                {
+                  id: "move-down",
+                  label: "Move selected chapters down",
+                  icon: <ArrowDown className="h-4 w-4" />,
+                  onClick: () => moveBlockBy(1),
+                },
+                {
+                  id: "clear",
+                  label: "Clear selection",
+                  icon: <X className="h-4 w-4" />,
+                  onClick: () => {
+                    setSelectedSet([focusIdx]);
+                    setAnchorIdx(focusIdx);
+                  },
+                },
+              ]}
+            />
+
           </div>
           <span className="sr-only" role="status" aria-live="polite">
             {announcement}
@@ -947,6 +954,15 @@ export function ChapterEditorModal({
           )}
         </div>
       </div>
+      {dragCountPos && (
+        <DragCountPill
+          x={dragCountPos.x}
+          y={dragCountPos.y}
+          count={dragCountPos.count}
+          singular="chapter"
+          plural="chapters"
+        />
+      )}
     </Modal>
   );
 }

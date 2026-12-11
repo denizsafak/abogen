@@ -137,7 +137,7 @@ class TestKokoroPluginLoading:
         engine_manifest = result.manifest.engine
         assert len(engine_manifest.voiceSources) > 0
         assert len(engine_manifest.audioFormats) > 0
-        assert len(engine_manifest.parameters) > 0
+        assert engine_manifest.parameters == ()  # speed is the one global setting, never an engine parameter
 
 
 # ──────────────────────────────────────────────────────────────
@@ -235,3 +235,85 @@ class TestKokoroLanguageMapping:
         assert language_for_voice_id("ef_dora") == Language.ES
         assert language_for_voice_id("zf_xiaobei") == Language.ZH
         assert language_for_voice_id("") == Language.EN_US
+
+
+def test_kokoro_global_speed_remainder_applies_tempo_and_scales_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Speed 2.5 = native 2.0 (pipeline) x tempo 1.25 (audio + tokens)."""
+    import numpy as np
+
+    import plugins.kokoro.engine as kokoro_engine_module
+
+    seen: dict[str, Any] = {}
+
+    class _Token:
+        text = "Hello"
+        whitespace = " "
+        start_ts = 0.0
+        end_ts = 0.8
+
+    class _Segment:
+        graphemes = "Hello"
+        tokens = [_Token()]
+
+        class audio:
+            @staticmethod
+            def numpy() -> np.ndarray:
+                return np.zeros(24000, dtype="float32")
+
+    class _Pipeline:
+        model = None
+
+        def __call__(self, text, voice, speed, split_pattern=None, **kwargs):
+            seen["speed"] = speed
+            return [_Segment()]
+
+    monkeypatch.setattr(
+        kokoro_engine_module,
+        "apply_tempo",
+        lambda samples, tempo, rate: samples[::2],  # halve the audio
+    )
+
+    session = kokoro_engine_module.KokoroSession(_Pipeline())
+    request = SynthesisRequest(
+        text="Hello",
+        voice=VoiceSelection(source="builtin", key="af_heart"),
+        parameters=ParameterValues(values={"speed": 2.5}),
+        format=AudioFormat(mime="audio/wav", extension="wav"),
+    )
+    result = session.synthesize(request)
+    session.dispose()
+
+    assert seen["speed"] == pytest.approx(2.0)
+    assert len(result.segments) == 1
+    segment = result.segments[0]
+    assert len(segment.audio) == 12000 * 4  # halved by the fake tempo
+    assert segment.tokens[0].end == pytest.approx(0.4)  # scaled with audio
+
+
+def test_kokoro_speed_inside_native_range_skips_tempo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plugins.kokoro.engine as kokoro_engine_module
+
+    calls: list[float] = []
+
+    def _record_tempo(samples, tempo, rate):  # pragma: no cover - must not run
+        calls.append(tempo)
+        return samples
+
+    monkeypatch.setattr(kokoro_engine_module, "apply_tempo", _record_tempo)
+    engine = _make_mock_engine()
+    session = engine.createSession()
+    request = SynthesisRequest(
+        text="Hello",
+        voice=VoiceSelection(source="builtin", key="af_heart"),
+        parameters=ParameterValues(values={"speed": 1.5}),
+        format=AudioFormat(mime="audio/wav", extension="wav"),
+    )
+    result = session.synthesize(request)
+    assert result.data
+    assert calls == []
+    session.dispose()
+    engine.dispose()

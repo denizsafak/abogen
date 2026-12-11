@@ -109,7 +109,9 @@ class TestElevenLabsAdapter:
         assert "/v1/text-to-speech/voice123?output_format=wav_24000" in call["url"]
         assert call["headers"]["xi-api-key"] == "sk-el-test"
         assert call["json"]["model_id"] == "eleven_multilingual_v2"
-        assert call["json"]["voice_settings"]["speed"] == 1.25
+        # ElevenLabs natively supports 0.7-1.2; the rest of the global
+        # speed is applied as a tempo change after synthesis.
+        assert call["json"]["voice_settings"]["speed"] == 1.2
 
     def test_auth_error_is_specific_and_not_retried(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: List[Any] = []

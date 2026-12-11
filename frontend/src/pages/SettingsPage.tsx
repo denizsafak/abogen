@@ -6,7 +6,6 @@ import {
   Archive,
   BookOpen,
   CheckCircle2,
-  ChevronRight,
   CircleDashed,
   Cpu,
   Download,
@@ -46,120 +45,40 @@ import {
   ProgressBar,
   RestoreDefaultButton,
   SearchInput,
-  Select,
   Switch,
   Textarea,
   cn,
   useDialog,
 } from "../components/ui";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
+import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
-import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { formatProviderName } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
+import {
+  acceptedLicenseKeys,
+  API_PROVIDER_TERMS,
+  ENGINE_LICENSES,
+  type EngineLicenseInfo,
+} from "../lib/engineLicenses";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 import { useVoicePreview } from "../lib/voicePreviewPlayer";
 
-type SettingsSectionId =
-  | "general"
-  | "audio"
-  | "pronunciations"
-  | "providers"
-  | "folders"
-  | "reader"
-  | "backup"
-  | "system";
+type SettingsSectionId = string;
 
-const SETTINGS_SECTIONS: {
-  id: SettingsSectionId;
-  label: string;
-  description: string;
-  categories: string[];
-  icon: typeof BookOpen;
-}[] = [
-  {
-    id: "general",
-    label: "General & Output",
-    description:
-      "App appearance, default output folders, file formats, and chapter pacing defaults.",
-    categories: ["ui", "output", "chapters"],
-    icon: BookOpen,
-  },
-  {
-    id: "audio",
-    label: "Audio & Defaults",
-    description:
-      "Default narrator, language, speed, subtitles, text normalization, and optional AI cleanup.",
-    categories: ["voice", "subtitles", "text", "speakers", "normalization", "llm"],
-    icon: Mic2,
-  },
-  {
-    id: "pronunciations",
-    label: "Pronunciations",
-    description: "Teach Abogen how to speak tricky names, acronyms, and word substitutions.",
-    categories: ["substitutions"],
-    icon: Volume2,
-  },
-  {
-    id: "providers",
-    label: "Providers & Models",
-    description: "Local voice engines, connected OpenAI-compatible APIs, and offline model caches.",
-    categories: [],
-    icon: Cloud,
-  },
-  {
-    id: "folders",
-    label: "Library & Integrations",
-    description: "Link Main Book Folders for your Library and connect Audiobookshelf or Calibre.",
-    categories: ["integrations"],
-    icon: FolderOpen,
-  },
-  {
-    id: "reader",
-    label: "Reader",
-    description: "Default Reader typography, page width, theme, highlighting, and auto-scroll.",
-    categories: ["reader"],
-    icon: Headphones,
-  },
-  {
-    id: "backup",
-    label: "Backup & Import",
-    description:
-      "Export your preferences, voice mixes, cast presets, and pronunciations or restore from a file.",
-    categories: [],
-    icon: Archive,
-  },
-  {
-    id: "system",
-    label: "System & Performance",
-    description: "Hardware acceleration, WebUI port, custom plugins, and maintenance tools.",
-    categories: ["performance", "system"],
-    icon: Cpu,
-  },
-];
-
-// Custom-rendered schema keys excluded from generic SettingField rows in sections,
-// while still kept searchable via CUSTOM_SETTINGS_SEARCH_ITEMS below.
-const HIDDEN_SCHEMA_KEYS = new Set([
-  "default_tts_provider",
-  "default_tts_model",
-  "default_voice",
-  "selected_format",
-  "selected_voice",
-  "selected_profile_name",
-  "queue_override_settings",
-  "book_folders",
-  "favorite_voices",
-  "disabled_voices",
-]);
-
-const NON_CONFIGURABLE_SEARCH_KEYS = new Set([
-  "selected_format",
-  "selected_voice",
-  "selected_profile_name",
-  "queue_override_settings",
-]);
+/** Icons for registry section ids (presentation only; labels, descriptions
+ *  and category membership all come from the backend registry). */
+const SECTION_ICONS: Record<string, typeof BookOpen> = {
+  general: BookOpen,
+  audio: Mic2,
+  pronunciations: Volume2,
+  providers: Cloud,
+  folders: FolderOpen,
+  reader: Headphones,
+  backup: Archive,
+  system: Cpu,
+};
 
 interface CustomSearchSetting {
   id: string;
@@ -172,36 +91,12 @@ interface CustomSearchSetting {
 
 const CUSTOM_SETTINGS_SEARCH_ITEMS: CustomSearchSetting[] = [
   {
-    id: "custom:default-voice",
-    sectionId: "audio",
-    sectionLabel: "Audio & Defaults",
-    title: "Default Narrator Voice & Provider",
-    description: "Choose the default speech engine, voice model, and narrator for new books.",
-    keywords: ["default_voice", "default_tts_provider", "default_tts_model", "kokoro", "supertonic", "speaker"],
-  },
-  {
     id: "custom:ai-cleanup-test",
     sectionId: "audio",
-    sectionLabel: "Audio & Defaults",
+    sectionLabel: "Audio",
     title: "AI Cleanup Connection & Test",
     description: "Fetch available models from your OpenAI-compatible server and test cleanup output.",
     keywords: ["llm", "ai cleanup", "fetch models", "test"],
-  },
-  {
-    id: "custom:pronunciation-dictionary",
-    sectionId: "pronunciations",
-    sectionLabel: "Pronunciations",
-    title: "Custom Pronunciation Dictionary",
-    description: "Add per-language spoken overrides for names, acronyms, and tricky terms.",
-    keywords: ["pronunciation", "dictionary", "phoneme", "acronym", "language", "substitutions"],
-  },
-  {
-    id: "custom:normalization-preview",
-    sectionId: "pronunciations",
-    sectionLabel: "Pronunciations",
-    title: "Normalization Previewer",
-    description: "Test how numbers, currency, dates, and contractions are spoken aloud.",
-    keywords: ["normalization", "preview", "test", "contractions", "numbers"],
   },
   {
     id: "custom:voice-engines-models",
@@ -263,25 +158,6 @@ const CUSTOM_SETTINGS_SEARCH_ITEMS: CustomSearchSetting[] = [
 
 const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
 
-// Human titles for schema categories, shown as group headings when a
-// Settings section spans more than one category.
-const CATEGORY_LABELS: Record<string, string> = {
-  ui: "Appearance",
-  output: "Output Files",
-  chapters: "Chapters & Pauses",
-  voice: "Voice",
-  subtitles: "Subtitles",
-  text: "Text Processing",
-  speakers: "Speakers",
-  normalization: "Text Normalization",
-  llm: "AI Cleanup",
-  substitutions: "Pronunciations & Substitutions",
-  integrations: "Integrations",
-  reader: "Reader",
-  performance: "Performance",
-  system: "System",
-};
-
 /**
  * Flat, scannable Settings workspace with zero hidden "advanced options" toggles
  * and clean visual controls across all categories.
@@ -297,19 +173,22 @@ export function SettingsPage({
   // store: changes apply and persist immediately, broadcast to every
   // other page showing the same setting, and notify (see lib/settings).
   // There is deliberately no page-local draft copy and no Save button.
-  const { values: settingValues, setValue: setField, setValues, setIntegrationValue, resetAll } =
-    useSettings();
+  const {
+    values: settingValues,
+    setIntegrationValue,
+    resetAll,
+    sections,
+    categories,
+    schemaByKey,
+  } = useSettings();
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
   const { playingKey, togglePreview } = useVoicePreview();
 
   const initialSection = (searchParams.get("section") as SettingsSectionId) || "general";
-  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    SETTINGS_SECTIONS.some((s) => s.id === initialSection) ? initialSection : "general"
-  );
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection);
   const [searchQuery, setSearchQuery] = useState("");
 
-  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
 
   // Folders & Integrations state
   const [newFolderPath, setNewFolderPath] = useState("");
@@ -343,6 +222,8 @@ export function SettingsPage({
 
   // LLM state
   const [llmModels, setLlmModels] = useState<{ id: string; label?: string }[]>([]);
+  const [llmFetching, setLlmFetching] = useState(false);
+  const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
   const [llmSample, setLlmSample] = useState(
     "I'll read the 1st edition at 3:30 p.m., Dr. Smith's favorite."
   );
@@ -359,6 +240,7 @@ export function SettingsPage({
     secrets_preserved: boolean;
   } | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchBackupInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data: schemaData } = useQuery({
     queryKey: ["settings-schema"],
@@ -399,7 +281,7 @@ export function SettingsPage({
   const allSchemaItems = schemaData?.schema ?? [];
 
   const schemaItems = useMemo(
-    () => allSchemaItems.filter((item) => !HIDDEN_SCHEMA_KEYS.has(item.key)),
+    () => allSchemaItems.filter((item) => !item.hidden_in_settings),
     [allSchemaItems]
   );
 
@@ -414,7 +296,8 @@ export function SettingsPage({
   }, [schemaItems]);
 
   const activeGroup =
-    SETTINGS_SECTIONS.find((s) => s.id === activeSection) ?? SETTINGS_SECTIONS[0];
+    sections.find((sec) => sec.id === activeSection) ??
+    sections[0] ?? { id: "general", label: "", description: "", categories: [] };
 
   // Every schema item in the section renders flat, grouped by category
   // with a small heading when the section spans several categories. The
@@ -430,13 +313,13 @@ export function SettingsPage({
 
   const sectionLabelForCategory = useMemo(() => {
     const map = new Map<string, { id: SettingsSectionId; label: string }>();
-    for (const sec of SETTINGS_SECTIONS) {
+    for (const sec of sections) {
       for (const cat of sec.categories) {
         map.set(cat, { id: sec.id, label: sec.label });
       }
     }
     return map;
-  }, []);
+  }, [sections]);
 
   const searchTerms = useMemo(
     () =>
@@ -451,7 +334,16 @@ export function SettingsPage({
   const searchResults = useMemo(() => {
     if (searchTerms.length === 0) return [];
     return allSchemaItems
-      .filter((item) => !NON_CONFIGURABLE_SEARCH_KEYS.has(item.key))
+      // Settings edited by a dedicated surface stay out of generic
+      // search unless they render as a simple inline control (voice
+      // picker, slider). The voice item covers provider/model.
+      .filter(
+        (item) =>
+          !item.hidden_in_settings ||
+          item.widget === "slider" ||
+          item.key === "voice",
+      )
+      .filter((item) => !(item.widget === "voice" && item.key !== "voice"))
       .filter((item) => {
         const secLabel = sectionLabelForCategory.get(item.category)?.label ?? "";
         const optionText = [
@@ -523,10 +415,8 @@ export function SettingsPage({
       )
       .map((configured) => ({ configured })),
   ];
-  const defaultProviderId = String(settingValues.default_tts_provider || "kokoro");
-  const defaultVoiceId = String(settingValues.default_voice || "af_heart");
-  const activeProviderMeta = providers.find((p) => p.id === defaultProviderId);
-  const activeVoiceMeta = activeProviderMeta?.voices.find((v) => v.id === defaultVoiceId);
+  const selectedProviderId = String(settingValues.tts_provider || "kokoro");
+  const selectedVoiceId = String(settingValues.voice || "af_heart");
 
   const folders = foldersData?.folders ?? [];
   const speakerPresetNames = (speakerConfigsData?.configs ?? []).map((c) => c.name);
@@ -577,6 +467,334 @@ export function SettingsPage({
         onRestore={() => restoreIntegrationField(name, field, label)}
       />
     );
+  };
+
+
+  // --- Shared tool handlers (used by the sections and by search results,
+  // so a tool behaves identically wherever it is rendered) ---
+  const llmBaseUrl = String(settingValues.llm_base_url ?? "").trim();
+
+  /**
+   * Fetch LLM models exactly once per explicit user action. Never called
+   * on mount, render, or per keystroke: with no base URL it explains why
+   * inline instead of issuing a request the server must reject, and the
+   * busy flag makes repeat clicks a no-op rather than a request storm.
+   */
+  const fetchLlmModels = async () => {
+    if (llmFetching) return;
+    if (!llmBaseUrl) {
+      toastError("Enter a base URL first", {
+        description: "Add your LLM server URL in the AI Cleanup settings, then fetch models.",
+      });
+      return;
+    }
+    setLlmFetching(true);
+    try {
+      const res = await api.listLLMModels({
+        base_url: settingValues.llm_base_url,
+        api_key: settingValues.llm_api_key,
+        timeout: settingValues.llm_timeout,
+      });
+      const list = (res.models ?? []).map((m) =>
+        typeof m === "string" ? { id: m, label: m } : m,
+      );
+      setLlmModels(list);
+      success(`Loaded ${list.length} models from LLM endpoint.`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to fetch LLM models");
+    } finally {
+      setLlmFetching(false);
+    }
+  };
+
+  /** Start or cancel the offline model/voice download (shared by the
+   *  Providers section and the search-result tool form). */
+  const toggleModelDownload = async () => {
+    if (cacheData?.downloading) {
+      await api.cancelModelDownload();
+    } else {
+      await api.startModelDownload();
+    }
+    await queryClient.invalidateQueries({ queryKey: ["models-status"] });
+  };
+
+  const linkBookFolder = async (path: string) => {
+    setNewFolderPath(path);
+    if (!path) return;
+    try {
+      await api.addBookFolder(path);
+      setNewFolderPath("");
+      await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
+      await queryClient.invalidateQueries({ queryKey: ["folder-books"] });
+      await queryClient.invalidateQueries({ queryKey: ["library-books"] });
+      success("Book folder linked to Library.");
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to add folder");
+    }
+  };
+
+  const exportBackup = async () => {
+    setBackupBusy(true);
+    setBackupError(null);
+    try {
+      const blob = await api.exportSettingsBackup();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "abogen-settings-backup.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      success("Settings backup downloaded.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to export settings";
+      setBackupError(msg);
+      toastError(msg);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const importBackupFile = async (file: File) => {
+    setBackupBusy(true);
+    setBackupError(null);
+    setBackupSummary(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Backup file must contain a JSON object.");
+      }
+      const res = await api.importSettingsBackup(parsed as Record<string, unknown>);
+      setBackupSummary({
+        imported_sections: res.imported_sections,
+        warnings: res.warnings,
+        migrated_from_version: res.migrated_from_version,
+        secrets_preserved: res.secrets_preserved,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["providers"] }),
+        queryClient.invalidateQueries({ queryKey: ["voice-profiles"] }),
+        queryClient.invalidateQueries({ queryKey: ["book-folders"] }),
+        queryClient.invalidateQueries({ queryKey: ["speaker-configs"] }),
+        queryClient.invalidateQueries({ queryKey: ["pronunciations"] }),
+      ]);
+      success("Settings backup imported.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to import backup";
+      setBackupError(msg);
+      toastError(msg);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleScaffoldPlugin = async () => {
+    try {
+      const res = await api.scaffoldProvider({
+        id: pluginId.trim(),
+        name: pluginName.trim(),
+        description: pluginDesc.trim() || "Custom TTS plugin",
+      });
+      setPluginId("");
+      setPluginName("");
+      setPluginDesc("");
+      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      success(`Created starter plugin at ${res.created_dir}`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to scaffold plugin");
+    }
+  };
+
+  const searchResultKeys = useMemo(
+    () => new Set(searchResults.map((item) => item.key)),
+    [searchResults],
+  );
+
+  /** One search result setting, rendered inline through the shared field.
+   *  A child setting whose parent is not itself a result renders the
+   *  parent first, so the "shown when" context is visible and editable. */
+  const renderSearchItem = (item: SettingSchemaItem) => {
+    const parentItem = item.visible_when
+      ? schemaByKey.get(item.visible_when.key)
+      : undefined;
+    const showParent = parentItem && !searchResultKeys.has(parentItem.key);
+    return (
+      <div key={item.key}>
+        {showParent && (
+          <SettingsField
+            item={parentItem}
+            speakerPresetNames={speakerPresetNames}
+            llmModelChoices={llmModels}
+            forceVisible
+            highlight={searchQuery.trim()}
+          />
+        )}
+        <SettingsField
+          item={item}
+          speakerPresetNames={speakerPresetNames}
+          llmModelChoices={llmModels}
+          forceVisible
+          highlight={searchQuery.trim()}
+        />
+      </div>
+    );
+  };
+
+  /** Inline form for a non-setting tool result: the same control as on
+   *  its page, never a link away. */
+  const renderCustomTool = (entry: CustomSearchSetting) => {
+    const heading = (
+      <div className="min-w-0">
+        <span className="text-[13.5px] font-medium text-[var(--c-ink)]">{entry.title}</span>
+        <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
+          {entry.description}
+        </p>
+      </div>
+    );
+    if (entry.id === "custom:ai-cleanup-test") {
+      return (
+        <div key={entry.id} className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+          {heading}
+          <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
+            <Button size="sm" variant="secondary" disabled={!llmBaseUrl || llmFetching} onClick={() => void fetchLlmModels()}>
+              <Sparkles className="h-3.5 w-3.5" />
+              {llmFetching ? "Fetching..." : "Fetch Available Models"}
+            </Button>
+            {!llmBaseUrl && (
+              <span className="text-[11px] text-[var(--c-ink-3)]">Enter a base URL first</span>
+            )}
+          </div>
+        </div>
+      );
+    }
+    if (entry.id === "custom:voice-engines-models") {
+      return (
+        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
+          {heading}
+          {cacheData && (
+            <p className="text-[11px] text-[var(--c-ink-3)]">
+              {voicesInstalled} of {voicesTotal} Kokoro voices installed
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {localProviders
+              .filter((prov) => prov.id !== "kokoro")
+              .map((prov) => (
+                <Button key={prov.id} size="sm" variant="secondary" onClick={() => setSettingsProvider(prov)}>
+                  {formatProviderName(prov)} settings
+                </Button>
+              ))}
+            {cacheData?.downloading ? (
+              <Button size="sm" variant="danger" onClick={() => void toggleModelDownload()}>
+                <Square className="h-3.5 w-3.5" />
+                Cancel download
+              </Button>
+            ) : (
+              <Button size="sm" variant="secondary" onClick={() => void toggleModelDownload()}>
+                <Download className="h-3.5 w-3.5" />
+                Download all missing
+              </Button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    if (entry.id === "custom:api-providers") {
+      return (
+        <div key={entry.id} className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+          {heading}
+          <Button size="sm" variant="secondary" className="shrink-0" onClick={() => { setEditingProvider(null); setConfigurePreset(null); setApiModalOpen(true); }}>
+            <Plus className="h-3.5 w-3.5" />
+            Add API Provider
+          </Button>
+        </div>
+      );
+    }
+    if (entry.id === "custom:book-folders") {
+      return (
+        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
+          {heading}
+          <FolderPicker value={newFolderPath} onChange={(path) => void linkBookFolder(path)} placeholder="Link a folder on disk..." buttonLabel={STRINGS.library.addFolder} modalTitle="Link Book Folder" />
+          {folders.length > 0 && (
+            <p className="truncate text-[11px] text-[var(--c-ink-3)]">{folders.map((f) => f.name).join(", ")}</p>
+          )}
+        </div>
+      );
+    }
+    if (entry.id === "custom:audiobookshelf") {
+      return (
+        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
+          <div className="flex items-center justify-between gap-3">
+            {heading}
+            <Switch checked={Boolean(abs.enabled)} onChange={(v) => setIntegrationField("audiobookshelf", "enabled", v)} label="Enable Audiobookshelf" />
+          </div>
+          <DeferredValueInput label="Server URL" defaultValue={String(integrationDefault("audiobookshelf", "base_url") ?? "")} onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "base_url", "Audiobookshelf server URL")} savedValue={String(abs.base_url ?? "")} placeholder="https://abs.example.com" onSave={(text) => setIntegrationField("audiobookshelf", "base_url", text, { notifyTitle: "Audiobookshelf server URL updated" })} />
+        </div>
+      );
+    }
+    if (entry.id === "custom:calibre-opds") {
+      return (
+        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
+          <div className="flex items-center justify-between gap-3">
+            {heading}
+            <Switch checked={Boolean(calibre.enabled)} onChange={(v) => setIntegrationField("calibre_opds", "enabled", v)} label="Enable Calibre OPDS" />
+          </div>
+          <DeferredValueInput label="Server URL" defaultValue={String(integrationDefault("calibre_opds", "base_url") ?? "")} onRestoreDefault={() => restoreIntegrationField("calibre_opds", "base_url", "Calibre OPDS server URL")} savedValue={String(calibre.base_url ?? "")} placeholder="https://opds.example.com" onSave={(text) => setIntegrationField("calibre_opds", "base_url", text, { notifyTitle: "Calibre OPDS server URL updated" })} />
+        </div>
+      );
+    }
+    if (entry.id === "custom:backup-import") {
+      return (
+        <div key={entry.id} className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
+          {heading}
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <input ref={searchBackupInputRef} type="file" accept=".json,application/json" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) await importBackupFile(file); }} />
+            <Button size="sm" variant="secondary" disabled={backupBusy} onClick={() => void exportBackup()}><Download className="h-3.5 w-3.5" />Export</Button>
+            <Button size="sm" variant="secondary" disabled={backupBusy} onClick={() => searchBackupInputRef.current?.click()}><Upload className="h-3.5 w-3.5" />Import</Button>
+          </div>
+        </div>
+      );
+    }
+    if (entry.id === "custom:custom-plugins-maintenance") {
+      return (
+        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
+          {heading}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input value={pluginId} onChange={(e) => setPluginId(e.target.value)} placeholder="Plugin ID (e.g. piper_local)" className="w-52" />
+            <Input value={pluginName} onChange={(e) => setPluginName(e.target.value)} placeholder="Display Name" className="w-44" />
+            <Button size="sm" variant="secondary" disabled={!pluginId.trim() || !pluginName.trim()} onClick={() => void handleScaffoldPlugin()}>Create Plugin Template</Button>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  /** Arrow keys move between result controls; Escape clears the search. */
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      setSearchQuery("");
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const focusables = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    if (focusables.length === 0) return;
+    const idx = focusables.indexOf(document.activeElement as HTMLElement);
+    const next =
+      event.key === "ArrowDown"
+        ? focusables[Math.min(focusables.length - 1, idx + 1)]
+        : focusables[Math.max(0, idx - 1)];
+    if (next && next !== document.activeElement) {
+      event.preventDefault();
+      next.focus();
+    }
   };
 
   const isSearching = searchQuery.trim().length > 0;
@@ -638,6 +856,9 @@ export function SettingsPage({
       <SearchInput
         value={searchQuery}
         onChange={setSearchQuery}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setSearchQuery("");
+        }}
         placeholder={STRINGS.settings.searchPlaceholder}
         aria-label="Search settings"
         clearLabel="Clear settings search"
@@ -660,95 +881,71 @@ export function SettingsPage({
             </Button>
           </div>
 
-          <Card className="p-5 space-y-4">
+          <Card className="p-5 space-y-6">
             {totalSearchHits === 0 ? (
               <div className="py-10 text-center text-sm text-[var(--c-ink-3)]">
                 No settings matched &ldquo;{searchQuery}&rdquo;.
               </div>
             ) : (
-              <div className="space-y-4">
-                {customSearchResults.length > 0 && (
-                  <div className="divide-y divide-[var(--c-border)]">
-                    {customSearchResults.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="flex flex-col gap-3 py-3.5 first:pt-0 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0 flex-1 sm:pr-6">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
-                              {entry.title}
-                            </span>
-                            <Badge>{entry.sectionLabel}</Badge>
-                          </div>
-                          <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
-                            {entry.description}
-                          </p>
+              <div
+                className="space-y-8"
+                onKeyDown={handleSearchKeyDown}
+                role="group"
+                aria-label="Settings search results"
+              >
+                {sections.map((sec) => {
+                  const secItems = searchResults.filter(
+                    (item) => sectionLabelForCategory.get(item.category)?.id === sec.id,
+                  );
+                  const secTools = customSearchResults.filter(
+                    (entry) => entry.sectionId === sec.id,
+                  );
+                  if (secItems.length === 0 && secTools.length === 0) return null;
+                  return (
+                    <div key={sec.id} className="space-y-5">
+                      {secTools.length > 0 && (
+                        <div>
+                          <SettingsGroupHeading>{sec.label}</SettingsGroupHeading>
+                          <div>{secTools.map((entry) => renderCustomTool(entry))}</div>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => {
-                            setActiveSection(entry.sectionId);
-                            setSearchQuery("");
-                          }}
-                        >
-                          Open in {entry.sectionLabel}
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {searchResults.length > 0 && (
-                  <div>
-                    {searchResults.map((item) => {
-                      const matchedSec = sectionLabelForCategory.get(item.category);
-                      if (HIDDEN_SCHEMA_KEYS.has(item.key) && matchedSec) {
+                      )}
+                      {sec.categories.map((cat) => {
+                        const catItems = secItems.filter((item) => item.category === cat);
+                        if (catItems.length === 0) return null;
+                        const catTitle = categories[cat] ?? cat;
                         return (
-                          <div
-                            key={item.key}
-                            className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between"
-                          >
-                            <div className="min-w-0 flex-1 sm:pr-6">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
-                                  {item.label || item.key}
-                                </span>
-                                <Badge>{matchedSec.label}</Badge>
-                              </div>
-                              {(item.help_text || item.description) && (
-                                <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
-                                  {item.help_text || item.description}
-                                </p>
+                          <div key={cat}>
+                            <SettingsGroupHeading>
+                              {catTitle === sec.label ? (
+                                catTitle
+                              ) : (
+                                <>
+                                  <span className="font-normal text-[var(--c-ink-3)]">
+                                    {sec.label} /{" "}
+                                  </span>
+                                  {catTitle}
+                                </>
                               )}
-                            </div>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => {
-                                setActiveSection(matchedSec.id);
-                                setSearchQuery("");
-                              }}
-                            >
-                              Open in {matchedSec.label}
-                              <ChevronRight className="h-3.5 w-3.5" />
-                            </Button>
+                            </SettingsGroupHeading>
+                            <div>{catItems.map((item) => renderSearchItem(item))}</div>
                           </div>
                         );
-                      }
-                      return (
-                        <SettingsField
-                          key={item.key}
-                          item={item}
-                          categoryLabel={matchedSec?.label ?? item.category}
-                          speakerPresetNames={speakerPresetNames}
-                          llmModelChoices={llmModels}
-                          forceVisible
-                        />
-                      );
-                    })}
+                      })}
+                    </div>
+                  );
+                })}
+                {searchResults.some(
+                  (item) => !sectionLabelForCategory.has(item.category),
+                ) && (
+                  <div>
+                    <SettingsGroupHeading>
+                      {categories[searchResults.find((i) => !sectionLabelForCategory.has(i.category))?.category ?? ""] ?? "Other"}
+                    </SettingsGroupHeading>
+                    <div>
+                      {searchResults
+                        .filter((item) => !sectionLabelForCategory.has(item.category))
+                        .map((item) => renderSearchItem(item))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -759,8 +956,8 @@ export function SettingsPage({
         <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
           {/* Left Settings Navigation Rail */}
           <nav className="md:col-span-3 space-y-1" aria-label="Settings categories">
-            {SETTINGS_SECTIONS.map((sec) => {
-              const Icon = sec.icon;
+            {sections.map((sec) => {
+              const Icon = SECTION_ICONS[sec.id] ?? SettingsIcon;
               const active = activeSection === sec.id;
               return (
                 <button
@@ -796,94 +993,13 @@ export function SettingsPage({
             </div>
             <Card className="p-5 space-y-5">
 
-              {/* Audio & Defaults: Unified Voice Picker Card */}
-              {activeSection === "audio" && (
-                <div className="corner-outer-lg space-y-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/45 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[var(--c-accent-soft)] text-[var(--c-accent)]">
-                        <Mic2 className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--c-ink-2)]">
-                          Default Narrator Voice &amp; Provider
-                          {(() => {
-                            const byKey = new Map(allSchemaItems.map((i) => [i.key, i]));
-                            const dProvider = byKey.get("default_tts_provider")?.default;
-                            const dModel = byKey.get("default_tts_model")?.default;
-                            const dVoice = byKey.get("default_voice")?.default;
-                            const modified =
-                              defaultProviderId !== String(dProvider ?? "kokoro") ||
-                              String(settingValues.default_tts_model || "") !== String(dModel || "") ||
-                              defaultVoiceId !== String(dVoice || "");
-                            return (
-                              <RestoreDefaultButton
-                                title="Default narrator voice"
-                                visible={modified}
-                                onRestore={() => {
-                                  void setValues(
-                                    {
-                                      default_tts_provider: String(dProvider ?? "kokoro"),
-                                      default_tts_model: String(dModel || ""),
-                                      default_voice: String(dVoice || ""),
-                                    },
-                                    { notifyTitle: "Default narrator voice restored to default" },
-                                  );
-                                }}
-                              />
-                            );
-                          })()}
-                        </div>
-                        <div className="truncate text-sm font-semibold text-[var(--c-ink)]">
-                          {activeVoiceMeta?.display_name || defaultVoiceId} ·{" "}
-                          {activeProviderMeta
-                            ? formatProviderName(activeProviderMeta)
-                            : defaultProviderId}
-                        </div>
-                      </div>
-                    </div>
-                    <Button size="sm" variant="secondary" onClick={() => setVoicePickerOpen(true)}>
-                      Change Voice
-                    </Button>
-                  </div>
-
-                  {(activeProviderMeta?.models?.length ?? 0) > 1 && (
-                    <div className="flex flex-col gap-2 border-t border-[var(--c-border)] pt-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div>
-                        <div className="text-xs font-medium text-[var(--c-ink)]">Default Model</div>
-                        <div className="text-[11px] text-[var(--c-ink-3)]">
-                          Select which model variant {formatProviderName(activeProviderMeta!)} uses by default.
-                        </div>
-                      </div>
-                      <Select
-                        value={String(
-                          settingValues.default_tts_model ||
-                            activeProviderMeta?.default_model ||
-                            activeProviderMeta?.models?.[0]?.id ||
-                            ""
-                        )}
-                        onChange={(e) => setField("default_tts_model", e.target.value)}
-                        aria-label="Default Model"
-                        className="sm:w-64"
-                      >
-                        {(activeProviderMeta?.models ?? []).map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name || m.id}
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {/* All schema fields for this section, flat and grouped by
                   category - nothing hides behind a disclosure. */}
               {groupedSectionItems.map((group) => (
                 <div key={group.category}>
                   {groupedSectionItems.length > 1 && (
                     <SettingsGroupHeading>
-                      {CATEGORY_LABELS[group.category] ?? group.category}
+                      {categories[group.category] ?? group.category}
                     </SettingsGroupHeading>
                   )}
                   <div>
@@ -899,7 +1015,7 @@ export function SettingsPage({
                 </div>
               ))}
 
-              {/* Audio & Defaults: LLM Model Fetch & Test */}
+              {/* AI cleanup: fetch models + test (guarded; see fetchLlmModels) */}
               {activeSection === "audio" && (
                 <div className="border-t border-[var(--c-border)] pt-4 space-y-3">
                   <div className="text-xs font-semibold text-[var(--c-ink)]">
@@ -909,26 +1025,17 @@ export function SettingsPage({
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={async () => {
-                        try {
-                          const res = await api.listLLMModels({
-                            base_url: settingValues.llm_base_url,
-                            api_key: settingValues.llm_api_key,
-                            timeout: settingValues.llm_timeout,
-                          });
-                          const list = (res.models ?? []).map((m) =>
-                            typeof m === "string" ? { id: m, label: m } : m
-                          );
-                          setLlmModels(list);
-                          success(`Loaded ${list.length} models from LLM endpoint.`);
-                        } catch (err) {
-                          toastError(err instanceof Error ? err.message : "Failed to fetch LLM models");
-                        }
-                      }}
+                      disabled={!llmBaseUrl || llmFetching}
+                      onClick={() => void fetchLlmModels()}
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      Fetch Available Models
+                      {llmFetching ? "Fetching..." : "Fetch Available Models"}
                     </Button>
+                    {!llmBaseUrl && (
+                      <span className="self-center text-[11px] text-[var(--c-ink-3)]">
+                        Enter a base URL first
+                      </span>
+                    )}
                   </div>
                   <Textarea
                     rows={2}
@@ -975,20 +1082,7 @@ export function SettingsPage({
                     </div>
                     <FolderPicker
                       value={newFolderPath}
-                      onChange={async (path) => {
-                        setNewFolderPath(path);
-                        if (!path) return;
-                        try {
-                          await api.addBookFolder(path);
-                          setNewFolderPath("");
-                          await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
-                          await queryClient.invalidateQueries({ queryKey: ["folder-books"] });
-                          await queryClient.invalidateQueries({ queryKey: ["library-books"] });
-                          success("Book folder linked to Library.");
-                        } catch (err) {
-                          toastError(err instanceof Error ? err.message : "Failed to add folder");
-                        }
-                      }}
+                      onChange={(path) => void linkBookFolder(path)}
                       placeholder="Link a folder on disk..."
                       buttonLabel={STRINGS.library.addFolder}
                       modalTitle="Link Book Folder"
@@ -1515,6 +1609,7 @@ export function SettingsPage({
                             </div>
                             <p className="text-xs text-[var(--c-ink-2)]">{p.description}</p>
                           </div>
+                          {p.id !== "kokoro" && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -1525,6 +1620,7 @@ export function SettingsPage({
                             <SettingsIcon className="h-3.5 w-3.5" />
                             Settings
                           </Button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1543,10 +1639,7 @@ export function SettingsPage({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={async () => {
-                            await api.cancelModelDownload();
-                            await queryClient.invalidateQueries({ queryKey: ["models-status"] });
-                          }}
+                          onClick={() => void toggleModelDownload()}
                         >
                           <Square className="h-3.5 w-3.5" />
                           Cancel
@@ -1555,10 +1648,7 @@ export function SettingsPage({
                         <Button
                           size="sm"
                           variant="secondary"
-                          onClick={async () => {
-                            await api.startModelDownload();
-                            await queryClient.invalidateQueries({ queryKey: ["models-status"] });
-                          }}
+                          onClick={() => void toggleModelDownload()}
                         >
                           <Download className="h-3.5 w-3.5" />
                           Download All Missing
@@ -1751,8 +1841,8 @@ export function SettingsPage({
                           onClick={() =>
                             void togglePreview("settings:norm", {
                               text: normOut,
-                              voice: defaultVoiceId,
-                              tts_provider: defaultProviderId,
+                              voice: selectedVoiceId,
+                              tts_provider: selectedProviderId,
                             })
                           }
                         >
@@ -1802,29 +1892,7 @@ export function SettingsPage({
                         variant="primary"
                         size="sm"
                         disabled={backupBusy}
-                        onClick={async () => {
-                          setBackupBusy(true);
-                          setBackupError(null);
-                          try {
-                            const blob = await api.exportSettingsBackup();
-                            const url = URL.createObjectURL(blob);
-                            const link = document.createElement("a");
-                            link.href = url;
-                            link.download = "abogen-settings-backup.json";
-                            document.body.appendChild(link);
-                            link.click();
-                            link.remove();
-                            URL.revokeObjectURL(url);
-                            success("Settings backup downloaded.");
-                          } catch (err) {
-                            const msg =
-                              err instanceof Error ? err.message : "Failed to export settings";
-                            setBackupError(msg);
-                            toastError(msg);
-                          } finally {
-                            setBackupBusy(false);
-                          }
-                        }}
+                        onClick={() => void exportBackup()}
                       >
                         <Download className="h-3.5 w-3.5" />
                         Export Settings Backup
@@ -1849,45 +1917,7 @@ export function SettingsPage({
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           e.target.value = "";
-                          if (!file) return;
-                          setBackupBusy(true);
-                          setBackupError(null);
-                          setBackupSummary(null);
-                          try {
-                            const text = await file.text();
-                            const parsed = JSON.parse(text) as unknown;
-                            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-                              throw new Error("Backup file must contain a JSON object.");
-                            }
-                            const res = await api.importSettingsBackup(
-                              parsed as Record<string, unknown>
-                            );
-                            // The shared store refreshes from the
-                            // invalidated settings query below (theme
-                            // included); no page-local copy to sync.
-                            setBackupSummary({
-                              imported_sections: res.imported_sections,
-                              warnings: res.warnings,
-                              migrated_from_version: res.migrated_from_version,
-                              secrets_preserved: res.secrets_preserved,
-                            });
-                            await Promise.all([
-                              queryClient.invalidateQueries({ queryKey: ["settings"] }),
-                              queryClient.invalidateQueries({ queryKey: ["providers"] }),
-                              queryClient.invalidateQueries({ queryKey: ["voice-profiles"] }),
-                              queryClient.invalidateQueries({ queryKey: ["book-folders"] }),
-                              queryClient.invalidateQueries({ queryKey: ["speaker-configs"] }),
-                              queryClient.invalidateQueries({ queryKey: ["pronunciations"] }),
-                            ]);
-                            success("Settings backup imported.");
-                          } catch (err) {
-                            const msg =
-                              err instanceof Error ? err.message : "Failed to import backup";
-                            setBackupError(msg);
-                            toastError(msg);
-                          } finally {
-                            setBackupBusy(false);
-                          }
+                          if (file) await importBackupFile(file);
                         }}
                       />
                       <Button
@@ -1970,22 +2000,7 @@ export function SettingsPage({
                       size="sm"
                       variant="secondary"
                       disabled={!pluginId.trim() || !pluginName.trim()}
-                      onClick={async () => {
-                        try {
-                          const res = await api.scaffoldProvider({
-                            id: pluginId.trim(),
-                            name: pluginName.trim(),
-                            description: pluginDesc.trim() || "Custom TTS plugin",
-                          });
-                          setPluginId("");
-                          setPluginName("");
-                          setPluginDesc("");
-                          await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                          success(`Created starter plugin at ${res.created_dir}`);
-                        } catch (err) {
-                          toastError(err instanceof Error ? err.message : "Failed to scaffold plugin");
-                        }
-                      }}
+                      onClick={() => void handleScaffoldPlugin()}
                     >
                       Create Plugin Template
                     </Button>
@@ -2024,6 +2039,56 @@ export function SettingsPage({
                       </Button>
                     </div>
                   )}
+
+                  {/* Licenses & terms: the one reviewable list (see
+                      docs/licensing-and-terms.md). Acceptance for engines
+                      with use-based restrictions is recorded in the
+                      shared accepted_engine_licenses setting. */}
+                  <div className="space-y-3 border-t border-[var(--c-border)] pt-4">
+                    <div>
+                      <h3 className="text-sm font-semibold">Licenses &amp; Terms</h3>
+                      <p className="mt-0.5 text-xs text-[var(--c-ink-3)]">
+                        License terms for the voice engines and providers Abogen works with.
+                        Full details and re-check dates: docs/licensing-and-terms.md.
+                      </p>
+                    </div>
+                    <div className="divide-y divide-[var(--c-border)]">
+                      {ENGINE_LICENSES.map((info) => {
+                        const accepted = acceptedLicenseKeys(
+                          settingValues.accepted_engine_licenses,
+                        ).includes(info.acceptanceKey);
+                        return (
+                          <div key={info.engineId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-[var(--c-ink)]">
+                                {info.engineName}
+                                {info.requiresAcceptance && (
+                                  <span className="ml-2 text-[11px] font-normal text-[var(--c-ink-3)]">
+                                    {accepted ? "Terms accepted" : "Acceptance on first use"}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[var(--c-ink-3)]">{info.licenseName}</div>
+                            </div>
+                            <Button size="sm" variant="ghost" onClick={() => setReviewLicense(info)}>
+                              Review terms
+                            </Button>
+                          </div>
+                        );
+                      })}
+                      {API_PROVIDER_TERMS.map((term) => (
+                        <div key={term.name} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium text-[var(--c-ink)]">{term.name}</div>
+                            <div className="text-[11px] text-[var(--c-ink-3)]">{term.terms} - contracted directly with the provider using your own key</div>
+                          </div>
+                          <a href={term.url} target="_blank" rel="noreferrer" className="text-xs font-medium text-[var(--c-accent)] hover:underline ds-focus">
+                            Official terms
+                          </a>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
             </Card>
@@ -2031,23 +2096,16 @@ export function SettingsPage({
         </div>
       )}
 
-      <VoicePickerModal
-        open={voicePickerOpen}
-        onClose={() => setVoicePickerOpen(false)}
-        providers={providers}
-        selectedProviderId={defaultProviderId}
-        selectedVoiceId={defaultVoiceId}
-        favoriteVoices={providersData?.favorite_voices ?? []}
-        onSelect={({ providerId, modelId, voiceId }) => {
-          void setValues(
-            {
-              default_tts_provider: providerId,
-              default_tts_model: modelId,
-              default_voice: voiceId,
-            },
-            { notifyTitle: "Default narrator voice updated" },
-          );
-        }}
+      <EngineLicenseAcceptanceModal
+        info={reviewLicense}
+        open={reviewLicense !== null}
+        accepted={
+          reviewLicense !== null &&
+          acceptedLicenseKeys(settingValues.accepted_engine_licenses).includes(
+            reviewLicense.acceptanceKey,
+          )
+        }
+        onClose={() => setReviewLicense(null)}
       />
 
       <ApiProviderModal

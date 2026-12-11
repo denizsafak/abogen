@@ -204,7 +204,7 @@ def run_http_server(
 
     # Fail closed: a server reachable from other machines must never
     # silently run without authentication. Loopback binds are exempt
-    # (desktop launcher, local-only use); off-loopback binds require a
+    # (local launcher, local-only use); off-loopback binds require a
     # sign-in token unless the operator explicitly passed --no-auth,
     # and short tokens are rejected outright instead of warned about.
     _effective_token = resolved_auth_token if own_runtime else runtime.auth_token
@@ -306,7 +306,7 @@ def start_background_server(
     enforce_host: bool = True,
     verbose: bool = False,
 ) -> tuple[uvicorn.Server, threading.Thread]:
-    """Start Uvicorn in a background daemon thread (used by DesktopHost)."""
+    """Start Uvicorn in a background daemon thread (used by the local launcher)."""
     configure_server_logging(verbose=verbose)
     app = create_api_app(runtime, enforce_host=enforce_host, own_runtime=False)
     config = uvicorn.Config(

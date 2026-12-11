@@ -85,3 +85,16 @@ def test_upload_fields_preserve_decimal_sequence(tmp_path):
     fields = client._build_upload_fields(audio_path, metadata, chapters=None)
 
     assert fields["seriesSequence"] == "0.5"
+
+
+def test_normalize_title_value_collapses_whitespace_and_casefolds():
+    # Regression: _normalize_title_value used `re` without importing it,
+    # raising NameError whenever title matching ran.
+    from abogen.integrations.audiobookshelf import AudiobookshelfClient
+
+    assert (
+        AudiobookshelfClient._normalize_title_value("  The   Dark\nTower ")
+        == "the dark tower"
+    )
+    assert AudiobookshelfClient._normalize_title_value(None) == ""
+    assert AudiobookshelfClient._normalize_title_value("") == ""

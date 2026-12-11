@@ -47,7 +47,7 @@ operator-configured hostnames, and compromise of the operator's own machine.
 
 | Mode | Bind | Auth default | Filesystem jail |
 |---|---|---|---|
-| Desktop app (`abogen`) | `127.0.0.1` only | Token generated per launch unless configured; loopback browsers auto-sign-in | Off (local machine is trusted) |
+| Local server (`abogen`) | `127.0.0.1` only | Token generated per launch unless configured; loopback browsers auto-sign-in | Off (local machine is trusted) |
 | Standalone web (`abogen-web`, `abogen-cli web`) | `127.0.0.1` by default | No token invented; **non-loopback binds refuse to start without one** (or explicit `--no-auth`) | On when bind is non-loopback |
 | Docker | `0.0.0.0` inside the container | Image starts with `--random-auth-token`: a token is generated once, persisted in the `/config` volume, and its sign-in URL printed in `docker compose logs` | On |
 
@@ -62,10 +62,10 @@ Important consequences:
   auto-login requires an actual loopback client *and* a loopback Host
   header), and allow your public hostname via `ABOGEN_ALLOWED_HOSTS` or
   `--no-host-check`.
-- The desktop launcher always binds loopback and needs no manual token
-  handling. Its token still appears in the Chromium `--app=` command line
-  (visible via `ps` to other local users) and in the sign-in URL printed at
-  startup. On a multi-user host, treat the token as a local secret.
+- The local launcher (`abogen`) always binds loopback and needs no manual
+  token handling. Its token appears in the launch URL opened in the
+  browser (browser history) and in the sign-in URL printed at startup.
+  On a multi-user host, treat the token as a local secret.
 
 ## 3. Authentication and session handling
 
@@ -148,7 +148,7 @@ progress routers.
   resolve (symlinks included) inside `fs_roots`: the uploads dir, the
   outputs dir, and `ABOGEN_MEDIA_ROOTS`.
 - **Settings cannot widen the jail.** `book_folders` and
-  `default_output_folder` are validated against `fs_roots` on PATCH and on
+  `output_folder` is validated against `fs_roots` on PATCH and on
   backup import in remote mode, library scans ignore folders outside the
   roots, and read endpoints re-check containment against jailed roots.
   (Regression history: configured folders used to be appended to
@@ -218,7 +218,7 @@ are the ones below; each happens only when the operator uses that feature.
 | spaCy model download | Only when a spaCy model is missing and offline mode is off | Model name, IP. Model names are fixed, never user input. |
 | `static_ffmpeg` binary download | Only when no system ffmpeg exists and offline mode is off | Platform, IP. See residual risk in section 11. |
 | GitHub raw `VERSION` file (legacy PyQt GUI only) | Startup/manual, only if the operator enables "Check for Updates" (off by default) | GET only: IP, user agent, timing. |
-| Loopback health check | Desktop launcher | `http://127.0.0.1:<port>/api/health`, local only. |
+| Loopback health check | Local launcher | `http://127.0.0.1:<port>/api/health`, local only. |
 
 **Strict Offline Mode** (`disable_kokoro_internet`): blocks Hugging Face,
 spaCy, and FFmpeg downloads only. It does not block operator-configured
@@ -356,7 +356,7 @@ substituted after configuration.
 ## 11. Known residual risks (honest list)
 
 1. **Startup logs contain the sign-in URL.** Anyone with the logs (or the
-   desktop Chromium command line via `ps`) can sign in until the token is
+   browser launch URL) can sign in until the token is
    rotated. Mitigated by derived cookies for everything *after* sign-in,
    but the initial URL is the credential by design.
 2. **Plain HTTP on the LAN is sniffable.** Cookie flags include `Secure`
@@ -418,7 +418,7 @@ substituted after configuration.
 
 Please report suspected vulnerabilities privately through GitHub's private
 vulnerability reporting on the project repository rather than opening a
-public issue with exploit details. Include the deployment mode (desktop,
+public issue with exploit details. Include the deployment mode (local server,
 LAN web, Docker), the affected endpoint or file, and a minimal reproduction.
 
 ---

@@ -603,6 +603,28 @@ html.dark .abogen-shimmer-sweep {
   animation: connection-ring 18s linear infinite;
 }
 
+@keyframes selection-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes selection-pill-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(3px) scale(0.97);
+  }
+}
+
 @keyframes popover-in {
   from {
     opacity: 0;
@@ -621,6 +643,18 @@ html.dark .abogen-shimmer-sweep {
  * on every open - including first mount with `open=true` and quick reopen
  * during the exit - with no hidden first frame and no transition fighting.
  */
+/*
+ * Selection pill motion: a small popover-scale entrance/exit on the
+ * shared duration/easing tokens (see SelectionPill). Flat - no shadow.
+ */
+.animate-selection-pill-in {
+  animation: selection-pill-in var(--duration-fast) var(--ease-out) both;
+}
+
+.animate-selection-pill-out {
+  animation: selection-pill-out var(--duration-normal) var(--ease-in-out) both;
+}
+
 @keyframes modal-in {
   from {
     opacity: 0;
@@ -737,6 +771,8 @@ html.dark .abogen-shimmer-sweep {
   .animate-toast-out,
   .connection-ring,
   .animate-popover-in,
+  .animate-selection-pill-in,
+  .animate-selection-pill-out,
   .abogen-shimmer-sweep,
   .abogen-sentence-loading,
   .animate-dropdown-in,

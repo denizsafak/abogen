@@ -23,28 +23,36 @@ uv pip install -e .[dev]
 ## Running the Application
 
 ```bash
-# Desktop GUI
+# Local server (opens your default browser) - the main app
 abogen
 
-# Web UI
+# Standalone server only (LAN/Docker, no browser open)
 abogen-web
 
-# CLI
+# Legacy PyQt6 GUI (optional extra: pip install "abogen[pyqt]")
+abogen-gui
+
+# CLI (convert headlessly, models, web)
 abogen-cli
 ```
 
 ## Project Structure
 
 ```
-abogen/
-├── pyqt/         - PyQt6 desktop GUI
-├── webui/        - Flask web UI
-├── tts_plugin/   - Plugin Architecture (Engine, EngineSession, Manifest)
-└── plugins/      - Built-in plugins (kokoro, supertonic)
+abogen/            - Backend package (adapters/, application/, domain/, tts_plugin/)
+├── adapters/      - http/ (FastAPI server + local launcher), cli/
+├── pyqt/          - Legacy PyQt6 GUI (abogen-gui)
+└── tts_plugin/    - Plugin Architecture (Engine, EngineSession, Manifest)
+plugins/           - Built-in plugins (kokoro, supertonic)
+frontend/          - React + Vite UI (built into abogen/adapters/http/static/)
 tests/
-├── contracts/    - Contract compliance tests
-└── ...
+├── contracts/     - Contract compliance tests
+└── ...            - Full suite (1900+ tests)
 ```
+
+The two hosts are the web server (`abogen` / `abogen-web`) and the legacy
+PyQt GUI (`abogen-gui`). There is no separate Flask web UI and no desktop
+window host.
 
 ## Testing
 

@@ -10,9 +10,10 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional
 
 from abogen.constants import (
+    LANGUAGE_LABELS,
     KOKORO_CODE_LABELS,
     SUBTITLE_FORMATS,
     SUPPORTED_SOUND_FORMATS,
@@ -22,6 +23,10 @@ from abogen.normalization_settings import (
     DEFAULT_LLM_PROMPT,
     environment_llm_defaults,
 )
+
+
+if TYPE_CHECKING:
+    from abogen.integrations.audiobookshelf import AudiobookshelfConfig
 
 
 # ── Schema ───────────────────────────────────────────────────────────
@@ -50,6 +55,12 @@ class Setting:
         option_labels: Optional mapping of option value -> human-readable label.
         keywords: Extra search keywords for instant settings search.
         advanced: True if hidden under an "Advanced" disclosure by default.
+        step: Slider/stepper increment for numeric widgets.
+        unit: Display suffix for numeric values (for example ``"x"``).
+        presets: Quick-pick values shown beside a numeric slider.
+        hidden_in_settings: True when the setting is edited somewhere
+            other than a generic Settings row (engine pop-up, voice
+            picker, internal list). It still lives in the registry.
         visible_when: Optional dependency rule of the form
             ``{"key": <parent key>, "equals": <value>}`` or
             ``{"key": <parent key>, "not_equals": <value>}``. The setting
@@ -76,6 +87,10 @@ class Setting:
     keywords: tuple[str, ...] = ()
     advanced: bool = False
     visible_when: dict[str, Any] | None = None
+    step: float | None = None
+    unit: str = ""
+    presets: tuple[Any, ...] | None = None
+    hidden_in_settings: bool = False
 
     def resolved_widget(self) -> str:
         """Return explicit ui_widget or infer a default widget from schema."""
@@ -238,7 +253,7 @@ SAVE_MODE_LABELS = {
     "save_next_to_input": "Save next to input file",
     "save_to_desktop": "Save to Desktop",
     "choose_output_folder": "Choose output folder",
-    "default_output": "Use default save location",
+    "default_output": "Use configured save location",
 }
 
 LEGACY_SAVE_MODE_MAP = {label: key for key, label in SAVE_MODE_LABELS.items()}
@@ -286,17 +301,18 @@ SETTINGS_REGISTRY: list[Setting] = [
             help_text="Choose where finished audiobooks and subtitles are written when you start a conversion.",
             option_labels=SAVE_MODE_LABELS,
             keywords=("folder", "directory", "save", "path", "desktop", "output")),
-    Setting("default_output_folder", str, "",
+    Setting("output_folder", str, "",
             normalizer=_norm_stripped_str,
             category="output",
             ui_widget="folder",
-            label="Default Output Folder",
+            label="Output Folder",
             description="Custom folder used when saving to a chosen output folder",
-            help_text="Pick a folder where finished audiobooks are saved by default when 'Choose output folder' is selected.",
+            help_text="Pick a folder where finished audiobooks are saved when 'Choose output folder' is selected.",
             keywords=("folder", "output", "path", "save", "directory"),
             visible_when={"key": "save_mode", "equals": "choose_output_folder"}),
     Setting("book_folders", list, [],
             category="output",
+            hidden_in_settings=True,
             label="Main Book Folders",
             description="Folders scanned for books and audiobooks in Library",
             help_text="Folders monitored by your Library so you can browse source books and play local audiobooks.",
@@ -329,84 +345,100 @@ SETTINGS_REGISTRY: list[Setting] = [
             keywords=("chunk", "paragraph", "sentence", "studio", "dialogue")),
 
     # ── Voice ────────────────────────────────────────────────────
-    Setting("default_tts_provider", str, "kokoro",
+    Setting("tts_provider", str, "kokoro",
             category="voice",
-            label="Default Voice Provider",
-            description="Default AI voice model provider",
-            help_text="Choose between built-in local engines (Kokoro, SuperTonic) or an OpenAI-compatible API provider.",
+            ui_widget="voice",
+            hidden_in_settings=True,
+            label="Voice Engine",
+            description="Voice engine of the selected narrator voice",
+            help_text="Set together with the narrator voice: the engine always comes from the voice you pick.",
             keywords=("provider", "engine", "kokoro", "supertonic", "openai", "api")),
-    Setting("default_tts_model", str, "",
+    Setting("tts_model", str, "",
             normalizer=_norm_stripped_str,
             category="voice",
-            label="Default Voice Model",
-            description="Specific model variant for your active voice service",
-            help_text="Shown when your chosen voice service offers more than one voice model.",
+            ui_widget="voice",
+            hidden_in_settings=True,
+            label="Voice Model",
+            description="Model variant of the selected narrator voice",
+            help_text="Set together with the narrator voice when its engine offers more than one model.",
             keywords=("model", "tts", "openai", "kokoro", "supertonic")),
-    Setting("default_speaker", str, "",
+    Setting("speaker_preset", str, "",
             normalizer=_norm_speaker_spec,
             category="voice",
-            label="Default Speaker Preset",
-            description="Default speaker name",
-            help_text="Optional saved speaker cast or profile applied automatically to new conversions.",
+            label="Speaker Preset",
+            description="Saved speaker cast or profile",
+            help_text="Optional saved speaker cast or profile applied to conversions.",
             keywords=("speaker", "cast", "narrator"),
             advanced=True),
-    Setting("default_voice", str, lambda: get_default_voice("kokoro"),
+    Setting("voice", str, lambda: get_default_voice("kokoro"),
             normalizer=_norm_voice_spec,
             category="voice",
-            label="Default Narrator Voice",
-            description="Default voice used when creating a new audiobook",
-            help_text="Choose the narrator voice selected by default on New Audiobook.",
-            keywords=("voice", "narrator", "speaker")),
-    Setting("default_language", str, "en-US",
+            ui_widget="voice",
+            label="Narrator Voice",
+            description="Narrator voice used for audiobooks and previews",
+            help_text="Choose the voice that reads your books. The voice engine and model come from the voice you pick.",
+            keywords=("voice", "narrator", "speaker", "provider", "engine", "model", "kokoro", "supertonic", "openai", "api")),
+    Setting("language", str, "en-US",
             normalizer=_norm_stripped_str,
             category="voice",
-            label="Default Book Language",
-            description="Default spoken language for new audiobooks",
-            help_text="Sets the default pronunciation and sentence rules for new audiobooks. Change this when your books are in another language.",
+            ui_widget="language",
+            label="Language",
+            description="Spoken language for audiobooks",
+            help_text="Sets pronunciation and sentence rules for audiobooks. Change this when your books are in another language.",
+            option_labels=dict(LANGUAGE_LABELS),
             keywords=("language", "locale", "english", "spanish", "french")),
     Setting("favorite_voices", list, [],
             category="voice",
+            hidden_in_settings=True,
             label="Favorite Voices",
             description="Starred voice identifiers",
             help_text="Voices marked as favorites across providers for quick access.",
             keywords=("voice", "favorite", "star")),
     Setting("disabled_voices", list, [],
             category="voice",
+            hidden_in_settings=True,
             label="Hidden Voices",
             description="Voices hidden from quick pickers",
             help_text="Voices disabled from appearing in quick voice selection menus.",
             keywords=("voice", "hidden", "disabled")),
     Setting("speed", float, 1.0, min_value=0.5, max_value=3.0,
-            gui_only=True,
             category="voice",
             ui_widget="slider",
-            label="Default Speech Speed",
-            description="TTS speed multiplier",
-            help_text="1.0x is normal speaking speed. Lower values speak more slowly; higher values speak faster.",
+            step=0.05, unit="x", presets=(0.85, 1.0, 1.15, 1.25),
+            label="Speech Speed",
+            description="Speaking speed for every voice engine",
+            help_text="1.0x is normal speed. This one setting applies to every local engine and API provider; each engine clamps it to the range it supports.",
             keywords=("speed", "pace", "rate", "fast", "slow")),
+    Setting("accepted_engine_licenses", list, [],
+            category="voice",
+            hidden_in_settings=True,
+            label="Accepted Engine Licenses",
+            description="Engine license terms accepted on first use",
+            help_text="Recorded when you accept an engine's license terms (for example Supertonic's OpenRAIL-M terms) the first time you select one of its voices. Review or change this in Settings > System & Performance > Licenses.",
+            keywords=("license", "terms", "acceptance", "openrail", "supertonic")),
     Setting("supertonic_total_steps", int, 8, min_value=2, max_value=15,
             category="voice",
-            label="Supertonic Quality Steps",
+            ui_widget="slider",
+            hidden_in_settings=True,
+            step=1, unit=" steps", presets=(4, 6, 8, 12),
+            label="Quality Steps",
             description="Supertonic denoising steps",
             help_text="Higher step counts produce richer Supertonic 3 speech but take longer to synthesize (8 is recommended).",
             keywords=("supertonic", "steps", "quality", "diffusion")),
-    Setting("supertonic_speed", float, 1.05, min_value=0.7, max_value=2.0,
-            category="voice",
-            ui_widget="slider",
-            label="Supertonic Speed",
-            description="Supertonic speed",
-            help_text="Default playback rate multiplier when generating speech with Supertonic 3 (recommended 0.9 to 1.5).",
-            keywords=("supertonic", "speed", "pace")),
 
     # ── Chapter handling ─────────────────────────────────────────
     Setting("silence_between_chapters", float, 2.0, min_value=0.0, max_value=10.0,
             category="chapters",
+            ui_widget="slider",
+            step=0.25, unit="s", presets=(0.5, 1.5, 2.0, 3.0),
             label="Silence between chapters",
             description="Silence gap between chapters (seconds)",
             help_text="Adds a natural breathing pause (in seconds) between consecutive chapters.",
             keywords=("silence", "pause", "gap", "chapters")),
     Setting("chapter_intro_delay", float, 0.5, min_value=0.0, max_value=4.0,
             category="chapters",
+            ui_widget="slider",
+            step=0.25, unit="s", presets=(0.0, 0.5, 1.0, 1.5),
             label="Pause After Chapter Title",
             description="Delay after chapter heading (seconds)",
             help_text="Brief pause inserted right after a chapter heading before the body text begins.",
@@ -479,6 +511,8 @@ SETTINGS_REGISTRY: list[Setting] = [
             keywords=("newlines", "pdf", "line breaks", "wrap")),
     Setting("max_subtitle_words", int, 50, min_value=1, max_value=500,
             category="subtitles",
+            ui_widget="slider",
+            step=5, unit=" words", presets=(15, 30, 50, 80),
             label="Max Words per Subtitle Cue",
             description="Max words per subtitle",
             help_text="Limits how many words appear in a single subtitle block or reader sentence card.",
@@ -493,6 +527,8 @@ SETTINGS_REGISTRY: list[Setting] = [
     # ── Speaker analysis ─────────────────────────────────────────
     Setting("speaker_analysis_threshold", int, 3, min_value=1, max_value=25,
             category="speakers",
+            ui_widget="slider",
+            step=1, unit=" lines", presets=(2, 3, 5, 10),
             label="Minimum Lines to Detect Speaker",
             description="Speaker analysis threshold",
             help_text="A character must have at least this many spoken dialogue lines to appear as a separate cast member.",
@@ -510,6 +546,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             label="Random Cast Languages",
             description="Languages for random speaker assignment",
             help_text="Comma-separated language codes (e.g. a, b) allowed when auto-assigning random voices to detected characters.",
+            option_labels=dict(KOKORO_CODE_LABELS),
             keywords=("random", "languages", "cast", "speakers"),
             advanced=True),
 
@@ -539,6 +576,8 @@ SETTINGS_REGISTRY: list[Setting] = [
     Setting("llm_timeout", float, lambda: _default_llm("llm_timeout") or 30.0,
             min_value=1.0, max_value=120.0,
             category="llm",
+            ui_widget="slider",
+            step=5, unit="s", presets=(15, 30, 60),
             label="LLM Request Timeout (s)",
             description="LLM request timeout",
             help_text="Maximum seconds to wait for an AI text-cleanup response before falling back to local rules.",
@@ -759,19 +798,22 @@ SETTINGS_REGISTRY: list[Setting] = [
             },
             keywords=("subtitles", "reader", "sentence", "highlighting")),
     Setting("selected_format", str, "wav",
-            gui_only=True,
+            hidden_in_settings=True,
+gui_only=True,
             category="ui",
             label="Last Selected Format",
             description="Last selected audio format",
             advanced=True),
     Setting("selected_voice", str, "af_heart",
-            gui_only=True,
+            hidden_in_settings=True,
+gui_only=True,
             category="ui",
             label="Last Selected Voice",
             description="Last selected voice",
             advanced=True),
     Setting("selected_profile_name", str, None,
-            gui_only=True,
+            hidden_in_settings=True,
+gui_only=True,
             category="ui",
             label="Last Selected Profile",
             description="Last selected profile name",
@@ -780,6 +822,8 @@ SETTINGS_REGISTRY: list[Setting] = [
             gui_only=True,
             scope="pyqt",
             category="ui",
+            ui_widget="slider",
+            step=200, unit=" lines", presets=(500, 2000, 5000),
             label="Max Activity Log Lines",
             description="Maximum lines kept in the legacy desktop log window",
             help_text="Limits how many log lines stay in memory in the legacy desktop window.",
@@ -860,7 +904,8 @@ SETTINGS_REGISTRY: list[Setting] = [
             keywords=("punctuation", "quotes", "dashes"),
             visible_when={"key": "word_substitutions_enabled", "equals": True}),
     Setting("queue_override_settings", bool, False,
-            gui_only=True,
+            hidden_in_settings=True,
+gui_only=True,
             category="ui",
             label="Override Per-Item Queue Settings",
             description="Override settings per queue item",
@@ -883,7 +928,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             valid_values=("app", "paper", "sepia", "night", "contrast", "amoled"),
             category="reader",
             label="Reader Theme",
-            description="Default color theme inside the Reader",
+            description="Color theme inside the Reader",
             help_text="Choose Paper or Sepia for warm daylight reading, Night or True Black for dark rooms, or App to match the rest of Abogen.",
             option_labels={
                 "app": "Match App",
@@ -898,7 +943,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             valid_values=("serif", "sans", "mono"),
             category="reader",
             label="Reader Font",
-            description="Default reading typeface",
+            description="Reading typeface",
             help_text="Serif gives a classic book feel. Sans is crisp and modern. Mono works well for scripts or technical text.",
             option_labels={
                 "serif": "Book Serif",
@@ -909,12 +954,13 @@ SETTINGS_REGISTRY: list[Setting] = [
     Setting("reader_font_size", int, 19, min_value=14, max_value=30,
             category="reader",
             label="Reader Font Size",
-            description="Default text size in pixels",
+            description="Text size in pixels",
             help_text="Adjusts reading comfort in the synchronized Reader.",
             keywords=("reader", "font", "size", "zoom")),
     Setting("reader_line_spacing", float, 1.85, min_value=1.4, max_value=2.3,
             category="reader",
             ui_widget="slider",
+            step=0.05,
             label="Reader Line Spacing",
             description="Space between lines of text",
             help_text="Wider spacing makes long reading sessions easier on the eyes.",
@@ -967,6 +1013,57 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Keep the active sentence centered as audio plays",
             help_text="Pauses automatically when you scroll manually and resumes when you jump back.",
             keywords=("reader", "scroll", "follow")),
+]
+
+
+# ── Sections and categories (the one place their titles live) ────────
+
+#: Settings categories with their group-heading titles. Pages and search
+#: results group settings by these keys and show these titles.
+SETTINGS_CATEGORIES: dict[str, str] = {
+    "ui": "Appearance",
+    "output": "Output Files",
+    "chapters": "Chapters & Pauses",
+    "voice": "Voice",
+    "subtitles": "Subtitles",
+    "text": "Text Processing",
+    "speakers": "Speakers",
+    "normalization": "Text Normalization",
+    "llm": "AI Cleanup",
+    "substitutions": "Pronunciations & Substitutions",
+    "integrations": "Integrations",
+    "reader": "Reader",
+    "performance": "Performance",
+    "system": "System",
+}
+
+#: Settings tabs. ``categories`` lists the registry categories each tab
+#: shows, in order. Tab titles, descriptions and membership live here only.
+SETTINGS_SECTIONS: list[dict[str, Any]] = [
+    {"id": "general", "label": "General & Output",
+     "description": "App appearance, output folders, file formats, and chapter pacing.",
+     "categories": ["ui", "output", "chapters"]},
+    {"id": "audio", "label": "Audio",
+     "description": "Narrator voice, language, speed, subtitles, text normalization, and optional AI cleanup.",
+     "categories": ["voice", "subtitles", "text", "speakers", "normalization", "llm"]},
+    {"id": "pronunciations", "label": "Pronunciations",
+     "description": "Teach Abogen how to speak tricky names, acronyms, and word substitutions.",
+     "categories": ["substitutions"]},
+    {"id": "providers", "label": "Providers & Models",
+     "description": "Local voice engines, connected OpenAI-compatible APIs, and offline model caches.",
+     "categories": []},
+    {"id": "folders", "label": "Library & Integrations",
+     "description": "Link Main Book Folders for your Library and connect Audiobookshelf or Calibre.",
+     "categories": ["integrations"]},
+    {"id": "reader", "label": "Reader",
+     "description": "Reader typography, page width, theme, highlighting, and auto-scroll.",
+     "categories": ["reader"]},
+    {"id": "backup", "label": "Backup & Import",
+     "description": "Export your preferences, voice mixes, cast presets, and pronunciations or restore from a file.",
+     "categories": []},
+    {"id": "system", "label": "System & Performance",
+     "description": "Hardware acceleration, web port, custom plugins, licenses, and maintenance tools.",
+     "categories": ["performance", "system"]},
 ]
 
 
@@ -1068,6 +1165,10 @@ def settings_schema(*, scope: Optional[str] = None) -> list[Dict[str, Any]]:
                 "keywords": list(s.keywords),
                 "advanced": s.advanced,
                 "visible_when": dict(s.visible_when) if s.visible_when else None,
+                "step": s.step,
+                "unit": s.unit,
+                "presets": list(s.presets) if s.presets else None,
+                "hidden_in_settings": s.hidden_in_settings,
             }
         )
     return entries

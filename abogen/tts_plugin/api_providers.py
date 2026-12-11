@@ -37,6 +37,7 @@ from abogen.domain.url_guard import strip_userinfo, validate_base_url
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.host_context import HostContext
+from abogen.tts_plugin.speed import apply_tempo, split_speed
 from abogen.tts_plugin.manifest import (
     AudioFormatManifest,
     EngineManifest,
@@ -1180,6 +1181,12 @@ def _language_from_voice(voice_id: str) -> str:
 
 
 class ApiAdapter:
+    #: Native speed range of the provider API, or ``None`` when it has no
+    #: speed control. Set per adapter; the global ``speed`` setting is mapped
+    #: onto it by :mod:`abogen.tts_plugin.speed` (the remainder is applied as
+    #: a tempo change after synthesis).
+    speed_range: Optional[Tuple[float, float]] = (0.25, 4.0)
+
     """One adapter per API style. Presets choose the adapter; nothing else changes."""
 
     id = "openai-compatible"
@@ -1300,6 +1307,7 @@ class OpenAICompatibleAdapter(ApiAdapter):
 class ElevenLabsAdapter(ApiAdapter):
     """ElevenLabs REST: ``xi-api-key`` header, voice in the path, WAV output format."""
 
+    speed_range = (0.7, 1.2)
     id = "elevenlabs"
     default_max_chars = 4500
 
@@ -1342,7 +1350,7 @@ class ElevenLabsAdapter(ApiAdapter):
         payload = {
             "text": text,
             "model_id": model_id,
-            "voice_settings": {"speed": max(0.25, min(4.0, speed))},
+            "voice_settings": {"speed": max(0.7, min(1.2, speed))},
         }
         resp = _request_with_retries(
             lambda: client.post(url, headers=self._headers(cfg), json=payload),
@@ -1423,6 +1431,7 @@ class ElevenLabsAdapter(ApiAdapter):
 class AzureSpeechAdapter(ApiAdapter):
     """Azure Speech REST: subscription-key header, SSML body, WAV (riff) output."""
 
+    speed_range = (0.5, 2.0)
     id = "azure-speech"
     default_max_chars = 1500
 
@@ -1573,6 +1582,7 @@ class GoogleAiStudioAdapter(ApiAdapter):
     parameter to send.
     """
 
+    speed_range = None
     id = "google-ai-studio"
     default_max_chars = 4000
 
@@ -1723,6 +1733,7 @@ class GoogleAiStudioAdapter(ApiAdapter):
 class CartesiaAdapter(ApiAdapter):
     """Cartesia Sonic: Bearer key + Cartesia-Version header, ``/tts/bytes`` WAV."""
 
+    speed_range = (0.6, 1.5)
     id = "cartesia"
     default_max_chars = 4000
 
@@ -1805,6 +1816,7 @@ class CartesiaAdapter(ApiAdapter):
 class DeepgramAdapter(ApiAdapter):
     """Deepgram Aura speak REST: ``Authorization: Token``, voice name is the model."""
 
+    speed_range = None
     id = "deepgram"
     default_max_chars = 1800
 
@@ -2210,8 +2222,11 @@ class ApiProviderSession(EngineSession):
 
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
         params = request.parameters.values
-        speed = float(params.get("speed", 1.0) or 1.0)
-        speed = max(0.25, min(4.0, speed))
+        # One global speed: the adapter's native range gets what it can
+        # take, the rest is applied as a tempo change after synthesis.
+        speed, residual_tempo = split_speed(
+            float(params.get("speed", 1.0) or 1.0), self._adapter.speed_range
+        )
         split_pattern = params.get("split_pattern")
         model_id = str(params.get("model") or self._default_model or "tts-1").strip()
         voice_id = str(request.voice.key or self._config.default_voice or "alloy").strip()
@@ -2258,6 +2273,7 @@ class ApiProviderSession(EngineSession):
                 ) from exc
 
             samples = _decode_audio_to_24k_mono(raw_audio)
+            samples = apply_tempo(samples, residual_tempo, SAMPLE_RATE)
             pcm = samples.tobytes()
             total_seconds += samples.shape[0] / float(SAMPLE_RATE)
             audio_parts.append(samples)
@@ -2474,18 +2490,8 @@ def build_api_provider_manifest(cfg: ApiProviderConfig) -> PluginManifest:
                     config={"base_url": cfg.base_url},
                 ),
             ),
-            parameters=(
-                ParameterManifest(
-                    id="speed",
-                    name="Speed",
-                    description="Speech speed multiplier",
-                    type="float",
-                    default=1.0,
-                    min=0.25,
-                    max=4.0,
-                    step=0.05,
-                ),
-            ),
+            # Speed is the one global setting; engines declare no speed parameter.
+            parameters=(),
             audioFormats=(AudioFormatManifest(mime="audio/wav", extension="wav"),),
         ),
         voices=voices,

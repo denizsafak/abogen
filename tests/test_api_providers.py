@@ -344,11 +344,12 @@ class TestPluginManagerAndHttpApi:
                 )
                 assert r_def.status_code == 200
                 def_data = r_def.json()
-                assert def_data["default_provider"] == "custom_openai"
-                assert def_data["default_model"] == "gpt-4o-mini-tts"
-                assert backing["default_tts_provider"] == "custom_openai"
-                assert backing["default_tts_model"] == "gpt-4o-mini-tts"
-                assert backing["default_voice"] == "nova"
+                assert def_data["tts_provider"] == "custom_openai"
+                assert def_data["tts_model"] == "gpt-4o-mini-tts"
+                assert backing["tts_provider"] == "custom_openai"
+                assert backing["tts_model"] == "gpt-4o-mini-tts"
+                assert backing["voice"] == "nova"
+                assert "default_tts_provider" not in backing
 
                 # Export & import raw provider JSON config
                 r_cfg = client.get("/api/providers/api/config")

@@ -1,4 +1,4 @@
-"""Tests for Phase 5: DesktopHost shells, launcher, unified CLI, security next redirect, and build guard."""
+"""Tests for the local server launcher, unified CLI, security next redirect, and build guard."""
 
 from __future__ import annotations
 
@@ -16,8 +16,7 @@ from fastapi.testclient import TestClient
 
 import build_pypi
 from abogen.adapters.cli.main import main as cli_main
-from abogen.adapters.desktop import hosts as desktop_hosts
-from abogen.adapters.desktop import launcher as desktop_launcher
+from abogen.adapters.http import launcher
 from abogen.adapters.http.app import create_api_app
 from abogen.adapters.http.runtime import create_default_runtime
 from abogen.adapters.http.server import ScrubTokenAccessFilter
@@ -79,145 +78,30 @@ def test_scrub_token_access_filter_redacts_question_and_ampersand() -> None:
 
 
 def test_find_free_port_and_launch_url() -> None:
-    port = desktop_launcher.find_free_port("127.0.0.1")
+    port = launcher.find_free_port("127.0.0.1")
     assert 1024 <= port <= 65535
-    url = desktop_launcher.build_launch_url("127.0.0.1", port, "tok+1", "/studio/d1")
+    url = launcher.build_launch_url("127.0.0.1", port, "tok+1", "/studio/d1")
     assert url == f"http://127.0.0.1:{port}/?t=tok%2B1&next=/studio/d1"
 
 
-def test_find_chromium_binary_cross_platform(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    fake_bin = tmp_path / "chromium"
-    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr(
-        desktop_hosts.shutil,
-        "which",
-        lambda exe: str(fake_bin) if exe == "chromium" else None,
-    )
-    assert desktop_hosts.find_chromium_binary("Linux") == str(fake_bin)
+def test_no_desktop_window_host_module() -> None:
+    import importlib.util
 
-    monkeypatch.setattr(desktop_hosts.shutil, "which", lambda _exe: None)
-    assert desktop_hosts.find_chromium_binary("Linux") is None
+    # There are only two hosts: the web server and the legacy PyQt GUI.
+    # No desktop/window host package remains.
+    assert importlib.util.find_spec("abogen.adapters.desktop") is None
 
 
-def test_select_desktop_host_preferences(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ABOGEN_DESKTOP_HOST", raising=False)
-
-    # Linux auto defaults to BrowserAppHost (never silently crashes into pywebview)
-    monkeypatch.setattr(desktop_hosts, "is_pywebview_available", lambda _p=None: True)
-    host_linux = desktop_hosts.select_desktop_host("auto", open_browser=False, platform_name="linux")
-    assert isinstance(host_linux, desktop_hosts.BrowserAppHost)
-
-    # Windows/macOS auto selects PyWebViewHost when available
-    host_win = desktop_hosts.select_desktop_host("auto", platform_name="win32")
-    assert isinstance(host_win, desktop_hosts.PyWebViewHost)
-
-    host_app = desktop_hosts.select_desktop_host("app", open_browser=False)
-    assert isinstance(host_app, desktop_hosts.BrowserAppHost)
-
-    host_browser = desktop_hosts.select_desktop_host("browser", open_browser=False)
-    assert isinstance(host_browser, desktop_hosts.BrowserAppHost)
-    assert host_browser.host_name == "browser"
-
-    monkeypatch.setattr(desktop_hosts, "is_pywebview_available", lambda _p=None: False)
-    with pytest.raises(RuntimeError, match="abogen\\[desktop\\]"):
-        desktop_hosts.select_desktop_host("webview", platform_name="linux")
-
-    with pytest.raises(ValueError, match="Invalid desktop host preference"):
-        desktop_hosts.select_desktop_host("unknown-host")
-
-
-def test_pywebview_host_wiring_with_mocked_module(monkeypatch: pytest.MonkeyPatch) -> None:
-    created: dict[str, Any] = {}
-
-    class FakeEvent:
-        def __init__(self) -> None:
-            self.handlers: List[Callable[..., Any]] = []
-
-        def __iadd__(self, fn: Callable[..., Any]):
-            self.handlers.append(fn)
-            return self
-
-    class FakeWindow:
-        def __init__(self, title: str, url: str, **kwargs: Any) -> None:
-            self.title = title
-            self.url = url
-            self.kwargs = kwargs
-            self.events = types.SimpleNamespace(loaded=FakeEvent(), closing=FakeEvent())
-            self.evaluated: List[str] = []
-            self.confirm_answer = False
-            self.destroyed = False
-
-        def evaluate_js(self, script: str) -> None:
-            self.evaluated.append(script)
-
-        def create_confirmation_dialog(self, _title: str, _msg: str) -> bool:
-            return self.confirm_answer
-
-        def create_file_dialog(self, dialog_type: Any, **kwargs: Any):
-            created["dialog_call"] = (dialog_type, kwargs)
-            return ["/tmp/book.epub"]
-
-        def destroy(self) -> None:
-            self.destroyed = True
-
-    class FakeWebviewModule(types.ModuleType):
-        class FileDialog:
-            OPEN = 10
-            FOLDER = 20
-
-        @staticmethod
-        def create_window(title: str, url: str, **kwargs: Any) -> FakeWindow:
-            win = FakeWindow(title, url, **kwargs)
-            created["window"] = win
-            return win
-
-        @staticmethod
-        def start(debug: bool = False) -> None:
-            created["started_debug"] = debug
-            win: FakeWindow = created["window"]
-            for h in win.events.loaded.handlers:
-                h()
-            closing_handler = win.events.closing.handlers[0]
-            created["closing_while_busy_declined"] = closing_handler()
-            win.confirm_answer = True
-            created["closing_while_busy_confirmed"] = closing_handler()
-
-    fake_mod = FakeWebviewModule("webview")
-    monkeypatch.setitem(sys.modules, "webview", fake_mod)
-
-    closed_flag = {"called": False}
-    host = desktop_hosts.PyWebViewHost()
-    shutdown_ev = threading.Event()
-    host.start(
-        "http://127.0.0.1:1234/?t=abc",
-        title="abogen",
-        has_active_jobs=lambda: True,
-        shutdown_event=shutdown_ev,
-        on_close=lambda: closed_flag.__setitem__("called", True),
-    )
-
-    win = created["window"]
-    assert win.title == "abogen"
-    assert "__ABOGEN_BRIDGE__" in win.evaluated[0]
-    assert created["closing_while_busy_declined"] is False
-    assert created["closing_while_busy_confirmed"] is True
-    assert closed_flag["called"] is True
-
-    js_api = win.kwargs["js_api"]
-    assert js_api.pick_files(multiple=True, accept=[".epub"]) == ["/tmp/book.epub"]
-    assert js_api.pick_folder() == "/tmp/book.epub"
-
-
-def test_launch_desktop_with_stub_host_and_initial_file(
+def test_launch_local_server_opens_browser_and_initial_file(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     sample_txt = tmp_path / "chapter1.txt"
-    sample_txt.write_text("Chapter 1\nHello single core desktop world.", encoding="utf-8")
+    sample_txt.write_text("Chapter 1\nHello single core server world.", encoding="utf-8")
 
     shutdown_called = {"count": 0}
     monkeypatch.setattr(
-        desktop_launcher.abogen_shutdown,
+        launcher.abogen_shutdown,
         "request_shutdown",
         lambda: shutdown_called.__setitem__("count", shutdown_called["count"] + 1),
     )
@@ -225,45 +109,28 @@ def test_launch_desktop_with_stub_host_and_initial_file(
     runtime = _make_runtime(tmp_path, auth_token="desk-token")
     observed: dict[str, Any] = {}
 
-    class StubDesktopHost:
-        host_name = "stub"
+    def _fake_open(url: str) -> bool:
+        observed["url"] = url
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        base_url = url.split("/?")[0]
+        with opener.open(f"{base_url}/api/health", timeout=2.0) as resp:
+            observed["health_status"] = resp.status
+        # Follow token-to-cookie exchange redirect to verify initial draft target
+        with opener.open(url, timeout=2.0) as resp:
+            observed["final_url"] = resp.geturl()
+        assert runtime.shutdown_callback is not None
+        runtime.shutdown_callback()
+        return True
 
-        def start(
-            self,
-            url: str,
-            *,
-            title: str,
-            has_active_jobs: Callable[[], bool],
-            shutdown_event: threading.Event,
-            on_close: Optional[Callable[[], None]] = None,
-        ) -> None:
-            observed["url"] = url
-            observed["title"] = title
-            observed["active"] = has_active_jobs()
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            base_url = url.split("/?")[0]
-            with opener.open(f"{base_url}/api/health", timeout=2.0) as resp:
-                observed["health_status"] = resp.status
-            # Follow token-to-cookie exchange redirect to verify initial draft target
-            with opener.open(url, timeout=2.0) as resp:
-                observed["final_url"] = resp.geturl()
-            shutdown_event.set()
-            if on_close:
-                on_close()
+    monkeypatch.setattr(launcher.webbrowser, "open", _fake_open)
 
-        def close(self) -> None:
-            pass
-
-    rc = desktop_launcher.launch_desktop(
+    rc = launcher.launch_local_server(
         files=[str(sample_txt)],
-        desktop_host=StubDesktopHost(),
         runtime=runtime,
     )
     runtime.close()
 
     assert rc == 0
-    assert observed["title"] == "abogen"
-    assert observed["active"] is False
     assert observed["health_status"] == 200
     assert "&next=/studio/" in observed["url"]
     assert "/studio/" in observed["final_url"]
@@ -389,27 +256,28 @@ def test_pyproject_entrypoints_and_optional_extras() -> None:
     deps = data["project"]["dependencies"]
     extras = data["project"]["optional-dependencies"]
 
-    assert gui_scripts["abogen"] == "abogen.adapters.desktop.launcher:main"
+    assert gui_scripts["abogen"] == "abogen.adapters.http.launcher:main"
     assert scripts["abogen-cli"] == "abogen.adapters.cli.main:main"
     assert scripts["abogen-web"] == "abogen.adapters.http.server:main"
-    assert scripts["abogen-pyqt"] == "abogen.pyqt.main:main"
+    assert scripts["abogen-gui"] == "abogen.pyqt.main:main"
+    assert "abogen-pyqt" not in scripts
 
     assert all(not dep.lower().startswith(("flask", "pyqt6", "pygame")) for dep in deps)
     assert "pyqt" in extras
     assert any("PyQt6" in item for item in extras["pyqt"])
-    assert "desktop" in extras
-    assert any("pywebview" in item for item in extras["desktop"])
+    assert "desktop" not in extras
+    assert not any("pywebview" in item.lower() for group in extras.values() for item in group)
 
 
 
-def test_desktop_auth_token_is_persistent_across_launches(tmp_path: Path) -> None:
+def test_launch_auth_token_is_persistent_across_launches(tmp_path: Path) -> None:
     """The launch token must survive restarts (0600 file in settings dir)
     so a browser session cookie stays valid instead of every restart
     locking the user out with 401s."""
     import os
     import stat
 
-    from abogen.adapters.desktop.launcher import load_or_create_auth_token
+    from abogen.adapters.http.launcher import load_or_create_auth_token
 
     first = load_or_create_auth_token(tmp_path)
     assert len(first) >= 32

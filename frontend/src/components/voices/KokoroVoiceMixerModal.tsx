@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Copy,
   Download,
+  GripVertical,
   Loader2,
   Pencil,
   Play,
@@ -18,6 +19,13 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import type { VoiceCatalogItem } from "../../api/types";
+import {
+  adoptStoredOrder,
+  moveBlockToIndex,
+  moveSelectionInOrder,
+  selectionOnClick,
+  stepInList,
+} from "../../lib/listSelection";
 import { prefersReducedMotion } from "../../lib/motion";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
@@ -28,6 +36,8 @@ import {
   ListRow,
   Modal,
   ModalFooter,
+  DragCountPill,
+  SelectionPill,
   Slider,
   cn,
   useDialog,
@@ -64,6 +74,27 @@ const ISO_TO_KOKORO_LETTER: Record<string, string> = {
 const DEFAULT_WEIGHTS: Record<string, number> = { af_heart: 0.5, af_bella: 0.5 };
 
 const MIX_NAME_RE = /^[\w\- ]+$/;
+
+/** Drag activation distance (px) before a grip press becomes a drag. */
+const MIX_DRAG_THRESHOLD_PX = 5;
+/** Edge distance (px) from the mixes scroller where auto-scroll kicks in. */
+const MIX_DRAG_SCROLL_EDGE_PX = 56;
+/** Max auto-scroll speed (px per frame) while dragging near an edge. */
+const MIX_DRAG_SCROLL_MAX_PX = 18;
+
+/** Pointer-drag session for saved-mix reordering (mirrors the chapters drag). */
+interface MixDragSession {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastClientY: number;
+  /** Mix names being dragged, in display order. */
+  block: string[];
+  active: boolean;
+  cancelled: boolean;
+  /** Insertion index in display order, or null before first move. */
+  dropIndex: number | null;
+}
 
 function normalizeKokoroLangCode(raw?: string): string {
   const cleaned = (raw || "a").trim().toLowerCase();
@@ -176,6 +207,9 @@ export function KokoroVoiceMixerModal({
   const savedNames = useMemo(() => Object.keys(kokoroProfiles), [kokoroProfiles]);
   const profilesRef = useRef(kokoroProfiles);
   profilesRef.current = kokoroProfiles;
+  // The order seeded at open; reconcile adopts newer stored orders
+  // only while the session order still equals this seed.
+  const seededOrderRef = useRef<string[]>(Object.keys(kokoroProfiles));
 
   const [drafts, setDrafts] = useState<Record<string, MixDraft>>({});
   const [newNames, setNewNames] = useState<string[]>([]);
@@ -193,6 +227,21 @@ export function KokoroVoiceMixerModal({
   const [orderedNames, setOrderedNames] = useState<string[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [voiceFilter, setVoiceFilter] = useState("");
+  // Multi-selection of saved mixes for bulk actions (shared pill +
+  // logic). Independent of `selectedKey`, which is the mix being edited.
+  const [selectedMixNames, setSelectedMixNames] = useState<string[]>([]);
+  const [mixAnchorName, setMixAnchorName] = useState<string | null>(null);
+  const [mixFocusName, setMixFocusName] = useState<string | null>(null);
+  const mixListRef = useRef<HTMLDivElement | null>(null);
+  const mixLongPressTimerRef = useRef<number | null>(null);
+  // Set when a long-press fires: the click that follows the press must
+  // not collapse the multi-selection the long-press just built.
+  const suppressNextMixClickRef = useRef(false);
+  const [mixDropLineTop, setMixDropLineTop] = useState<number | null>(null);
+  const [draggedMixNames, setDraggedMixNames] = useState<string[]>([]);
+  const [mixDragCount, setMixDragCount] = useState<{ x: number; y: number; count: number } | null>(null);
+  const mixDragRef = useRef<MixDragSession | null>(null);
+  const mixDragFrameRef = useRef<number | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -241,6 +290,8 @@ export function KokoroVoiceMixerModal({
     }
     setDrafts({});
     setVoiceFilter("");
+    setSelectedMixNames([]);
+    setMixAnchorName(null);
     const saved = Object.keys(profilesRef.current);
     const firstEnabledVoiceOf = (weights: Record<string, number>): string | null =>
       kokoroVoices.find((v) => (weights[v.id] ?? 0) > 0)?.id ??
@@ -250,6 +301,7 @@ export function KokoroVoiceMixerModal({
       setNewNames([]);
       setSeededNewName(null);
       setOrderedNames([...saved]);
+      seededOrderRef.current = [...saved];
       setSelectedKey(initialProfileName);
       setPendingScrollMix(initialProfileName);
       setPendingVoiceCenter(
@@ -259,6 +311,7 @@ export function KokoroVoiceMixerModal({
       setNewNames([]);
       setSeededNewName(null);
       setOrderedNames([...saved]);
+      seededOrderRef.current = [...saved];
       setSelectedKey(saved[0]);
       setPendingVoiceCenter(
         firstEnabledVoiceOf(weightsFromEntry(profilesRef.current[saved[0]]))
@@ -268,6 +321,7 @@ export function KokoroVoiceMixerModal({
       setNewNames([name]);
       setSeededNewName(name);
       setOrderedNames([name]);
+      seededOrderRef.current = [name];
       setDrafts({ [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false } });
       setSelectedKey(name);
       setPendingVoiceCenter(firstEnabledVoiceOf({ ...DEFAULT_WEIGHTS }));
@@ -306,6 +360,27 @@ export function KokoroVoiceMixerModal({
     // preserves this order.
     return list;
   }, [kokoroVoices, voiceFilter]);
+
+  // Keep the mix selection valid as mixes are added/removed/renamed.
+  useEffect(() => {
+    setSelectedMixNames((prev) => {
+      const next = prev.filter((n) => displayNames.includes(n));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [displayNames]);
+
+  // Adopt a freshly persisted stored order (e.g. after a drag reorder
+  // + reopen race) unless the user reordered this session.
+  useEffect(() => {
+    const stored = Object.keys(kokoroProfiles);
+    setOrderedNames((prev) => adoptStoredOrder(prev, seededOrderRef.current, stored));
+    seededOrderRef.current = stored;
+  }, [kokoroProfiles]);
+
+  // The keyboard focus ring follows the mix being edited.
+  useEffect(() => {
+    if (selectedKey) setMixFocusName(selectedKey);
+  }, [selectedKey]);
 
   /**
    * Enabled-voice navigation pills: counts of enabled voices currently
@@ -443,6 +518,374 @@ export function KokoroVoiceMixerModal({
       else weights[voiceId] = Math.min(1, Math.max(0.01, Math.round(nextWeight * 100) / 100));
       return { ...draft, weights };
     });
+  };
+
+  /** Saved-mix row click: plain click opens that mix for editing (and
+   *  selects only it); Shift/Ctrl/Cmd build a bulk selection without
+   *  switching the editor - the shared list-selection rules. Clicks on
+   *  row action buttons keep their own behaviour. */
+  const handleMixRowClick = (event: React.MouseEvent, name: string) => {
+    if (suppressNextMixClickRef.current) {
+      suppressNextMixClickRef.current = false;
+      return;
+    }
+    const target = event.target as HTMLElement;
+    if (target.closest("input, button, select, textarea")) return;
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      const result = selectionOnClick(displayNames, selectedMixNames, mixAnchorName, name, event);
+      setSelectedMixNames(result.selected);
+      if (result.anchor !== null) setMixAnchorName(result.anchor);
+      setMixFocusName(name);
+      return;
+    }
+    setSelectedKey(name);
+    setSelectedMixNames([name]);
+    setMixAnchorName(name);
+  };
+
+  /** Touch long-press (or mouse hold) toggles the mix in the bulk
+   *  selection without switching the editor. */
+  const handleMixPressStart = (name: string) => {
+    if (mixLongPressTimerRef.current !== null) return;
+    mixLongPressTimerRef.current = window.setTimeout(() => {
+      mixLongPressTimerRef.current = null;
+      suppressNextMixClickRef.current = true;
+      setSelectedMixNames((prev) =>
+        prev.includes(name)
+          ? prev.filter((n) => n !== name)
+          : displayNames.filter((n) => [...prev, name].includes(n)),
+      );
+      setMixAnchorName(name);
+      setMixFocusName(name);
+    }, 450);
+  };
+
+  const handleMixPressEnd = () => {
+    if (mixLongPressTimerRef.current !== null) {
+      window.clearTimeout(mixLongPressTimerRef.current);
+      mixLongPressTimerRef.current = null;
+    }
+  };
+
+  const handleMixListKeyDown = (event: React.KeyboardEvent) => {
+    if (displayNames.length === 0) return;
+    const current =
+      mixFocusName && displayNames.includes(mixFocusName)
+        ? mixFocusName
+        : (selectedKey ?? displayNames[0]);
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      setSelectedMixNames([...displayNames]);
+      return;
+    }
+    if (event.altKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      const targets = selectedMixNames.includes(current)
+        ? displayNames.filter((n) => selectedMixNames.includes(n))
+        : [current];
+      const next = moveSelectionInOrder(
+        displayNames,
+        targets,
+        event.key === "ArrowDown" ? 1 : -1,
+      );
+      if (!next.every((n, i) => n === displayNames[i])) {
+        setOrderedNames(next);
+        persistMixOrder(next);
+      }
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next = stepInList(displayNames, current, event.key === "ArrowDown" ? 1 : -1);
+      if (!next) return;
+      setMixFocusName(next);
+      if (event.shiftKey) {
+        const result = selectionOnClick(displayNames, selectedMixNames, mixAnchorName, next, { shiftKey: true });
+        setSelectedMixNames(result.selected);
+      } else {
+        setSelectedKey(next);
+        setSelectedMixNames([next]);
+        setMixAnchorName(next);
+      }
+      mixListRef.current
+        ?.querySelector<HTMLElement>(`[data-mix-name="${CSS.escape(next)}"]`)
+        ?.focus();
+      return;
+    }
+    if (event.key === "Escape") {
+      setSelectedMixNames(selectedKey ? [selectedKey] : []);
+    }
+  };
+
+  /**
+   * Persist the saved-mix list order into voice_profiles.json itself
+   * (key order IS the list order - no numbering). Unsaved new mixes
+   * are session-only and excluded; they take their stored position
+   * once saved via the normal save path.
+   */
+  const persistMixOrder = (orderNames: string[]) => {
+    const savedOrder = orderNames.filter((n) => !isNewKey(n));
+    void api
+      .reorderVoiceProfiles(savedOrder)
+      .then((res) => publishProfiles(res.profiles as Record<string, unknown>))
+      .catch((err) =>
+        toastError(err instanceof Error ? err.message : "Could not save mix order."),
+      );
+  };
+
+  // ---- Drag to reorder saved mixes (pointer events on the grip only) ----
+
+  const mixRowElements = (): HTMLElement[] =>
+    mixListRef.current
+      ? Array.from(mixListRef.current.querySelectorAll<HTMLElement>("[data-mix-name]"))
+      : [];
+
+  const mixInsertionIndexForClientY = (clientY: number): number => {
+    const rows = mixRowElements();
+    for (let i = 0; i < rows.length; i++) {
+      const rect = rows[i].getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) return i;
+    }
+    return rows.length;
+  };
+
+  const mixDropLineTopForInsert = (insertIndex: number): number | null => {
+    const rows = mixRowElements();
+    if (rows.length === 0) return null;
+    const before = rows[insertIndex];
+    if (before) return before.offsetTop;
+    const last = rows[rows.length - 1];
+    return last.offsetTop + last.offsetHeight;
+  };
+
+  const updateMixDropIndicator = (clientY: number) => {
+    const drag = mixDragRef.current;
+    if (!drag || drag.cancelled) return;
+    drag.dropIndex = mixInsertionIndexForClientY(clientY);
+    setMixDropLineTop(mixDropLineTopForInsert(drag.dropIndex));
+  };
+
+  const stopMixAutoScroll = () => {
+    if (mixDragFrameRef.current !== null) {
+      cancelAnimationFrame(mixDragFrameRef.current);
+      mixDragFrameRef.current = null;
+    }
+  };
+
+  /** rAF loop: edge auto-scroll while dragging, then refresh drop line. */
+  const runMixAutoScrollLoop = () => {
+    const drag = mixDragRef.current;
+    if (!drag || !drag.active || drag.cancelled) {
+      mixDragFrameRef.current = null;
+      return;
+    }
+    const list = mixListRef.current;
+    if (list && list.scrollHeight > list.clientHeight + 4) {
+      const rect = list.getBoundingClientRect();
+      const y = drag.lastClientY;
+      let dy = 0;
+      if (y < rect.top + MIX_DRAG_SCROLL_EDGE_PX) {
+        dy = -Math.max(2, Math.round(MIX_DRAG_SCROLL_MAX_PX * (1 - (y - rect.top) / MIX_DRAG_SCROLL_EDGE_PX)));
+      } else if (y > rect.bottom - MIX_DRAG_SCROLL_EDGE_PX) {
+        dy = Math.max(2, Math.round(MIX_DRAG_SCROLL_MAX_PX * (1 - (rect.bottom - y) / MIX_DRAG_SCROLL_EDGE_PX)));
+      }
+      if (dy !== 0) list.scrollBy(0, dy);
+    }
+    updateMixDropIndicator(drag.lastClientY);
+    mixDragFrameRef.current = requestAnimationFrame(runMixAutoScrollLoop);
+  };
+
+  const endMixDrag = (commit: boolean) => {
+    const drag = mixDragRef.current;
+    stopMixAutoScroll();
+    mixDragRef.current = null;
+    setMixDropLineTop(null);
+    setDraggedMixNames([]);
+    setMixDragCount(null);
+    if (!drag || drag.cancelled || !commit || !drag.active || drag.dropIndex === null) {
+      return;
+    }
+    const next = moveBlockToIndex(displayNames, drag.block, drag.dropIndex);
+    if (next.every((n, i) => n === displayNames[i])) return;
+    setOrderedNames(next);
+    persistMixOrder(next);
+  };
+
+  const handleMixGripPointerDown = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    name: string,
+  ) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    // Selection follows the same rules as a row click (minus editor switch
+    // on modifier clicks), mirroring the chapters grip.
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      const result = selectionOnClick(displayNames, selectedMixNames, mixAnchorName, name, event);
+      setSelectedMixNames(result.selected);
+      if (result.anchor !== null) setMixAnchorName(result.anchor);
+      setMixFocusName(name);
+    } else if (!selectedMixNames.includes(name)) {
+      setSelectedMixNames([name]);
+      setMixAnchorName(name);
+      setMixFocusName(name);
+      setSelectedKey(name);
+    } else {
+      setMixFocusName(name);
+    }
+    const block = displayNames.filter(
+      (n) => n === name || selectedMixNames.includes(n),
+    );
+    startMixDragSession(event, selectedMixNames.includes(name) ? block : [name]);
+  };
+
+  /** Begin a mix drag session for `block` (row grips and the pill grip). */
+  const startMixDragSession = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    block: string[],
+  ) => {
+    mixDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastClientY: event.clientY,
+      block,
+      active: false,
+      cancelled: false,
+      dropIndex: null,
+    };
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic or already-released pointers: grip handlers still track.
+    }
+  };
+
+  const handleMixGripPointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = mixDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId || drag.cancelled) return;
+    drag.lastClientY = event.clientY;
+    if (!drag.active) {
+      const dist = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+      if (dist < MIX_DRAG_THRESHOLD_PX) return;
+      drag.active = true;
+      setDraggedMixNames(drag.block);
+      runMixAutoScrollLoop();
+    }
+    setMixDragCount({ x: event.clientX, y: event.clientY, count: drag.block.length });
+    updateMixDropIndicator(event.clientY);
+  };
+
+  const handleMixGripPointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = mixDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (drag.active) suppressNextMixClickRef.current = true;
+    endMixDrag(true);
+  };
+
+  const handleMixGripPointerCancel = () => {
+    endMixDrag(false);
+  };
+
+  // Escape cancels an in-progress mix drag (capture phase on window, so it
+  // runs before the pill's and the Modal's Escape handlers).
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      const drag = mixDragRef.current;
+      if (event.key === "Escape" && drag && drag.active) {
+        event.preventDefault();
+        event.stopPropagation();
+        drag.cancelled = true;
+        suppressNextMixClickRef.current = true;
+        setMixDropLineTop(null);
+        setDraggedMixNames([]);
+        setMixDragCount(null);
+        stopMixAutoScroll();
+        mixDragRef.current = null;
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      stopMixAutoScroll();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const handleExportSelectedMixes = async () => {
+    const names = displayNames.filter(
+      (n) => selectedMixNames.includes(n) && !isNewKey(n),
+    );
+    if (names.length === 0) {
+      toastError("Save at least one selected mix before exporting.");
+      return;
+    }
+    await downloadMixes(
+      names,
+      `Exported ${names.length} voice ${names.length === 1 ? "mix" : "mixes"}.`,
+    );
+  };
+
+  /** Delete/discard every selected mix after one shared confirmation. */
+  const handleDeleteSelectedMixes = async () => {
+    const names = displayNames.filter((n) => selectedMixNames.includes(n));
+    if (names.length === 0) return;
+    const saved = names.filter((n) => !isNewKey(n));
+    const unsaved = names.filter((n) => isNewKey(n));
+    const parts: string[] = [];
+    if (saved.length > 0) {
+      parts.push(`${saved.length} saved ${saved.length === 1 ? "mix will" : "mixes will"} be permanently deleted`);
+    }
+    if (unsaved.length > 0) {
+      parts.push(`${unsaved.length} unsaved ${unsaved.length === 1 ? "mix will" : "mixes will"} be discarded`);
+    }
+    const ok = await confirm({
+      title: `Delete ${names.length} ${names.length === 1 ? "mix" : "mixes"}?`,
+      description: `${parts.join(" and ")}. This cannot be undone.`,
+      confirmLabel: "Delete mixes",
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      for (const key of saved) {
+        const res = await api.deleteVoiceProfile(key);
+        publishProfiles(res.profiles as Record<string, unknown>);
+        setDrafts((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+      if (unsaved.length > 0) {
+        setDrafts((prev) => {
+          const next = { ...prev };
+          for (const key of unsaved) delete next[key];
+          return next;
+        });
+        setNewNames((prev) => prev.filter((n) => !unsaved.includes(n)));
+        if (seededNewName && unsaved.includes(seededNewName)) setSeededNewName(null);
+      }
+      setOrderedNames((prev) => prev.filter((n) => !names.includes(n)));
+      setSelectedMixNames([]);
+      setMixAnchorName(null);
+      if (selectedKey && names.includes(selectedKey)) {
+        const remaining = displayNames.filter((n) => !names.includes(n));
+        if (remaining.length > 0) {
+          setSelectedKey(remaining[0]);
+        } else {
+          const name = uniqueNewName([]);
+          setNewNames([name]);
+          setSeededNewName(name);
+          setOrderedNames([name]);
+          setDrafts({
+            [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false },
+          });
+          setSelectedKey(name);
+        }
+      }
+      success(`Deleted ${names.length} ${names.length === 1 ? "mix" : "mixes"}.`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not delete mixes.");
+    }
   };
 
   const handleReset = async () => {
@@ -1039,7 +1482,11 @@ export function KokoroVoiceMixerModal({
               </Button>
             </div>
 
-            <div className="space-y-0.5 px-2 py-2 md:min-h-0 md:flex-1 md:overflow-y-auto">
+            <div
+              ref={mixListRef}
+              onKeyDown={handleMixListKeyDown}
+              className="relative space-y-0.5 px-2 py-2 md:min-h-0 md:flex-1 md:overflow-y-auto"
+            >
               {displayNames.length === 0 ? (
                 <div className="py-6 text-center text-xs text-[var(--c-ink-3)]">
                   No mixes yet. Create one with New.
@@ -1060,23 +1507,59 @@ export function KokoroVoiceMixerModal({
                   const mixLangLabel =
                     KOKORO_LANGUAGES.find((l) => l.code === mixLangCode)?.label ??
                     mixLangCode;
-                  const active = selectedKey === name;
+                  const editing = selectedKey === name;
+                  const selected = selectedMixNames.includes(name);
                   return (
                     <ListRow
                       key={name}
-                      active={active}
+                      active={selected}
                       dirty={dirty}
                       invalid={invalid}
-                      onClick={() => setSelectedKey(name)}
+                      onClick={(e) => handleMixRowClick(e, name)}
+                      onPointerDown={(e) => {
+                        if (!(e.target as HTMLElement).closest("input, button, select, textarea")) {
+                          handleMixPressStart(name);
+                        }
+                      }}
+                      onPointerUp={handleMixPressEnd}
+                      onPointerLeave={handleMixPressEnd}
+                      onPointerCancel={handleMixPressEnd}
+                      tabIndex={mixFocusName === name ? 0 : -1}
+                      onFocus={() => setMixFocusName(name)}
                       data-mix-name={name}
-                      className="group relative gap-2 px-2.5 py-1.5"
-                      aria-label={`${name}${dirty ? " (unsaved changes)" : ""}`}
+                      data-selection-anchor={name}
+                      className={cn(
+                        "group relative gap-2 px-2.5 py-1.5",
+                        draggedMixNames.includes(name) && "opacity-60",
+                      )}
+                      aria-current={editing || undefined}
+                      aria-label={`${name}${dirty ? " (unsaved changes)" : ""}${selected ? ", selected" : ""}`}
                     >
                       {/* Reserve the icon zone instantly on hover/focus
                           (no transition) so the overlaid buttons never
                           cover truncated text; idle text uses full width. */}
-                      <span className="min-w-0 flex-1 text-left md:focus-within:pr-[7.5rem] md:group-hover:pr-[7.5rem]">
-                        <span className="block truncate text-xs font-medium text-[var(--c-ink)]">
+                                              <button
+                          type="button"
+                          data-mix-grip=""
+                          tabIndex={-1}
+                          onPointerDown={(e) => handleMixGripPointerDown(e, name)}
+                          onPointerMove={handleMixGripPointerMove}
+                          onPointerUp={handleMixGripPointerUp}
+                          onPointerCancel={handleMixGripPointerCancel}
+                          onClick={(e) => e.stopPropagation()}
+                          title="Drag to reorder"
+                          aria-label={`Drag to reorder ${name}`}
+                          className="flex h-8 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] active:cursor-grabbing ds-focus"
+                        >
+                          <GripVertical className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <span className="min-w-0 flex-1 text-left md:focus-within:pr-[7.5rem] md:group-hover:pr-[7.5rem]">
+                        <span
+                          className={cn(
+                            "block truncate text-xs font-medium text-[var(--c-ink)]",
+                            editing && "font-semibold",
+                          )}
+                        >
                           {dirty ? `* ${name}` : name}
                         </span>
                         <span className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
@@ -1168,6 +1651,42 @@ export function KokoroVoiceMixerModal({
                   );
                 })
               )}
+              {mixDropLineTop !== null && (
+                <div
+                  className="pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-[var(--c-accent)]"
+                  style={{ top: mixDropLineTop - 1 }}
+                  aria-hidden="true"
+                />
+              )}
+              <SelectionPill
+                open={selectedMixNames.length > 1 && draggedMixNames.length === 0}
+                count={selectedMixNames.length}
+                containerRef={mixListRef}
+                anchorId={mixFocusName ?? selectedKey}
+                ariaLabel="Selected mixes actions"
+                onClose={() => setSelectedMixNames(selectedKey ? [selectedKey] : [])}
+                actions={[
+                  {
+                    id: "export",
+                    label: "Export selected mixes",
+                    icon: <Download className="h-4 w-4" />,
+                    onClick: () => void handleExportSelectedMixes(),
+                  },
+                  {
+                    id: "delete",
+                    label: "Delete selected mixes",
+                    icon: <Trash2 className="h-4 w-4" />,
+                    destructive: true,
+                    onClick: () => void handleDeleteSelectedMixes(),
+                  },
+                  {
+                    id: "clear",
+                    label: "Clear selection",
+                    icon: <X className="h-4 w-4" />,
+                    onClick: () => setSelectedMixNames(selectedKey ? [selectedKey] : []),
+                  },
+                ]}
+              />
             </div>
           </div>
 
@@ -1261,7 +1780,7 @@ export function KokoroVoiceMixerModal({
             <div
               ref={voiceListRef}
               onScroll={measureEnabledNav}
-              className="max-h-[50vh] min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1 md:max-h-none"
+              className="relative max-h-[50vh] min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1 md:max-h-none"
             >
               {filteredVoices.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[var(--c-ink-3)]">
@@ -1273,7 +1792,7 @@ export function KokoroVoiceMixerModal({
                   const enabled = w > 0;
                   const share = enabled && totalWeight > 0 ? Math.round((w / totalWeight) * 100) : 0;
                   return (
-                    <ListRow key={v.id} active={enabled} data-voice-id={v.id} className="text-xs">
+                    <ListRow key={v.id} active={enabled} data-voice-id={v.id} className="text-xs"                    >
                       <Checkbox
                         checked={enabled}
                         onChange={(e) => setVoiceWeight(v.id, e.target.checked ? 0.5 : 0)}
@@ -1343,6 +1862,15 @@ export function KokoroVoiceMixerModal({
           </div>
         </div>
       </div>
+      {mixDragCount && (
+        <DragCountPill
+          x={mixDragCount.x}
+          y={mixDragCount.y}
+          count={mixDragCount.count}
+          singular="mix"
+          plural="mixes"
+        />
+      )}
     </Modal>
   );
 }

@@ -527,14 +527,14 @@ class DraftService:
             else None
         )
 
-        output_folder_raw = opts.get("output_folder") or opts.get("default_output_folder")
+        output_folder_raw = opts.get("output_folder")
         save_mode_parsed = _parse_save_mode(opts.get("save_mode", "save_next_to_input"))
         # For browser-uploaded ephemeral temp files, never dump final audiobooks into /tmp.
         if (
             draft.ephemeral_source_path is not None
             and save_mode_parsed.value == "save_next_to_input"
         ):
-            fallback_folder = str(opts.get("default_output_folder") or "").strip()
+            fallback_folder = str(opts.get("output_folder") or "").strip()
             if not fallback_folder:
                 folders = opts.get("book_folders") or []
                 if isinstance(folders, list) and folders:
@@ -543,10 +543,10 @@ class DraftService:
                 output_folder_raw = fallback_folder
                 save_mode_parsed = _parse_save_mode("choose_output_folder")
 
-        default_lang = opts.get("language") or opts.get("default_language") or "en-US"
-        default_provider = opts.get("tts_provider") or opts.get("default_tts_provider") or "kokoro"
-        default_model = opts.get("tts_model") or opts.get("default_tts_model") or ""
-        default_voice = opts.get("voice") or opts.get("default_voice") or "M1"
+        default_lang = opts.get("language") or "en-US"
+        default_provider = opts.get("tts_provider") or "kokoro"
+        default_model = opts.get("tts_model") or ""
+        default_voice = opts.get("voice") or "M1"
         chunk_level = str(opts.get("chunk_level") or draft.chunk_level or "paragraph")
         if chunk_level not in ("paragraph", "sentence"):
             chunk_level = "paragraph"

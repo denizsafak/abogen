@@ -7,25 +7,19 @@ import { Button, Input, UnderlineTabs, useDialog } from "../components/ui";
 import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
+import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "../components/voices/VoiceCatalog";
 import type { EnrichedVoiceItem, KokoroProfileEntry } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
+import {
+  acceptedLicenseKeys,
+  requiresLicenseAcceptance,
+  type EngineLicenseInfo,
+} from "../lib/engineLicenses";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
 type VoicesTab = "catalog" | "cast";
-
-const CAST_LANGUAGES = [
-  { code: "en-US", label: "English (US)" },
-  { code: "en-GB", label: "English (UK)" },
-  { code: "es", label: "Spanish" },
-  { code: "fr", label: "French" },
-  { code: "de", label: "German" },
-  { code: "it", label: "Italian" },
-  { code: "pt-BR", label: "Portuguese (BR)" },
-  { code: "ja", label: "Japanese" },
-  { code: "zh", label: "Chinese" },
-];
 
 /**
  * Voices workspace powered by the unified flat VoiceCatalog component,
@@ -46,6 +40,8 @@ export function VoicesPage() {
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixerProfileName, setMixerProfileName] = useState<string | null>(null);
+  const [pendingLicense, setPendingLicense] = useState<EngineLicenseInfo | null>(null);
+  const [pendingVoice, setPendingVoice] = useState<EnrichedVoiceItem | null>(null);
 
   // Cast preset state
   const [cfgName, setCfgName] = useState("");
@@ -57,10 +53,18 @@ export function VoicesPage() {
     staleTime: 60_000,
   });
 
-  const { values: settingValues, setValue: setSetting } = useSettings();
+  const {
+    values: settingValues,
+    setValue: setSetting,
+    setValues: setSettings,
+    schemaByKey,
+  } = useSettings();
 
   const { data: profilesData } = useQuery({
     queryKey: ["voice-profiles"],
+    // Profile order is object key order; structural sharing would reuse
+    // the old object for reorder-only changes and hide the new order.
+    structuralSharing: false,
     queryFn: api.getVoiceProfiles,
   });
 
@@ -70,8 +74,12 @@ export function VoicesPage() {
   });
 
   const providers = providersData?.providers ?? [];
-  const defaultProviderId = providersData?.default_provider || "kokoro";
-  const defaultVoiceId = providersData?.default_voice || "af_heart";
+  // The selected narrator lives in exactly one place: the settings store.
+  const defaultProviderId = String(settingValues.tts_provider || "kokoro");
+  const defaultVoiceId = String(settingValues.voice || "af_heart");
+  const castLanguageOptions = Object.entries(
+    schemaByKey.get("language")?.option_labels ?? {},
+  ).map(([code, label]) => ({ code, label }));
   const favoriteVoices = providersData?.favorite_voices ?? [];
   const presets = providersData?.presets ?? [];
   const profiles = (profilesData?.profiles ?? {}) as Record<string, KokoroProfileEntry>;
@@ -81,19 +89,37 @@ export function VoicesPage() {
     typeof settingValues.supertonic_total_steps === "number"
       ? settingValues.supertonic_total_steps
       : 8;
-  const supertonicSpeed =
-    typeof settingValues.supertonic_speed === "number"
-      ? settingValues.supertonic_speed
-      : 1.05;
+  const speechSpeed =
+    typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
 
   const handleUseAsCurrent = async (voice: EnrichedVoiceItem) => {
-    try {
-      await api.setDefaultProvider(voice.providerId, voice.id, voice.modelId || undefined);
+    const info = requiresLicenseAcceptance(
+      voice.providerId,
+      settingValues.accepted_engine_licenses,
+    );
+    if (info) {
+      setPendingLicense(info);
+      setPendingVoice(voice);
+      return;
+    }
+    await applyUseAsCurrent(voice);
+  };
+
+  const applyUseAsCurrent = async (voice: EnrichedVoiceItem) => {
+    // One write to the one stored selection; every page updates at once.
+    const ok = await setSettings(
+      {
+        tts_provider: voice.providerId,
+        tts_model: voice.modelId || "",
+        voice: voice.id,
+      },
+      { notify: false },
+    );
+    if (ok) {
       await queryClient.invalidateQueries({ queryKey: ["providers"] });
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
       success(`Active narrator set to ${voice.display_name || voice.id} (${voice.providerName}).`);
-    } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to update default voice");
+    } else {
+      toastError("Failed to update narrator voice");
     }
   };
 
@@ -187,7 +213,7 @@ export function VoicesPage() {
           favoriteVoices={favoriteVoices}
           sampleText={sampleText}
           supertonicSteps={supertonicSteps}
-          supertonicSpeed={supertonicSpeed}
+          speechSpeed={speechSpeed}
           mode="page"
           onSelectVoice={(v) => void handleUseAsCurrent(v)}
           onToggleFavorite={(k) => void handleToggleFavorite(k)}
@@ -212,7 +238,7 @@ export function VoicesPage() {
             <LanguageSelect
               value={cfgLang}
               onChange={(val) => setCfgLang(val)}
-              options={CAST_LANGUAGES}
+              options={castLanguageOptions}
               ariaLabel="Cast preset language"
               className="w-48"
             />
@@ -275,10 +301,35 @@ export function VoicesPage() {
         initialProfileName={mixerProfileName}
         sampleText={sampleText}
         onUseProfile={async (profileName) => {
-          await api.setDefaultProvider("kokoro", `profile:${profileName}`, "kokoro-82m");
-          await queryClient.invalidateQueries({ queryKey: ["providers"] });
-          await queryClient.invalidateQueries({ queryKey: ["settings"] });
-          success(`Active narrator set to ${profileName} (Kokoro).`);
+          const ok = await setSettings(
+            { tts_provider: "kokoro", tts_model: "kokoro-82m", voice: `profile:${profileName}` },
+            { notify: false },
+          );
+          if (ok) {
+            await queryClient.invalidateQueries({ queryKey: ["providers"] });
+            success(`Active narrator set to ${profileName} (Kokoro).`);
+          }
+        }}
+      />
+
+      <EngineLicenseAcceptanceModal
+        info={pendingLicense}
+        open={pendingLicense !== null}
+        onClose={() => {
+          setPendingLicense(null);
+          setPendingVoice(null);
+        }}
+        onAccept={() => {
+          if (!pendingLicense || !pendingVoice) return;
+          const next = [
+            ...acceptedLicenseKeys(settingValues.accepted_engine_licenses),
+            pendingLicense.acceptanceKey,
+          ];
+          void setSetting("accepted_engine_licenses", next, { notify: false });
+          const voice = pendingVoice;
+          setPendingLicense(null);
+          setPendingVoice(null);
+          void applyUseAsCurrent(voice);
         }}
       />
 
@@ -286,10 +337,6 @@ export function VoicesPage() {
         open={settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}
-        onOpenVoiceMixer={() => {
-          setMixerProfileName(null);
-          setMixerOpen(true);
-        }}
       />
 
       <ApiProviderModal

@@ -115,7 +115,7 @@ test("settingsCore parses deferred text input and rejects invalid text", () => {
   assert.deepEqual(parseTextSettingValue(speed, "1.25"), { ok: true, value: 1.25 });
   assert.equal(parseTextSettingValue(speed, "").ok, false);
 
-  const folder = makeItem({ key: "default_output_folder", type: "str", default: "", min_value: null, max_value: null, widget: "folder" });
+  const folder = makeItem({ key: "output_folder", type: "str", default: "", min_value: null, max_value: null, widget: "folder" });
   assert.deepEqual(parseTextSettingValue(folder, "/books/out"), { ok: true, value: "/books/out" });
 });
 

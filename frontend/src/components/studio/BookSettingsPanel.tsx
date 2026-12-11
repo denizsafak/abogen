@@ -47,68 +47,7 @@ export interface StudioOptionsState {
   output_folder: string;
 }
 
-const KNOWN_LANGUAGE_LABELS: Record<string, string> = {
-  na: "Auto (Language-Agnostic)",
-  "en-US": "English (US)",
-  "en-GB": "English (UK)",
-  en: "English",
-  es: "Spanish",
-  fr: "French",
-  de: "German",
-  it: "Italian",
-  "pt-BR": "Portuguese (BR)",
-  pt: "Portuguese",
-  ja: "Japanese",
-  zh: "Chinese",
-  hi: "Hindi",
-  ko: "Korean",
-  ar: "Arabic",
-  nl: "Dutch",
-  pl: "Polish",
-  ru: "Russian",
-  sv: "Swedish",
-  tr: "Turkish",
-  uk: "Ukrainian",
-  vi: "Vietnamese",
-  id: "Indonesian",
-  ms: "Malay",
-  th: "Thai",
-  cs: "Czech",
-  da: "Danish",
-  fi: "Finnish",
-  el: "Greek",
-  he: "Hebrew",
-  hu: "Hungarian",
-  nb: "Norwegian Bokmal",
-  no: "Norwegian",
-  ro: "Romanian",
-  sk: "Slovak",
-  bg: "Bulgarian",
-  ca: "Catalan",
-  hr: "Croatian",
-  lt: "Lithuanian",
-  lv: "Latvian",
-  sl: "Slovenian",
-  sr: "Serbian",
-  bn: "Bengali",
-  ta: "Tamil",
-};
-
-const DEFAULT_LANGUAGE_CODES = [
-  "en-US",
-  "en-GB",
-  "es",
-  "fr",
-  "de",
-  "it",
-  "pt-BR",
-  "ja",
-  "zh",
-  "hi",
-];
-
 function formatLanguageOption(code: string): string {
-  if (KNOWN_LANGUAGE_LABELS[code]) return KNOWN_LANGUAGE_LABELS[code];
   try {
     const names = new Intl.DisplayNames(["en"], { type: "language" });
     const display = names.of(code);
@@ -175,7 +114,10 @@ export function BookSettingsPanel({
   onOpenVoicePicker,
 }: BookSettingsPanelProps) {
   const { error: toastError } = useToast();
-  const { schemaByKey } = useSettings();
+  const { schemaByKey, categories } = useSettings();
+  const categoryTitle = (key: string, fallback: string) => categories[key] ?? fallback;
+  const settingLabel = (key: string, fallback: string) =>
+    schemaByKey.get(key)?.label ?? fallback;
   const {
     playingKey,
     loadingKey,
@@ -208,6 +150,9 @@ export function BookSettingsPanel({
   // the formula recipe and the profile's language/count summary.
   const { data: profilesData } = useQuery({
     queryKey: ["voice-profiles"],
+    // Profile order is object key order; structural sharing would reuse
+    // the old object for reorder-only changes and hide the new order.
+    structuralSharing: false,
     queryFn: api.getVoiceProfiles,
     enabled: isProfileVoice,
     staleTime: 30_000,
@@ -252,9 +197,11 @@ export function BookSettingsPanel({
         });
       }
     } else {
+      const voiceCodes = activeProvider?.voices?.flatMap((v) => v.languages ?? []) ?? [];
       const rawCodes =
-        activeProvider?.voices?.flatMap((v) => v.languages ?? []) ??
-        DEFAULT_LANGUAGE_CODES;
+        voiceCodes.length > 0
+          ? voiceCodes
+          : Object.keys(schemaByKey.get("language")?.option_labels ?? {});
       for (const code of rawCodes) {
         if (!code || seen.has(code)) continue;
         seen.add(code);
@@ -269,7 +216,7 @@ export function BookSettingsPanel({
       });
     }
     return list;
-  }, [activeProvider, options.language]);
+  }, [activeProvider, options.language, schemaByKey]);
 
   const previewKey = `${options.tts_provider}:${options.voice}`;
   const isPreviewLoading = loadingKey === previewKey;
@@ -294,9 +241,8 @@ export function BookSettingsPanel({
   /**
    * One schema-backed field bound to this book's override. `schemaKey`
    * is the registry key (options/range/help come from it); `bookKey` is
-   * the local options field, which matches except for `output_folder`
-   * (registry: `default_output_folder`). Returns null until the schema
-   * has loaded, exactly like the Settings page.
+   * the local options field with the same registry key.   * with the same registry key. Returns null until the schema has
+   * loaded, exactly like the Settings page.
    */
   // Parent values for the shared `visible_when` dependency rules, keyed
   // by registry key (per-book values, since this panel edits overrides).
@@ -308,7 +254,7 @@ export function BookSettingsPanel({
     subtitle_mode: options.subtitle_mode,
     save_chapters_separately: options.save_chapters_separately,
     word_substitutions_enabled: options.word_substitutions_enabled,
-    default_output_folder: options.output_folder,
+    output_folder: options.output_folder,
   };
 
   const overrideField = (schemaKey: string, bookKey: keyof StudioOptionsState) => {
@@ -335,15 +281,16 @@ export function BookSettingsPanel({
           Audiobook Creation Settings
         </h2>
         <p className="max-w-xl text-xs leading-relaxed text-[var(--c-ink-3)]">
-          Per-book overrides: changes here apply only to this book. The restore
-          button next to a title returns that field to your saved default.
+          Narrator voice, language and speed are your shared settings and change
+          everywhere. The other fields are per-book overrides for this book only;
+          the restore button next to a title returns a field to your saved value.
         </p>
       </div>
 
       {/* Narrator voice (provider-driven options, custom card) */}
       <div className="space-y-1.5">
         <FieldHeader
-          label="Narrator Voice"
+          label={settingLabel("voice", "Voice")}
           customized={
             isOptionCustomized(options.voice, defaults.voice) ||
             isOptionCustomized(options.tts_provider, defaults.tts_provider)
@@ -446,11 +393,11 @@ export function BookSettingsPanel({
       {/* Voice & speed: language/model are provider-driven; speed and
           Supertonic steps come from the shared schema fields. */}
       <div>
-        <SettingsGroupHeading>Voice &amp; Speed</SettingsGroupHeading>
+        <SettingsGroupHeading>{categoryTitle("voice", "Voice")}</SettingsGroupHeading>
         <div>
           <div className="space-y-1.5 border-b border-[var(--c-border)] py-4 first:pt-0">
             <FieldHeader
-              label="Language"
+              label={settingLabel("language", "Language")}
               customized={isOptionCustomized(options.language, defaults.language)}
               onReset={() => onResetField("language")}
             />
@@ -465,7 +412,7 @@ export function BookSettingsPanel({
           {(activeProvider?.models?.length ?? 0) > 1 && (
             <div className="space-y-1.5 border-b border-[var(--c-border)] py-4">
               <FieldHeader
-                label="Voice Model"
+                label={settingLabel("tts_model", "Model")}
                 customized={isOptionCustomized(options.tts_model, defaults.tts_model)}
                 onReset={() => onResetField("tts_model")}
               />
@@ -490,11 +437,11 @@ export function BookSettingsPanel({
 
       {/* Output files */}
       <div>
-        <SettingsGroupHeading>Output Files</SettingsGroupHeading>
+        <SettingsGroupHeading>{categoryTitle("output", "Output")}</SettingsGroupHeading>
         <div>
           {overrideField("output_format", "output_format")}
           {overrideField("save_mode", "save_mode")}
-          {overrideField("default_output_folder", "output_folder")}
+          {overrideField("output_folder", "output_folder")}
           {overrideField("save_chapters_separately", "save_chapters_separately")}
           {overrideField("merge_chapters_at_end", "merge_chapters_at_end")}
           {overrideField("separate_chapters_format", "separate_chapters_format")}
@@ -502,23 +449,33 @@ export function BookSettingsPanel({
         </div>
       </div>
 
-      {/* Subtitles & text */}
+      {/* Subtitles, text and substitutions (registry categories) */}
       <div>
-        <SettingsGroupHeading>Subtitles &amp; Text</SettingsGroupHeading>
+        <SettingsGroupHeading>{categoryTitle("subtitles", "Subtitles")}</SettingsGroupHeading>
         <div>
           {overrideField("subtitle_mode", "subtitle_mode")}
           {overrideField("subtitle_format", "subtitle_format")}
+        </div>
+      </div>
+      <div>
+        <SettingsGroupHeading>{categoryTitle("text", "Text")}</SettingsGroupHeading>
+        <div>
           {overrideField("replace_single_newlines", "replace_single_newlines")}
           {overrideField("use_spacy_segmentation", "use_spacy_segmentation")}
-          {overrideField("word_substitutions_enabled", "word_substitutions_enabled")}
         </div>
+      </div>
+      <div>
+        <SettingsGroupHeading>
+          {categoryTitle("substitutions", "Substitutions")}
+        </SettingsGroupHeading>
+        <div>{overrideField("word_substitutions_enabled", "word_substitutions_enabled")}</div>
       </div>
 
       {/* Chapters & pauses. GPU acceleration is one global setting
           (Settings > System & Performance), so it is not overridable
           per book here. */}
       <div>
-        <SettingsGroupHeading>Chapters &amp; Pauses</SettingsGroupHeading>
+        <SettingsGroupHeading>{categoryTitle("chapters", "Chapters")}</SettingsGroupHeading>
         <div>
           {overrideField("silence_between_chapters", "silence_between_chapters")}
         </div>

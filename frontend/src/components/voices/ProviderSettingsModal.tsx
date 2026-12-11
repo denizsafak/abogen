@@ -1,37 +1,36 @@
 import { useEffect, useState } from "react";
-import { SlidersHorizontal } from "lucide-react";
 import type { ProviderDescriptor } from "../../api/types";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-import { Button, Input, Modal, ModalFooter, SegmentedControl, Select, Switch } from "../ui";
-import { CommitSlider } from "../settings/CommitSlider";
+import { Button, Input, Modal, ModalFooter, Select, Switch } from "../ui";
+import { SettingsField } from "../settings/SettingsField";
 import { formatProviderName } from "./voiceUtils";
 
 export interface ProviderSettingsModalProps {
   provider: ProviderDescriptor | null;
   open: boolean;
   onClose: () => void;
-  onOpenVoiceMixer?: () => void;
 }
 
 /**
  * Provider-specific configuration modal launched from a provider's gear
- * icon. Built-in engine parameters (Kokoro speed, Supertonic steps
- * and speed) are global settings, so they read and write the shared
- * settings store and apply instantly - sliders commit once when the
- * adjustment ends, like every other persisted slider. GPU acceleration
+ * icon. Speech speed is the one global setting (Settings > Audio) and
+ * is deliberately not shown here for any engine. Supertonic quality
+ * steps render through the shared `SettingsField` from the registry.
+ * GPU acceleration
  * is deliberately not here: it is the one global setting in Settings >
  * System & Performance and applies to every engine that can use it.
- * Only generic plugin parameters that are not global settings keep a
- * local draft with an explicit Save in the footer.
+ * Kokoro has no settings of its own, so it gets no entry point here at
+ * all (its pop-up would be empty); the Voice Mixer opens from the
+ * catalog. Only generic plugin parameters that are not global settings
+ * keep a local draft with an explicit Save in the footer.
  */
 export function ProviderSettingsModal({
   provider,
   open,
   onClose,
-  onOpenVoiceMixer,
 }: ProviderSettingsModalProps) {
-  const { values: settingValues, setValue: setSetting, setValues: setSettings } = useSettings();
+  const { values: settingValues, setValues: setSettings, schemaByKey } = useSettings();
   const { success, error: toastError } = useToast();
 
   const [extraParams, setExtraParams] = useState<Record<string, unknown>>({});
@@ -51,21 +50,14 @@ export function ProviderSettingsModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, provider]);
 
-  if (!provider) return null;
+  if (!provider || provider.id === "kokoro") return null;
 
   const isSupertonic = provider.id === "supertonic";
-  const isKokoro = provider.id === "kokoro";
   const displayName = formatProviderName(provider);
-  const providerParams = provider.parameters ?? [];
-  const isBuiltIn = isSupertonic || isKokoro;
-
-  const supertonicSteps =
-    typeof settingValues.supertonic_total_steps === "number"
-      ? settingValues.supertonic_total_steps
-      : 8;
-  const supertonicSpeed =
-    typeof settingValues.supertonic_speed === "number" ? settingValues.supertonic_speed : 1.05;
-  const kokoroSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
+  // Speed is the one global setting: an engine must never surface its
+  // own speed parameter here, even if a third-party plugin declares one.
+  const providerParams = (provider.parameters ?? []).filter((param) => param.id !== "speed");
+  const isBuiltIn = isSupertonic;
 
   const handleSaveExtra = async () => {
     setSaving(true);
@@ -97,95 +89,8 @@ export function ProviderSettingsModal({
       maxWidth="max-w-lg"
     >
       <div className="space-y-5">
-        {isSupertonic && (
-          <>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[var(--c-ink)]">Quality Steps</span>
-                <span className="font-mono text-[var(--c-accent)]">{supertonicSteps} steps</span>
-              </div>
-              <CommitSlider
-                min={2}
-                max={15}
-                step={1}
-                value={supertonicSteps}
-                onCommit={(v) => void setSetting("supertonic_total_steps", v)}
-                ariaLabel="Quality Steps"
-                className="w-full"
-              />
-              <SegmentedControl
-                ariaLabel="Quality steps presets"
-                size="sm"
-                value={String(supertonicSteps)}
-                onChange={(v) => void setSetting("supertonic_total_steps", Number(v))}
-                options={[4, 6, 8, 12].map((preset) => ({
-                  value: String(preset),
-                  label: <span className="font-mono">{preset}</span>,
-                }))}
-              />
-              <p className="text-xs text-[var(--c-ink-3)]">
-                Denoising steps for Supertonic 3 (8 is recommended for natural 44.1 kHz speech).
-              </p>
-            </div>
-
-            <div className="space-y-2 border-t border-[var(--c-border)] pt-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[var(--c-ink)]">Default Speed</span>
-                <span className="font-mono text-[var(--c-accent)]">
-                  {supertonicSpeed.toFixed(2)}x
-                </span>
-              </div>
-              <CommitSlider
-                min={0.7}
-                max={2.0}
-                step={0.05}
-                value={supertonicSpeed}
-                onCommit={(v) => void setSetting("supertonic_speed", v)}
-                ariaLabel="Default Speed"
-                className="w-full"
-              />
-              <p className="text-xs text-[var(--c-ink-3)]">
-                Recommended range is 0.90x to 1.50x. Supports 31 languages plus language-agnostic mode.
-              </p>
-            </div>
-          </>
-        )}
-
-        {isKokoro && (
-          <>
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-[var(--c-ink)]">Default Speed</span>
-                <span className="font-mono text-[var(--c-accent)]">
-                  {kokoroSpeed.toFixed(2)}x
-                </span>
-              </div>
-              <CommitSlider
-                min={0.5}
-                max={2.5}
-                step={0.05}
-                value={kokoroSpeed}
-                onCommit={(v) => void setSetting("speed", v)}
-                ariaLabel="Default Speed"
-                className="w-full"
-              />
-            </div>
-
-            {onOpenVoiceMixer && (
-              <div className="border-t border-[var(--c-border)] pt-4">
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    onClose();
-                    onOpenVoiceMixer();
-                  }}
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
-                  Open Kokoro Voice Mixer
-                </Button>
-              </div>
-            )}
-          </>
+        {isSupertonic && schemaByKey.get("supertonic_total_steps") && (
+          <SettingsField item={schemaByKey.get("supertonic_total_steps")!} />
         )}
 
         {!isBuiltIn && (

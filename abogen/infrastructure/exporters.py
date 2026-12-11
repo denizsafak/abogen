@@ -5,7 +5,7 @@ import logging
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Mapping, Sequence
 
 from abogen.domain.ffmpeg_setup import ensure_ffmpeg
 from abogen.domain.metadata_helpers import (
@@ -18,6 +18,9 @@ from abogen.domain.metadata_helpers import (
 )
 from abogen.epub3.exporter import build_epub3_package
 from abogen.utils import create_process
+
+if TYPE_CHECKING:
+    from abogen.domain.config_types import CoverConfig
 
 logger = logging.getLogger(__name__)
 
@@ -382,9 +385,6 @@ class ExportService:
         )
     
 
-        if value is None:
-            return default
-        return bool(value)
 
 
 __all__ = [

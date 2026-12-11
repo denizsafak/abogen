@@ -1,4 +1,12 @@
-"""Unified desktop application launcher backed by the FastAPI HTTP/SPA server."""
+"""Local server launcher for the ``abogen`` command.
+
+Starts the loopback FastAPI server, optionally stages CLI file arguments
+as drafts, opens the launch URL in the user's default web browser, and
+blocks until shutdown (Ctrl+C, or the Jobs "Quit Server" action via the
+runtime shutdown callback). There is no app-window/desktop host: the two
+Abogen hosts are this web server (``abogen`` / ``abogen-web``) and the
+legacy PyQt GUI (``abogen-gui``).
+"""
 
 from __future__ import annotations
 
@@ -11,12 +19,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import List, Optional, Sequence
 from urllib.parse import quote
 
 import abogen.shutdown as abogen_shutdown
-from abogen.adapters.desktop.hosts import DesktopHost, select_desktop_host
 from abogen.adapters.http.auth_token import (
     load_or_create_auth_token,
     resolve_auth_token,
@@ -35,7 +43,7 @@ from abogen.domain.device import select_device
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
 from abogen.utils import get_user_settings_dir
 
-_log = logging.getLogger("abogen.desktop.launcher")
+_log = logging.getLogger("abogen.launcher")
 
 
 def find_free_port(host: str = "127.0.0.1") -> int:
@@ -105,20 +113,18 @@ def register_initial_files(runtime: AppRuntime, files: Sequence[str]) -> Optiona
     return None
 
 
-def launch_desktop(
+def launch_local_server(
     files: Optional[Sequence[str]] = None,
     *,
-    host_pref: Optional[str] = None,
     port: Optional[int] = None,
     open_browser: bool = True,
     verbose: bool = False,
-    desktop_host: Optional[DesktopHost] = None,
     runtime: Optional[AppRuntime] = None,
     auth_token: Optional[str] = None,
     random_auth_token: bool = False,
     loopback_auto_login: Optional[bool] = None,
 ) -> int:
-    """Start loopback FastAPI server, open the selected DesktopHost, and shut down cleanly."""
+    """Start the loopback server, open the browser, block until shutdown."""
     bootstrap_process()
     configure_server_logging(verbose=verbose)
 
@@ -136,7 +142,6 @@ def launch_desktop(
             port,
             settings_port=settings_port,
         )
-    host_obj = desktop_host or select_desktop_host(host_pref, open_browser=open_browser)
     shutdown_event = threading.Event()
 
     own_runtime = runtime is None
@@ -146,7 +151,7 @@ def launch_desktop(
         # ABOGEN_AUTH_TOKEN_FILE > generated persistent token, but the
         # last one only when the user opts in with
         # --random-auth-token. By default `abogen` runs without the
-        # token system (loopback-only desktop server, plain launch URL).
+        # token system (loopback-only local server, plain launch URL).
         token = resolve_auth_token(
             explicit_token=auth_token,
             generate_random_token=random_auth_token,
@@ -231,8 +236,8 @@ def launch_desktop(
             os.environ.get("ABOGEN_SETTINGS_DIR") or get_user_settings_dir()
         )
         print_startup_banner(
-            mode="Desktop App",
-            host_shell=host_obj.host_name,
+            mode="Local Server",
+            host_shell="browser",
             url=f"http://{resolved_host}:{resolved_port}/",
             device=device,
             providers=providers,
@@ -240,12 +245,14 @@ def launch_desktop(
             settings_dir=settings_dir,
         )
 
-        host_obj.start(
-            launch_url,
-            title="abogen",
-            has_active_jobs=runtime.job_manager.has_active_jobs,
-            shutdown_event=shutdown_event,
-        )
+        if open_browser:
+            _log.info("Opening Abogen in your default web browser...")
+            webbrowser.open(launch_url)
+        try:
+            while not shutdown_event.wait(timeout=0.5):
+                pass
+        except KeyboardInterrupt:
+            shutdown_event.set()
         return 0
     finally:
         shutdown_event.set()
@@ -260,27 +267,14 @@ def launch_desktop(
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="abogen",
-        description="Launch Abogen with a single unified UI (desktop window or browser).",
+        description="Start the local Abogen web server and open it in your default browser.",
         epilog=(
-            "Window modes (--window / --host):\n"
-            "  auto     Best option for this OS (Chromium app window on Linux; WebView if available)\n"
-            "  webview  Built-in desktop window (requires optional 'abogen[desktop]')\n"
-            "  app      Standalone borderless window via Chrome/Edge/Chromium\n"
-            "  browser  Open in your default web browser tab\n\n"
             "Other commands:\n"
             "  abogen-web                 Start standalone HTTP server (Docker/LAN)\n"
             "  abogen-cli convert book.epub   Convert headless in terminal\n"
-            "  abogen-pyqt                Launch legacy PyQt6 GUI (abogen[pyqt])"
+            "  abogen-gui                 Launch legacy PyQt6 GUI (abogen[pyqt])"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument(
-        "--window",
-        "--host",
-        dest="host",
-        choices=("auto", "webview", "app", "browser"),
-        default=None,
-        help="How to open the UI window (auto, webview, app, browser)",
     )
     parser.add_argument(
         "--port",
@@ -332,9 +326,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
-        return launch_desktop(
+        return launch_local_server(
             files=args.files,
-            host_pref=args.host,
             port=args.port,
             open_browser=not args.no_browser,
             verbose=bool(args.verbose),
@@ -355,7 +348,7 @@ if __name__ == "__main__":  # pragma: no cover
 __all__ = [
     "build_launch_url",
     "find_free_port",
-    "launch_desktop",
+    "launch_local_server",
     "load_or_create_auth_token",
     "main",
     "register_initial_files",

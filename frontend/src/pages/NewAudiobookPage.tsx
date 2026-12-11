@@ -22,7 +22,6 @@ import { StagedBookCard } from "../components/studio/StagedBookCard";
 import { Badge, Button, Input, Modal, ModalFooter, Select, Switch, Textarea, UnderlineTabs, cn } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
-import { getPlatformBridge } from "../lib/bridge";
 import { useSettings } from "../lib/settings";
 import { clearStudioDraft, getStudioSession, updateStudioSession } from "../lib/studioSession";
 import { useToast } from "../lib/toast";
@@ -62,9 +61,11 @@ const DEFAULT_STUDIO_OPTIONS: StudioOptionsState = {
 /**
  * Seed per-book options from the shared settings store. Fallbacks come
  * from the schema registry defaults (via `schemaByKey`) so this page can
- * never disagree with Settings about a default; the hardcoded values in
- * `DEFAULT_STUDIO_OPTIONS` remain only for the provider/voice/model,
- * whose defaults are server-resolved (default voice, save mode).
+ * never disagree with Settings about a default. The narrator voice,
+ * language and speech speed are the global settings themselves: edits
+ * here write through the shared store (see `setOption`), so the Voices
+ * page, Settings and the Reader show the same values immediately.
+ * Every other field is a per-book override seeded from the global value.
  */
 function optionsFromSettings(
   settings?: Record<string, unknown>,
@@ -76,21 +77,21 @@ function optionsFromSettings(
     value !== undefined ? value : ((schemaDefault(schemaKey) ?? fallback) as T);
   return {
     tts_provider:
-      typeof settings.default_tts_provider === "string" && settings.default_tts_provider
-        ? settings.default_tts_provider
+      typeof settings.tts_provider === "string" && settings.tts_provider
+        ? settings.tts_provider
         : DEFAULT_STUDIO_OPTIONS.tts_provider,
     tts_model:
-      typeof settings.default_tts_model === "string"
-        ? settings.default_tts_model
+      typeof settings.tts_model === "string"
+        ? settings.tts_model
         : DEFAULT_STUDIO_OPTIONS.tts_model,
     voice:
-      typeof settings.default_voice === "string" && settings.default_voice
-        ? settings.default_voice
+      typeof settings.voice === "string" && settings.voice
+        ? settings.voice
         : DEFAULT_STUDIO_OPTIONS.voice,
     language:
-      typeof settings.default_language === "string" && settings.default_language
-        ? settings.default_language
-        : pick(undefined, "default_language", DEFAULT_STUDIO_OPTIONS.language),
+      typeof settings.language === "string" && settings.language
+        ? settings.language
+        : pick(undefined, "language", DEFAULT_STUDIO_OPTIONS.language),
     speed: pick(
       typeof settings.speed === "number" ? settings.speed : undefined,
       "speed",
@@ -174,9 +175,9 @@ function optionsFromSettings(
         ? settings.save_mode
         : pick(undefined, "save_mode", DEFAULT_STUDIO_OPTIONS.save_mode),
     output_folder:
-      typeof settings.default_output_folder === "string"
-        ? settings.default_output_folder
-        : pick(undefined, "default_output_folder", DEFAULT_STUDIO_OPTIONS.output_folder),
+      typeof settings.output_folder === "string"
+        ? settings.output_folder
+        : pick(undefined, "output_folder", DEFAULT_STUDIO_OPTIONS.output_folder),
   };
 }
 
@@ -190,7 +191,6 @@ export function NewAudiobookPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const bridge = getPlatformBridge();
   const { success, error: toastError } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -224,7 +224,8 @@ export function NewAudiobookPage() {
   const [manualOverridesText, setManualOverridesText] = useState("");
   const [analyzingBusy, setAnalyzingBusy] = useState<string | null>(null);
 
-  const { values: settingValues, setValue: setSetting, schemaByKey } = useSettings();
+  const { values: settingValues, setValue: setSetting, setValues: setSettings, schemaByKey } =
+    useSettings();
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -387,12 +388,20 @@ export function NewAudiobookPage() {
   const activeVoiceMeta = activeProviderMeta?.voices.find((v) => v.id === options.voice);
   const activeVoiceLabel = activeVoiceMeta?.display_name || options.voice;
 
+  // Fields that are the global setting itself (never a per-book
+  // override): the narrator selection pieces are written by the voice
+  // picker below; language and speed write through here.
+  const GLOBAL_OPTION_KEYS = new Set(["language", "speed", "tts_model"]);
+
   const setOption = <K extends keyof StudioOptionsState>(
     key: K,
     value: StudioOptionsState[K]
   ) => {
     updateStudioSession({ optionsCustomized: true });
     setOptions((prev) => ({ ...prev, [key]: value }));
+    if (GLOBAL_OPTION_KEYS.has(key)) {
+      void setSetting(key, value, { notify: false });
+    }
   };
 
   const resetOption = <K extends keyof StudioOptionsState>(key: K) => {
@@ -433,17 +442,7 @@ export function NewAudiobookPage() {
     }
   };
 
-  const handlePickFile = async () => {
-    if (bridge.pickFiles) {
-      const picked = await bridge.pickFiles({
-        multiple: false,
-        accept: [".epub", ".pdf", ".txt", ".md", ".markdown", ".srt", ".ass", ".vtt"],
-      });
-      if (picked && picked.length > 0) {
-        await handleStagePath(picked[0]);
-        return;
-      }
-    }
+  const handlePickFile = () => {
     fileInputRef.current?.click();
   };
 
@@ -728,7 +727,7 @@ export function NewAudiobookPage() {
                       <FileText className="h-4 w-4" />
                       {STRINGS.studio.chooseFile}
                     </Button>
-                    {(caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0) && !bridge.pickFiles && (
+                    {(caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0) && (
                       <Button
                         variant="secondary"
                         disabled={stagingBusy}
@@ -990,6 +989,12 @@ export function NewAudiobookPage() {
             tts_model: modelId,
             voice: voiceId,
           }));
+          // The narrator selection is one stored value, shared with the
+          // Voices page, Settings, the Reader and the backend.
+          void setSettings(
+            { tts_provider: providerId, tts_model: modelId, voice: voiceId },
+            { notifyTitle: "Narrator Voice updated" },
+          );
         }}
         onToggleFavorite={(k) => void handleToggleFavorite(k)}
       />
@@ -1064,7 +1069,7 @@ export function NewAudiobookPage() {
                       }
                       className="w-52"
                     >
-                      <option value="">Default narrator voice</option>
+                      <option value="">Narrator voice (selected)</option>
                       {providers.flatMap((p) =>
                         p.voices.map((v) => (
                           <option key={`${p.id}:${v.id}`} value={v.id}>

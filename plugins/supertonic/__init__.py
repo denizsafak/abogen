@@ -71,16 +71,6 @@ PLUGIN_MANIFEST = PluginManifest(
         ),
         parameters=(
             ParameterManifest(
-                id="speed",
-                name="Speed",
-                description="Speech speed multiplier (recommended 0.9 to 1.5)",
-                type="float",
-                default=1.05,
-                min=0.7,
-                max=2.0,
-                step=0.05,
-            ),
-            ParameterManifest(
                 id="total_steps",
                 name="Quality Steps",
                 description="Denoising steps (higher = better quality, slower; 8 recommended)",

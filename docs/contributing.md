@@ -53,3 +53,17 @@ pytest tests/test_behavioral_regression.py
 - [ ] Documentation updated
 - [ ] No legacy architecture references (`TTSBackend`, `register_backend`, `TTSBackendRegistry`)
 - [ ] Uses new Plugin Architecture patterns
+
+## Settings and licenses (read before changing either)
+
+- Settings are defined **once** in `SETTINGS_REGISTRY`
+  (`abogen/domain/settings_core.py`) and rendered everywhere through the
+  shared frontend store and `SettingsField`. Never copy a setting title,
+  description, option list or default into a page or component. See
+  [settings-single-source.md](settings-single-source.md).
+- Before adding or changing any engine, model, API provider, voice,
+  font, dataset or dependency, follow the mandatory license procedure in
+  [licensing-and-terms.md](licensing-and-terms.md): verify the current
+  official terms, record them in its table, implement any required
+  acceptance/attribution measures, and do not add components whose terms
+  do not allow our use.

@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { FolderOpen, X } from "lucide-react";
-import { getPlatformBridge } from "../lib/bridge";
 import { FileBrowserModal } from "./FileBrowserModal";
 import { Button, IconButton, cn } from "./ui";
 
@@ -15,8 +14,7 @@ export interface FolderPickerProps {
 }
 
 /**
- * Unified folder picker that uses the native OS folder dialog in desktop
- * mode and falls back to the in-app server directory browser in web mode.
+ * Folder picker that opens the in-app server directory browser.
  * The trigger shares the control height/radius and neutral focus ring
  * with the adjacent button and inputs.
  */
@@ -29,27 +27,17 @@ export function FolderPicker({
   className,
   modalTitle,
 }: FolderPickerProps) {
-  const bridge = getPlatformBridge();
   const [browserOpen, setBrowserOpen] = useState(false);
 
   const folderName = value ? value.split(/[\\/]/).filter(Boolean).pop() || value : "";
 
-  const handlePick = async () => {
-    if (bridge.pickFolder) {
-      const picked = await bridge.pickFolder();
-      if (picked) {
-        onChange(picked);
-        return;
-      }
-    }
-    setBrowserOpen(true);
-  };
+  const handlePick = () => setBrowserOpen(true);
 
   return (
     <div className={cn("flex items-center gap-2", className)}>
       <button
         type="button"
-        onClick={() => void handlePick()}
+        onClick={() => handlePick()}
         title={value || placeholder}
         className="flex h-[var(--control-height)] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13px] transition-colors hover:border-[var(--c-ink-3)] focus-visible:border-[var(--c-focus-border)] focus-visible:outline-none"
       >
@@ -64,7 +52,7 @@ export function FolderPicker({
         )}
       </button>
 
-      <Button variant="secondary" onClick={() => void handlePick()}>
+      <Button variant="secondary" onClick={() => handlePick()}>
         {buttonLabel}
       </Button>
 

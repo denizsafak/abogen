@@ -78,12 +78,20 @@ allow-direct-references = true
 
 
 [project.gui-scripts]
-abogen = "abogen.adapters.desktop.launcher:main"
+abogen = "abogen.adapters.http.launcher:main"
 
 [project.scripts]
 abogen-cli = "abogen.adapters.cli.main:main"
 abogen-web = "abogen.adapters.http.server:main"
-abogen-pyqt = "abogen.pyqt.main:main"
+abogen-gui = "abogen.pyqt.main:main"
+
+[tool.ruff]
+# Correctness-level rules only: the codebase predates lint enforcement,
+# so style rules are not selected. Never widen without a cleanup pass.
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
 
 [tool.hatch.build.targets.sdist]
 artifacts = ["abogen/adapters/http/static/**"]
@@ -123,13 +131,6 @@ cuda = ["torch"]
 cuda130 = ["torch"]
 # AMD GPU (Linux) (ROCm 6.4)             # uv tool install abogen[rocm]
 rocm = ["torch", "pytorch-triton-rocm"]
-# Optional native WebView desktop shell # uv tool install abogen[desktop]
-desktop = [
-  "pywebview>=5.3",
-  "PyQt6>=6.5.0; sys_platform == 'linux'",
-  "PyQt6-WebEngine>=6.5.0; sys_platform == 'linux'",
-  "qtpy>=2.4.0; sys_platform == 'linux'",
-]
 # Optional legacy PyQt6 desktop UI       # uv tool install abogen[pyqt]
 pyqt = ["PyQt6>=6.5.0", "pygame>=2.6.1"]
 # Development dependencies               # uv tool install abogen[dev]

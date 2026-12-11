@@ -45,7 +45,8 @@ export interface VoiceCatalogProps {
   favoriteVoices?: string[];
   sampleText?: string;
   supertonicSteps?: number;
-  supertonicSpeed?: number;
+  /** The one global speech speed, used for every engine preview. */
+  speechSpeed?: number;
   mode?: "picker" | "page";
   showFilters?: boolean;
   onSelectVoice?: (voice: EnrichedVoiceItem) => void;
@@ -70,7 +71,7 @@ export function VoiceCatalog({
   favoriteVoices = [],
   sampleText = "Hello! This is a quick sample of my narrator voice.",
   supertonicSteps = 8,
-  supertonicSpeed = 1.05,
+  speechSpeed = 1.0,
   mode = "picker",
   showFilters = true,
   onSelectVoice,
@@ -396,7 +397,7 @@ export function VoiceCatalog({
                       />
                     )}
 
-                    {onConfigureProvider && (
+                    {onConfigureProvider && group.provider.id !== "kokoro" && (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -430,7 +431,7 @@ export function VoiceCatalog({
                           text: sampleText.trim() || "Hello! This is a quick voice preview.",
                           voice: previewVoice,
                           language: resolvePreviewLanguage(v),
-                          speed: v.providerId === "supertonic" ? supertonicSpeed : 1.0,
+                          speed: speechSpeed,
                           tts_provider: v.providerId,
                           tts_model: v.modelId,
                           supertonic_total_steps: supertonicSteps,

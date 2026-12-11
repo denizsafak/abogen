@@ -106,9 +106,15 @@ def _migrate_legacy_settings_dict(
 
     aliases = {
         "save_option": "save_mode",
-        "selected_output_folder": "default_output_folder",
+        "selected_output_folder": "output_folder",
+        "default_output_folder": "output_folder",
+        "default_tts_provider": "tts_provider",
+        "default_tts_model": "tts_model",
+        "default_language": "language",
+        "default_speaker": "speaker_preset",
+        "default_voice": "voice",
         "silence_duration": "silence_between_chapters",
-        "selected_voice": "default_voice",
+        "selected_voice": "voice",
         "selected_format": "output_format",
     }
     for old_key, new_key in aliases.items():
@@ -187,7 +193,9 @@ def _validate_backup_payload(
     else:
         # Legacy raw config.json export (top-level keys)
         known = [k for k in payload.keys() if get_setting(str(k)) is not None or str(k) in {
-            "save_option", "selected_output_folder", "silence_duration", "selected_voice", "selected_format", "integrations"
+            "save_option", "selected_output_folder", "silence_duration", "selected_voice", "selected_format", "integrations",
+            "default_voice", "default_language", "default_tts_provider", "default_tts_model",
+            "default_output_folder", "default_speaker",
         }]
         if not known:
             raise ValueError("File does not look like an Abogen settings backup.")

@@ -4,3 +4,4 @@ export * from "./Modal";
 export * from "./Dialog";
 export * from "./StatusBadge";
 export * from "./ToastContainer";
+export * from "./SelectionPill";

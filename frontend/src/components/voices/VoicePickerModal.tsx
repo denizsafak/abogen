@@ -3,11 +3,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { ApiProviderPreset, ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
+import {
+  acceptedLicenseKeys,
+  requiresLicenseAcceptance,
+  type EngineLicenseInfo,
+} from "../../lib/engineLicenses";
 import { useSettings } from "../../lib/settings";
 import { ApiProviderModal } from "../models/ApiProviderModal";
 import { Modal } from "../ui";
 import { KokoroVoiceMixerModal } from "./KokoroVoiceMixerModal";
 import { ProviderSettingsModal } from "./ProviderSettingsModal";
+import { EngineLicenseAcceptanceModal } from "./EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "./VoiceCatalog";
 import type { EnrichedVoiceItem, KokoroProfileEntry } from "./voiceUtils";
 
@@ -52,15 +58,25 @@ export function VoicePickerModal({
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [apiModalProvider, setApiModalProvider] = useState<ProviderDescriptor | null>(null);
   const [apiModalOpen, setApiModalOpen] = useState(false);
+  const [pendingLicense, setPendingLicense] = useState<EngineLicenseInfo | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<{
+    providerId: string;
+    modelId: string;
+    voiceId: string;
+    displayName: string;
+  } | null>(null);
 
   const { data: profilesData } = useQuery({
     queryKey: ["voice-profiles"],
+    // Profile order is object key order; structural sharing would reuse
+    // the old object for reorder-only changes and hide the new order.
+    structuralSharing: false,
     queryFn: api.getVoiceProfiles,
     enabled: open,
     staleTime: 30_000,
   });
 
-  const { values: settingValues } = useSettings();
+  const { values: settingValues, setValue: setSetting } = useSettings();
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -77,19 +93,38 @@ export function VoicePickerModal({
     typeof settingValues.supertonic_total_steps === "number"
       ? settingValues.supertonic_total_steps
       : 8;
-  const supertonicSpeed =
-    typeof settingValues.supertonic_speed === "number"
-      ? settingValues.supertonic_speed
-      : 1.05;
+  const speechSpeed =
+    typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
+
+  const finishSelect = (selection: {
+    providerId: string;
+    modelId: string;
+    voiceId: string;
+    displayName: string;
+  }) => {
+    onSelect(selection);
+    onClose();
+  };
 
   const handleSelect = (voice: EnrichedVoiceItem) => {
-    onSelect({
+    const selection = {
       providerId: voice.providerId,
       modelId: voice.modelId,
       voiceId: voice.id,
       displayName: voice.display_name || voice.id,
-    });
-    onClose();
+    };
+    // First use of an engine with use-based license restrictions stops
+    // for acceptance; the choice is stored once in the shared settings.
+    const info = requiresLicenseAcceptance(
+      voice.providerId,
+      settingValues.accepted_engine_licenses,
+    );
+    if (info) {
+      setPendingLicense(info);
+      setPendingSelection(selection);
+      return;
+    }
+    finishSelect(selection);
   };
 
   const handleConfigureProvider = (provider: ProviderDescriptor) => {
@@ -111,7 +146,7 @@ export function VoicePickerModal({
           selectedVoiceId={selectedVoiceId}
           favoriteVoices={favoriteVoices}
           supertonicSteps={supertonicSteps}
-          supertonicSpeed={supertonicSpeed}
+          speechSpeed={speechSpeed}
           mode="picker"
           onSelectVoice={handleSelect}
           onToggleFavorite={onToggleFavorite}
@@ -122,6 +157,27 @@ export function VoicePickerModal({
           onConfigureProvider={handleConfigureProvider}
         />
       </Modal>
+
+      <EngineLicenseAcceptanceModal
+        info={pendingLicense}
+        open={pendingLicense !== null}
+        onClose={() => {
+          setPendingLicense(null);
+          setPendingSelection(null);
+        }}
+        onAccept={() => {
+          if (!pendingLicense || !pendingSelection) return;
+          const next = [
+            ...acceptedLicenseKeys(settingValues.accepted_engine_licenses),
+            pendingLicense.acceptanceKey,
+          ];
+          void setSetting("accepted_engine_licenses", next, { notify: false });
+          const selection = pendingSelection;
+          setPendingLicense(null);
+          setPendingSelection(null);
+          finishSelect(selection);
+        }}
+      />
 
       <KokoroVoiceMixerModal
         open={mixerOpen}
@@ -144,10 +200,6 @@ export function VoicePickerModal({
         open={settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}
-        onOpenVoiceMixer={() => {
-          setMixerProfileName(null);
-          setMixerOpen(true);
-        }}
       />
 
       <ApiProviderModal

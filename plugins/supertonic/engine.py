@@ -17,6 +17,7 @@ from abogen.tts_plugin.capabilities import VoiceLister
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.manifest import VoiceManifest
+from abogen.tts_plugin.speed import apply_tempo, split_speed
 from abogen.tts_plugin.types import (
     AudioFormat,
     AudioSegment,
@@ -109,7 +110,10 @@ class SuperTonicSession:
             import soundfile as sf
 
             voice = request.voice.key
-            speed = float(request.parameters.values.get("speed", 1.05))
+            # Global speed: native part (0.7-2.0) here, remainder as tempo below.
+            speed, residual_tempo = split_speed(
+                request.parameters.values.get("speed", 1.0), (0.7, 2.0)
+            )
             total_steps = request.parameters.values.get("total_steps", None)
             split_pattern = request.parameters.values.get("split_pattern", None)
 
@@ -128,6 +132,7 @@ class SuperTonicSession:
                 audio = np.asarray(segment.audio, dtype="float32")
                 if audio.size == 0:
                     continue
+                audio = apply_tempo(audio, residual_tempo, self._pipeline.sample_rate)
                 audio_parts.append(audio)
                 segments.append(
                     AudioSegment(

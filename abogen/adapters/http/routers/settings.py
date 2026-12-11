@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import SettingsPatchRequest
+from abogen.domain.settings_core import SETTINGS_CATEGORIES, SETTINGS_SECTIONS
 from abogen.adapters.http.security import resolve_allowed_path
 from abogen.application.settings_backup import export_settings_backup, import_settings_backup
 from abogen.application.settings_service import SettingsValidationError
@@ -29,7 +30,7 @@ def get_settings(request: Request) -> dict:
 def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -> None:
     """Remote mode: path settings must stay inside the operator jail.
 
-    ``book_folders`` and ``default_output_folder`` are settings data an
+    ``book_folders`` and ``output_folder`` are settings data an
     API caller controls; without this check, PATCHing them would let a
     remote caller expand the filesystem jail to arbitrary directories.
     """
@@ -40,7 +41,7 @@ def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -
         for folder in folders:
             if isinstance(folder, str) and folder.strip():
                 resolve_allowed_path(folder, runtime)
-    default_output = values.get("default_output_folder")
+    default_output = values.get("output_folder")
     if isinstance(default_output, str) and default_output.strip():
         resolve_allowed_path(default_output, runtime)
 
@@ -76,6 +77,8 @@ def get_settings_schema(
     # restore-to-default affordance for them as for registry settings.
     return {
         "schema": runtime.settings_service.get_schema(scope=effective_scope),
+        "sections": SETTINGS_SECTIONS,
+        "categories": SETTINGS_CATEGORIES,
         "integration_defaults": integration_defaults(),
     }
 

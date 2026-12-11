@@ -292,7 +292,7 @@ class AbogenSecurityMiddleware:
         # Loopback auto-login: when this same machine loads the app via a
         # loopback address (127.0.0.1/localhost), (re-)issue the session
         # cookie if missing/stale. Without this, clearing cookies (or a
-        # fresh browser profile, e.g. Firefox next to the desktop app)
+        # fresh browser profile, e.g. Firefox next to the local launcher)
         # left the UI loaded but every API call at 401. Trust is keyed
         # on the loopback client AND loopback Host header, not on how
         # the server is bound: a 0.0.0.0 standalone server still signs

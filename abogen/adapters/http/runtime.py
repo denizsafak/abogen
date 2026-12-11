@@ -1,4 +1,4 @@
-"""Runtime container wiring core application services for HTTP/Desktop adapters."""
+"""Runtime container wiring core application services for the HTTP adapters."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def _legacy_queue_state_path(settings_dir: Path) -> Path:
 
 @dataclass
 class AppRuntime:
-    """Shared container of core services exposed by the HTTP/Desktop adapter."""
+    """Shared container of core services exposed by the HTTP adapter."""
 
     store: SQLiteStore
     event_bus: EventBus

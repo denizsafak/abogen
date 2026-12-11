@@ -26,3 +26,37 @@ class TestResolveProfileLanguage:
         assert resolve_profile_language({"language": "xx"}) == Language.EN_US
         assert resolve_profile_language(None) == Language.EN_US
         assert resolve_profile_language([]) == Language.EN_US
+
+class TestReorderProfiles:
+    def test_reorder_writes_key_order_into_file(self, tmp_path, monkeypatch) -> None:
+        import json
+
+        from abogen.voice_profiles import load_profiles, reorder_profiles, save_profiles
+
+        path = tmp_path / "voice_profiles.json"
+        monkeypatch.setattr(
+            "abogen.voice_profiles._get_profiles_path", lambda: str(path)
+        )
+        save_profiles({"a": {"v": 1}, "b": {"v": 2}, "c": {"v": 3}})
+
+        result = reorder_profiles(["c", "a"])
+
+        assert list(result.keys()) == ["c", "a", "b"]
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        assert list(raw["abogen_voice_profiles"].keys()) == ["c", "a", "b"]
+        assert list(load_profiles().keys()) == ["c", "a", "b"]
+
+    def test_reorder_ignores_unknown_and_duplicate_names(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from abogen.voice_profiles import reorder_profiles, save_profiles
+
+        path = tmp_path / "voice_profiles.json"
+        monkeypatch.setattr(
+            "abogen.voice_profiles._get_profiles_path", lambda: str(path)
+        )
+        save_profiles({"a": {"v": 1}, "b": {"v": 2}})
+
+        result = reorder_profiles(["missing", "b", "b"])
+
+        assert list(result.keys()) == ["b", "a"]

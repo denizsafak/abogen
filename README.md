@@ -169,20 +169,20 @@ pip3 install --pre torch torchvision torchaudio --index-url https://download.pyt
 
 ## Interfaces
 
-Abogen uses a single unified core (FastAPI backend + offline React frontend) across both desktop and web workflows, alongside a CLI and optional legacy PyQt6 frontend:
+Abogen uses a single unified core (FastAPI backend + offline React frontend) across local and web workflows, alongside a CLI and optional legacy PyQt6 frontend:
 
 | Command | Interface | Notes |
 |---------|-----------|-------|
-| `abogen` | Unified Desktop App | Opens the FastAPI + React UI inside a desktop shell (Chromium `--app` / browser fallback, or native WebView via `pip install "abogen[desktop]"`). |
+| `abogen` | Local Web Server | Starts the FastAPI + React UI on loopback and opens it in your default browser. |
 | `abogen-web` | Standalone Web Server | Starts the FastAPI + React server for browsers, LAN access, or Docker containers. |
-| `abogen-cli` | Unified CLI | Defaults to desktop launcher; also supports headless `abogen-cli convert <file>`, `abogen-cli models`, and `abogen-cli web`. |
-| `abogen-pyqt` | Legacy PyQt6 GUI | Preserved for transition compatibility (`pip install "abogen[pyqt]"`). |
+| `abogen-cli` | Unified CLI | Defaults to the local server launcher; also supports headless `abogen-cli convert <file>`, `abogen-cli models`, and `abogen-cli web`. |
+| `abogen-gui` | Legacy PyQt6 GUI | Preserved for transition compatibility (`pip install "abogen[pyqt]"`). |
 
-# 🖥️ Desktop Application
+# 🖥️ Local Server Application
 
 ## `How to run?`
 
-Run this command to start the Abogen desktop application:
+Run this command to start the Abogen local server (it opens in your default browser):
 
 ```bash
 abogen
@@ -191,7 +191,7 @@ abogen
 To open the legacy PyQt6 desktop GUI (optional `abogen[pyqt]` extra):
 
 ```bash
-abogen-pyqt
+abogen-gui
 ```
 
 > [!TIP]
@@ -313,7 +313,7 @@ abogen-web --auth-token-file /run/secrets/abogen_token
 abogen-web --random-auth-token
 ```
 
-The server prints a **sign-in URL** (`http://<host>:8808/?t=...`) at startup. Open it once in each browser/device you use (including Firefox) — it signs that browser in for a year via an HttpOnly cookie. After that the plain address works in that browser. The desktop app (`abogen`) uses **no token by default** — its Launch URL is plain `http://127.0.0.1:8808/` and no sign-in is required anywhere. It only enters the token system when you configure one (`--auth-token`, `ABOGEN_AUTH_TOKEN`/`ABOGEN_AUTH_TOKEN_FILE`, or `--random-auth-token` to generate a random one and reuse it from the settings directory). When a token *is* configured, note the deliberate convenience rule: a **fresh browser on the same machine** opened via `http://127.0.0.1:8808` is signed in automatically when it loads the app (no token prompt). Visits via the machine's LAN IP address are treated as remote and need the one-time sign-in URL (or the token field on the sign-in screen). To require the token in *every* fresh browser, including same-machine ones, start with `--no-loopback-auto-login` (or `ABOGEN_LOOPBACK_AUTO_LOGIN=0`), then open the printed Launch/Sign-in URL once in each browser you use. `Authorization: Bearer <token>` works for API clients.
+The server prints a **sign-in URL** (`http://<host>:8808/?t=...`) at startup. Open it once in each browser/device you use (including Firefox) - it signs that browser in for a year via an HttpOnly cookie. After that the plain address works in that browser. The local launcher (`abogen`) uses **no token by default**: its Launch URL is plain `http://127.0.0.1:8808/` and no sign-in is required anywhere. It only enters the token system when you configure one (`--auth-token`, `ABOGEN_AUTH_TOKEN`/`ABOGEN_AUTH_TOKEN_FILE`, or `--random-auth-token` to generate a random one and reuse it from the settings directory). When a token *is* configured, note the deliberate convenience rule: a **fresh browser on the same machine** opened via `http://127.0.0.1:8808` is signed in automatically when it loads the app (no token prompt). Visits via the machine's LAN IP address are treated as remote and need the one-time sign-in URL (or the token field on the sign-in screen). To require the token in *every* fresh browser, including same-machine ones, start with `--no-loopback-auto-login` (or `ABOGEN_LOOPBACK_AUTO_LOGIN=0`), then open the printed Launch/Sign-in URL once in each browser you use. `Authorization: Bearer <token>` works for API clients.
 
 <img title="Abogen in action" src='https://raw.githubusercontent.com/denizsafak/abogen/refs/heads/main/demo/abogen-webui.png'> 
 
@@ -352,7 +352,6 @@ The full list of `ABOGEN_*` variables (storage paths, queue state, media roots, 
 | `ABOGEN_AUTH_TOKEN_FILE` | `""` | Path to a file containing the sign-in token (Docker secrets style) |
 | `ABOGEN_LOOPBACK_AUTO_LOGIN` | `1` | `0` disables automatic sign-in for same-machine `127.0.0.1` browsers, requiring the token in every fresh browser (same as `--no-loopback-auto-login`) |
 | `ABOGEN_ALLOWED_HOSTS` | `""` | Comma-separated extra allowed `Host` headers when behind a reverse proxy |
-| `ABOGEN_DESKTOP_HOST` | `auto` | Desktop shell preference (`auto`, `webview`, `app`, `browser`) |
 | `ABOGEN_UPLOAD_ROOT` | `/data/uploads` | Directory where uploaded files are stored |
 | `ABOGEN_OUTPUT_ROOT` | `/data/outputs` | Directory for generated audio and subtitles (legacy alias of `ABOGEN_OUTPUT_DIR`) |
 | `ABOGEN_OUTPUT_DIR` | `/data/outputs` | Container path for rendered audio/subtitles |
@@ -755,6 +754,8 @@ Feel free to explore the code and make any changes you like.
 ## `License`
 This project is available under the MIT License - see the [LICENSE](https://github.com/denizsafak/abogen/blob/main/LICENSE) file for details.
 [Kokoro](https://github.com/hexgrad/kokoro) is licensed under [Apache-2.0](https://github.com/hexgrad/kokoro/blob/main/LICENSE) which allows commercial use, modification, distribution, and private use.
+Supertonic 3 weights are licensed under the [BigScience OpenRAIL-M License](https://huggingface.co/supertone-oss-archive/supertonic-3/raw/main/LICENSE) (sample code: MIT). Abogen shows these terms for acceptance the first time you select a Supertonic voice; generated audio remains yours to use within those terms.
+Full license and terms audit for every engine, provider and bundled component: [docs/licensing-and-terms.md](docs/licensing-and-terms.md).
 
 ## `Star History`
 [![Star History Chart](https://star-history.dera.page/svg?repos=denizsafak/abogen&type=Date)](https://star-history.dera.page/#denizsafak/abogen&Date)

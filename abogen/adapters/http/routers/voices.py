@@ -15,6 +15,7 @@ from abogen.adapters.http.schemas import (
     VoicePreviewRequest,
     VoiceProfileDuplicateRequest,
     VoiceProfileImportRequest,
+    VoiceProfileReorderRequest,
     VoiceProfileSaveRequest,
 )
 from abogen.application.storage import _parse_language
@@ -29,6 +30,7 @@ from abogen.voice_profiles import (
     import_profiles_detailed,
     load_profiles,
     normalize_profile_entry,
+    reorder_profiles,
     save_profiles,
     serialize_profiles,
 )
@@ -187,6 +189,13 @@ def duplicate_voice_profile(name: str, payload: VoiceProfileDuplicateRequest) ->
     items.insert(max(0, min(insert_at, len(items))), (new_name, profiles[name]))
     save_profiles(dict(items))
     return {"profile": new_name, "profiles": serialize_profiles()}
+
+
+@router.post("/api/voices/profiles/reorder")
+def reorder_voice_profiles(payload: VoiceProfileReorderRequest) -> dict:
+    """Persist the saved-mixes list order into voice_profiles.json itself."""
+    reorder_profiles(payload.order)
+    return {"profiles": serialize_profiles()}
 
 
 @router.post("/api/voices/profiles/import")

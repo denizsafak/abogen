@@ -121,8 +121,8 @@ class TestValidation:
 
 
 class TestEnrichedSchema:
-    def test_default_tts_model_registered(self):
-        s = get_setting("default_tts_model")
+    def test_tts_model_registered(self):
+        s = get_setting("tts_model")
         assert s is not None
         assert s.type_ is str
         assert s.category == "voice"
@@ -130,7 +130,7 @@ class TestEnrichedSchema:
     def test_schema_exposes_beginner_metadata(self):
         schema = settings_schema()
         by_key = {entry["key"]: entry for entry in schema}
-        for key in ("default_tts_provider", "default_tts_model", "save_mode", "max_subtitle_words"):
+        for key in ("tts_provider", "tts_model", "save_mode", "max_subtitle_words"):
             assert key in by_key
             entry = by_key[key]
             assert entry["label"]
