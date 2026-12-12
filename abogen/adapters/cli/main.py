@@ -1,16 +1,15 @@
-"""Unified CLI entrypoint: ``abogen-cli`` (local server, web server, convert, models)."""
+"""Unified CLI entrypoint: ``abogen-cli`` (local server, convert, models)."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from abogen.adapters.http.launcher import launch_local_server
-from abogen.adapters.http.server import DEFAULT_WEB_PORT, run_http_server
+from abogen.adapters.http.server import DEFAULT_WEB_PORT
 from abogen.application.conversion_config import Epub3ExportConfig, SaveConfig
 from abogen.application.conversion_ports import ConversionCancelled
 from abogen.application.conversion_request import ConversionRequest
@@ -23,7 +22,7 @@ from abogen.domain.config_types import SubtitleConfig
 from abogen.domain.enums import Language, OutputFormat, SaveMode, SubtitleFormat, SubtitleMode
 from abogen.utils import setup_console_logging
 
-_SUBCOMMANDS = frozenset({"local", "web", "serve", "convert", "models"})
+_SUBCOMMANDS = frozenset({"local", "convert", "models"})
 _LEGACY_LANG_ALIASES = {
     "a": "en-US",
     "b": "en-GB",
@@ -192,14 +191,14 @@ def _run_models_command(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="abogen-cli",
-        description="Unified Abogen command-line tool for the local server, web server, conversion, and models.",
+        description="Unified Abogen command-line tool for the local server, conversion, and models.",
         epilog=(
             "Examples:\n"
             "  abogen-cli                          Start the local server and open the browser\n"
             "  abogen-cli book.epub                Open a book directly in Studio\n"
             "  abogen-cli convert book.epub        Convert headlessly in terminal\n"
-            "  abogen-cli web --host 0.0.0.0       Run standalone server for LAN/Docker\n"
-            "  abogen-cli models status            Inspect cached voices & models"
+            "  abogen-cli models status            Inspect cached voices & models\n"
+            "  abogen-server --host 0.0.0.0        Run standalone server for LAN/Docker (separate command)"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -216,24 +215,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_desktop.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
     p_desktop.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")
     p_desktop.add_argument("files", nargs="*", help="Optional files to open in Studio")
-
-    # web / serve
-    for name in ("web", "serve"):
-        p_web = sub.add_parser(name, help="Start the standalone Abogen HTTP/SPA server")
-        p_web.add_argument("--host", default=os.environ.get("ABOGEN_HOST", "127.0.0.1"), help="Bind address")
-        p_web.add_argument(
-            "--port",
-            type=int,
-            default=None,
-            help=f"Port number (default: $ABOGEN_PORT, saved setting, or {DEFAULT_WEB_PORT})",
-        )
-        p_web.add_argument("--no-host-check", action="store_true", help="Disable HTTP Host header check")
-        p_web.add_argument("--auth-token", default=None, help="Browser sign-in token (default: $ABOGEN_AUTH_TOKEN)")
-        p_web.add_argument("--no-auth", action="store_true", help="Explicitly disable token sign-in (required for non-loopback binds without a token)")
-        p_web.add_argument("--auth-token-file", default=None, help="Read the sign-in token from this file")
-        p_web.add_argument("--random-auth-token", action="store_true", help="Generate and reuse a persisted sign-in token from the settings directory")
-        p_web.add_argument("--no-loopback-auto-login", action="store_true", help="Require the sign-in token in every browser, including same-machine ones")
-        p_web.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")
 
     # convert
     p_conv = sub.add_parser("convert", help="Convert a book, document, or subtitle file headlessly")
@@ -283,6 +264,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
 
+    # The standalone server moved to its own command; say so instead of
+    # treating "web"/"serve" as a file to open.
+    if raw_args and raw_args[0] in ("web", "serve"):
+        print(
+            "Error: 'abogen-cli web'/'serve' were removed. "
+            "Use 'abogen-server' for the standalone server (LAN/Docker).",
+            file=sys.stderr,
+        )
+        return 2
+
     # Preserve convenience `abogen-cli` / `abogen-cli book.epub` local-server behavior.
     if not raw_args:
         return launch_local_server()
@@ -299,25 +290,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             open_browser=not args.no_browser,
             verbose=bool(args.verbose),
         )
-    if args.command in ("web", "serve"):
-        try:
-            run_http_server(
-                host=args.host,
-                port=args.port,
-                enforce_host=not args.no_host_check,
-                verbose=bool(args.verbose),
-                auth_token=args.auth_token,
-                auth_token_file=args.auth_token_file,
-                random_auth_token=bool(args.random_auth_token),
-                disable_auth=bool(args.no_auth),
-                loopback_auto_login=(
-                    False if args.no_loopback_auto_login else None
-                ),
-            )
-        except (RuntimeError, ValueError) as exc:
-            print(f"Failed to start Abogen web server: {exc}", file=sys.stderr)
-            return 1
-        return 0
     if args.command == "convert":
         return _run_convert_command(args)
     if args.command == "models":

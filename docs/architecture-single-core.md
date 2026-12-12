@@ -21,7 +21,7 @@ Abogen adopts a **Single-Core, Web-First Architecture**. The web server, Docker,
 - All segmentation, token-granularity, GPU-batching, and `SpeechQueue` invariants in `AGENTS.md` remain strictly enforced.
 - Existing test suite (`python -m pytest tests/ -q`, 1755+ tests) stays green at every migration milestone.
 - **True offline operation:** Zero runtime CDN dependencies; all JS/CSS/fonts/libraries (including `jszip` and `epubjs`) are bundled into the static build.
-- MIT license and existing CLI entry points (`abogen`, `abogen-web`, `abogen-cli`, `abogen-gui`) remain supported.
+- MIT license and existing CLI entry points (`abogen`, `abogen-server`, `abogen-cli`, `abogen-gui`) remain supported.
 
 ### Retired Upon Parity
 - `abogen/webui/` Flask blueprints, Jinja templates, htmx/vanilla JS.
@@ -142,7 +142,7 @@ Unifies `abogen/utils.load_config` and `webui/services/settings_service.py`:
 One Python process runs FastAPI + Uvicorn + the core services.
 
 ```
-Local Mode (`abogen [file...]`)                Web / Docker Mode (`abogen-web`)
+Local Mode (`abogen [file...]`)                Web / Docker Mode (`abogen-server`)
 ┌─────────────────────────────────────┐        ┌─────────────────────────────────────┐
 │ Single Python Process               │        │ Single Python Process               │
 │  ├─ bootstrap()                     │        │  ├─ bootstrap()                     │
@@ -158,7 +158,7 @@ Local Mode (`abogen [file...]`)                Web / Docker Mode (`abogen-web`)
 ### The local server launcher (`abogen`)
 There are exactly two Abogen hosts:
 
-1. **The web server** (`abogen`, `abogen-web`): the FastAPI/SPA server.
+1. **The web server** (`abogen`, `abogen-server`): the FastAPI/SPA server.
    The `abogen` command (`adapters/http/launcher.py`) binds loopback,
    stages any file arguments as drafts, opens the launch URL in the
    user's default web browser (a plain browser tab - there is no app
@@ -261,7 +261,7 @@ abogen/
   tts_plugin/              # Plugin loader, manager, host context
   adapters/
     http/                  # FastAPI app, local launcher, routers, schemas, sse, security, static/ (built UI)
-    cli/                   # abogen / abogen-web / abogen-cli entry points
+    cli/                   # abogen / abogen-server / abogen-cli entry points
   pyqt/                    # Legacy PyQt6 GUI (abogen-gui)
 plugins/                   # Built-in TTS plugins (kokoro, supertonic), packaged in wheel & Docker
 frontend/                  # React + Vite + TS (not included in wheel)
@@ -269,8 +269,8 @@ frontend/                  # React + Vite + TS (not included in wheel)
 
 ### Entry Points (`pyproject.toml`)
 - `abogen` (`gui-scripts`): Starts the local server and opens the default browser (`adapters.http.launcher:main`), accepts optional file path args (`abogen book.epub`).
-- `abogen-cli` (`scripts`): Unified CLI; defaults to the local server launcher and supports headless subcommands (`abogen-cli convert ...`, `abogen-cli web ...`).
-- `abogen-web` (`scripts`): Starts HTTP server only (`adapters.http.server:main`).
+- `abogen-cli` (`scripts`): Unified CLI; defaults to the local server launcher and supports headless subcommands (`abogen-cli convert ...`).
+- `abogen-server` (`scripts`): Starts HTTP server only (`adapters.http.server:main`).
 - `abogen-gui` (`scripts`): Legacy PyQt6 GUI (`abogen.pyqt.main:main`, optional `abogen[pyqt]` extra).
 
 ### Packaging & Build Pipeline
@@ -338,7 +338,7 @@ Build `frontend/` in vertical slices while legacy UI remains untouched:
 
 | Topic | Original Draft | Final Architecture |
 |---|---|---|
-| **Desktop Shell** | Hard-coupled to `pywebview` | Two hosts only: the web server (`abogen`/`abogen-web`, opens a default browser tab) and the legacy PyQt GUI (`abogen-gui`) |
+| **Desktop Shell** | Hard-coupled to `pywebview` | Two hosts only: the web server (`abogen`/`abogen-server`, opens a default browser tab) and the legacy PyQt GUI (`abogen-gui`) |
 | **Persistence** | Monolithic `state.json` (v9) | Stdlib `sqlite3` (WAL mode) with automatic v8 `state.json` migration |
 | **SSE Transport** | 2 SSE streams (queue + per-job) | **1** multiplexed `/api/events` stream per tab (avoids 6-connection HTTP/1.1 deadlock) |
 | **Source Preparation** | Stateless `analyze_source(path)` | Stateful `DraftService` (SQLite-backed) + fast-path direct convert |

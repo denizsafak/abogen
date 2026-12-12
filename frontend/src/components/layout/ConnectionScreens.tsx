@@ -197,7 +197,7 @@ export function LandingScreen({
         <p className="mt-6 text-[12.5px] leading-relaxed text-[var(--c-ink-2)]">
           {fileOrigin
             ? "Still connecting - this page was opened from a local file, so it cannot reach the backend. Open Abogen through its web-server address (for example http://127.0.0.1:8808) instead, then this screen will continue on its own."
-            : "Still connecting. Make sure the Abogen backend is running (abogen-web or the desktop app), then this screen will continue on its own."}
+            : "Still connecting. Make sure the Abogen backend is running (abogen-server or the desktop app), then this screen will continue on its own."}
         </p>
       )}
     </ConnectionShell>
@@ -241,7 +241,7 @@ export function ConnectionLostScreen({
         {fileOrigin
           ? "This page was opened from a local file, so it has no backend to talk to. Open Abogen through its web-server address (for example http://127.0.0.1:8808) instead."
           : neverConnected
-            ? "Abogen could not reach its backend, so the studio cannot load. If Abogen is not running, start it with abogen-web or the desktop app."
+            ? "Abogen could not reach its backend, so the studio cannot load. If Abogen is not running, start it with abogen-server or the desktop app."
             : "Abogen lost its connection to the backend. Nothing can be loaded or saved until it returns. If the backend stopped, start it again."}
       </p>
       {detail && (

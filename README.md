@@ -174,8 +174,8 @@ Abogen uses a single unified core (FastAPI backend + offline React frontend) acr
 | Command | Interface | Notes |
 |---------|-----------|-------|
 | `abogen` | Local Web Server | Starts the FastAPI + React UI on loopback and opens it in your default browser. |
-| `abogen-web` | Standalone Web Server | Starts the FastAPI + React server for browsers, LAN access, or Docker containers. |
-| `abogen-cli` | Unified CLI | Defaults to the local server launcher; also supports headless `abogen-cli convert <file>`, `abogen-cli models`, and `abogen-cli web`. |
+| `abogen-server` | Standalone Server | Starts the FastAPI + React server for browsers, LAN access, or Docker containers. |
+| `abogen-cli` | Unified CLI | Defaults to the local server launcher; also supports headless `abogen-cli convert <file>` and `abogen-cli models`. |
 | `abogen-gui` | Legacy PyQt6 GUI | Preserved for transition compatibility (`pip install "abogen[pyqt]"`). |
 
 # 🖥️ Local Server Application
@@ -291,7 +291,7 @@ Abogen will process each item in the queue automatically, saving outputs as conf
 Run this command to start the Web UI:
 
 ```bash
-abogen-web
+abogen-server
 ```
 Then open http://localhost:8808 and drag in your documents. Jobs run in the background worker and the browser updates automatically.
 
@@ -301,16 +301,16 @@ For LAN/shared deployments you can require a sign-in token. Configure it in whic
 
 ```bash
 # Environment variable
-ABOGEN_AUTH_TOKEN='a-long-random-token' abogen-web
+ABOGEN_AUTH_TOKEN='a-long-random-token' abogen-server
 
 # Dedicated CLI flag
-abogen-web --auth-token 'a-long-random-token'
+abogen-server --auth-token 'a-long-random-token'
 
 # Token stored in a file (for example a Docker secret)
-abogen-web --auth-token-file /run/secrets/abogen_token
+abogen-server --auth-token-file /run/secrets/abogen_token
 
 # Or let Abogen generate and persist one in your settings directory
-abogen-web --random-auth-token
+abogen-server --random-auth-token
 ```
 
 The server prints a **sign-in URL** (`http://<host>:8808/?t=...`) at startup. Open it once in each browser/device you use (including Firefox) - it signs that browser in for a year via an HttpOnly cookie. After that the plain address works in that browser. The local launcher (`abogen`) uses **no token by default**: its Launch URL is plain `http://127.0.0.1:8808/` and no sign-in is required anywhere. It only enters the token system when you configure one (`--auth-token`, `ABOGEN_AUTH_TOKEN`/`ABOGEN_AUTH_TOKEN_FILE`, or `--random-auth-token` to generate a random one and reuse it from the settings directory). When a token *is* configured, note the deliberate convenience rule: a **fresh browser on the same machine** opened via `http://127.0.0.1:8808` is signed in automatically when it loads the app (no token prompt). Visits via the machine's LAN IP address are treated as remote and need the one-time sign-in URL (or the token field on the sign-in screen). To require the token in *every* fresh browser, including same-machine ones, start with `--no-loopback-auto-login` (or `ABOGEN_LOOPBACK_AUTO_LOGIN=0`), then open the printed Launch/Sign-in URL once in each browser you use. `Authorization: Bearer <token>` works for API clients.

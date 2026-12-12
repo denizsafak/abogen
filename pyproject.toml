@@ -82,7 +82,7 @@ abogen = "abogen.adapters.http.launcher:main"
 
 [project.scripts]
 abogen-cli = "abogen.adapters.cli.main:main"
-abogen-web = "abogen.adapters.http.server:main"
+abogen-server = "abogen.adapters.http.server:main"
 abogen-gui = "abogen.pyqt.main:main"
 
 [tool.ruff]

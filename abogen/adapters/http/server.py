@@ -246,7 +246,7 @@ def run_http_server(
         )
         display_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
         print_startup_banner(
-            mode="Standalone Web Server",
+            mode="Standalone Server",
             host_shell=None,
             url=f"http://{display_host}:{resolved_port}/",
             device=device,
@@ -328,12 +328,12 @@ def start_background_server(
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="abogen-web",
-        description="Start the standalone Abogen web server for browsers, LAN, or Docker.",
+        prog="abogen-server",
+        description="Start the standalone Abogen server for browsers, LAN, or Docker.",
         epilog=(
             "Examples:\n"
-            "  abogen-web --host 127.0.0.1 --port 8808   Local browser only\n"
-            "  abogen-web --host 0.0.0.0 --port 8808     Share on your local network"
+            "  abogen-server --host 127.0.0.1 --port 8808   Local browser only\n"
+            "  abogen-server --host 0.0.0.0 --port 8808     Share on your local network"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -414,7 +414,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             loopback_auto_login=False if args.no_loopback_auto_login else None,
         )
     except (RuntimeError, ValueError) as exc:
-        print_cli_error("Failed to start Abogen web server", str(exc))
+        print_cli_error("Failed to start Abogen server", str(exc))
         raise SystemExit(1) from exc
 
 

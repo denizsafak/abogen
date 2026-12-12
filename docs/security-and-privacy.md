@@ -48,7 +48,7 @@ operator-configured hostnames, and compromise of the operator's own machine.
 | Mode | Bind | Auth default | Filesystem jail |
 |---|---|---|---|
 | Local server (`abogen`) | `127.0.0.1` only | Token generated per launch unless configured; loopback browsers auto-sign-in | Off (local machine is trusted) |
-| Standalone web (`abogen-web`, `abogen-cli web`) | `127.0.0.1` by default | No token invented; **non-loopback binds refuse to start without one** (or explicit `--no-auth`) | On when bind is non-loopback |
+| Standalone server (`abogen-server`) | `127.0.0.1` by default | No token invented; **non-loopback binds refuse to start without one** (or explicit `--no-auth`) | On when bind is non-loopback |
 | Docker | `0.0.0.0` inside the container | Image starts with `--random-auth-token`: a token is generated once, persisted in the `/config` volume, and its sign-in URL printed in `docker compose logs` | On |
 
 Important consequences:

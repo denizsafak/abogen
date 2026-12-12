@@ -258,7 +258,8 @@ def test_pyproject_entrypoints_and_optional_extras() -> None:
 
     assert gui_scripts["abogen"] == "abogen.adapters.http.launcher:main"
     assert scripts["abogen-cli"] == "abogen.adapters.cli.main:main"
-    assert scripts["abogen-web"] == "abogen.adapters.http.server:main"
+    assert scripts["abogen-server"] == "abogen.adapters.http.server:main"
+    assert "abogen-web" not in scripts
     assert scripts["abogen-gui"] == "abogen.pyqt.main:main"
     assert "abogen-pyqt" not in scripts
 

@@ -1,4 +1,5 @@
 # Unreleased
+- Renamed the standalone server command `abogen-web` to `abogen-server` and removed the duplicate `abogen-cli web`/`serve` subcommands. Use `abogen-server` (for example with `--host 0.0.0.0` for LAN/Docker) for the standalone server; the local app remains `abogen`.
 - The local launcher (`abogen`) no longer invents a sign-in token on startup: `abogen` runs without the token system unless you configure one (`--auth-token`, `ABOGEN_AUTH_TOKEN`/`ABOGEN_AUTH_TOKEN_FILE`, or `--random-auth-token`). Previously it generated and persisted a token (printed as a `?t=...` Launch URL) even when none was requested.
 - When the backend cannot be reached (or this browser is not signed in), the studio now shows a proper landing / connection-lost / sign-in screen with automatic reconnect instead of a bare data-less UI. This fixes opening Abogen in a fresh browser such as Firefox, where the shell loaded but every backend call failed silently.
 - Notifications were redesigned to a minimal style: quiet neutral cards with no colored outlines, a small soft status glyph, and hover-to-pause auto-dismiss.

@@ -27,12 +27,12 @@ uv pip install -e .[dev]
 abogen
 
 # Standalone server only (LAN/Docker, no browser open)
-abogen-web
+abogen-server
 
 # Legacy PyQt6 GUI (optional extra: pip install "abogen[pyqt]")
 abogen-gui
 
-# CLI (convert headlessly, models, web)
+# CLI (convert headlessly, models)
 abogen-cli
 ```
 
@@ -50,7 +50,7 @@ tests/
 └── ...            - Full suite (1900+ tests)
 ```
 
-The two hosts are the web server (`abogen` / `abogen-web`) and the legacy
+The two hosts are the web server (`abogen` / `abogen-server`) and the legacy
 PyQt GUI (`abogen-gui`). There is no separate Flask web UI and no desktop
 window host.
 

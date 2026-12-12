@@ -653,13 +653,42 @@ def test_loopback_bind_detection() -> None:
     assert not is_loopback_bind_host("192.168.1.10")
 
 
-def test_cli_web_default_host_is_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_server_default_host_is_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ABOGEN_HOST", raising=False)
+    captured: dict = {}
+
+    def fake_run_http_server(**kwargs) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "abogen.adapters.http.server.run_http_server", fake_run_http_server
+    )
+    from abogen.adapters.http.server import main as server_main
+
+    server_main([])
+    assert captured["host"] == "127.0.0.1"
+
+
+def test_cli_web_serve_subcommands_removed() -> None:
     from abogen.adapters.cli.main import build_parser
 
-    args = build_parser().parse_args(["web"])
-    assert args.host == "127.0.0.1"
-    from abogen.adapters.http.server import main as web_main  # noqa: F401  (import surface)
+    for name in ("web", "serve"):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args([name])
+
+
+def test_cli_web_serve_point_to_abogen_server(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from abogen.adapters.cli.main import main as cli_main
+
+    def _must_not_launch(*args, **kwargs):
+        raise AssertionError("removed subcommand must not launch a server")
+
+    monkeypatch.setattr("abogen.adapters.cli.main.launch_local_server", _must_not_launch)
+    for name in ("web", "serve"):
+        assert cli_main([name]) == 2
+    assert "abogen-server" in capsys.readouterr().err
 
 
 def test_plugin_builtin_dir_ignores_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

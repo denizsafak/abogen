@@ -4,7 +4,7 @@ Starts the loopback FastAPI server, optionally stages CLI file arguments
 as drafts, opens the launch URL in the user's default web browser, and
 blocks until shutdown (Ctrl+C, or the Jobs "Quit Server" action via the
 runtime shutdown callback). There is no app-window/desktop host: the two
-Abogen hosts are this web server (``abogen`` / ``abogen-web``) and the
+Abogen hosts are this web server (``abogen`` / ``abogen-server``) and the
 legacy PyQt GUI (``abogen-gui``).
 """
 
@@ -270,7 +270,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Start the local Abogen web server and open it in your default browser.",
         epilog=(
             "Other commands:\n"
-            "  abogen-web                 Start standalone HTTP server (Docker/LAN)\n"
+            "  abogen-server            Start standalone HTTP server (Docker/LAN)\n"
             "  abogen-cli convert book.epub   Convert headless in terminal\n"
             "  abogen-gui                 Launch legacy PyQt6 GUI (abogen[pyqt])"
         ),

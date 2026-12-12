@@ -21,6 +21,30 @@
 
 - **After editing any file under `frontend/`, ALWAYS run `npm run build` in `frontend/` before finishing the task.** The Python server serves the built assets from `abogen/adapters/http/static/`, so unbuilt frontend changes are invisible when testing in the browser. Fix any build failure before reporting the work as done, and do not leave stale built assets behind.
 
+## Structural Changes & Compatibility Policy (single-core branch)
+
+- **No legacy shims for pre-refactor releases.** While work happens on the
+  `single-core` branch, the app has been completely refactored since the previous
+  releases, so do not add legacy aliases, deprecated entry points, compatibility
+  functions, or deprecation periods to keep old command names, flags, modules,
+  APIs, config files, settings keys, or environment variables working for users
+  of previous versions.
+- **Rename or remove outright, then update every caller.** When a structural
+  change renames or removes something (a command, subcommand, flag, module,
+  function, config file, settings key, or environment variable), delete the old
+  form in the same change and update all in-repo callers, documentation,
+  Docker/config files, frontend text, and tests to the new form. Record the
+  breaking rename or removal in the Unreleased section of `CHANGELOG.md`.
+- **Config files and their variables follow the same rule.** Renaming a config
+  file, a settings key, or an environment variable (for example an `ABOGEN_...`
+  variable) means renaming it everywhere it is defined, read, or documented in
+  the same change and deleting the old name. Do not keep fallback code that
+  reads both the old and new names for pre-refactor releases.
+- This policy covers the code surface and configuration (commands, flags,
+  modules, functions, config files, settings keys, and environment variables).
+  It does not remove deliberate data or settings migrations that already exist,
+  and it should be reassessed once `single-core` has been released.
+
 This document is the source of truth for how text is split for **voice
 processing** (TTS engine segmentation) and **subtitle processing**, across
 languages, TTS engines, and subtitle modes. It was written after a bug where

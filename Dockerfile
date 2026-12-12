@@ -87,4 +87,4 @@ ENTRYPOINT ["/entrypoint.sh"]
 # ABOGEN_AUTH_TOKEN to supply your own token instead (it takes
 # precedence), or override the command with --no-auth only on trusted
 # networks.
-CMD ["abogen-web", "--random-auth-token"]
+CMD ["abogen-server", "--random-auth-token"]
