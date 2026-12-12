@@ -70,9 +70,6 @@ const ISO_TO_KOKORO_LETTER: Record<string, string> = {
   zh: "z",
 };
 
-/** Starter weights for a brand-new mix, so Preview works immediately. */
-const DEFAULT_WEIGHTS: Record<string, number> = { af_heart: 0.5, af_bella: 0.5 };
-
 const MIX_NAME_RE = /^[\w\- ]+$/;
 
 /** Drag activation distance (px) before a grip press becomes a drag. */
@@ -270,7 +267,7 @@ export function KokoroVoiceMixerModal({
         touched: false,
       };
     }
-    return { name: key, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false };
+    return { name: key, language: "a", weights: {}, touched: false };
   };
 
   const uniqueNewName = (existing: string[]): string => {
@@ -322,9 +319,9 @@ export function KokoroVoiceMixerModal({
       setSeededNewName(name);
       setOrderedNames([name]);
       seededOrderRef.current = [name];
-      setDrafts({ [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false } });
+      setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
       setSelectedKey(name);
-      setPendingVoiceCenter(firstEnabledVoiceOf({ ...DEFAULT_WEIGHTS }));
+      setPendingVoiceCenter(null);
     }
     // Runs once per open transition; profiles are read via the ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -877,7 +874,7 @@ export function KokoroVoiceMixerModal({
           setSeededNewName(name);
           setOrderedNames([name]);
           setDrafts({
-            [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false },
+            [name]: { name, language: "a", weights: {}, touched: false },
           });
           setSelectedKey(name);
         }
@@ -1000,7 +997,7 @@ export function KokoroVoiceMixerModal({
         setNewNames([name]);
         setOrderedNames((prev) => [...prev, name]);
         setSeededNewName(name);
-        setDrafts({ [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false } });
+        setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
         setSelectedKey(name);
       }
     }
@@ -1052,13 +1049,31 @@ export function KokoroVoiceMixerModal({
           setNewNames([name]);
           setOrderedNames((prev) => [...prev, name]);
           setSeededNewName(name);
-          setDrafts({ [name]: { name, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false } });
+          setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
           setSelectedKey(name);
         }
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not delete mix.");
     }
+  };
+
+  /**
+   * Discard one row's unsaved work from its dirty-state X button:
+   * edits on a saved mix revert to the saved version (the draft is
+   * dropped, so the editor falls back to the stored entry), while a
+   * never-saved mix is removed entirely (with the usual confirmation).
+   */
+  const handleDiscardDraft = async (key: string) => {
+    if (isNewKey(key)) {
+      await handleDelete(key);
+      return;
+    }
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   const handleDuplicate = async (key: string) => {
@@ -1173,7 +1188,7 @@ export function KokoroVoiceMixerModal({
     setOrderedNames((prev) => [...prev, trimmed]);
     setDrafts((prev) => ({
       ...prev,
-      [trimmed]: { name: trimmed, language: "a", weights: { ...DEFAULT_WEIGHTS }, touched: false },
+      [trimmed]: { name: trimmed, language: "a", weights: {}, touched: false },
     }));
     setSelectedKey(trimmed);
     setPendingScrollMix(trimmed);
@@ -1458,23 +1473,22 @@ export function KokoroVoiceMixerModal({
       maxWidth="max-w-4xl"
       footer={footerContent}
       headerActions={headerActions}
-      bodyClassName="p-0"
+      bodyClassName="p-0 [scrollbar-gutter:auto]!"
     >
       {/* Fixed desktop height (the previous natural maximum) so the
           panel never grows or shrinks as mixes or voices are added;
           the columns' scroll areas absorb the difference. The body
-          has no padding: the Saved Mixes panel sits flush to the
-          modal edges and its divider lines run edge to edge, and the
-          column divider runs from the header border straight to the
-          footer border. The modal body's own scrollbar-gutter
-          compensation (see Modal) supplies the right-hand inset. */}
+          has no padding or scrollbar gutter (see bodyClassName): the
+          Custom Mixes panel sits flush to the modal edges, its divider
+          lines run edge to edge, and the column divider runs from the
+          header border straight to the footer border. */}
       <div className="grid grid-cols-1 md:h-[30rem] md:grid-cols-12">
-        {/* Left: Saved Mixes + Import/Export (flush panel, no outer padding) */}
+        {/* Left: Custom Mixes + Import/Export (flush panel, no outer padding) */}
         <div className="flex min-h-0 flex-col border-b border-[var(--c-border)] md:col-span-4 md:border-b-0 md:border-r">
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="flex shrink-0 items-center justify-between border-b border-[var(--c-border)] px-4 py-3">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-                Saved Mixes ({savedNames.length})
+              <span className="text-[11px] uppercase tracking-wider text-[var(--c-ink-3)]">
+                Custom Mixes ({savedNames.length})
               </span>
               <Button size="sm" variant="ghost" onClick={() => void handleNewMix()} className="px-2 text-xs">
                 <Plus className="h-3.5 w-3.5" />
@@ -1509,6 +1523,20 @@ export function KokoroVoiceMixerModal({
                     mixLangCode;
                   const editing = selectedKey === name;
                   const selected = selectedMixNames.includes(name);
+                  const showDuplicateAction = !isNew && !drafts[name];
+                  // Hover/focus right-side reserve, sized by what the
+                  // row actually shows at its right edge: dirty rows
+                  // carry Save/Discard in flow, so flex already shrinks
+                  // the text by exactly their width and nothing extra
+                  // is reserved; clean rows overlay their icon actions
+                  // on hover, so reserve only that cluster's width
+                  // (28px per icon button plus 2px gaps).
+                  const hoverActionCount = 3 + (showDuplicateAction ? 1 : 0);
+                  const hoverReserveClass = dirty
+                    ? ""
+                    : hoverActionCount >= 4
+                      ? "md:focus-within:pr-[7.5rem] md:group-hover:pr-[7.5rem]"
+                      : "md:focus-within:pr-[5.5rem] md:group-hover:pr-[5.5rem]";
                   return (
                     <ListRow
                       key={name}
@@ -1535,9 +1563,12 @@ export function KokoroVoiceMixerModal({
                       aria-current={editing || undefined}
                       aria-label={`${name}${dirty ? " (unsaved changes)" : ""}${selected ? ", selected" : ""}`}
                     >
-                      {/* Reserve the icon zone instantly on hover/focus
-                          (no transition) so the overlaid buttons never
-                          cover truncated text; idle text uses full width. */}
+                      {/* Reserve the hover icon zone instantly on
+                          hover/focus (no transition) so the overlaid
+                          buttons never cover truncated text; idle text
+                          uses full width. Dirty rows reserve nothing:
+                          their in-flow Save/Discard actions already
+                          size the text via flex. */}
                                               <button
                           type="button"
                           data-mix-grip=""
@@ -1553,7 +1584,7 @@ export function KokoroVoiceMixerModal({
                         >
                           <GripVertical className="h-4 w-4" aria-hidden="true" />
                         </button>
-                        <span className="min-w-0 flex-1 text-left md:focus-within:pr-[7.5rem] md:group-hover:pr-[7.5rem]">
+                        <span className={cn("min-w-0 flex-1 text-left", hoverReserveClass)}>
                         <span
                           className={cn(
                             "block truncate text-xs font-medium text-[var(--c-ink)]",
@@ -1571,22 +1602,38 @@ export function KokoroVoiceMixerModal({
                       </span>
 
                       {dirty && (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={savingKey === name}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void saveMix(name);
-                          }}
-                          className="h-7 shrink-0 px-2 text-[11px]"
-                        >
-                          {savingKey === name ? "Saving..." : "Save"}
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={savingKey === name}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDiscardDraft(name);
+                            }}
+                            title={isNew ? `Discard "${name}"` : `Discard changes to "${name}"`}
+                            aria-label={isNew ? `Discard ${name}` : `Discard changes to ${name}`}
+                            className="h-7 shrink-0 px-2 text-[11px]"
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={savingKey === name}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void saveMix(name);
+                            }}
+                            className="h-7 shrink-0 px-2 text-[11px]"
+                          >
+                            {savingKey === name ? "Saving..." : "Save"}
+                          </Button>
+                        </>
                       )}
 
-                      {/* While the row shows its Save button, no other
-                          row actions are shown at all. Otherwise the
+                      {/* While the row shows its Save/Discard actions, no
+                          other row actions are shown at all. Otherwise the
                           cluster overlays the row's right edge on
                           hover-capable wide screens (opacity only, no
                           layout animation, so no flicker/reflow) and
@@ -1619,7 +1666,7 @@ export function KokoroVoiceMixerModal({
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
-                        {!isNew && !drafts[name] && (
+                        {showDuplicateAction && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1727,7 +1774,7 @@ export function KokoroVoiceMixerModal({
         </div>
 
         {/* Right: Mixer Workspace */}
-        <div className="flex min-h-0 flex-col gap-4 pb-0 pl-5 pr-0 pt-4 md:col-span-8">
+        <div className="flex min-h-0 flex-col gap-4 pb-0 pl-2 pr-0 pt-3 md:col-span-8">
           {importError && (
             <div className="flex shrink-0 items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
               <div className="flex items-start gap-2">
@@ -1747,40 +1794,46 @@ export function KokoroVoiceMixerModal({
 
           {/* Voice Search + batch actions + Sliders */}
           <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
-                <Input
-                  value={voiceFilter}
-                  onChange={(e) => setVoiceFilter(e.target.value)}
-                  placeholder="Search Kokoro voices by name or accent..."
-                  aria-label="Search Kokoro voices"
-                  className="pl-8 pr-8 text-xs"
-                />
-                {voiceFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setVoiceFilter("")}
-                    aria-label="Clear voice search"
-                    title="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] ds-focus"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+            <div className="relative px-2 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
+                  <Input
+                    value={voiceFilter}
+                    onChange={(e) => setVoiceFilter(e.target.value)}
+                    placeholder="Search Kokoro voices by name or accent..."
+                    aria-label="Search Kokoro voices"
+                    className="pl-8 pr-8 text-xs"
+                  />
+                  {voiceFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setVoiceFilter("")}
+                      aria-label="Clear voice search"
+                      title="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] ds-focus"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                {activePairs.length > 0 && (
+                  <Button size="sm" variant="ghost" onClick={() => void handleReset()} className="shrink-0 text-xs">
+                    Reset
+                  </Button>
                 )}
               </div>
-              {activePairs.length > 0 && (
-                <Button size="sm" variant="ghost" onClick={() => void handleReset()} className="shrink-0 text-xs">
-                  Reset
-                </Button>
-              )}
+              {/* Full-bleed separator: spans from the column divider
+                  to the panel corner, past the workspace padding on
+                  both sides (overshoot is clipped at the panel edge). */}
+              <div aria-hidden="true" className="absolute -left-4 -right-7 bottom-0 border-b border-[var(--c-border)]" />
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={voiceListRef}
               onScroll={measureEnabledNav}
-              className="relative max-h-[50vh] min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1 md:max-h-none"
+              className="relative max-h-[50vh] min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0 md:max-h-none"
             >
               {filteredVoices.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[var(--c-ink-3)]">

@@ -263,6 +263,10 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(mixer.includes("GenderIcon"), "voice rows show gender icons");
   assert.ok(mixer.includes("LanguageFlagIcon"), "voice rows show language flags");
   assert.ok(mixer.includes("togglePreview"), "audio preview stays an explicit user action");
+  assert.ok(!mixer.includes("af_bella"), "brand-new mixes do not preselect af_bella");
+  assert.ok(!mixer.includes("af_heart"), "brand-new mixes do not preselect af_heart");
+  assert.ok(!mixer.includes("DEFAULT_WEIGHTS"), "no starter weights for brand-new mixes");
+  assert.ok(!mixer.includes("No voices selected yet"), "no empty-selection hint above the voice list");
 
   // Voice rows keep a stable alphabetical order (activating a voice
   // never moves its row), Equalize is gone, language/preview actions
@@ -314,6 +318,27 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(mixer.includes("md:group-hover:opacity-100"), "hover fades row actions in over the title space");
   assert.ok(!mixer.includes("transition-[max-width,opacity]"), "no max-width animation (it caused flicker/lag)");
   assert.ok(mixer.includes("md:group-hover:pr-[7.5rem]"), "hover reserves the icon zone so text never runs under the buttons");
+  assert.ok(mixer.includes("hoverReserveClass"), "the hover reserve is computed per row from its right-side actions");
+  assert.ok(mixer.includes("pr-[5.5rem]"), "rows without the duplicate action reserve only three icon buttons");
+  assert.ok(mixer.includes("hoverActionCount"), "the reserve counts the row's hover icon buttons");
+  assert.ok(mixer.includes("handleDiscardDraft"), "dirty rows can discard their edits from the row");
+  assert.ok(mixer.includes("Discard changes to"), "the discard action is labelled for saved-mix edits");
+  assert.ok(mixer.includes("Cancel"), "the discard action is a plain text Cancel button");
+  assert.ok(
+    mixer.indexOf("Discard changes to") < mixer.indexOf('savingKey === name ? "Saving..."'),
+    "the Cancel button sits to the left of the row Save button",
+  );
+  assert.ok(mixer.includes("Custom Mixes ({savedNames.length})"), "the mixes panel is headed Custom Mixes");
+  assert.ok(!mixer.includes("Saved Mixes ({"), "the old Saved Mixes heading is gone");
+  assert.ok(!mixer.includes("font-semibold uppercase tracking-wider"), "the mixes heading uses normal font weight");
+  assert.ok(
+    mixer.includes("absolute -left-4 -right-7 bottom-0 border-b border-[var(--c-border)]"),
+    "the search separator is a full-bleed line from the divider to the corner",
+  );
+  assert.ok(mixer.includes("gap-4 pb-0 pl-2 pr-0 pt-3"), "the mixer workspace has no right padding");
+  assert.ok(!mixer.includes("pl-5 pr-5"), "the old wide workspace padding is gone");
+  assert.ok(mixer.includes("overflow-y-auto pr-0"), "the voice list has no right padding");
+  assert.ok(mixer.includes("[scrollbar-gutter:auto]!"), "the mixer body does not reserve a scrollbar gutter");
 
   const modal = readSrc("../components/ui/Modal.tsx");
   assert.ok(modal.includes("headerActions"), "shared Modal supports header actions");
