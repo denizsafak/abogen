@@ -26,10 +26,12 @@ import {
   selectionOnClick,
   stepInList,
 } from "../../lib/listSelection";
-import { prefersReducedMotion } from "../../lib/motion";
+import { MOTION, prefersReducedMotion } from "../../lib/motion";
+import { usePresence } from "../../hooks/usePresence";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import {
+  ActionMenu,
   Button,
   Checkbox,
   Input,
@@ -41,6 +43,7 @@ import {
   Slider,
   cn,
   useDialog,
+  type ActionMenuItem,
 } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import { GenderIcon, LanguageFlagIcon } from "./VoiceIcons";
@@ -225,8 +228,14 @@ export function KokoroVoiceMixerModal({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [voiceFilter, setVoiceFilter] = useState("");
   // Multi-selection of saved mixes for bulk actions (shared pill +
-  // logic). Independent of `selectedKey`, which is the mix being edited.
+  // logic). It can diverge from `selectedKey` (the mix being edited)
+  // via Shift/Ctrl clicks, but plain "open this mix" transitions go
+  // through selectMixForEditing below so the edited row always carries
+  // the active fill.
   const [selectedMixNames, setSelectedMixNames] = useState<string[]>([]);
+  // The mix whose three-dot action menu is open (one at a time); the
+  // row keeps its dots button visible while its menu is open.
+  const [openMixMenu, setOpenMixMenu] = useState<string | null>(null);
   const [mixAnchorName, setMixAnchorName] = useState<string | null>(null);
   const [mixFocusName, setMixFocusName] = useState<string | null>(null);
   const mixListRef = useRef<HTMLDivElement | null>(null);
@@ -242,6 +251,14 @@ export function KokoroVoiceMixerModal({
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+
+  // Open one mix for editing as the single selection: editor, active
+  // fill, and bulk-selection anchor all point at the same row.
+  const selectMixForEditing = (name: string) => {
+    setSelectedKey(name);
+    setSelectedMixNames([name]);
+    setMixAnchorName(name);
+  };
 
   const isNewKey = (key: string) => newNames.includes(key);
   const allNames = useMemo(
@@ -288,6 +305,7 @@ export function KokoroVoiceMixerModal({
     setDrafts({});
     setVoiceFilter("");
     setSelectedMixNames([]);
+    setOpenMixMenu(null);
     setMixAnchorName(null);
     const saved = Object.keys(profilesRef.current);
     const firstEnabledVoiceOf = (weights: Record<string, number>): string | null =>
@@ -299,7 +317,7 @@ export function KokoroVoiceMixerModal({
       setSeededNewName(null);
       setOrderedNames([...saved]);
       seededOrderRef.current = [...saved];
-      setSelectedKey(initialProfileName);
+      selectMixForEditing(initialProfileName);
       setPendingScrollMix(initialProfileName);
       setPendingVoiceCenter(
         firstEnabledVoiceOf(weightsFromEntry(profilesRef.current[initialProfileName]))
@@ -309,7 +327,7 @@ export function KokoroVoiceMixerModal({
       setSeededNewName(null);
       setOrderedNames([...saved]);
       seededOrderRef.current = [...saved];
-      setSelectedKey(saved[0]);
+      selectMixForEditing(saved[0]);
       setPendingVoiceCenter(
         firstEnabledVoiceOf(weightsFromEntry(profilesRef.current[saved[0]]))
       );
@@ -320,7 +338,7 @@ export function KokoroVoiceMixerModal({
       setOrderedNames([name]);
       seededOrderRef.current = [name];
       setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
-      setSelectedKey(name);
+      selectMixForEditing(name);
       setPendingVoiceCenter(null);
     }
     // Runs once per open transition; profiles are read via the ref.
@@ -387,6 +405,10 @@ export function KokoroVoiceMixerModal({
    */
   const voiceListRef = useRef<HTMLDivElement | null>(null);
   const [enabledNav, setEnabledNav] = useState({ above: 0, below: 0 });
+  // Pill presence: keep each pill mounted through its exit animation
+  // (the *-out duration matches MOTION.fast) instead of snapping off.
+  const abovePill = usePresence(enabledNav.above > 0, MOTION.fast);
+  const belowPill = usePresence(enabledNav.below > 0, MOTION.fast);
 
   const enabledRenderedVoices = useMemo(
     () => filteredVoices.filter((v) => (weights[v.id] ?? 0) > 0),
@@ -867,7 +889,7 @@ export function KokoroVoiceMixerModal({
       if (selectedKey && names.includes(selectedKey)) {
         const remaining = displayNames.filter((n) => !names.includes(n));
         if (remaining.length > 0) {
-          setSelectedKey(remaining[0]);
+          selectMixForEditing(remaining[0]);
         } else {
           const name = uniqueNewName([]);
           setNewNames([name]);
@@ -876,7 +898,7 @@ export function KokoroVoiceMixerModal({
           setDrafts({
             [name]: { name, language: "a", weights: {}, touched: false },
           });
-          setSelectedKey(name);
+          selectMixForEditing(name);
         }
       }
       success(`Deleted ${names.length} ${names.length === 1 ? "mix" : "mixes"}.`);
@@ -965,7 +987,7 @@ export function KokoroVoiceMixerModal({
       if (isNewKey(key)) {
         setNewNames((prev) => prev.filter((n) => n !== key));
       }
-      setSelectedKey(draft.name.trim());
+      selectMixForEditing(draft.name.trim());
       if (key === seededNewName) setSeededNewName(null);
       if (!options?.silent) success(`Saved voice mix "${draft.name.trim()}".`);
       return draft.name.trim();
@@ -991,14 +1013,14 @@ export function KokoroVoiceMixerModal({
       const fallback =
         savedNames[0] ?? newNames.find((n) => n !== key) ?? null;
       if (fallback) {
-        setSelectedKey(fallback);
+        selectMixForEditing(fallback);
       } else {
         const name = uniqueNewName(savedNames);
         setNewNames([name]);
         setOrderedNames((prev) => [...prev, name]);
         setSeededNewName(name);
         setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
-        setSelectedKey(name);
+        selectMixForEditing(name);
       }
     }
   };
@@ -1043,14 +1065,14 @@ export function KokoroVoiceMixerModal({
       setOrderedNames((prev) => prev.filter((n) => n !== key));
       if (key === selectedKey) {
         const fallback = selectAfterRemoval(key);
-        if (fallback) setSelectedKey(fallback);
+        if (fallback) selectMixForEditing(fallback);
         else {
           const name = uniqueNewName(savedNames.filter((n) => n !== key));
           setNewNames([name]);
           setOrderedNames((prev) => [...prev, name]);
           setSeededNewName(name);
           setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
-          setSelectedKey(name);
+          selectMixForEditing(name);
         }
       }
     } catch (err) {
@@ -1150,6 +1172,9 @@ export function KokoroVoiceMixerModal({
         return next;
       });
       if (key === selectedKey) setSelectedKey(name);
+      // Keep selection/anchor membership under the new name.
+      setSelectedMixNames((prev) => prev.map((n) => (n === key ? name : n)));
+      setMixAnchorName((prev) => (prev === key ? name : prev));
       return;
     }
 
@@ -1166,6 +1191,9 @@ export function KokoroVoiceMixerModal({
       publishProfiles(res.profiles as Record<string, unknown>);
       setOrderedNames((prev) => prev.map((n) => (n === key ? name : n)));
       if (key === selectedKey) setSelectedKey(name);
+      // Keep selection/anchor membership under the new name.
+      setSelectedMixNames((prev) => prev.map((n) => (n === key ? name : n)));
+      setMixAnchorName((prev) => (prev === key ? name : prev));
       success(`Renamed mix "${key}" to "${name}".`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not rename mix.");
@@ -1190,7 +1218,7 @@ export function KokoroVoiceMixerModal({
       ...prev,
       [trimmed]: { name: trimmed, language: "a", weights: {}, touched: false },
     }));
-    setSelectedKey(trimmed);
+    selectMixForEditing(trimmed);
     setPendingScrollMix(trimmed);
   };
 
@@ -1246,7 +1274,7 @@ export function KokoroVoiceMixerModal({
     ]);
     const firstImported =
       res.imported.find((n) => n in kokoroProfiles || savedNames.includes(n)) ?? res.imported[0];
-    if (firstImported) setSelectedKey(firstImported);
+    if (firstImported) selectMixForEditing(firstImported);
     success(
       `Imported ${res.imported.length} voice ${res.imported.length === 1 ? "mix" : "mixes"}: ${res.imported.join(", ")}.`
     );
@@ -1424,10 +1452,15 @@ export function KokoroVoiceMixerModal({
     </ModalFooter>
   );
 
-  const rowActionClass =
-    "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-sm text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus";
-
-  // Language and preview live in the modal header, beside the title.
+  // Language and preview live in the modal header actions (they wrap
+  // below the title on narrow panels). The import/export menu is a
+  // close action instead: pinned immediately left of the X on the
+  // title row at every width, including mobile. Header spacing is
+  // evened to 12px throughout: the Modal's header-actions row gaps
+  // items by 8px and separates groups by 12px (gap-x-3), so Preview
+  // carries ml-1 (4px) on top of the row gap; on wide panels the
+  // close-actions group sits 12px from Preview (gap-x-3) and 12px
+  // from the X (gap-3 in the Modal close row).
   const headerActions = (
     <>
       <LanguageSelect
@@ -1450,7 +1483,7 @@ export function KokoroVoiceMixerModal({
             tts_provider: "kokoro",
           })
         }
-        className="h-9 text-xs"
+        className="ml-1 h-9 text-xs"
       >
         {loadingKey === "kokoro-mixer-preview" ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1464,6 +1497,30 @@ export function KokoroVoiceMixerModal({
     </>
   );
 
+  const headerCloseActions = (
+    <ActionMenu
+      ariaLabel="Import and export actions"
+      title="Import / Export"
+      orientation="horizontal"
+      triggerClassName="h-[var(--control-height-icon)] w-[var(--control-height-icon)] rounded-sm"
+      items={[
+        {
+          id: "import",
+          label: "Import",
+          icon: <Upload className="h-3.5 w-3.5 shrink-0" />,
+          onSelect: () => fileInputRef.current?.click(),
+        },
+        {
+          id: "export-all",
+          label: exporting ? "Exporting..." : "Export All",
+          icon: <Download className="h-3.5 w-3.5 shrink-0" />,
+          disabled: exporting || savedNames.length === 0,
+          onSelect: () => void handleExportAll(),
+        },
+      ]}
+    />
+  );
+
   return (
     <Modal
       open={open}
@@ -1473,19 +1530,35 @@ export function KokoroVoiceMixerModal({
       maxWidth="max-w-4xl"
       footer={footerContent}
       headerActions={headerActions}
-      bodyClassName="p-0 [scrollbar-gutter:auto]!"
+      closeActions={headerCloseActions}
+      bodyLayout="fill"
+      height="h-[90dvh] md:h-[min(40rem,90dvh)]"
     >
-      {/* Fixed desktop height (the previous natural maximum) so the
-          panel never grows or shrinks as mixes or voices are added;
-          the columns' scroll areas absorb the difference. The body
-          has no padding or scrollbar gutter (see bodyClassName): the
-          Custom Mixes panel sits flush to the modal edges, its divider
-          lines run edge to edge, and the column divider runs from the
-          header border straight to the footer border. */}
-      <div className="grid grid-cols-1 md:h-[30rem] md:grid-cols-12">
-        {/* Left: Custom Mixes + Import/Export (flush panel, no outer padding) */}
-        <div className="flex min-h-0 flex-col border-b border-[var(--c-border)] md:col-span-4 md:border-b-0 md:border-r">
-          <div className="flex min-h-0 flex-1 flex-col">
+      {/* Import target for the header close-actions menu (no visible section). */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleImportFile(file);
+          e.target.value = "";
+        }}
+      />
+      {/* App-shell layout: the Modal body does not scroll (bodyLayout
+          "fill" + the definite panel height above), so no outer
+          scrollbar ever insets the flush section lines. Desktop is a
+          grid row of two panes, each owning its scroll region. Mobile
+          is plain document flow inside this scrolling root: Custom
+          Mixes flows at natural height (never a scroll region of its
+          own) and the voice list keeps its own bounded scroll region
+          below it. Both pane headers use the same px-4/py-3 + border-b
+          rhythm around a 36px control, so their bottom borders form
+          one continuous line across the column divider at every size. */}
+      <div className="h-full min-h-0 overflow-y-auto md:grid md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] md:overflow-visible">
+        {/* Left: Custom Mixes (flush panel, no outer padding) */}
+        <div className="flex flex-col border-[var(--c-border)] max-md:border-b md:col-span-4 md:min-h-0 md:border-r">
             <div className="flex shrink-0 items-center justify-between border-b border-[var(--c-border)] px-4 py-3">
               <span className="text-[11px] uppercase tracking-wider text-[var(--c-ink-3)]">
                 Custom Mixes ({savedNames.length})
@@ -1524,19 +1597,58 @@ export function KokoroVoiceMixerModal({
                   const editing = selectedKey === name;
                   const selected = selectedMixNames.includes(name);
                   const showDuplicateAction = !isNew && !drafts[name];
+                  const menuOpen = openMixMenu === name;
+                  // The row's actions live in one three-dot menu.
+                  const mixMenuItems: ActionMenuItem[] = [
+                    {
+                      id: "export",
+                      label: "Export",
+                      icon: <Download className="h-3.5 w-3.5 shrink-0" />,
+                      onSelect: () => void handleExportOne(name),
+                    },
+                    {
+                      id: "rename",
+                      label: "Rename",
+                      icon: <Pencil className="h-3.5 w-3.5 shrink-0" />,
+                      onSelect: () => void handleRename(name),
+                    },
+                    ...(showDuplicateAction
+                      ? [
+                          {
+                            id: "duplicate",
+                            label: "Duplicate",
+                            icon: <Copy className="h-3.5 w-3.5 shrink-0" />,
+                            onSelect: () => void handleDuplicate(name),
+                          },
+                        ]
+                      : []),
+                    {
+                      id: "delete",
+                      label: isNew ? "Discard" : "Delete",
+                      icon: isNew ? (
+                        <X className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                      ),
+                      destructive: true,
+                      onSelect: () => void handleDelete(name),
+                    },
+                  ];
                   // Hover/focus right-side reserve, sized by what the
                   // row actually shows at its right edge: dirty rows
                   // carry Save/Discard in flow, so flex already shrinks
                   // the text by exactly their width and nothing extra
-                  // is reserved; clean rows overlay their icon actions
-                  // on hover, so reserve only that cluster's width
-                  // (28px per icon button plus 2px gaps).
-                  const hoverActionCount = 3 + (showDuplicateAction ? 1 : 0);
+                  // is reserved; clean rows overlay their single dots
+                  // button on hover, so reserve that button's width
+                  // (28px) plus the row's right padding (10px, matching
+                  // the left padding) plus a small gap. While the menu
+                  // is open the reserve stays (focus leaves the row for
+                  // the portalled menu).
                   const hoverReserveClass = dirty
                     ? ""
-                    : hoverActionCount >= 4
-                      ? "md:focus-within:pr-[7.5rem] md:group-hover:pr-[7.5rem]"
-                      : "md:focus-within:pr-[5.5rem] md:group-hover:pr-[5.5rem]";
+                    : menuOpen
+                      ? "pr-[2.75rem]"
+                      : "md:focus-within:pr-[2.75rem] md:group-hover:pr-[2.75rem]";
                   return (
                     <ListRow
                       key={name}
@@ -1563,9 +1675,9 @@ export function KokoroVoiceMixerModal({
                       aria-current={editing || undefined}
                       aria-label={`${name}${dirty ? " (unsaved changes)" : ""}${selected ? ", selected" : ""}`}
                     >
-                      {/* Reserve the hover icon zone instantly on
+                      {/* Reserve the hover dots-button zone instantly on
                           hover/focus (no transition) so the overlaid
-                          buttons never cover truncated text; idle text
+                          button never covers truncated text; idle text
                           uses full width. Dirty rows reserve nothing:
                           their in-flow Save/Discard actions already
                           size the text via flex. */}
@@ -1634,64 +1746,26 @@ export function KokoroVoiceMixerModal({
 
                       {/* While the row shows its Save/Discard actions, no
                           other row actions are shown at all. Otherwise the
-                          cluster overlays the row's right edge on
-                          hover-capable wide screens (opacity only, no
-                          layout animation, so no flicker/reflow) and
-                          the title/subtitle keep the full row width;
-                          on mobile and touch devices it stays in flow
-                          and visible. */}
+                          three-dot menu button overlays the row's right
+                          edge on hover-capable wide screens (opacity only,
+                          no layout animation, so no flicker/reflow) and
+                          the title/subtitle keep the full row width; on
+                          mobile and touch devices it stays in flow and
+                          visible. It stays visible while its menu is open. */}
                       {!dirty && (
-                      <span className="flex shrink-0 items-center gap-0.5 md:absolute md:inset-y-0 md:right-0 md:pointer-events-none md:opacity-0 md:transition-opacity md:duration-[var(--duration-fast)] md:ease-[var(--ease-out)] md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:focus-within:pointer-events-auto md:focus-within:opacity-100 [@media(hover:none)]:static! [@media(hover:none)]:opacity-100! [@media(hover:none)]:pointer-events-auto!">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleExportOne(name);
-                          }}
-                          title={`Export "${name}"`}
-                          aria-label={`Export ${name}`}
-                          className={rowActionClass}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleRename(name);
-                          }}
-                          title={`Rename "${name}"`}
-                          aria-label={`Rename ${name}`}
-                          className={rowActionClass}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        {showDuplicateAction && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDuplicate(name);
-                            }}
-                            title={`Duplicate "${name}"`}
-                            aria-label={`Duplicate ${name}`}
-                            className={rowActionClass}
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDelete(name);
-                          }}
-                          title={isNew ? `Discard "${name}"` : `Delete "${name}"`}
-                          aria-label={isNew ? `Discard ${name}` : `Delete ${name}`}
-                          className={cn(rowActionClass, "hover:bg-red-500/10 hover:text-red-500")}
-                        >
-                          {isNew ? <X className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
-                        </button>
+                      <span className={cn(
+                        "flex shrink-0 items-center gap-0.5 md:absolute md:inset-y-0 md:right-2.5 md:pointer-events-none md:opacity-0 md:transition-opacity md:duration-[var(--duration-fast)] md:ease-[var(--ease-out)] md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:focus-within:pointer-events-auto md:focus-within:opacity-100 [@media(hover:none)]:static! [@media(hover:none)]:opacity-100! [@media(hover:none)]:pointer-events-auto!",
+                        menuOpen && "md:pointer-events-auto md:opacity-100",
+                      )}>
+                        <ActionMenu
+                          ariaLabel={`Actions for "${name}"`}
+                          title={`Actions for "${name}"`}
+                          orientation="horizontal"
+                          open={menuOpen}
+                          onOpenChange={(next) => setOpenMixMenu(next ? name : null)}
+                          triggerClassName="h-7 w-7 rounded-sm"
+                          items={mixMenuItems}
+                        />
                       </span>
                       )}
                     </ListRow>
@@ -1735,66 +1809,23 @@ export function KokoroVoiceMixerModal({
                 ]}
               />
             </div>
-          </div>
-
-          <div className="shrink-0 border-t border-[var(--c-border)] px-4 py-3">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleImportFile(file);
-                e.target.value = "";
-              }}
-            />
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex-1 text-xs"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Import
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={exporting || savedNames.length === 0}
-                onClick={() => void handleExportAll()}
-                className="flex-1 text-xs"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {exporting ? "Exporting..." : "Export All"}
-              </Button>
-            </div>
-          </div>
         </div>
 
-        {/* Right: Mixer Workspace */}
-        <div className="flex min-h-0 flex-col gap-4 pb-0 pl-2 pr-0 pt-3 md:col-span-8">
-          {importError && (
-            <div className="flex shrink-0 items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{importError}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setImportError(null)}
-                aria-label="Dismiss import error"
-                className="shrink-0 cursor-pointer opacity-70 hover:opacity-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Voice Search + batch actions + Sliders */}
-          <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div className="relative px-2 pb-3">
+        {/* Right: Mixer Workspace. No outer padding or gaps: each
+            section below owns its padding and borders, so every line
+            ends exactly at its container's edges. */}
+        <div className="flex flex-col md:col-span-8 md:min-h-0">
+          {/* Voice Search + batch actions + Sliders. The search header
+              is the first section so its border always aligns with the
+              Custom Mixes header; the import error (below) never
+              pushes it down. */}
+          <div className="flex min-h-0 flex-1 flex-col">
+            {/* Section header with the same px-4/py-3 + border-b rhythm
+                as the Custom Mixes header on the left: both headers
+                hold one 36px control, so their bottom borders land on
+                exactly the same line, spanning this column from the
+                divider to the panel edge by construction. */}
+            <div className="shrink-0 border-b border-[var(--c-border)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
                   <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
@@ -1823,17 +1854,30 @@ export function KokoroVoiceMixerModal({
                   </Button>
                 )}
               </div>
-              {/* Full-bleed separator: spans from the column divider
-                  to the panel corner, past the workspace padding on
-                  both sides (overshoot is clipped at the panel edge). */}
-              <div aria-hidden="true" className="absolute -left-4 -right-7 bottom-0 border-b border-[var(--c-border)]" />
             </div>
+
+            {importError && (
+              <div className="mx-4 mt-3 flex shrink-0 items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{importError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImportError(null)}
+                  aria-label="Dismiss import error"
+                  className="shrink-0 cursor-pointer opacity-70 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={voiceListRef}
               onScroll={measureEnabledNav}
-              className="relative max-h-[50vh] min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0 md:max-h-none"
+              className="relative max-h-[50vh] min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2 md:max-h-none"
             >
               {filteredVoices.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[var(--c-ink-3)]">
@@ -1881,28 +1925,42 @@ export function KokoroVoiceMixerModal({
               )}
             </div>
 
-            {/* Navigation pills for enabled voices scrolled out of view */}
-            {enabledNav.above > 0 && (
+            {/* Navigation pills for enabled voices scrolled out of view.
+                Presence keeps each pill mounted through its exit
+                animation; while closing it takes no pointer events. */}
+            {abovePill.mounted && (
               <Button
                 size="sm"
                 variant="primary"
                 onClick={() => scrollToEnabled("above")}
                 aria-label={`Scroll to ${enabledNav.above} enabled voice${enabledNav.above === 1 ? "" : "s"} above`}
+                aria-hidden={abovePill.closing || undefined}
+                tabIndex={abovePill.closing ? -1 : undefined}
                 title="Scroll to enabled voices above"
-                className="absolute left-1/2 top-2 z-10 h-8 w-8 -translate-x-1/2 rounded-full px-0"
+                className={cn(
+                  "absolute left-1/2 top-2 z-10 h-8 w-8 -translate-x-1/2 rounded-full px-0",
+                  abovePill.closing
+                    ? "animate-nav-pill-above-out pointer-events-none"
+                    : "animate-nav-pill-above-in"
+                )}
               >
                 <ArrowUp className="h-4 w-4" />
               </Button>
             )}
-            {enabledNav.below > 0 && (
+            {belowPill.mounted && (
               <Button
                 size="sm"
                 variant="primary"
                 onClick={() => scrollToEnabled("below")}
                 aria-label={`Scroll to ${enabledNav.below} enabled voice${enabledNav.below === 1 ? "" : "s"} below`}
+                aria-hidden={belowPill.closing || undefined}
+                tabIndex={belowPill.closing ? -1 : undefined}
                 title="Scroll to enabled voices below"
                 className={cn(
                   "absolute left-1/2 z-10 h-8 w-8 -translate-x-1/2 rounded-full px-0 transition-[bottom] duration-[var(--duration-normal)] ease-[var(--ease-out)]",
+                  belowPill.closing
+                    ? "animate-nav-pill-below-out pointer-events-none"
+                    : "animate-nav-pill-below-in",
                   // Toasts render bottom-right over the list's lower
                   // edge; lift the pill clear of them while one shows.
                   hasToast ? "bottom-24" : "bottom-2"

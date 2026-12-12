@@ -287,6 +287,18 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(!mixer.includes("enabled above"), "pills carry no visible text");
   assert.ok(!mixer.includes("enabled below"), "pills carry no visible text");
   assert.ok(mixer.includes("scrollToEnabled"), "pills scroll the list to the nearest enabled voice");
+  assert.ok(mixer.includes("usePresence"), "scroll pills enter/exit through the shared presence lifecycle");
+  assert.ok(mixer.includes("abovePill.mounted") && mixer.includes("belowPill.mounted"), "pills stay mounted through their exit animation");
+  assert.ok(mixer.includes("animate-nav-pill-above-in") && mixer.includes("animate-nav-pill-above-out"), "the above pill animates in from and out toward the top edge");
+  assert.ok(mixer.includes("animate-nav-pill-below-in") && mixer.includes("animate-nav-pill-below-out"), "the below pill animates in from and out toward the bottom edge");
+  const globalsCss = readSrc("../styles/globals.css");
+  for (const animationClass of ["animate-nav-pill-above-in", "animate-nav-pill-above-out", "animate-nav-pill-below-in", "animate-nav-pill-below-out"]) {
+    assert.ok(globalsCss.includes(`.${animationClass}`), `globals.css defines ${animationClass}`);
+  }
+  assert.ok(
+    globalsCss.slice(globalsCss.indexOf("@media (prefers-reduced-motion: reduce)")).includes(".animate-nav-pill-below-in"),
+    "reduced motion disables the nav pill animations"
+  );
   assert.ok(mixer.includes("left-1/2"), "pills are centred in the voice list");
   assert.ok(mixer.includes('hasToast ? "bottom-24" : "bottom-2"'), "below pill lifts clear of toast notifications");
   assert.ok(
@@ -298,13 +310,21 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(mixer.includes("centerRowInList"), "voice centring is shared by pills and open-scroll");
   assert.ok(mixer.includes("data-mix-name"), "mix rows are addressable for scroll-to-new");
   assert.ok(mixer.includes("scrollIntoView"), "creating a mix scrolls it into view");
-  assert.ok(mixer.includes("max-h-[50vh]"), "voice list is taller on mobile (viewport-relative height)");
+  assert.ok(mixer.includes("max-h-[50vh]"), "voice list keeps its bounded mobile scroll region");
+  assert.ok(mixer.includes("h-full min-h-0 overflow-y-auto md:grid"), "mobile is document flow in one scrolling page; desktop is the grid shell");
+  assert.ok(mixer.includes("md:grid md:grid-cols-12 md:grid-rows-[minmax(0,1fr)]"), "the grid shell exists only at desktop width");
+  assert.ok(mixer.includes("md:overflow-visible"), "desktop panes scroll internally instead of the page");
+  assert.ok(mixer.includes('bodyLayout="fill"'), "the mixer body never scrolls; panes own their scroll regions");
+  assert.ok(mixer.includes('height="h-[90dvh] md:h-[min(40rem,90dvh)]"'), "the fill panel is taller on mobile (90dvh, no 40rem ceiling) and capped on desktop");
+  assert.ok(!mixer.includes("90vh"), "no vh units remain in the mixer height (dvh tracks mobile browser chrome)");
   assert.ok(mixer.includes("mixLangLabel"), "mix rows keep the flag icon (labelled by language)");
   assert.ok(!mixer.includes("{mixLangLabel} ·"), "mixer rows do not render the language name text");
   const voiceUtilsSrc = readSrc("../components/voices/voiceUtils.ts");
   assert.ok(!voiceUtilsSrc.includes("Custom Mix ("), "catalog custom mixes use flag + voice count, not Custom Mix (n voices)");
   assert.ok(voiceUtilsSrc.includes("${langInfo.label} ·"), "catalog custom mixes display the language name");
-  assert.ok(!mixer.includes("max-h-80"), "saved mixes list does not scroll internally on mobile");
+  assert.ok(!mixer.includes("max-h-80"), "saved mixes list has no arbitrary height cap");
+  assert.ok(mixer.includes("px-2 py-2 md:min-h-0 md:flex-1 md:overflow-y-auto"), "mixes list scrolls internally only on desktop; on mobile it flows at natural height");
+  assert.ok(!mixer.includes("grid-rows-[minmax(0,2fr)_minmax(0,3fr)]"), "mobile panes no longer split the body height into scroll regions");
   assert.ok(!mixer.includes('"Save Mix"'), "the footer Save Mix button is removed (rows save themselves)");
   assert.ok(mixer.includes("Unsaved changes in:"), "unsaved mixes warn persistently in the footer");
   assert.ok(mixer.includes("Discard unsaved mixes?"), "closing with unsaved mixes asks first");
@@ -312,15 +332,44 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(mixer.includes("Save (${saveAndUseCount})"), "Save & Use label shows how many mixes it will save");
   assert.ok(mixer.includes("headerActions={headerActions}"), "language and preview sit in the modal header");
   assert.ok(!mixer.includes("Adjust each voice's slider"), "the name/description block is removed");
-  assert.ok(mixer.includes("{!dirty && ("), "icon actions hide while the row shows Save");
+  assert.ok(mixer.includes("{!dirty && ("), "the dots menu hides while the row shows Save");
   assert.ok(mixer.includes("[@media(hover:none)]:static!"), "row actions stay in flow on touch devices");
   assert.ok(mixer.includes("md:absolute"), "row actions overlay on wide screens (no layout animation)");
   assert.ok(mixer.includes("md:group-hover:opacity-100"), "hover fades row actions in over the title space");
   assert.ok(!mixer.includes("transition-[max-width,opacity]"), "no max-width animation (it caused flicker/lag)");
-  assert.ok(mixer.includes("md:group-hover:pr-[7.5rem]"), "hover reserves the icon zone so text never runs under the buttons");
+  assert.ok(mixer.includes("<ActionMenu"), "row actions live in the shared three-dot ActionMenu");
+  assert.ok(mixer.includes('ariaLabel={`Actions for "${name}"`}'), "each mix menu is labelled for its mix");
+  assert.ok(mixer.includes("mixMenuItems"), "each row builds its Export/Rename/Duplicate/Delete menu items");
+  assert.ok(!mixer.includes("pr-[7.5rem]"), "the old four-icon hover reserve is gone");
+  assert.ok(!mixer.includes("pr-[5.5rem]"), "the old three-icon hover reserve is gone");
+  assert.ok(!mixer.includes("hoverActionCount"), "the reserve no longer counts icon buttons");
+  assert.ok(mixer.includes("md:group-hover:pr-[2.75rem]"), "hover reserves only the dots button so text never runs under it");
+  assert.ok(mixer.includes("md:right-2.5"), "the dots button keeps the row's right padding, equal to its left padding");
   assert.ok(mixer.includes("hoverReserveClass"), "the hover reserve is computed per row from its right-side actions");
-  assert.ok(mixer.includes("pr-[5.5rem]"), "rows without the duplicate action reserve only three icon buttons");
-  assert.ok(mixer.includes("hoverActionCount"), "the reserve counts the row's hover icon buttons");
+  assert.ok(mixer.includes("openMixMenu"), "only one mix menu is open at a time and its row keeps the dots visible");
+  assert.ok(mixer.includes("const selectMixForEditing"), "plain open-this-mix transitions sync editor, selection, and anchor");
+  assert.ok(
+    mixer.split("selectMixForEditing(").length - 1 >= 10,
+    "opening, creating, saving, importing, and delete fallbacks all select the edited mix (active fill included)"
+  );
+  assert.ok(
+    mixer.includes("prev.map((n) => (n === key ? name : n))"),
+    "renaming carries selection membership over to the new name"
+  );
+  assert.ok(mixer.includes('ariaLabel="Import and export actions"'), "Import/Export All moved into the header actions menu");
+  assert.ok(
+    mixer.indexOf('ariaLabel="Import and export actions"') > mixer.indexOf("const headerActions"),
+    "the import/export menu sits in the modal header beside the close button"
+  );
+  assert.ok(mixer.includes("closeActions={headerCloseActions}"), "the import/export menu is a Modal close action, beside the X at every width");
+  assert.ok(
+    mixer.indexOf('ariaLabel="Import and export actions"') < mixer.indexOf("closeActions={headerCloseActions}"),
+    "the menu is built after the header actions and passed as close actions, not inside the wrapping header row"
+  );
+  assert.ok(
+    !mixer.includes('className="shrink-0 border-t border-[var(--c-border)] px-4 py-3"'),
+    "the Import/Export All section at the panel foot is removed"
+  );
   assert.ok(mixer.includes("handleDiscardDraft"), "dirty rows can discard their edits from the row");
   assert.ok(mixer.includes("Discard changes to"), "the discard action is labelled for saved-mix edits");
   assert.ok(mixer.includes("Cancel"), "the discard action is a plain text Cancel button");
@@ -331,17 +380,48 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(mixer.includes("Custom Mixes ({savedNames.length})"), "the mixes panel is headed Custom Mixes");
   assert.ok(!mixer.includes("Saved Mixes ({"), "the old Saved Mixes heading is gone");
   assert.ok(!mixer.includes("font-semibold uppercase tracking-wider"), "the mixes heading uses normal font weight");
+  assert.ok(!mixer.includes("-left-4 -right-7"), "no overshoot separator line crosses the divider or the panel edge");
   assert.ok(
-    mixer.includes("absolute -left-4 -right-7 bottom-0 border-b border-[var(--c-border)]"),
-    "the search separator is a full-bleed line from the divider to the corner",
+    mixer.split("border-b border-[var(--c-border)] px-4 py-3").length - 1 >= 2,
+    "both column headers share the px-4/py-3 + border-b rhythm so their lines align across the divider"
   );
-  assert.ok(mixer.includes("gap-4 pb-0 pl-2 pr-0 pt-3"), "the mixer workspace has no right padding");
+  assert.ok(mixer.includes("flex flex-col md:col-span-8 md:min-h-0"), "the mixer workspace sections own their padding and borders");
   assert.ok(!mixer.includes("pl-5 pr-5"), "the old wide workspace padding is gone");
-  assert.ok(mixer.includes("overflow-y-auto pr-0"), "the voice list has no right padding");
-  assert.ok(mixer.includes("[scrollbar-gutter:auto]!"), "the mixer body does not reserve a scrollbar gutter");
+  assert.ok(mixer.includes("overflow-y-auto px-2 py-2"), "voice list rows are inset symmetrically, like the mixes list");
+  assert.ok(!mixer.includes("pr-0!"), "no important-padding fight with the Modal scrollbar hook remains");
+  assert.ok(!mixer.includes("--abogen-scrollbar-width"), "no negative-margin scrollbar extension remains");
+  assert.ok(!mixer.includes("[scrollbar-gutter:auto]!"), "no scrollbar-gutter override remains on the mixer body");
+  const scrollbarHook = readSrc("../hooks/useScrollbarPadding.ts");
+  assert.ok(!scrollbarHook.includes("--abogen-scrollbar-width"), "the scrollbar hook publishes no layout variables");
+  assert.ok(scrollbarHook.includes("enabled = true"), "the scrollbar hook can be disabled for non-scrolling containers");
 
   const modal = readSrc("../components/ui/Modal.tsx");
   assert.ok(modal.includes("headerActions"), "shared Modal supports header actions");
+  assert.ok(modal.includes("closeActions"), "shared Modal supports controls pinned beside the close button");
+  assert.ok(
+    modal.indexOf("{closeActions}") < modal.indexOf('aria-label="Close modal"'),
+    "close actions render immediately left of the X, on the title row at every width"
+  );
+  assert.ok(modal.includes('bodyLayout?: "scroll" | "fill"'), "Modal offers an explicit fill body layout for workspace pop-ups");
+  assert.ok(modal.includes('bodyLayout === "fill" ? "overflow-hidden"'), "fill bodies never scroll and never inset content for a scrollbar");
+  assert.ok(modal.includes('useScrollbarPadding<HTMLDivElement>(20, bodyLayout === "scroll")'), "scrollbar compensation only runs for scrolling bodies");
+  assert.ok(modal.includes("height?: string"), "fill panels take a definite height like maxWidth takes a width");
+  assert.ok(modal.includes("max-h-[90dvh]"), "panels cap at 90% of the dynamic viewport height");
+  assert.ok(!modal.includes("90vh"), "no vh units remain in the panel cap (dvh tracks mobile browser chrome)");
+
+  const dropdown = readSrc("../components/ui/Dropdown.tsx");
+  assert.ok(dropdown.includes("export function ActionMenu"), "the three-dot menu is the shared ActionMenu in Dropdown.tsx");
+  assert.ok(dropdown.includes("MoreVertical"), "the action menu trigger is the three-dot icon");
+  assert.ok(dropdown.includes("MoreHorizontal"), "the action menu also offers horizontal dots for headers");
+  assert.ok(dropdown.includes("highlightIndex = -1"), "action menus open with no item pre-highlighted");
+  assert.ok(!dropdown.includes("setHighlighted(highlightIndex ?? firstEnabled())"), "no pre-hover highlight on the first action menu item");
+  assert.ok(
+    mixer.split('orientation="horizontal"').length - 1 >= 2,
+    "both the header import/export menu and the custom-mix row menus use horizontal dots"
+  );
+  assert.ok(mixer.includes('className="ml-1 h-9 text-xs"'), "header spacing evens Preview Mix to the 12px header rhythm");
+  assert.ok(dropdown.includes('role="menu"'), "the action menu exposes menu semantics");
+  assert.ok(dropdown.includes("destructive"), "destructive menu items (Delete/Discard) carry the danger tone");
 
   const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
   assert.ok(catalog.includes("<ListRow"), "Voices catalog rows use the same shared ListRow");
@@ -417,7 +497,12 @@ test("studio options persist across page refresh; narrator panel mirrors catalog
   );
 
   const panel = readSrc("../components/studio/BookSettingsPanel.tsx");
-  assert.ok(panel.includes("Custom Mix"), "narrator panel shows the Custom Mix label like the catalog");
+  assert.ok(panel.includes("<CustomMixLabel />"), "narrator panel shows the shared Custom Mix label like the catalog");
+  const catalogForLabel = readSrc("../components/voices/VoiceCatalog.tsx");
+  assert.ok(catalogForLabel.includes("<CustomMixLabel />"), "catalog rows use the shared Custom Mix label");
+  const voiceIcons = readSrc("../components/voices/VoiceIcons.tsx");
+  assert.ok(voiceIcons.includes("export function CustomMixLabel"), "the Custom Mix label is defined once in VoiceIcons");
+  assert.ok(voiceIcons.includes('<span className="hidden sm:inline">Custom Mix</span>'), "Custom Mix text collapses to icon only on mobile, like other icon+text labels");
   assert.ok(panel.includes("buildKokoroFormula"), "narrator panel shows the profile formula like the catalog");
   assert.ok(panel.includes("activeVoice?.id || options.voice"), "narrator panel shows the mono voice id");
   assert.ok(panel.includes("<GenderIcon gender={activeVoice.gender}"), "narrator panel shows gender like the catalog");

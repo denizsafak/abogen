@@ -625,6 +625,73 @@ html.dark .abogen-shimmer-sweep {
   }
 }
 
+/*
+ * Voice-list navigation pill motion (the "Scroll to enabled voices"
+ * pills in the mixer): a small directional slide/scale entrance from
+ * the list edge the pill points to, and the reverse on exit while
+ * usePresence keeps it mounted. Centering stays on the Tailwind
+ * `translate` property, so these keyframes only animate `transform`.
+ */
+@keyframes nav-pill-above-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nav-pill-above-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.92);
+  }
+}
+
+@keyframes nav-pill-below-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nav-pill-below-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+}
+
+.animate-nav-pill-above-in {
+  animation: nav-pill-above-in var(--duration-fast) var(--ease-out) both;
+}
+
+.animate-nav-pill-above-out {
+  animation: nav-pill-above-out var(--duration-fast) var(--ease-in-out) both;
+}
+
+.animate-nav-pill-below-in {
+  animation: nav-pill-below-in var(--duration-fast) var(--ease-out) both;
+}
+
+.animate-nav-pill-below-out {
+  animation: nav-pill-below-out var(--duration-fast) var(--ease-in-out) both;
+}
+
 @keyframes popover-in {
   from {
     opacity: 0;
@@ -773,6 +840,10 @@ html.dark .abogen-shimmer-sweep {
   .animate-popover-in,
   .animate-selection-pill-in,
   .animate-selection-pill-out,
+  .animate-nav-pill-above-in,
+  .animate-nav-pill-above-out,
+  .animate-nav-pill-below-in,
+  .animate-nav-pill-below-out,
   .abogen-shimmer-sweep,
   .abogen-sentence-loading,
   .animate-dropdown-in,

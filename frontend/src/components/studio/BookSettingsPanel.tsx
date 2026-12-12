@@ -12,6 +12,7 @@ import { RestoreDefaultButton, Select, cn } from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
 import {
   ApiVoiceBadge,
+  CustomMixLabel,
   GenderIcon,
   LanguageFlagIcon,
   formatLanguageBadgeLabel,
@@ -351,10 +352,7 @@ export function BookSettingsPanel({
                 {voiceLabel}
               </span>
               {isProfileVoice ? (
-                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-amber-400">
-                  <GenderIcon gender="Mixed" className="h-3 w-3" />
-                  Custom Mix
-                </span>
+                <CustomMixLabel />
               ) : (
                 <span className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
                   {activeVoice?.id || options.voice}

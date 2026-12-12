@@ -96,6 +96,28 @@ export function GenderIcon({
   );
 }
 
+/**
+ * Amber "Custom Mix" marker next to profile (blended) voices, shared
+ * by the voices catalog rows and the narrator panel. Like the other
+ * icon+text labels (Voice Mixer / Settings buttons, gender filters),
+ * the text collapses to the sparkle icon only on mobile
+ * (`hidden sm:inline`); the full label stays available to assistive
+ * tech via `aria-label` and to sighted users via `title`.
+ */
+export function CustomMixLabel() {
+  return (
+    <span
+      role="img"
+      aria-label="Custom Mix"
+      title="Custom Mix"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-amber-400"
+    >
+      <GenderIcon gender="Mixed" className="h-3 w-3" />
+      <span className="hidden sm:inline">Custom Mix</span>
+    </span>
+  );
+}
+
 function getCountryKey(code?: string, label?: string): string {
   const c = (code || "").trim().toLowerCase();
   const l = (label || "").trim().toLowerCase();

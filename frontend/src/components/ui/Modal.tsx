@@ -65,9 +65,12 @@ export function Modal({
   title,
   subtitle,
   maxWidth = "max-w-2xl",
+  height,
+  bodyLayout = "scroll",
   bodyClassName,
   footer,
   headerActions,
+  closeActions,
   children,
 }: {
   open: boolean;
@@ -75,6 +78,17 @@ export function Modal({
   title: string;
   subtitle?: string;
   maxWidth?: string;
+  /** Panel height class (for example `h-[min(40rem,90dvh)]`); only meaningful with `bodyLayout="fill"`. */
+  height?: string;
+  /**
+   * Body layout mode. `"scroll"` (default): the body is the scroll
+   * container with the shared `p-5` padding and scrollbar compensation.
+   * `"fill"`: the body never scrolls (`overflow-hidden`, no padding);
+   * the content fills the body height and owns its internal scroll
+   * regions - the app-shell pattern for workspace pop-ups. Pair it
+   * with `height` so the panel has a definite size.
+   */
+  bodyLayout?: "scroll" | "fill";
   bodyClassName?: string;
   footer?: React.ReactNode;
   /**
@@ -84,10 +98,17 @@ export function Modal({
    * narrow panels instead of squeezing it.
    */
   headerActions?: React.ReactNode;
+  /**
+   * Optional controls pinned beside the close button itself (for
+   * example a horizontal three-dot overflow menu). Unlike
+   * `headerActions`, these never wrap to a second row: they stay on
+   * the title row, immediately left of the X, at every width.
+   */
+  closeActions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const { mounted, closing } = usePresence(open, MODAL_EXIT_MS);
-  const { ref: bodyRef, update } = useScrollbarPadding<HTMLDivElement>(20);
+  const { ref: bodyRef, update } = useScrollbarPadding<HTMLDivElement>(20, bodyLayout === "scroll");
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -203,15 +224,18 @@ export function Modal({
         ref={panelRef}
         tabIndex={-1}
         className={cn(
-          "corner-outer-xl flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] outline-none focus:outline-none",
+          "corner-outer-xl flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-xl border border-[var(--c-border-strong)] bg-[var(--c-surface)] outline-none focus:outline-none",
           closing ? "animate-modal-out" : "animate-modal-in",
           maxWidth,
+          height,
         )}
       >
         {/* Title takes the first row with the close button pinned at
-            the top-right; header actions sit beside the close button
-            on wide panels and wrap to their own row below it on
-            narrow ones, so the close button never leaves the corner. */}
+            the top-right (close actions, when given, sit immediately
+            left of it on that same row at every width); wide header
+            actions sit beside them on wide panels and wrap to their
+            own row below on narrow ones, so the close button never
+            leaves the corner. */}
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--c-border)] px-5 py-4">
           <div className="order-1 min-w-0 flex-1">
             <h3 id={titleId} className="text-[15px] font-semibold text-[var(--c-ink)]">
@@ -228,7 +252,8 @@ export function Modal({
               {headerActions}
             </div>
           )}
-          <div className="order-2 shrink-0 sm:order-3">
+          <div className="order-2 flex shrink-0 items-center gap-3 sm:order-3">
+            {closeActions}
             <IconButton
               onClick={onClose}
               aria-label="Close modal"
@@ -241,7 +266,11 @@ export function Modal({
         </div>
         <div
           ref={bodyRef}
-          className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-5", bodyClassName)}
+          className={cn(
+            "min-h-0 flex-1",
+            bodyLayout === "fill" ? "overflow-hidden" : "overflow-x-hidden overflow-y-auto p-5",
+            bodyClassName
+          )}
           tabIndex={-1}
         >
           {children}

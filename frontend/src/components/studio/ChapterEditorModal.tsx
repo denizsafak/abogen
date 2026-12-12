@@ -94,8 +94,8 @@ interface ChapterDragSession {
  * Alt+Arrow reorders by keyboard. Rows also reorder by dragging only
  * their grip handle (mouse and touch), and a plain double click/double
  * tap toggles the checked state. On mobile the list flows with the modal
- * body instead of scrolling inside its own box (same approach as the
- * Kokoro Voice Mixer), and the text boxes are taller.
+ * body instead of scrolling inside its own box, and the text boxes are
+ * taller.
  *
  * Right pane: title field, word/duration stats, and the text editor
  * with a read-only "Spoken Preview" (cleaned text) tab. Both boxes stay

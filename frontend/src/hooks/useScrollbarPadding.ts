@@ -27,22 +27,35 @@ export function getScrollbarWidth(): number {
  *
  * Uses a callback ref so listeners attach reliably even when the container
  * mounts conditionally after initial render (e.g. modals and drawers).
+ * Pass `enabled={false}` for containers that never scroll themselves
+ * (fill-layout modal bodies whose content owns the scrolling): no
+ * gutter or padding compensation is applied at all.
  */
-export function useScrollbarPadding<T extends HTMLElement>(basePadding: number) {
+export function useScrollbarPadding<T extends HTMLElement>(basePadding: number, enabled = true) {
   const [node, setNode] = useState<T | null>(null);
 
   const ref = useCallback((el: T | null) => {
     setNode(el);
   }, []);
 
+  const clear = useCallback(() => {
+    if (!node) return;
+    node.style.scrollbarGutter = "";
+    node.style.paddingRight = "";
+  }, [node]);
+
   const apply = useCallback(() => {
     if (!node) return;
+    if (!enabled) {
+      clear();
+      return;
+    }
     const scrollbarWidth = getScrollbarWidth();
     if (scrollbarWidth <= 0) return;
 
     node.style.scrollbarGutter = "stable";
     node.style.paddingRight = `${Math.max(0, basePadding - scrollbarWidth)}px`;
-  }, [node, basePadding]);
+  }, [node, basePadding, enabled, clear]);
 
   const update = useCallback(() => {
     requestAnimationFrame(() => requestAnimationFrame(apply));
@@ -50,6 +63,10 @@ export function useScrollbarPadding<T extends HTMLElement>(basePadding: number) 
 
   useLayoutEffect(() => {
     if (!node) return;
+    if (!enabled) {
+      clear();
+      return;
+    }
 
     apply();
     const frameId = requestAnimationFrame(() => {
@@ -67,10 +84,9 @@ export function useScrollbarPadding<T extends HTMLElement>(basePadding: number) 
       cancelAnimationFrame(frameId);
       window.removeEventListener("resize", apply);
       ro?.disconnect();
-      node.style.scrollbarGutter = "";
-      node.style.paddingRight = "";
+      clear();
     };
-  }, [node, apply]);
+  }, [node, apply, enabled, clear]);
 
   return { ref, update };
 }

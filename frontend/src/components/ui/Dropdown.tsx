@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, MoreHorizontal, MoreVertical } from "lucide-react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { usePresence } from "../../hooks/usePresence";
@@ -8,6 +8,120 @@ import { usePresence } from "../../hooks/usePresence";
 /** Local class-name helper (kept here to avoid a circular import with primitives). */
 function cn(...inputs: Parameters<typeof clsx>) {
   return twMerge(clsx(inputs));
+}
+
+/** One action shown by the shared {@link ActionMenu}. */
+export interface ActionMenuItem {
+  id: string;
+  label: string;
+  /** Optional leading icon node. */
+  icon?: React.ReactNode;
+  onSelect: () => void;
+  disabled?: boolean;
+  /** Destructive actions (delete/discard) render in the danger tone. */
+  destructive?: boolean;
+}
+
+export interface ActionMenuProps {
+  items: ActionMenuItem[];
+  /** Accessible name for the three-dot trigger button. */
+  ariaLabel: string;
+  /** Tooltip for the trigger button; defaults to the accessible name. */
+  title?: string;
+  /**
+   * Trigger dots orientation: `"vertical"` (default, for list rows) or
+   * `"horizontal"` (for toolbar/header overflow next to a close button).
+   */
+  orientation?: "vertical" | "horizontal";
+  disabled?: boolean;
+  /** Controlled open state; omit for uncontrolled (internal) state. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Classes for the root wrapper around the trigger. */
+  className?: string;
+  /** Classes for the trigger button; size defaults to the icon control token. */
+  triggerClassName?: string;
+  menuClassName?: string;
+}
+
+interface ActionMenuPosition {
+  left: number;
+  top: number;
+  width: number;
+  maxHeight: number;
+  placement: "below" | "above";
+  scrollable: boolean;
+}
+
+/**
+ * Measure where an action menu should sit: its right edge aligned with
+ * the trigger's right edge (triggers live at the right edge of rows and
+ * headers), fully below the trigger when it fits there, fully above it
+ * when it does not (or on whichever side has more room when neither fits
+ * completely, with internal scrolling). Width fits the widest item,
+ * capped to the viewport.
+ */
+function measureActionMenu(
+  trigger: HTMLElement,
+  items: ActionMenuItem[],
+): ActionMenuPosition {
+  const rect = trigger.getBoundingClientRect();
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+
+  const widestItem = items.reduce((widest, item) => {
+    const iconAllowance = item.icon ? 28 : 0;
+    return Math.max(widest, measureLabelWidth(item.label) + iconAllowance);
+  }, 0);
+  const desiredWidth = Math.max(rect.width, 176, widestItem + 44);
+  const width = Math.min(desiredWidth, viewportWidth - VIEWPORT_MARGIN * 2);
+  const left = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(rect.right - width, viewportWidth - width - VIEWPORT_MARGIN),
+  );
+
+  const contentHeight = MENU_PADDING * 2 + Math.max(items.length, 1) * OPTION_ROW_HEIGHT;
+  const desiredHeight = Math.min(
+    contentHeight,
+    MENU_MAX_HEIGHT,
+    viewportHeight - VIEWPORT_MARGIN * 2,
+  );
+
+  const GAP = 6;
+  const spaceBelow = viewportHeight - rect.bottom - VIEWPORT_MARGIN - GAP;
+  const spaceAbove = rect.top - VIEWPORT_MARGIN - GAP;
+
+  let placement: "below" | "above";
+  let maxHeight = desiredHeight;
+  let top: number;
+  if (desiredHeight <= spaceBelow) {
+    placement = "below";
+    top = rect.bottom + GAP;
+  } else if (desiredHeight <= spaceAbove) {
+    placement = "above";
+    top = rect.top - GAP - desiredHeight;
+  } else if (spaceBelow >= spaceAbove) {
+    placement = "below";
+    maxHeight = Math.max(Math.min(spaceBelow, desiredHeight), 80);
+    top = rect.bottom + GAP;
+  } else {
+    placement = "above";
+    maxHeight = Math.max(Math.min(spaceAbove, desiredHeight), 80);
+    top = rect.top - GAP - maxHeight;
+  }
+  top = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(top, Math.max(VIEWPORT_MARGIN, viewportHeight - VIEWPORT_MARGIN - maxHeight)),
+  );
+
+  return {
+    left,
+    top,
+    width,
+    maxHeight,
+    placement,
+    scrollable: contentHeight > maxHeight + 1,
+  };
 }
 
 /** One option shown by the shared {@link Dropdown}. */
@@ -518,6 +632,327 @@ export function Dropdown({
                       <span className="truncate">{opt.label}</span>
                     </span>
                     {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-2)]" aria-hidden="true" />}
+                  </button>
+                );
+              })
+            )}
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
+/**
+ * The three-dot action menu: the imperative-action sibling of
+ * {@link Dropdown}. `Dropdown` is a single-choice select (a selected
+ * value with a checkmark), which does not fit menus of actions such as
+ * Export/Rename/Delete, so this component shares its portal rendering,
+ * viewport-safe placement, outside-click/Escape handling, keyboard
+ * navigation and entrance/exit motion, but renders a `menu` of items
+ * behind a three-dot trigger instead. The menu aligns its right
+ * edge with the trigger, so triggers at a row or header's right edge
+ * open inward. Open state is internal unless controlled via
+ * `open`/`onOpenChange` (for callers that must react to the menu being
+ * open, such as keeping a hover-revealed trigger visible).
+ */
+export function ActionMenu({
+  items,
+  ariaLabel,
+  title,
+  orientation = "vertical",
+  disabled,
+  open: openProp,
+  onOpenChange,
+  className,
+  triggerClassName,
+  menuClassName,
+}: ActionMenuProps) {
+  const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const triggerId = `action-menu-${reactId}`;
+  const menuId = `${triggerId}-menu`;
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = openProp ?? internalOpen;
+  const [highlighted, setHighlighted] = useState(-1);
+  const [position, setPosition] = useState<ActionMenuPosition | null>(null);
+
+  const { mounted, closing } = usePresence(open, 120);
+
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (openProp === undefined) setInternalOpen(next);
+      onOpenChange?.(next);
+    },
+    [openProp, onOpenChange],
+  );
+
+  const firstEnabled = useCallback(
+    () => items.findIndex((item) => !item.disabled),
+    [items],
+  );
+  const lastEnabled = useCallback(() => {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (!items[i].disabled) return i;
+    }
+    return -1;
+  }, [items]);
+
+  const moveHighlight = useCallback(
+    (from: number, delta: 1 | -1) => {
+      if (items.length === 0) return -1;
+      let next = from;
+      for (let count = 0; count < items.length; count += 1) {
+        next = (next + delta + items.length) % items.length;
+        if (!items[next].disabled) return next;
+      }
+      return from;
+    },
+    [items],
+  );
+
+  // No item is highlighted on open: unlike the select Dropdown there is
+  // no selected value to anchor on, so the first highlight comes only
+  // from hovering an item or navigating with the arrow keys. Callers
+  // opening from ArrowDown/ArrowUp on the trigger pass that first/last
+  // item explicitly.
+  const openMenu = useCallback(
+    (highlightIndex = -1) => {
+      if (disabled) return;
+      const trigger = triggerRef.current;
+      if (trigger) setPosition(measureActionMenu(trigger, items));
+      setHighlighted(highlightIndex);
+      setOpen(true);
+    },
+    [disabled, items, setOpen],
+  );
+
+  const closeMenu = useCallback(
+    (returnFocus = false) => {
+      setOpen(false);
+      if (returnFocus) triggerRef.current?.focus();
+    },
+    [setOpen],
+  );
+
+  const selectIndex = useCallback(
+    (index: number) => {
+      const item = items[index];
+      if (!item || item.disabled) return;
+      // Return focus to the trigger first, so a dialog opened by the
+      // action returns focus here when it closes.
+      closeMenu(true);
+      item.onSelect();
+    },
+    [items, closeMenu],
+  );
+
+  // Keep the menu anchored while open (scrolling list, modal entrance
+  // transform); mirrors the Dropdown re-measure loop.
+  useLayoutEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    let lastRectKey = "";
+    const update = (force = false) => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const rectKey = `${rect.top}:${rect.left}:${rect.width}:${rect.height}:${rect.right}`;
+      if (force || rectKey !== lastRectKey) {
+        lastRectKey = rectKey;
+        setPosition(measureActionMenu(trigger, items));
+      }
+    };
+    update(true);
+    const loop = () => {
+      update();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    const onScrollOrResize = () => update(true);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+    };
+  }, [open, items]);
+
+  // Outside click and Escape close the menu without closing hosting modals.
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("touchstart", onPointerDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("touchstart", onPointerDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, setOpen]);
+
+  // Move keyboard focus into the menu while it is open so arrows and
+  // Enter work without tabbing through every item.
+  useEffect(() => {
+    if (open && mounted) menuRef.current?.focus({ preventScroll: true });
+  }, [open, mounted]);
+
+  // Keep the highlighted item in view while navigating.
+  useEffect(() => {
+    if (!open || highlighted < 0) return;
+    menuRef.current
+      ?.querySelector(`[data-action-menu-index="${highlighted}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [open, highlighted]);
+
+  const onTriggerKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) {
+        openMenu(event.key === "ArrowUp" ? lastEnabled() : firstEnabled());
+      } else {
+        setHighlighted((prev) => moveHighlight(prev, event.key === "ArrowDown" ? 1 : -1));
+      }
+    }
+  };
+
+  const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setHighlighted((prev) => moveHighlight(prev, 1));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setHighlighted((prev) => moveHighlight(prev, -1));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setHighlighted(firstEnabled());
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setHighlighted(lastEnabled());
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (highlighted >= 0) selectIndex(highlighted);
+    } else if (event.key === "Tab") {
+      setOpen(false);
+    }
+  };
+
+  const highlightedId = highlighted >= 0 ? `${menuId}-item-${highlighted}` : undefined;
+
+  return (
+    <div ref={rootRef} className={cn("relative shrink-0", className)}>
+      <button
+        ref={triggerRef}
+        id={triggerId}
+        type="button"
+        disabled={disabled}
+        aria-label={ariaLabel}
+        title={title ?? ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={mounted ? menuId : undefined}
+        onClick={(event) => {
+          // Rows treat button clicks as their own; never select the row.
+          event.stopPropagation();
+          if (open) closeMenu();
+          else openMenu();
+        }}
+        onKeyDown={onTriggerKeyDown}
+        className={cn(
+          "flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
+          triggerClassName,
+        )}
+      >
+        {orientation === "horizontal" ? (
+          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+        ) : (
+          <MoreVertical className="h-4 w-4" aria-hidden="true" />
+        )}
+      </button>
+
+      {mounted &&
+        position &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            id={menuId}
+            role="menu"
+            aria-labelledby={triggerId}
+            aria-activedescendant={highlightedId}
+            tabIndex={-1}
+            onKeyDown={onMenuKeyDown}
+            // The menu is portalled; keep keyboard focus in it while open so
+            // arrow keys work without extra tab stops on every item.
+            onMouseDown={(event) => event.preventDefault()}
+            className={cn(
+              "corner-outer-md corner-gap-15 fixed z-[120] overflow-x-hidden rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
+              closing ? "animate-dropdown-out pointer-events-none" : "animate-dropdown-in",
+              menuClassName,
+            )}
+            style={{
+              left: position.left,
+              top: position.top,
+              width: position.width,
+              maxHeight: position.maxHeight,
+              overflowY: position.scrollable ? "auto" : "hidden",
+              transformOrigin: position.placement === "above" ? "bottom center" : "top center",
+            }}
+          >
+            {items.length === 0 ? (
+              <div className="px-2.5 py-2 text-xs text-[var(--c-ink-3)]">No actions</div>
+            ) : (
+              items.map((item, index) => {
+                const isHighlighted = index === highlighted;
+                return (
+                  <button
+                    key={item.id}
+                    id={`${menuId}-item-${index}`}
+                    type="button"
+                    role="menuitem"
+                    aria-disabled={item.disabled || undefined}
+                    data-action-menu-index={index}
+                    disabled={item.disabled}
+                    onMouseEnter={() => {
+                      if (!item.disabled) setHighlighted(index);
+                    }}
+                    onClick={(event) => {
+                      // Portalled clicks bubble through the React tree to
+                      // hosting rows; keep the selection to this action.
+                      event.stopPropagation();
+                      selectIndex(index);
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-concentric px-2.5 py-2 text-left text-[13px] transition-colors",
+                      item.disabled
+                        ? "cursor-not-allowed text-[var(--c-ink-3)] opacity-50"
+                        : "cursor-pointer text-[var(--c-ink)]",
+                      isHighlighted && !item.disabled && "bg-[var(--c-hover)]",
+                      item.destructive &&
+                        !item.disabled &&
+                        "text-red-600 hover:bg-red-500/10 dark:text-red-400",
+                    )}
+                  >
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
                   </button>
                 );
               })
