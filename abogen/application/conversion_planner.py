@@ -25,6 +25,7 @@ from abogen.domain.intro_outro import resolve_intro, resolve_outro
 from abogen.domain.metadata_extraction import extract_metadata_for_file
 from abogen.domain.metadata_merge import merge_metadata
 from abogen.domain.voice_markers import split_text_by_voice_markers
+from abogen.text_extractor import ExtractedChapter, ExtractionResult, extract_from_path
 
 
 def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
@@ -43,22 +44,38 @@ def build_conversion_plan(request: ConversionRequest) -> ConversionPlan:
     Raises:
         ValueError: If request is invalid (no source, no chapters, etc.)
     """
-    # 1. Extract and validate source
-    source_text = _extract_source_text(request)
-    if not source_text or not source_text.strip():
-        raise ValueError("No text content to convert")
+    # 1–3. Use edited chapters when available. EPUB archives require extraction.
+    extraction = None
+    path = request.source_path
+    if request.epub3_export and path and path.suffix.lower() == ".epub" and not request.direct_text:
+        overrides = request.chapter_chunk.chapter_overrides if request.chapter_chunk else []
+        if overrides and all(isinstance(c, dict) and c.get("text") is not None for c in overrides):
+            raw_chapters = [(c.get("title", ""), c["text"], request.voice) for c in overrides]
+            metadata = dict(request.metadata_tags)
+        else:
+            source = extract_from_path(path)
+            raw_chapters = [(c.title, c.text, request.voice) for c in source.chapters]
+            metadata = merge_metadata(source.metadata, request.metadata_tags)
+    else:
+        source_text = _extract_source_text(request)
+        if not source_text or not source_text.strip():
+            raise ValueError("No text content to convert")
 
-    # 2. Extract metadata
-    metadata, extraction = _extract_metadata(request)
-
-    # 3. Parse chapters
-    raw_chapters = _parse_chapters(source_text, request)
+        metadata, extraction = _extract_metadata(request)
+        raw_chapters = _parse_chapters(source_text, request)
 
     # 4. Apply chapter selection/overrides
     selected_chapters = _apply_selection(raw_chapters, request)
 
     # 5. Build segments for each chapter
     chapters = _build_chapters(selected_chapters, request)
+
+    # Overlay indices refer to the selected chapters in narration order.
+    if request.epub3_export:
+        extraction = ExtractionResult(
+            chapters=[ExtractedChapter(c.title, c.body_text) for c in chapters],
+            metadata=metadata,
+        )
 
     # 6. Build intro/outro
     intro, outro = _build_intro_outro(metadata, request)
@@ -165,8 +182,6 @@ def _apply_selection(
     raw_chapters: List[Tuple[str, str, str]], request: ConversionRequest
 ) -> List[Tuple[str, str, str]]:
     """Apply chapter selection and overrides."""
-    from abogen.text_extractor import ExtractedChapter
-
     # Convert to ExtractedChapter objects for auto_select_relevant_chapters
     extracted = [
         ExtractedChapter(title=title, text=text)
@@ -176,7 +191,9 @@ def _apply_selection(
     # If user specified chapters, apply overrides
     chapter_chunk = request.chapter_chunk
     if chapter_chunk and chapter_chunk.chapter_overrides:
-        selected, _, diagnostics = apply_chapter_overrides(extracted, chapter_chunk.chapter_overrides)
+        selected, _, _ = apply_chapter_overrides(extracted, chapter_chunk.chapter_overrides)
+        if request.epub3_export and not selected:
+            raise ValueError("No chapters selected for EPUB 3 export")
         if selected:
             # Map back to (title, text, voice) tuples
             result = []
