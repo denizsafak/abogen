@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
   Cloud,
+  Download,
   Layers,
   Loader2,
   Mic,
@@ -17,15 +20,31 @@ import {
   Square,
   Star,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
-import { api, type ProviderDescriptor } from "../../api/client";
+import {
+  api,
+  type ClonedVoiceRecord,
+  type DesignedVoiceRecord,
+  type ProviderDescriptor,
+} from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Dropdown, Input, ListRow, SegmentedControl, cn, useDialog } from "../ui";
+import {
+  ActionMenu,
+  Button,
+  Dropdown,
+  Input,
+  ListRow,
+  SegmentedControl,
+  cn,
+  useDialog,
+} from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
+import { NoPresetVoicesNotice } from "./NoPresetVoicesNotice";
 import {
   ApiVoiceBadge,
   CustomMixLabel,
@@ -37,6 +56,7 @@ import {
   extractAvailableLanguages,
   groupAndFilterVoices,
   isApiProvider,
+  isPlaceholderVoice,
   isVoiceSelected,
   makeVoiceKey,
   providerSupportsCapability,
@@ -59,8 +79,19 @@ export interface VoiceCatalogProps {
   onSelectVoice?: (voice: EnrichedVoiceItem) => void;
   onToggleFavorite?: (voiceKey: string) => void;
   onOpenVoiceMixer?: (profileName?: string) => void;
-  onOpenVoiceCloner?: (provider: ProviderDescriptor) => void;
-  onOpenVoiceDesigner?: (provider: ProviderDescriptor) => void;
+  /**
+   * Opens the model-specific cloner. `initialVoice` is set when the caller
+   * asked to replace a saved clone's reference sample.
+   */
+  onOpenVoiceCloner?: (
+    provider: ProviderDescriptor,
+    initialVoice?: ClonedVoiceRecord | null,
+  ) => void;
+  /** Opens the model-specific designer; `initialVoice` edits a saved voice. */
+  onOpenVoiceDesigner?: (
+    provider: ProviderDescriptor,
+    initialVoice?: DesignedVoiceRecord | null,
+  ) => void;
   onDeleteProfile?: (profileName: string) => void;
   onConfigureProvider?: (provider: ProviderDescriptor) => void;
   className?: string;
@@ -108,8 +139,9 @@ export function VoiceCatalog({
   className,
 }: VoiceCatalogProps) {
   const navigate = useNavigate();
-  const { confirm } = useDialog();
-  const { error: toastError } = useToast();
+  const queryClient = useQueryClient();
+  const { confirm, prompt } = useDialog();
+  const { success, error: toastError } = useToast();
   const { values: settingValues } = useSettings();
   const appLanguage = String(settingValues.language || "en-US");
   const {
@@ -118,9 +150,10 @@ export function VoiceCatalog({
     error: previewError,
     stage,
     structuredError,
+    errorId,
     togglePreview,
     retryWithCpuFallback,
-    clearError,
+    consumeError,
   } = useVoicePreview();
   const [search, setSearch] = useState("");
   const [languageFilter, setLanguageFilter] = useState("all");
@@ -176,24 +209,41 @@ export function VoiceCatalog({
   // dropdown in each group header, using the shared Dropdown component).
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
 
-  // Unstructured failures (transport, playback) fall back to one short toast.
-  // Structured engine failures are handled below with the action they carry.
-  useEffect(() => {
-    if (previewError && !structuredError) {
-      toastError(STRINGS.voices.previewError, { description: previewError });
-      clearError();
-    }
-  }, [previewError, structuredError, toastError, clearError]);
+  // Saved clones carry the record the replace-sample flow needs; the catalog
+  // also manages them in place through the row action menu.
+  const { data: clonesData } = useQuery({
+    queryKey: ["cloned-voices"],
+    queryFn: api.getClonedVoices,
+    staleTime: 30_000,
+  });
 
+  // One failed preview produces at most one toast: consumeError() claims the
+  // ticket synchronously, so StrictMode mounts or a second panel get false.
   // Structured engine failures carry the action the user can take: install
-  // the missing weights, confirm the slower CPU retry, or a plain message.
+  // the missing weights, repair the runtime, or confirm the slower CPU retry.
   useEffect(() => {
-    if (!structuredError) return;
+    if (!previewError && !structuredError) return;
+    if (!consumeError(errorId)) return;
+    if (!structuredError) {
+      toastError(STRINGS.voices.previewError, {
+        description: previewError ?? undefined,
+      });
+      return;
+    }
     const failure = structuredError;
-    clearError();
+    // The real engine text (gpu_error) is far more useful than the generic
+    // summary when a GPU attempt fails, so always prefer it when present.
+    const detail = failure.gpuError || failure.message;
+    if (failure.action?.type === "repair_runtime") {
+      toastError("This model needs a quick repair", {
+        description: detail,
+        action: { label: "Open Models", onClick: () => navigate("/models") },
+      });
+      return;
+    }
     if (failure.code === "variant_not_installed" || failure.code === "model_not_installed") {
       toastError("This voice needs a model that is not installed", {
-        description: failure.message,
+        description: detail,
         action: { label: "Open Models", onClick: () => navigate("/models") },
       });
       return;
@@ -207,7 +257,7 @@ export function VoiceCatalog({
       void (async () => {
         const ok = await confirm({
           title: "Run this preview on the CPU?",
-          description: `This GPU attempt failed. ${estimate} Run on CPU?`,
+          description: `This GPU attempt failed: ${detail} ${estimate} Run on CPU?`,
           confirmLabel: "Run on CPU",
           cancelLabel: "Not now",
         });
@@ -225,8 +275,17 @@ export function VoiceCatalog({
             : failure.code === "invalid_input"
               ? "This voice request was rejected"
               : "Could not play voice sample";
-    toastError(title, { description: failure.message });
-  }, [structuredError, clearError, toastError, navigate, confirm, retryWithCpuFallback]);
+    toastError(title, { description: detail });
+  }, [
+    previewError,
+    structuredError,
+    errorId,
+    consumeError,
+    toastError,
+    navigate,
+    confirm,
+    retryWithCpuFallback,
+  ]);
 
   const favoriteSet = useMemo(() => new Set(favoriteVoices), [favoriteVoices]);
 
@@ -328,6 +387,190 @@ export function VoiceCatalog({
     const next = !isExpanded;
     setExpandedMap((prev) => ({ ...prev, [provider.id]: next }));
     if (next) warmUpProvider(provider);
+  };
+
+  // Saved clones and designed voices belong to one model. Their row menu
+  // keeps management where the voice is used, never in a separate studio.
+  const invalidateClones = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
+    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+  };
+
+  const invalidateDesigned = async (providerId: string) => {
+    await queryClient.invalidateQueries({ queryKey: ["designed-voices", providerId] });
+    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+  };
+
+  const cloneIdOf = (voice: EnrichedVoiceItem) => voice.id.replace(/^clone:/, "");
+  const designedIdOf = (voice: EnrichedVoiceItem) => voice.id.replace(/^design:/, "");
+
+  const handleRenameClone = async (voice: EnrichedVoiceItem) => {
+    const next = await prompt({
+      title: `Rename "${voice.display_name || voice.id}"`,
+      description: "The reference clip and transcript stay exactly as they are.",
+      inputLabel: "Voice name",
+      confirmLabel: "Rename",
+    });
+    const clean = (next ?? "").trim();
+    if (!clean || clean === voice.display_name) return;
+    try {
+      const res = await api.updateClonedVoice(cloneIdOf(voice), { name: clean });
+      await invalidateClones();
+      success(`Renamed to "${res.voice.name}".`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to rename cloned voice");
+    }
+  };
+
+  const handleReplaceCloneSample = (
+    provider: ProviderDescriptor,
+    voice: EnrichedVoiceItem,
+  ) => {
+    if (!onOpenVoiceCloner) return;
+    const record =
+      (clonesData?.voices ?? []).find((clone) => clone.id === cloneIdOf(voice)) ?? null;
+    if (!record) {
+      toastError("Could not open this cloned voice", {
+        description: "Try again in a moment.",
+      });
+      return;
+    }
+    onOpenVoiceCloner(provider, record);
+  };
+
+  const handleDuplicateClone = async (voice: EnrichedVoiceItem) => {
+    try {
+      const res = await api.duplicateClonedVoice(cloneIdOf(voice));
+      await invalidateClones();
+      success(`Duplicated "${voice.display_name}" as "${res.voice.name}".`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to duplicate cloned voice");
+    }
+  };
+
+  const handleExportClone = (voice: EnrichedVoiceItem) => {
+    const link = document.createElement("a");
+    link.href = api.clonedVoiceAudioUrl(cloneIdOf(voice));
+    link.download = `${cloneIdOf(voice)}.wav`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const handleDeleteClone = async (voice: EnrichedVoiceItem) => {
+    const ok = await confirm({
+      title: `Delete cloned voice "${voice.display_name}"?`,
+      description:
+        "This removes the reference audio clip from local disk. Existing audiobooks are untouched.",
+      confirmLabel: "Delete voice",
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteClonedVoice(cloneIdOf(voice));
+      await invalidateClones();
+      success(`Removed cloned voice "${voice.display_name}".`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to delete cloned voice");
+    }
+  };
+
+  const loadDesignedRecord = async (
+    provider: ProviderDescriptor,
+    voice: EnrichedVoiceItem,
+  ): Promise<DesignedVoiceRecord | null> => {
+    try {
+      const res = await api.getDesignedVoices(provider.id);
+      return res.voices.find((record) => record.id === designedIdOf(voice)) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleRenameDesigned = async (
+    provider: ProviderDescriptor,
+    voice: EnrichedVoiceItem,
+  ) => {
+    const next = await prompt({
+      title: `Rename "${voice.display_name || voice.id}"`,
+      description: "The voice description and seed stay exactly as they are.",
+      inputLabel: "Voice name",
+      confirmLabel: "Rename",
+    });
+    const clean = (next ?? "").trim();
+    if (!clean || clean === voice.display_name) return;
+    const record = await loadDesignedRecord(provider, voice);
+    if (!record) {
+      toastError("Could not open this designed voice", {
+        description: "Try again in a moment.",
+      });
+      return;
+    }
+    try {
+      await api.saveDesignedVoice({
+        provider_id: record.provider_id || provider.id,
+        voice_id: record.id,
+        name: clean,
+        instruct: record.instruct,
+        language_mode: record.language_mode,
+        attributes: record.attributes,
+        seed: record.seed ?? null,
+        variant_id: record.variant_id,
+        takes_history: record.takes_history,
+      });
+      await invalidateDesigned(provider.id);
+      success(`Renamed to "${clean}".`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to rename designed voice");
+    }
+  };
+
+  const handleEditDesigned = async (
+    provider: ProviderDescriptor,
+    voice: EnrichedVoiceItem,
+  ) => {
+    if (!onOpenVoiceDesigner) return;
+    const record = await loadDesignedRecord(provider, voice);
+    if (!record) {
+      toastError("Could not open this designed voice", {
+        description: "Try again in a moment.",
+      });
+      return;
+    }
+    onOpenVoiceDesigner(provider, record);
+  };
+
+  const handleDuplicateDesigned = async (
+    provider: ProviderDescriptor,
+    voice: EnrichedVoiceItem,
+  ) => {
+    try {
+      const res = await api.duplicateDesignedVoice(designedIdOf(voice));
+      await invalidateDesigned(provider.id);
+      success(`Duplicated "${voice.display_name}" as "${res.voice.name}".`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to duplicate designed voice");
+    }
+  };
+
+  const handleDeleteDesigned = async (
+    provider: ProviderDescriptor,
+    voice: EnrichedVoiceItem,
+  ) => {
+    const ok = await confirm({
+      title: `Delete designed voice "${voice.display_name}"?`,
+      description: "The saved voice and its description will be permanently deleted.",
+      confirmLabel: "Delete voice",
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteDesignedVoice(designedIdOf(voice));
+      await invalidateDesigned(provider.id);
+      success(`Removed designed voice "${voice.display_name}".`);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to delete designed voice");
+    }
   };
 
   return (
@@ -452,16 +695,36 @@ export function VoiceCatalog({
               group.provider,
               "voice_design",
             );
-            // Engines that only clone from a reference recording advertise a
-            // placeholder "voice"; it is a notice, never a selectable voice.
-            const referenceOnlyVoice = group.voices.find(
-              (voice) =>
-                (voice.display_name || voice.id || "").trim() ===
-                "Reference Voice Required",
+            // The notice keys off what the model declares, not off the ready
+            // variant: a clone-only engine whose runtime is not ready yet must
+            // still explain itself and offer setup.
+            const declaresCloning =
+              (group.provider.capabilities ?? []).includes("voice_cloning") ||
+              (group.provider.all_capabilities ?? []).includes("voice_cloning") ||
+              (group.provider.variants ?? []).some((variant) =>
+                (variant.capabilities ?? []).includes("voice_cloning"),
+              );
+            const variants = group.provider.variants ?? [];
+            // Weights without a finished runtime are not usable yet, so only a
+            // ready variant counts as set up.
+            const isSetUp =
+              variants.length === 0 ||
+              variants.some((variant) => variant.ready ?? variant.installed);
+            // Placeholder entries never reach a group (groupAndFilterVoices
+            // drops them), so every row here is a real voice.
+            const visibleVoices = group.voices;
+            const providerVoices = (group.provider.voices ?? []).filter(
+              (voice) => !isPlaceholderVoice(voice),
             );
-            const visibleVoices = referenceOnlyVoice
-              ? group.voices.filter((voice) => voice !== referenceOnlyVoice)
-              : group.voices;
+            const hasPresetRows = providerVoices.some(
+              (voice) =>
+                !voice.id.startsWith("clone:") && !voice.id.startsWith("design:"),
+            );
+            const hasCloneRows = providerVoices.some((voice) =>
+              voice.id.startsWith("clone:"),
+            );
+            const showNoPresetNotice =
+              declaresCloning && !hasPresetRows && !hasCloneRows;
 
             return (
               <section key={pid} className="px-4 py-1 sm:px-5">
@@ -482,17 +745,19 @@ export function VoiceCatalog({
                       {isApi ? (
                         <Cloud className="h-3.5 w-3.5 text-[var(--c-api)]" />
                       ) : (
-                        <Cpu className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
+                        <Cpu className="h-3.5 w-3.5 text-[var(--c-local)]" />
                       )}
                     </span>
                     <div className="flex min-w-0 items-baseline gap-2">
                       <span className="min-w-0 truncate text-[13.5px] font-semibold text-[var(--c-ink)]">
                         {group.displayName}
                       </span>
-                      <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-[var(--c-ink-3)]">
-                        {group.voices.length}
-                        {group.voices.length !== group.totalVoices ? `/${group.totalVoices}` : ""}
-                      </span>
+                      {group.totalVoices > 0 && (
+                        <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-[var(--c-ink-3)]">
+                          {group.voices.length}
+                          {group.voices.length !== group.totalVoices ? `/${group.totalVoices}` : ""}
+                        </span>
+                      )}
                       {isApi && <ApiVoiceBadge />}
                     </div>
                   </button>
@@ -576,26 +841,25 @@ export function VoiceCatalog({
                 </div>
 
                 {/* Hairline Voice Rows (selected uses the sidebar nav active fill) */}
-                {isExpanded && referenceOnlyVoice && supportsCloning && (
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--c-border)] px-3 py-2 sm:ml-7">
-                    <p className="min-w-0 text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
-                      This model clones a voice from your own reference recording.
-                      Add one to use it.
-                    </p>
-                    {onOpenVoiceCloner && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => onOpenVoiceCloner(group.provider)}
-                      >
-                        Add reference voice
-                      </Button>
-                    )}
-                  </div>
-                )}
-
-                {isExpanded && visibleVoices.length > 0 && (
+                {isExpanded && (
                   <div className="space-y-1 pb-3 pl-5 sm:pl-7">
+                    {showNoPresetNotice && (
+                      <NoPresetVoicesNotice
+                        engineName={group.displayName}
+                        isSetUp={isSetUp}
+                        onSetUp={() => navigate("/models")}
+                        onCloneVoice={
+                          onOpenVoiceCloner
+                            ? () => onOpenVoiceCloner(group.provider)
+                            : undefined
+                        }
+                      />
+                    )}
+                    {!showNoPresetNotice && visibleVoices.length === 0 && (
+                      <p className="text-xs leading-relaxed text-[var(--c-ink-3)]">
+                        No voices available for this model yet.
+                      </p>
+                    )}
                     {visibleVoices.map((v) => {
                       const voiceKey = makeVoiceKey(v.providerId, v.id);
                       const isSelected = isVoiceSelected(
@@ -761,6 +1025,89 @@ export function VoiceCatalog({
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
+                            )}
+
+                            {v.id.startsWith("clone:") && (
+                              <div onClick={(e) => e.stopPropagation()}>
+                                <ActionMenu
+                                  ariaLabel={`Actions for "${v.display_name || v.id}"`}
+                                  triggerClassName="h-7 w-7 rounded-sm"
+                                  items={[
+                                    {
+                                      id: "rename",
+                                      label: "Rename",
+                                      icon: <Pencil className="h-3.5 w-3.5" />,
+                                      onSelect: () => void handleRenameClone(v),
+                                    },
+                                    {
+                                      id: "replace",
+                                      label: "Replace sample",
+                                      icon: <Upload className="h-3.5 w-3.5" />,
+                                      onSelect: () =>
+                                        handleReplaceCloneSample(group.provider, v),
+                                    },
+                                    {
+                                      id: "duplicate",
+                                      label: "Duplicate",
+                                      icon: <Copy className="h-3.5 w-3.5" />,
+                                      onSelect: () => void handleDuplicateClone(v),
+                                    },
+                                    {
+                                      id: "export",
+                                      label: "Export WAV",
+                                      icon: <Download className="h-3.5 w-3.5" />,
+                                      onSelect: () => handleExportClone(v),
+                                    },
+                                    {
+                                      id: "delete",
+                                      label: "Delete",
+                                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                                      destructive: true,
+                                      onSelect: () => void handleDeleteClone(v),
+                                    },
+                                  ]}
+                                />
+                              </div>
+                            )}
+
+                            {v.id.startsWith("design:") && (
+                              <div onClick={(e) => e.stopPropagation()}>
+                                <ActionMenu
+                                  ariaLabel={`Actions for "${v.display_name || v.id}"`}
+                                  triggerClassName="h-7 w-7 rounded-sm"
+                                  items={[
+                                    {
+                                      id: "rename",
+                                      label: "Rename",
+                                      icon: <Pencil className="h-3.5 w-3.5" />,
+                                      onSelect: () =>
+                                        void handleRenameDesigned(group.provider, v),
+                                    },
+                                    {
+                                      id: "edit",
+                                      label: "Edit",
+                                      icon: <Sparkles className="h-3.5 w-3.5" />,
+                                      onSelect: () =>
+                                        void handleEditDesigned(group.provider, v),
+                                    },
+                                    {
+                                      id: "duplicate",
+                                      label: "Duplicate",
+                                      icon: <Copy className="h-3.5 w-3.5" />,
+                                      onSelect: () =>
+                                        void handleDuplicateDesigned(group.provider, v),
+                                    },
+                                    {
+                                      id: "delete",
+                                      label: "Delete",
+                                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                                      destructive: true,
+                                      onSelect: () =>
+                                        void handleDeleteDesigned(group.provider, v),
+                                    },
+                                  ]}
+                                />
+                              </div>
                             )}
 
                             {onToggleFavorite && (

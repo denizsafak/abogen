@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from abogen.adapters.http.runtime import AppRuntime
@@ -20,6 +20,7 @@ from abogen.domain.custom_models import (
     save_custom_model,
 )
 from abogen.domain.engine_manifest import default_variant, get_engine
+from abogen.domain.model_paths import validate_model_folder
 from abogen.application.voice_preview import clear_preview_pipelines
 
 router = APIRouter(prefix="/api/models", tags=["models"])
@@ -37,6 +38,31 @@ class CapabilityPreferenceRequest(BaseModel):
 class UnloadModelsRequest(BaseModel):
     engine_id: str = ""
     variant_id: str = ""
+
+
+class ModelInstallRequest(BaseModel):
+    target_folder: str = Field(default="", max_length=4000)
+
+
+class StorageFolderRequest(BaseModel):
+    path: str = Field(default="", max_length=4000)
+
+
+class StorageMoveRequest(BaseModel):
+    variant_id: str = Field(default="", max_length=200)
+    target_folder: str = Field(default="", max_length=4000)
+
+
+def _storage_path(runtime: AppRuntime, raw: str) -> str:
+    """Jail, validate and normalize a user-supplied storage folder."""
+    candidate = resolve_allowed_path(raw, runtime)
+    info = validate_model_folder(str(candidate))
+    if not info["ok"]:
+        raise HTTPException(
+            status_code=400,
+            detail=info["error"] or "The storage folder is not usable.",
+        )
+    return str(info["path"])
 
 
 def _get_runtime(request: Request) -> AppRuntime:
@@ -162,8 +188,76 @@ def engines_catalog(request: Request) -> dict:
     return _catalog_payload(_get_runtime(request))
 
 
+# -- model storage folders -------------------------------------------------
+
+
+@router.get("/storage")
+def get_model_storage(request: Request) -> dict:
+    return _get_runtime(request).engine_service.list_storage_folders()
+
+
+@router.post("/storage/folders")
+def add_model_storage_folder(
+    payload: StorageFolderRequest, request: Request
+) -> dict:
+    runtime = _get_runtime(request)
+    path = _storage_path(runtime, payload.path)
+    result = runtime.engine_service.add_storage_folder(path)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result)
+    return result
+
+
+@router.delete("/storage/folders")
+def remove_model_storage_folder(
+    request: Request,
+    payload: Optional[StorageFolderRequest] = None,
+    path: Optional[str] = Query(default=None, max_length=4000),
+) -> dict:
+    runtime = _get_runtime(request)
+    raw = (payload.path if payload is not None else "") or path or ""
+    if not raw.strip():
+        raise HTTPException(status_code=400, detail="A storage folder is required.")
+    resolved = str(resolve_allowed_path(raw, runtime))
+    result = runtime.engine_service.remove_storage_folder(resolved)
+    if not result.get("ok"):
+        status = 404 if "not registered" in str(result.get("message", "")) else 400
+        raise HTTPException(status_code=status, detail=result)
+    return result
+
+
+@router.put("/storage/active")
+def set_active_model_storage(
+    payload: StorageFolderRequest, request: Request
+) -> dict:
+    runtime = _get_runtime(request)
+    path = _storage_path(runtime, payload.path)
+    result = runtime.engine_service.set_active_storage_folder(path)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result)
+    return result
+
+
+@router.post("/storage/move")
+def move_model_storage(payload: StorageMoveRequest, request: Request) -> dict:
+    runtime = _get_runtime(request)
+    variant_id = (payload.variant_id or "").strip()
+    if not variant_id:
+        raise HTTPException(status_code=400, detail="A model id is required.")
+    path = _storage_path(runtime, payload.target_folder)
+    result = runtime.engine_service.start_move_variant(variant_id, path)
+    if not result.get("started"):
+        status = 404 if "Unknown model" in str(result.get("message", "")) else 409
+        raise HTTPException(status_code=status, detail=result)
+    return result
+
+
 @router.post("/variants/{variant_id}/install")
-def install_variant(variant_id: str, request: Request) -> dict:
+def install_variant(
+    variant_id: str,
+    request: Request,
+    payload: Optional[ModelInstallRequest] = None,
+) -> dict:
     runtime = _get_runtime(request)
     record = runtime.engine_service.store.get_record(variant_id)
     engine_id = record.engine_id if record is not None else ""
@@ -175,7 +269,12 @@ def install_variant(variant_id: str, request: Request) -> dict:
             raise HTTPException(status_code=404, detail=f"Unknown model: {variant_id}")
         engine_id = pair[0].id
     _require_license(runtime, engine_id, variant_id)
-    result = runtime.engine_service.start_install(variant_id)
+    target_folder = ""
+    if payload is not None and payload.target_folder.strip():
+        target_folder = _storage_path(runtime, payload.target_folder)
+    result = runtime.engine_service.start_install(
+        variant_id, target_folder=target_folder or None
+    )
     if not result.get("started") and not result.get("already_installed"):
         status = 409 if result.get("incompatible") else 400
         if "already has an install running" in str(result.get("message", "")):

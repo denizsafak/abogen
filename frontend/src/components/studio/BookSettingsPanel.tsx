@@ -1,12 +1,16 @@
 import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Loader2, Play, Square } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-import { useVoicePreview } from "../../lib/voicePreviewPlayer";
+import {
+  useVoicePreview,
+  type VoicePreviewStructuredError,
+} from "../../lib/voicePreviewPlayer";
 import { SettingsField, SettingsGroupHeading } from "../settings/SettingsField";
 import { RestoreDefaultButton, Select, cn } from "../ui";
 import {
@@ -68,6 +72,37 @@ export interface BookSettingsPanelProps {
   onOpenVoicePicker: () => void;
 }
 
+/** Plain toast title for one structured preview failure. */
+function previewFailureTitle(failure: VoicePreviewStructuredError): string {
+  switch (failure.code) {
+    case "variant_not_installed":
+    case "model_not_installed":
+      return "This voice needs a model that is not installed";
+    case "gpu_fallback_required":
+      return "This preview needs the CPU";
+    case "out_of_memory":
+      return "Not enough memory for this voice";
+    case "gpu_busy":
+      return "The GPU is busy with another job";
+    case "kernel_missing":
+      return "This engine is missing a required component";
+    case "invalid_input":
+      return "This voice request was rejected";
+    default:
+      return STRINGS.voices.previewError;
+  }
+}
+
+/**
+ * Failure message plus the raw GPU error the engine reported, so a repair
+ * decision carries the real cause instead of a generic summary.
+ */
+function previewFailureDescription(failure: VoicePreviewStructuredError): string {
+  const gpuError = failure.gpuError?.trim();
+  if (!gpuError || failure.message.includes(gpuError)) return failure.message;
+  return `${failure.message} (${gpuError})`;
+}
+
 function FieldHeader({
   label,
   customized,
@@ -113,6 +148,7 @@ export function BookSettingsPanel({
   onOpenVoicePicker,
 }: BookSettingsPanelProps) {
   const { error: toastError } = useToast();
+  const navigate = useNavigate();
   const { schemaByKey, categories } = useSettings();
   const categoryTitle = (key: string, fallback: string) => categories[key] ?? fallback;
   const settingLabel = (key: string, fallback: string) =>
@@ -121,17 +157,62 @@ export function BookSettingsPanel({
     playingKey,
     loadingKey,
     error: previewError,
+    structuredError,
+    errorId,
     togglePreview,
     stopPreview,
-    clearError,
+    consumeError,
+    retryWithCpuFallback,
   } = useVoicePreview();
 
+  // One failed preview produces at most ONE toast across the app: the first
+  // consumer to claim the ticket wins, and the controller clears the error
+  // synchronously, so a StrictMode remount or a second mounted panel gets
+  // false for the same errorId instead of repeating the toast. Structured
+  // failures carry their own action (install weights, repair the runtime,
+  // retry on the CPU); plain failures keep the generic message.
   useEffect(() => {
-    if (previewError) {
-      toastError(STRINGS.voices.previewError, { description: previewError });
-      clearError();
+    if (!previewError && !structuredError) return;
+    if (!consumeError(errorId)) return;
+    if (structuredError) {
+      const failure = structuredError;
+      const description = previewFailureDescription(failure);
+      if (
+        failure.code === "variant_not_installed" ||
+        failure.code === "model_not_installed" ||
+        failure.action?.type === "repair_runtime"
+      ) {
+        toastError(previewFailureTitle(failure), {
+          description,
+          action: { label: "Open Models", onClick: () => navigate("/models") },
+        });
+        return;
+      }
+      if (failure.code === "gpu_fallback_required") {
+        toastError(previewFailureTitle(failure), {
+          description,
+          action: {
+            label: "Run on CPU",
+            onClick: () => void retryWithCpuFallback(),
+          },
+        });
+        return;
+      }
+      toastError(previewFailureTitle(failure), { description });
+      return;
     }
-  }, [previewError, toastError, clearError]);
+    toastError(STRINGS.voices.previewError, {
+      description: previewError ?? undefined,
+    });
+  }, [
+    previewError,
+    structuredError,
+    errorId,
+    consumeError,
+    toastError,
+    navigate,
+    retryWithCpuFallback,
+  ]);
 
   const activeProvider = providers.find((p) => p.id === options.tts_provider);
   const activeVoice = activeProvider?.voices?.find(

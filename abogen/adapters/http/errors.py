@@ -23,6 +23,7 @@ from abogen.tts_plugin.errors import (
     GpuFallbackRequiredError,
     InvalidInputError,
     KernelMissingError,
+    ModelLoadError,
     ModelNotFoundError,
     OutOfMemoryError,
 )
@@ -79,6 +80,50 @@ def _install_action(engine_id: str, variant_ids: List[str]) -> Dict[str, Any]:
     return action
 
 
+_RUNTIME_MISMATCH_MARKERS = (
+    "torchaudio",
+    "libtorch",
+    "undefined symbol",
+    "version mismatch",
+    "incompatible version",
+    "torch version",
+    "torch and torchaudio",
+    "no module named 'torch",
+    'no module named "torch',
+    "cannot import name",
+    "dll load failed",
+)
+
+
+def _repair_action(
+    exc: BaseException, message: str
+) -> Optional[Dict[str, Any]]:
+    """Offer a runtime repair button for torch / torchaudio import breakage."""
+    custom = getattr(exc, "fix_action", None)
+    if isinstance(custom, dict) and custom:
+        return custom
+    text = f"{message} {getattr(exc, 'gpu_error', '') or ''}".lower()
+    if not any(marker in text for marker in _RUNTIME_MISMATCH_MARKERS):
+        return None
+    action: Dict[str, Any] = {"type": "repair_runtime"}
+    engine_id = str(getattr(exc, "engine_id", "") or "")
+    if engine_id:
+        action["engine_id"] = engine_id
+    return action
+
+
+def _retry_on_cpu_action(exc: BaseException) -> Dict[str, Any]:
+    """Build the CPU retry action, keeping the honest time estimate."""
+    custom = getattr(exc, "fix_action", None)
+    action: Dict[str, Any] = (
+        dict(custom) if isinstance(custom, dict) and custom else {"type": "retry_on_cpu"}
+    )
+    estimated = getattr(exc, "estimated_cpu_seconds", None)
+    if estimated is not None:
+        action.setdefault("estimated_cpu_seconds", float(estimated))
+    return action
+
+
 def map_tts_exception(exc: BaseException) -> Tuple[int, Dict[str, Any]]:
     """Return ``(status_code, payload)`` for a TTS engine exception.
 
@@ -117,22 +162,31 @@ def map_tts_exception(exc: BaseException) -> Tuple[int, Dict[str, Any]]:
         return 422, _payload(exc, code=KERNEL_MISSING, message=message)
 
     if isinstance(exc, OutOfMemoryError):
-        return 503, _payload(exc, code=OUT_OF_MEMORY, message=message)
+        return 503, _payload(
+            exc,
+            code=OUT_OF_MEMORY,
+            message=message,
+            action=_retry_on_cpu_action(exc),
+        )
 
     if isinstance(exc, GpuFallbackRequiredError):
-        estimated = getattr(exc, "estimated_cpu_seconds", None)
-        action: Dict[str, Any] = {"type": "retry_on_cpu"}
-        if estimated is not None:
-            action["estimated_cpu_seconds"] = float(estimated)
         return 409, _payload(
             exc,
             code=GPU_FALLBACK_REQUIRED,
             message=message,
-            action=action,
+            action=_retry_on_cpu_action(exc),
         )
 
     if isinstance(exc, GpuBusyError):
         return 503, _payload(exc, code=GPU_BUSY, message=message)
+
+    if isinstance(exc, ModelLoadError):
+        return 422, _payload(
+            exc,
+            code=ENGINE_ERROR,
+            message=message,
+            action=_repair_action(exc, message),
+        )
 
     if isinstance(exc, InvalidInputError) or isinstance(exc, ValueError):
         return 400, _payload(exc, code=INVALID_INPUT, message=message)

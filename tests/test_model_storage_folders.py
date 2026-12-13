@@ -1,0 +1,459 @@
+"""Configurable model storage folders: install, move, unavailable drives, jail.
+
+Each test uses temporary folders and a fake downloader. No network access and
+no real model weights are involved.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import pytest
+from fastapi.testclient import TestClient
+
+from abogen.adapters.http.app import create_api_app
+from abogen.adapters.http.runtime import AppRuntime, create_default_runtime
+from abogen.adapters.http.security import derive_session_value
+from abogen.application.engines.model_store import (
+    INSTALL_STATE_INSTALLED,
+    INSTALL_STATE_UNAVAILABLE,
+    UNAVAILABLE_FOLDER_REASON,
+    DownloadCancelled,
+    ModelStore,
+)
+from abogen.application.engines.runtime_manager import (
+    HardwareReport,
+    RuntimeManager,
+)
+from abogen.application.engines.service import EngineService
+from abogen.application.settings_service import SettingsService
+from abogen.domain.engine_manifest import get_engine, get_variant
+from abogen.domain.model_paths import validate_model_folder
+
+VARIANT_ID = "pocket-tts-b6369a24"
+TOKEN = "storage-test-token-0123456789abcdef"
+
+
+@pytest.fixture(autouse=True)
+def isolated_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep settings and Hugging Face homes inside the test folder."""
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf" / "hub"))
+    monkeypatch.delenv("ABOGEN_RUNTIMES_DIR", raising=False)
+    return settings
+
+
+def _hardware(tmp_path: Path) -> HardwareReport:
+    return HardwareReport(
+        system="linux",
+        machine="x86_64",
+        python_version="3.12.8",
+        cpu_count=8,
+        ram_gb=32.0,
+        disk_free_bytes=10**13,
+        uv_available=True,
+    )
+
+
+def _symlink_downloader(tmp_path: Path) -> Any:
+    """Fake downloader that returns a snapshot containing a symlink."""
+    counter = {"value": 0}
+
+    def downloader(
+        repo_id: str,
+        revision: Any,
+        patterns: Any,
+        token: Any,
+        cache_dir: Path,
+        progress: Any,
+        cancel: Any,
+    ) -> Path:
+        del repo_id, revision, patterns, token, cache_dir, cancel
+        counter["value"] += 1
+        root = tmp_path / "downloads" / f"snapshot-{counter['value']}"
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "model.safetensors").write_bytes(b"verified weights")
+        real = root / "real.bin"
+        real.write_bytes(b"linked payload")
+        (root / "linked.bin").symlink_to(real)
+        if progress is not None:
+            progress(0.5, "Downloading")
+        return root
+
+    return downloader
+
+
+def _store(tmp_path: Path, downloader: Any = None) -> ModelStore:
+    return ModelStore(
+        models_dir=tmp_path / "models",
+        downloader=downloader,
+        hash_on_install=True,
+    )
+
+
+def _iter_symlinks(root: Path) -> List[Path]:
+    return [path for path in root.rglob("*") if path.is_symlink()]
+
+
+def _write_settings_config(settings: Path, **values: Any) -> None:
+    (settings / "config.json").write_text(json.dumps(values), encoding="utf-8")
+
+
+def test_install_into_chosen_folder_is_symlink_free_and_recorded(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "Second Drive"
+    store = _store(tmp_path, downloader=_symlink_downloader(tmp_path))
+
+    state = store.install(VARIANT_ID, target_folder=folder)
+
+    assert state.state == INSTALL_STATE_INSTALLED
+    assert state.installed is True
+    assert Path(state.storage_folder) == folder.resolve()
+
+    record = store.get_record(VARIANT_ID)
+    assert record is not None
+    assert Path(record.folder_root) == folder.resolve()
+    assert Path(record.installed_path).is_relative_to(folder.resolve() / "weights")
+    assert Path(record.installed_path).is_relative_to(folder.resolve())
+
+    installs = folder / "abogen" / "installs.json"
+    assert installs.is_file()
+    payload = json.loads(installs.read_text(encoding="utf-8"))
+    assert [item["variant_id"] for item in payload["installs"]] == [VARIANT_ID]
+    assert payload["installs"][0]["folder_root"] == str(folder.resolve())
+
+    weights = folder / "weights"
+    assert _iter_symlinks(weights) == []
+    assert (Path(record.installed_path) / "linked.bin").read_bytes() == b"linked payload"
+    assert store.resolve_path("pocket_tts", VARIANT_ID) == Path(record.installed_path)
+    assert (folder / "tmp").is_dir()
+    assert state.to_dict()["storage_folder"] == str(folder.resolve())
+
+
+def test_storage_folder_management_and_catalog(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    runtime = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=store.models_dir,
+        hardware=_hardware(tmp_path),
+    )
+    values: Dict[str, Any] = {}
+    service = EngineService(
+        model_store=store,
+        runtime_manager=runtime,
+        settings_provider=lambda: dict(values),
+        settings_updater=lambda patch: values.update(patch),
+    )
+
+    first = tmp_path / "first drive"
+    second = tmp_path / "second-drive"
+    listed = service.list_storage_folders()
+    assert listed["folders"] == []
+    assert listed["model_storage_configured"] is False
+
+    added = service.add_storage_folder(str(first))
+    assert added["ok"] is True
+    assert values["model_folders"] == [str(first.resolve())]
+    assert values["active_model_folder"] == str(first.resolve())
+    assert values["model_storage_configured"] is True
+
+    service.add_storage_folder(str(second))
+    switched = service.set_active_storage_folder(str(second))
+    assert switched["ok"] is True
+    assert values["active_model_folder"] == str(second.resolve())
+
+    catalog = service.catalog()
+    assert catalog["active_model_folder"] == str(second.resolve())
+    assert catalog["model_storage_configured"] is True
+    assert str(second.resolve()) in catalog["storage_folders"]
+    assert catalog["models"]
+    assert all("storage_folder" in item for item in catalog["models"])
+
+    marker = first / "keep-me.bin"
+    marker.write_bytes(b"user data")
+    removed = service.remove_storage_folder(str(first))
+    assert removed["ok"] is True
+    assert values["model_folders"] == [str(second.resolve())]
+    assert marker.exists(), "removing a storage folder must never delete files"
+    assert service.list_storage_folders()["model_storage_configured"] is True
+
+    service.remove_storage_folder(str(second))
+    assert values["model_folders"] == []
+    assert values["active_model_folder"] == ""
+    assert values["model_storage_configured"] is False
+    assert second.exists(), "the folder itself is left on disk"
+
+
+def test_move_variant_copies_verifies_switches_and_cleans_old(
+    tmp_path: Path,
+) -> None:
+    source_folder = tmp_path / "source Drive"
+    target_folder = tmp_path / "target-drive"
+    store = _store(tmp_path, downloader=_symlink_downloader(tmp_path))
+    store.install(VARIANT_ID, target_folder=source_folder)
+    record = store.get_record(VARIANT_ID)
+    assert record is not None
+    old_path = Path(record.installed_path)
+    payload = (old_path / "model.safetensors").read_bytes()
+
+    progress: List[float] = []
+    state = store.move_variant(
+        VARIANT_ID,
+        target_folder,
+        progress=lambda ratio, message: progress.append(ratio),
+    )
+
+    assert state.state == INSTALL_STATE_INSTALLED
+    assert state.installed is True
+    moved = store.get_record(VARIANT_ID)
+    assert moved is not None
+    assert Path(moved.folder_root) == target_folder.resolve()
+    assert Path(moved.installed_path).is_relative_to(target_folder.resolve() / "weights")
+    assert (Path(moved.installed_path) / "model.safetensors").read_bytes() == payload
+    assert moved.files
+    assert progress and progress[-1] == pytest.approx(1.0)
+
+    source_records = json.loads(
+        (source_folder / "abogen" / "installs.json").read_text(encoding="utf-8")
+    )
+    assert source_records["installs"] == []
+    target_records = json.loads(
+        (target_folder / "abogen" / "installs.json").read_text(encoding="utf-8")
+    )
+    assert [item["variant_id"] for item in target_records["installs"]] == [VARIANT_ID]
+    assert not old_path.exists(), "the old app-owned copy is removed after verification"
+    assert list((target_folder / "tmp").glob(".move-*")) == []
+    assert store.resolve_path("pocket_tts", VARIANT_ID) == Path(moved.installed_path)
+    assert store.state_for(
+        get_engine("pocket_tts"),  # type: ignore[arg-type]
+        get_variant(VARIANT_ID)[1],  # type: ignore[index]
+    ).installed
+
+
+def test_cancelled_move_leaves_the_original_install_intact(tmp_path: Path) -> None:
+    source_folder = tmp_path / "source"
+    target_folder = tmp_path / "target"
+    store = _store(tmp_path, downloader=_symlink_downloader(tmp_path))
+    store.install(VARIANT_ID, target_folder=source_folder)
+    record = store.get_record(VARIANT_ID)
+    assert record is not None
+    old_path = Path(record.installed_path)
+
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(DownloadCancelled):
+        store.move_variant(
+            VARIANT_ID, target_folder, cancel_event=cancel
+        )
+
+    unchanged = store.get_record(VARIANT_ID)
+    assert unchanged is not None
+    assert Path(unchanged.folder_root) == source_folder.resolve()
+    assert Path(unchanged.installed_path) == old_path
+    assert (old_path / "model.safetensors").is_file()
+    assert not (target_folder / "weights" / "pocket_tts" / VARIANT_ID).exists()
+    staging = target_folder / "tmp"
+    assert not staging.exists() or list(staging.glob(".move-*")) == []
+
+
+def test_unplugged_folder_is_unavailable_then_recovers(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    folder = tmp_path / "removable-drive"
+    _write_settings_config(isolated_storage, model_folders=[str(folder)])
+    store = _store(tmp_path, downloader=_symlink_downloader(tmp_path))
+    store.install(VARIANT_ID, target_folder=folder)
+    engine = get_engine("pocket_tts")
+    variant = get_variant(VARIANT_ID)[1]  # type: ignore[index]
+    assert store.state_for(engine, variant).installed  # type: ignore[arg-type]
+
+    # A fresh store (simulating an app restart) knows the record from the
+    # primary mirror even after the drive is gone.
+    restarted = _store(tmp_path)
+    away = tmp_path / "drive-unplugged"
+    folder.rename(away)
+    unavailable = restarted.state_for(engine, variant)  # type: ignore[arg-type]
+    assert unavailable.state == INSTALL_STATE_UNAVAILABLE
+    assert unavailable.installed is False
+    assert unavailable.broken_reason == UNAVAILABLE_FOLDER_REASON
+    assert restarted.get_record(VARIANT_ID) is not None, "the record must be kept"
+
+    away.rename(folder)
+    recovered = restarted.state_for(engine, variant)  # type: ignore[arg-type]
+    assert recovered.state == INSTALL_STATE_INSTALLED
+    assert recovered.installed is True
+
+
+def test_free_space_check_rejects_a_too_small_target(tmp_path: Path) -> None:
+    folder = tmp_path / "tiny-drive"
+    result = validate_model_folder(str(folder), required_bytes=10**18)
+    assert result["ok"] is False
+    assert result["writable"] is True
+    assert "Not enough free space" in result["error"]
+
+
+def test_spaces_and_non_ascii_paths(tmp_path: Path) -> None:
+    folder = tmp_path / "Model Weights Ünïcode Folder"
+    store = _store(tmp_path, downloader=_symlink_downloader(tmp_path))
+
+    state = store.install(VARIANT_ID, target_folder=folder)
+
+    assert state.state == INSTALL_STATE_INSTALLED
+    record = store.get_record(VARIANT_ID)
+    assert record is not None
+    assert Path(record.installed_path).is_relative_to(folder.resolve())
+    assert (folder / "abogen" / "installs.json").is_file()
+    assert (Path(record.installed_path) / "model.safetensors").is_file()
+
+
+def _make_remote_runtime(
+    tmp_path: Path,
+) -> Tuple[AppRuntime, Dict[str, Any]]:
+    uploads = tmp_path / "uploads"
+    outputs = tmp_path / "outputs"
+    uploads.mkdir(parents=True, exist_ok=True)
+    outputs.mkdir(parents=True, exist_ok=True)
+    backing: Dict[str, Any] = {}
+
+    runtime = create_default_runtime(
+        db_path=tmp_path / "abogen.db",
+        uploads_dir=uploads,
+        outputs_dir=outputs,
+        fs_roots=[uploads, outputs],
+        local_machine=False,
+        host_mode="web",
+        auth_token=TOKEN,
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    runtime.settings_service = SettingsService(
+        load_fn=lambda: dict(backing),
+        save_fn=lambda cfg: backing.clear() or backing.update(cfg),
+    )
+    runtime.engine_service.set_settings_hooks(
+        provider=lambda: dict(backing),
+        updater=lambda patch: backing.update(patch),
+    )
+    return runtime, backing
+
+
+def test_remote_mode_storage_paths_are_jailed(tmp_path: Path) -> None:
+    runtime, backing = _make_remote_runtime(tmp_path)
+    app = create_api_app(runtime, static_dir=tmp_path / "no_static")
+    outside = tmp_path / "outside-drive"
+    outside.mkdir()
+    inside = tmp_path / "uploads" / "models"
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            client.cookies.set("abogen_session", derive_session_value(TOKEN))
+            headers = {"X-Abogen-Client": "1"}
+
+            denied = client.post(
+                "/api/models/storage/folders",
+                json={"path": str(outside)},
+                headers=headers,
+            )
+            assert denied.status_code == 403
+
+            allowed = client.post(
+                "/api/models/storage/folders",
+                json={"path": str(inside)},
+                headers=headers,
+            )
+            assert allowed.status_code == 200
+            assert allowed.json()["folder"] == str(inside.resolve())
+
+            listed = client.get("/api/models/storage")
+            assert listed.status_code == 200
+            assert listed.json()["active_model_folder"] == str(inside.resolve())
+
+            denied_active = client.put(
+                "/api/models/storage/active",
+                json={"path": str(outside)},
+                headers=headers,
+            )
+            assert denied_active.status_code == 403
+
+            denied_remove = client.request(
+                "DELETE",
+                "/api/models/storage/folders",
+                json={"path": str(outside)},
+                headers=headers,
+            )
+            assert denied_remove.status_code == 403
+
+            denied_move = client.post(
+                "/api/models/storage/move",
+                json={"variant_id": VARIANT_ID, "target_folder": str(outside)},
+                headers=headers,
+            )
+            assert denied_move.status_code == 403
+
+            denied_setting = client.patch(
+                "/api/settings",
+                json={"values": {"model_folders": [str(outside)]}},
+                headers=headers,
+            )
+            assert denied_setting.status_code == 403
+            assert backing.get("model_folders", []) != [str(outside)]
+    finally:
+        runtime.close()
+
+
+def test_remove_deletes_legacy_supertonic_cache_outside_models_dir(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from abogen.application.engines.model_store import INSTALL_STATE_NOT_INSTALLED
+
+    legacy_dir = tmp_path / "home" / ".cache" / "supertonic3"
+    onnx_dir = legacy_dir / "onnx"
+    onnx_dir.mkdir(parents=True)
+    (onnx_dir / "vocoder.onnx").write_bytes(b"fake-onnx-weights")
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SUPERTONIC_CACHE_DIR", str(legacy_dir))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "home" / ".cache"))
+    store = _store(tmp_path)
+
+    engine = get_engine("supertonic")
+    variant = get_variant("supertonic-3")[1]  # type: ignore[index]
+    assert engine is not None
+
+    # 1) Legacy cache detected even without an installs.json entry
+    detected = store.state_for(engine, variant)
+    assert detected.installed is True
+    assert Path(detected.installed_path) == legacy_dir
+
+    # 2) Removing without a record deletes the legacy directory cleanly
+    assert store.remove("supertonic-3") is True
+    assert not legacy_dir.exists()
+    assert store.state_for(engine, variant).state == INSTALL_STATE_NOT_INSTALLED
+
+    # 3) Removing when recorded with legacy=True + folder_root in models_dir also deletes legacy_dir
+    onnx_dir.mkdir(parents=True)
+    (onnx_dir / "vocoder.onnx").write_bytes(b"fake-onnx-weights")
+    store._load_records()
+    from abogen.application.engines.model_store import InstallRecord
+
+    store._records["supertonic-3"] = InstallRecord(
+        engine_id="supertonic",
+        variant_id="supertonic-3",
+        installed_path=str(legacy_dir),
+        installed_at=1.0,
+        verified_at=1.0,
+        source="supertonic",
+        legacy=True,
+        folder_root=str(store.models_dir),
+    )
+    store._write_records()
+    assert store.remove("supertonic-3") is True
+    assert not legacy_dir.exists()
+    assert store.get_record("supertonic-3") is None
+    assert store.state_for(engine, variant).state == INSTALL_STATE_NOT_INSTALLED

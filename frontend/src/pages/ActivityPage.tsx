@@ -97,6 +97,7 @@ const STATE_LABELS: Record<ActivityItem["state"], string> = {
 const CHIP_TONES = {
   accent: "bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
   api: "bg-[var(--c-api-soft)] text-[var(--c-api)]",
+  local: "bg-[var(--c-local-soft)] text-[var(--c-local)]",
   clone: "bg-[var(--c-cap-clone-soft)] text-[var(--c-cap-clone)]",
   design: "bg-[var(--c-cap-design-soft)] text-[var(--c-cap-design)]",
   blend: "bg-[var(--c-cap-blend-soft)] text-[var(--c-cap-blend)]",
@@ -105,7 +106,10 @@ const CHIP_TONES = {
   neutral: "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",
 } as const;
 
-/** Icon and soft chip tone for one activity kind. Cloud/API work is blue. */
+/**
+ * Icon and soft chip tone for one activity kind. Remote downloads stay
+ * API blue; local engine, runtime and voice work uses the local token.
+ */
 function kindVisual(kind: string): { icon: LucideIcon; chip: string } {
   switch (kind) {
     case "audiobook":
@@ -115,13 +119,13 @@ function kindVisual(kind: string): { icon: LucideIcon; chip: string } {
       return { icon: CloudDownload, chip: CHIP_TONES.api };
     case "runtime_install":
     case "runtime_repair":
-      return { icon: Wrench, chip: CHIP_TONES.warning };
+      return { icon: Wrench, chip: CHIP_TONES.local };
     case "voice_clone":
-      return { icon: Mic, chip: CHIP_TONES.clone };
+      return { icon: Mic, chip: CHIP_TONES.local };
     case "voice_design":
-      return { icon: Sparkles, chip: CHIP_TONES.design };
+      return { icon: Sparkles, chip: CHIP_TONES.local };
     case "voice_preview":
-      return { icon: AudioLines, chip: CHIP_TONES.design };
+      return { icon: AudioLines, chip: CHIP_TONES.local };
     case "library_scan":
       return { icon: Library, chip: CHIP_TONES.blend };
     case "import_export":

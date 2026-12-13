@@ -160,7 +160,7 @@ class WorkerProcess:
     def last_memory_stats(self) -> Dict[str, int]:
         return dict(self._last_memory_stats)
 
-    def start(self) -> None:
+    def start(self, device: str = "") -> None:
         with self._lock:
             if self.alive:
                 return
@@ -175,6 +175,15 @@ class WorkerProcess:
                 )
             env = manager.worker_environment(self.engine_id, offline=True)
             env["ABOGEN_RUNTIME_SOURCE"] = status.source_dir
+            requested_device = str(
+                device or os.environ.get("ABOGEN_WORKER_DEVICE", "")
+            ).strip().lower()
+            if requested_device:
+                env["ABOGEN_WORKER_DEVICE"] = requested_device
+            if requested_device == "cpu":
+                # Hide every CUDA device from a CPU worker: some engines call
+                # torch.cuda.is_available() and would otherwise initialise CUDA.
+                env["CUDA_VISIBLE_DEVICES"] = ""
             cmd = [status.python_path, "-m", "abogen.tts_plugin.worker"]
             self._proc = subprocess.Popen(
                 cmd,
@@ -479,10 +488,15 @@ class WorkerEngineSession(EngineSession):
         out_dir = Path(tempfile.mkdtemp(prefix="abogen-worker-"))
         out_path = out_dir / "result.wav"
         timeout = max(300.0, min(1800.0, 60.0 + len(text) * 1.5))
+        language = str(
+            params.get("language") or self._engine.default_language or "en-US"
+        )
         try:
-            self._engine.ensure_loaded(selection.variant.id, selection.path, selection.capability)
-            language = str(
-                params.get("language") or self._engine.default_language or "en-US"
+            self._engine.ensure_loaded(
+                selection.variant.id,
+                selection.path,
+                selection.capability,
+                language,
             )
             payload = {
                 "op": "synthesize",
@@ -579,19 +593,28 @@ class WorkerEngine(Engine):
         self.worker = WorkerProcess(engine_id)
         self._loaded_variant = ""
         self._loaded_capability = ""
+        self._loaded_language = ""
         self._lock = threading.RLock()
         self._disposed = False
 
-    def ensure_loaded(self, variant_id: str, model_path: Path, capability: str) -> None:
+    def ensure_loaded(
+        self,
+        variant_id: str,
+        model_path: Path,
+        capability: str,
+        language: str = "",
+    ) -> None:
+        effective_language = str(language or self.default_language or "en-US")
         with self._lock:
             if self._disposed:
                 raise EngineError("Engine has been disposed")
             if (
                 self._loaded_variant == variant_id
+                and self._loaded_language == effective_language
                 and self.worker.alive
             ):
                 return
-            self.worker.start()
+            self.worker.start(self.device)
             self.worker.request(
                 {
                     "op": "load",
@@ -600,12 +623,48 @@ class WorkerEngine(Engine):
                     "variant_id": variant_id,
                     "capability": capability,
                     "device": self.device,
-                    "language": self.default_language,
+                    "language": effective_language,
                 },
                 timeout=1800.0,
             )
             self._loaded_variant = variant_id
             self._loaded_capability = capability
+            self._loaded_language = effective_language
+
+    def resolve_voice(self, voice_spec: str, language: str = "") -> str:
+        """Validate and warm a voice formula inside the worker.
+
+        The main process never imports the engine packages, so a ``*`` mix
+        must be resolved by the worker that owns the pipeline. This returns
+        the original spec: the worker keeps the resolved tensor cached, and
+        the next ``synthesize`` reuses it. Plain names and non-formula specs
+        return unchanged.
+        """
+        spec = str(voice_spec or "")
+        if "*" not in spec:
+            return spec
+        from abogen.domain.voice_loader import validate_voice_spec
+
+        validate_voice_spec(spec)
+        with self._lock:
+            if self._disposed:
+                raise EngineError("Engine has been disposed")
+            if self.worker.alive:
+                effective_language = str(
+                    language
+                    or self._loaded_language
+                    or self.default_language
+                    or "en-US"
+                )
+                self.worker.request(
+                    {
+                        "op": "resolve_voice",
+                        "voice": spec,
+                        "language": effective_language,
+                    },
+                    timeout=120.0,
+                )
+        return spec
 
     def createSession(self) -> EngineSession:
         if self._disposed:
@@ -628,6 +687,7 @@ class WorkerEngine(Engine):
             self.worker.unload()
             self._loaded_variant = ""
             self._loaded_capability = ""
+            self._loaded_language = ""
 
     def flush_cuda(self) -> None:
         if self._disposed:

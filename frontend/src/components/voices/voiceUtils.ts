@@ -233,6 +233,25 @@ export function buildKokoroProfileItems(
 }
 
 /**
+ * Engines that clone from a reference recording advertise this placeholder
+ * voice entry. It is a notice, never a selectable voice, and must never count
+ * toward a model's voice total.
+ */
+export const PLACEHOLDER_VOICE_NAME = "Reference Voice Required";
+
+/**
+ * True when a catalog voice entry is the "Reference Voice Required"
+ * placeholder rather than a real preset voice.
+ */
+export function isPlaceholderVoice(
+  voice: Pick<VoiceCatalogItem, "id" | "display_name"> | null | undefined
+): boolean {
+  if (!voice) return false;
+  const name = (voice.display_name || voice.id || "").trim();
+  return name.toLowerCase() === PLACEHOLDER_VOICE_NAME.toLowerCase();
+}
+
+/**
  * Group and filter voices cleanly under their providers, placing Kokoro custom
  * voice profiles at the top of Kokoro's list.
  */
@@ -255,7 +274,12 @@ export function groupAndFilterVoices(
     const displayName = formatProviderName(provider);
     const modelId = provider.default_model || provider.models?.[0]?.id || "";
 
-    const rawVoices = provider.voices ?? [];
+    // Placeholder entries ("Reference Voice Required") describe an engine
+    // that needs a clone, so they are dropped before anything is counted:
+    // a model with no real voices reports totalVoices === 0.
+    const rawVoices = (provider.voices ?? []).filter(
+      (voice) => !isPlaceholderVoice(voice)
+    );
     // Multi-model API providers list only the voices of the chosen model
     // (picked via the group's Models button, defaulting to the provider's
     // default model). Voices without model metadata always show.

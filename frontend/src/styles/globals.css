@@ -102,6 +102,10 @@
   --c-api: #1d4ed8;
   --c-api-strong: #1e40af;
   --c-api-soft: rgba(29, 78, 216, 0.11);
+  /* Local engine/model/voice icon accent: semantic green for local icons
+     only (never text or success checkmarks). Meets >= 3:1 contrast on light surfaces. */
+  --c-local: #15803d;
+  --c-local-soft: rgba(21, 128, 61, 0.11);
   /* Capability accents (voice features) - one hue per capability, used by
      the Models list, the setup dialog and the Voices surfaces. */
   --c-cap-preset: #2563eb;
@@ -161,6 +165,8 @@ html.dark {
   --c-api: #60a5fa;
   --c-api-strong: #93c5fd;
   --c-api-soft: rgba(96, 165, 250, 0.15);
+  --c-local: #4ade80;
+  --c-local-soft: rgba(74, 222, 128, 0.14);
   --c-cap-preset: #60a5fa;
   --c-cap-preset-soft: rgba(96, 165, 250, 0.15);
   --c-cap-clone: #a78bfa;
@@ -616,22 +622,22 @@ html.dark .abogen-shimmer-sweep {
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes toast-out {
   from {
     opacity: 1;
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
   to {
     opacity: 0;
-    transform: translateX(12px);
+    transform: translate3d(12px, 0, 0);
   }
 }
 
@@ -913,10 +919,12 @@ html.dark .abogen-shimmer-sweep {
 
 .animate-toast-in {
   animation: toast-in var(--duration-normal) var(--ease-out) both;
+  will-change: transform, opacity;
 }
 
 .animate-toast-out {
   animation: toast-out var(--duration-normal) var(--ease-in-out) both;
+  will-change: transform, opacity;
 }
 
 .animate-popover-in {

@@ -42,41 +42,47 @@ test("every settings category has a route and its own lazy module", () => {
   assert.ok(page.includes("<Suspense"), "category modules render behind Suspense");
 });
 
-test("voice cloner and designer share the studio shell with unsaved guards", () => {
-  const cloner = readSrc("components/voices/VoiceClonerModal.tsx");
-  assert.ok(cloner.includes("discardIfNeeded"), "cloner protects unsaved work");
+test("model voice cloner and designer are model-fixed studio surfaces", () => {
+  const cloner = readSrc("components/voices/ModelVoiceClonerModal.tsx");
+  assert.ok(cloner.includes("CLONE_STEPS"), "the cloner walks its named steps");
   assert.ok(cloner.includes("AudioWaveform"), "cloner shows the reference waveform");
   assert.ok(cloner.includes("clipLengthAdvice"), "cloner gives plain length advice");
-  assert.ok(cloner.includes("duplicateClonedVoice"), "cloner offers duplicate");
-  assert.ok(cloner.includes("clonedVoiceAudioUrl"), "cloner offers audio export");
+  assert.ok(cloner.includes("readCloneVariantMeta"), "requirements come from the variant manifest");
+  assert.ok(cloner.includes("initialVoice"), "a saved clone can replace its sample");
+  assert.equal(cloner.includes("<Dropdown"), false, "the cloner has no engine picker");
   assert.ok(
-    cloner.includes('height="h-[90dvh] md:h-[min(44rem,90dvh)]"'),
-    "cloner is a standalone guided workspace, not the Kokoro mixer fill shell",
+    cloner.includes('maxWidth="max-w-xl"'),
+    "cloner is a focused model-fixed pop-up",
   );
-  assert.ok(cloner.includes("3. Check the quality"), "cloner walks the audio job in guided steps");
+  assert.ok(cloner.includes("<ModalFooter"), "the cloner uses the shared edge-to-edge footer");
   assert.ok(cloner.includes("onTrimChange"), "cloner trims on the waveform handles");
-  assert.ok(cloner.includes("qualityIssues"), "cloner lists quality issues with fixes");
+  assert.ok(cloner.includes("analysis.issues"), "cloner lists quality issues with fixes");
   assert.ok(
-    cloner.includes("I confirm I have the right and permission to use this voice."),
+    cloner.includes("I confirm I have permission to use this voice"),
     "cloner asks for consent before saving",
   );
-  assert.ok(cloner.includes("Reference clips stay on this device"), "cloner explains local storage");
+  assert.ok(cloner.includes("Saved on this device"), "cloner explains local storage");
   assert.ok(cloner.includes("watermarkNote"), "cloner surfaces the engine watermark note");
-  assert.ok(cloner.includes("previewText"), "cloner previews the page's preview sentence");
 
-  const designer = readSrc("components/voices/VoiceDesignerModal.tsx");
-  assert.ok(designer.includes("discardIfNeeded"), "designer protects unsaved work");
+  const designer = readSrc("components/voices/ModelVoiceDesignerModal.tsx");
+  assert.ok(designer.includes("provider: ProviderDescriptor | null"), "designer fixes one model");
   assert.ok(
-    designer.includes('height="h-[90dvh] md:h-[min(42rem,90dvh)]"'),
+    designer.includes('bodyLayout="fill"'),
     "designer is a standalone guided workspace, not the Kokoro mixer fill shell",
   );
-  assert.ok(designer.includes("Lock & Save"), "the chosen take is locked and saved");
-  assert.ok(designer.includes("TagPromptInput"), "OmniVoice uses the shared editable tag prompt");
-  assert.ok(designer.includes("duplicateDesignedVoice"), "designer offers duplicate");
-  assert.ok(designer.includes("previewText"), "designer previews the page's preview sentence");
+  assert.ok(designer.includes("Save & use"), "the chosen voice is saved and used");
+  assert.ok(designer.includes("TagPromptInput"), "the designer uses the shared editable tag prompt");
+  assert.ok(designer.includes("generateDesignedTakes"), "designer generates takes");
+  assert.equal(designer.includes("<Dropdown"), false, "the designer has no engine picker");
   assert.ok(
     !designer.includes("Validated OmniVoice Attribute Set"),
     "the old read-only attribute grid is gone",
+  );
+
+  const notice = readSrc("components/voices/NoPresetVoicesNotice.tsx");
+  assert.ok(
+    notice.includes("This model has no built in voices"),
+    "the shared empty-model notice exists",
   );
 
   const tags = readSrc("components/voices/TagPromptInput.tsx");

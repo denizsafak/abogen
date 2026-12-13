@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SettingSchemaItem } from "../../api/client";
 import { DeferredValueInput } from "../../components/settings/DeferredValueInput";
+import { ModelFoldersControl } from "../../components/models/ModelFoldersControl";
 import { FolderPicker } from "../../components/FolderPicker";
 import { Button, RestoreDefaultButton, Switch, useDialog } from "../../components/ui";
 import { Trash2 } from "lucide-react";
@@ -107,14 +108,25 @@ export function FoldersCategory() {
 
   return (
     <div className="space-y-6">
-  <div className="space-y-6">
-    <div className="space-y-3">
-      <div>
-        <h3 className="text-sm font-semibold">Main Book Folders</h3>
-        <p className="text-xs text-[var(--c-ink-2)]">
-          Folders scanned for EPUB/PDF books and existing audiobooks in your Library.
-        </p>
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-sm font-semibold">Model Storage Folders</h3>
+          <p className="text-xs text-[var(--c-ink-2)]">
+            Where voice engines, model weights and their runtimes are stored.
+            The default folder receives new installs; removing a folder from
+            the list never deletes files on disk.
+          </p>
+        </div>
+        <ModelFoldersControl mode="full" />
       </div>
+
+      <div className="space-y-3 border-t border-[var(--c-border)] pt-5">
+        <div>
+          <h3 className="text-sm font-semibold">Main Book Folders</h3>
+          <p className="text-xs text-[var(--c-ink-2)]">
+            Folders scanned for EPUB/PDF books and existing audiobooks in your Library.
+          </p>
+        </div>
       <FolderPicker
         value={newFolderPath}
         onChange={(path) => void linkBookFolder(path)}
@@ -432,6 +444,5 @@ export function FoldersCategory() {
       </div>
     </div>
   </div>
-    </div>
   );
 }

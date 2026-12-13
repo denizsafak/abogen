@@ -34,6 +34,24 @@ export function EngineLicenseAcceptanceModal({
       title={`${info.engineName} license terms`}
       subtitle={info.licenseName}
       maxWidth="max-w-lg"
+      footer={
+        <ModalFooter>
+          {accepted ? (
+            <Button variant="secondary" onClick={onClose}>
+              Close
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={onClose}>
+                Decline
+              </Button>
+              <Button variant="primary" onClick={onAccept}>
+                Accept and use {info.engineName}
+              </Button>
+            </>
+          )}
+        </ModalFooter>
+      }
     >
       <div className="space-y-4 text-sm leading-relaxed text-[var(--c-ink-2)]">
         <p>{info.summary}</p>
@@ -67,22 +85,6 @@ export function EngineLicenseAcceptanceModal({
           </p>
         )}
       </div>
-      <ModalFooter>
-        {accepted ? (
-          <Button variant="secondary" onClick={onClose}>
-            Close
-          </Button>
-        ) : (
-          <>
-            <Button variant="ghost" onClick={onClose}>
-              Decline
-            </Button>
-            <Button variant="primary" onClick={onAccept}>
-              Accept and use {info.engineName}
-            </Button>
-          </>
-        )}
-      </ModalFooter>
     </Modal>
   );
 }

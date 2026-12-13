@@ -295,7 +295,11 @@ class VariantManifest:
 
 @dataclass(frozen=True)
 class EngineManifest:
-    """A TTS engine family with its variants and isolated runtime."""
+    """A TTS engine family with its variants and isolated runtime.
+
+    The optional URL fields point at the official model card, source
+    repository and documentation used by the About pop-up.
+    """
 
     id: str
     name: str
@@ -308,6 +312,9 @@ class EngineManifest:
     variants: Tuple[VariantManifest, ...]
     help_text: str = ""
     author: str = ""
+    model_card_url: str = ""
+    source_url: str = ""
+    docs_url: str = ""
     uses_global_speed: bool = True
     uses_global_language: bool = True
     uses_global_gpu: bool = True
@@ -347,6 +354,9 @@ class EngineManifest:
             "author": self.author,
             "license_name": self.license_name,
             "license_url": self.license_url,
+            "model_card_url": self.model_card_url,
+            "source_url": self.source_url,
+            "docs_url": self.docs_url,
             "languages": list(self.languages),
             "runtime": self.runtime.to_dict(),
             "variants": [variant.to_dict() for variant in self.variants],
@@ -576,6 +586,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="1.0.0",
         description="Fast, natural 82M narration on CPU or GPU with 54 built-in voices.",
         author="hexgrad",
+        model_card_url="https://huggingface.co/hexgrad/Kokoro-82M",
+        source_url="https://github.com/hexgrad/kokoro",
+        docs_url="https://github.com/hexgrad/kokoro#usage",
         license_name="Apache-2.0",
         license_url="https://huggingface.co/hexgrad/Kokoro-82M",
         languages=KOKORO_LANGUAGES,
@@ -622,6 +635,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="3.0.0",
         description="44.1 kHz multilingual ONNX engine; crisp on CPU and GPU.",
         author="Supertone",
+        model_card_url="https://huggingface.co/supertone-oss-archive/supertonic-3",
+        source_url="https://github.com/supertone-oss-archive/supertonic",
+        docs_url="https://github.com/supertone-oss-archive/supertonic#quick-start",
         license_name="BigScience OpenRAIL-M / MIT (SDK)",
         license_url="https://huggingface.co/supertone-oss-archive/supertonic-3/raw/main/LICENSE",
         languages=("31 languages (auto)",),
@@ -646,7 +662,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 repo_id="supertone-oss-archive/supertonic-3",
                 license_name="BigScience OpenRAIL-M / MIT (SDK)",
                 license_url="https://huggingface.co/supertone-oss-archive/supertonic-3/raw/main/LICENSE",
-                license_commercial=False,
+                license_commercial=True,
                 requires_license_acceptance=True,
                 acceptance_key="supertonic:openrail-m-2022-08-18",
                 languages=("31 languages (auto)",),
@@ -664,6 +680,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="4.0.1",
         description="Kyutai 100M English engine with built-in voices and zero-shot cloning.",
         author="Kyutai",
+        model_card_url="https://huggingface.co/kyutai/pocket-tts",
+        source_url="https://github.com/kyutai-labs/pocket-tts",
+        docs_url="https://kyutai-labs.github.io/pocket-tts/",
         license_name="MIT (code) / CC-BY-4.0 (weights) + AUP",
         license_url="https://huggingface.co/kyutai/pocket-tts",
         languages=("en",),
@@ -712,6 +731,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="0.8.0",
         description="Ultra-compact CPU-first ONNX engine with eight built-in voices.",
         author="KittenML",
+        model_card_url="https://huggingface.co/KittenML/kitten-tts-mini-0.8",
+        source_url="https://github.com/KittenML/KittenTTS",
+        docs_url="https://github.com/KittenML/KittenTTS#usage",
         license_name="Apache-2.0",
         license_url="https://github.com/KittenML/KittenTTS",
         languages=("en",),
@@ -745,6 +767,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 voice_ids=("Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"),
                 min_ram_gb=1.0,
                 is_default=True,
+                quality_notes="Best quality in the KittenTTS family at about 85 MB.",
             ),
             VariantManifest(
                 id="kitten-tts-micro-0.8",
@@ -759,6 +782,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 languages=("en",),
                 voice_ids=("Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"),
                 min_ram_gb=0.5,
+                quality_notes="Same eight voices with lower CPU load than Mini.",
             ),
             VariantManifest(
                 id="kitten-tts-nano-0.8",
@@ -773,6 +797,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 languages=("en",),
                 voice_ids=("Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"),
                 min_ram_gb=0.3,
+                quality_notes="Smallest weights for low-memory devices; the most limited quality.",
             ),
         ),
     ),
@@ -782,6 +807,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="0.1.7",
         description="Resemble AI narration with paralinguistic tags and zero-shot cloning.",
         author="Resemble AI",
+        model_card_url="https://huggingface.co/ResembleAI/chatterbox",
+        source_url="https://github.com/resemble-ai/chatterbox",
+        docs_url="https://github.com/resemble-ai/chatterbox#usage",
         license_name="MIT (PerTh watermarked)",
         license_url="https://github.com/resemble-ai/chatterbox",
         languages=("en", "23 languages"),
@@ -883,6 +911,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="0.1.1",
         description="10-language expressive TTS with separate preset, design and cloning weights.",
         author="Qwen Team",
+        model_card_url="https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        source_url="https://github.com/QwenLM/Qwen3-TTS",
+        docs_url="https://github.com/QwenLM/Qwen3-TTS#usage",
         license_name="Apache-2.0",
         license_url="https://github.com/QwenLM/Qwen3-TTS",
         languages=QWEN_LANGUAGES,
@@ -985,6 +1016,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="1.5.0",
         description="Bilingual English/Chinese zero-shot cloning.",
         author="OpenBMB",
+        model_card_url="https://huggingface.co/openbmb/VoxCPM1.5",
+        source_url="https://github.com/OpenBMB/VoxCPM",
+        docs_url="https://voxcpm.readthedocs.io/en/latest/",
         license_name="Apache-2.0",
         license_url="https://github.com/OpenBMB/VoxCPM",
         languages=("en", "zh"),
@@ -1015,6 +1049,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 estimated_vram_bytes=6_500_000_000,
                 estimated_ram_bytes=9_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
+                quality_notes="Requires a reference voice. English and Chinese only.",
             ),
         ),
     ),
@@ -1024,6 +1059,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="0.6.0",
         description="44.1 kHz multilingual cloning that needs an exact reference transcript.",
         author="Edge0",
+        model_card_url="https://huggingface.co/Edge0/Audio8-TTS-Preview-0.6b",
+        source_url="https://github.com/Edge0-AI/Audio8_TTS",
+        docs_url="https://github.com/Edge0-AI/Audio8_TTS#usage",
         license_name="Apache-2.0",
         license_url="https://github.com/Edge0-AI/Audio8_TTS",
         languages=("en", "zh", "ja", "ko", "fr", "de", "es", "it", "nl", "pl"),
@@ -1057,6 +1095,10 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 supports_seed=True,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=True,
+                quality_notes=(
+                    "Needs the exact transcript of the reference audio. "
+                    "Output is 44.1 kHz."
+                ),
             ),
         ),
     ),
@@ -1066,6 +1108,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="0.3.1",
         description="2B 48 kHz voice cloning engine.",
         author="Studio Dots",
+        model_card_url="https://huggingface.co/rednote-hilab/dots.tts-soar",
+        source_url="https://github.com/studio-dots-ai/dots.tts",
+        docs_url="https://github.com/studio-dots-ai/dots.tts#usage",
         license_name="Apache-2.0",
         license_url="https://github.com/studio-dots-ai/dots.tts",
         languages=("multilingual",),
@@ -1093,12 +1138,13 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 license_url="https://github.com/studio-dots-ai/dots.tts",
                 license_commercial=True,
                 languages=("multilingual",),
-                min_vram_gb=10.0,
-                min_ram_gb=16.0,
+                min_vram_gb=6.0,
+                min_ram_gb=8.0,
                 is_default=True,
-                estimated_vram_bytes=11_000_000_000,
-                estimated_ram_bytes=18_000_000_000,
+                estimated_vram_bytes=5_000_000_000,
+                estimated_ram_bytes=7_500_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
+                quality_notes="Needs a strong GPU for 48 kHz output from a cloned voice.",
             ),
         ),
     ),
@@ -1108,6 +1154,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="2.5.0",
         description="Multilingual zero-shot cloning with emotion guidance.",
         author="bilibili IndexTTS Team",
+        model_card_url="https://huggingface.co/IndexTeam/IndexTTS-2.5",
+        source_url="https://github.com/index-tts/index-tts",
+        docs_url="https://index-tts.github.io/",
         license_name="bilibili Model Use License",
         license_url="https://github.com/index-tts/index-tts/blob/main/LICENSE",
         languages=("en", "zh", "ja", "es", "ar"),
@@ -1146,6 +1195,10 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 estimated_vram_bytes=9_000_000_000,
                 estimated_ram_bytes=18_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
+                quality_notes=(
+                    "Emotion guidance is optional. The bilibili license restricts "
+                    "commercial use."
+                ),
             ),
         ),
     ),
@@ -1155,6 +1208,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="2.0.0",
         description="Real-time English/Chinese cloning and voice design (non-commercial weights).",
         author="BreezeBlue",
+        model_card_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
+        source_url="https://github.com/breezeblue-ai/breeze-tts",
+        docs_url="https://breezeblue.ai",
         license_name="Research & Non-Commercial License v1.1",
         license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
         languages=("en", "zh"),
@@ -1202,6 +1258,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 min_vram_gb=12.0,
                 min_ram_gb=24.0,
                 is_default=True,
+                requires_gpu=True,
                 supports_seed=True,
                 supports_reference_anchor=True,
                 anchor_variant_id="breeze-tts-2",
@@ -1225,6 +1282,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 min_vram_gb=6.0,
                 min_ram_gb=12.0,
                 is_default=False,
+                requires_gpu=True,
                 quality_notes="Community conversion; the official runtime is preferred.",
             ),
         ),
@@ -1235,6 +1293,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="0.2.1",
         description="600+ language zero-shot cloning and attribute-based voice design.",
         author="k2-fsa / Next-gen Kaldi",
+        model_card_url="https://huggingface.co/k2-fsa/OmniVoice",
+        source_url="https://github.com/k2-fsa/OmniVoice",
+        docs_url="https://github.com/k2-fsa/OmniVoice#usage",
         license_name="Apache-2.0 (code) / CC-BY-NC-4.0 (weights)",
         license_url="https://huggingface.co/k2-fsa/OmniVoice",
         languages=("600+ languages",),

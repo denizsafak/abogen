@@ -240,11 +240,36 @@ class Pipeline:
                 audio = np.frombuffer(result.data, dtype=np.float32)
                 yield index, Segment(graphemes=call["text"], audio=audio)
 
-    def load_single_voice(self, voice_name: str) -> Any:
-        engine_pipeline = getattr(self._engine, '_pipeline', None)
-        if engine_pipeline is not None and hasattr(engine_pipeline, 'load_single_voice'):
-            return engine_pipeline.load_single_voice(voice_name)
-        raise AttributeError(f"load_single_voice not available on {type(self._engine).__name__}")
+    def resolve_voice(self, voice_spec: str, use_gpu: bool = False) -> Any:
+        """Resolve a voice spec for this engine.
+
+        An engine that owns the resolution (a worker engine resolves inside
+        its own process) is asked first. Otherwise a formula is loaded from
+        the engine's own pipeline when it exposes ``load_single_voice``, and
+        everything else is returned unchanged so the engine receives a plain
+        catalog name.
+
+        Args:
+            voice_spec: Voice name, ``*`` formula, or an already-resolved key.
+            use_gpu: Whether formula loading may use the GPU.
+
+        Returns:
+            A voice tensor for formulas resolved in this process, or the
+            original spec when resolution is delegated or unnecessary.
+        """
+        if not isinstance(voice_spec, str):
+            return voice_spec
+        engine_pipeline = getattr(self._engine, "_pipeline", None)
+        engine_resolver = getattr(self._engine, "resolve_voice", None)
+        if callable(engine_resolver) and not engine_pipeline:
+            return engine_resolver(voice_spec)
+        if engine_pipeline is not None and hasattr(engine_pipeline, "load_single_voice"):
+            if "*" in voice_spec:
+                from abogen.voice_formulas import get_new_voice
+
+                return get_new_voice(engine_pipeline, voice_spec, use_gpu)
+            return voice_spec
+        return voice_spec
 
     def dispose(self) -> None:
         if self._session is not None:

@@ -298,6 +298,10 @@ def test_gpu_fallback_policy_ask_requires_confirmation(
     error = excinfo.value
     assert error.estimated_cpu_seconds is not None
     assert error.estimated_cpu_seconds > 0
+    message = str(error)
+    assert "Qwen3-TTS" in message
+    assert "CUDA error: initialization failed" in message
+    assert error.gpu_error == "CUDA error: initialization failed"
 
     from abogen.adapters.http.errors import map_tts_exception
 
@@ -611,3 +615,195 @@ def test_worker_load_falls_back_to_ensure_runtime(
     assert responses["load"]["ok"] is True
     assert engine.runtime_loaded is True
     assert engine.events[0] == ("ensure_runtime", "")
+
+
+# ---------------------------------------------------------------------------
+# residency routing and plain-English failures
+# ---------------------------------------------------------------------------
+
+
+class _FakeResidencyManager:
+    """Minimal residency double that records the device that was requested."""
+
+    def __init__(
+        self, *, busy_on_gpu: bool = False, busy_always: bool = False
+    ) -> None:
+        from abogen.tts_plugin.errors import GpuBusyError
+
+        self.calls: list[tuple[str, str, str]] = []
+        self.busy_on_gpu = busy_on_gpu
+        self.busy_always = busy_always
+        self._GpuBusyError = GpuBusyError
+
+    def acquire(self, engine_id, variant_id, path, capability, device, **kwargs):
+        self.calls.append((str(engine_id), str(variant_id), str(device)))
+        if self.busy_always or (self.busy_on_gpu and device != "cpu"):
+            raise self._GpuBusyError(
+                "The GPU is busy with 1.7B CustomVoice. Try again in a moment.",
+                engine_id=str(engine_id),
+                variant_id=str(variant_id),
+            )
+
+        class _Lease:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        return _Lease()
+
+
+def test_kokoro_preview_uses_residency_when_the_runtime_is_installed(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    _install_variant(model_store, tmp_path, "kokoro-82m")
+    manager = _FakeResidencyManager()
+    pipelines: list = []
+
+    class _FakePipeline:
+        def __init__(self, engine) -> None:
+            self.engine = engine
+            self.calls: list[dict] = []
+            pipelines.append(self)
+
+        def __call__(self, text, voice=None, speed=1.0, split_pattern=None, **kwargs):
+            self.calls.append({"text": text, "voice": voice})
+            return [
+                SimpleNamespace(
+                    graphemes=text,
+                    sample_rate=24000,
+                    audio=np.ones(2400, dtype=np.float32) * 0.05,
+                )
+            ]
+
+    monkeypatch.setattr("abogen.tts_plugin.utils.Pipeline", _FakePipeline)
+    monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: True)
+    monkeypatch.setattr(
+        "abogen.application.engines.residency.get_residency_manager", lambda: manager
+    )
+    monkeypatch.setattr(voice_preview, "_select_device", lambda: "cpu")
+
+    wav = voice_preview.generate_preview_wav(
+        "Hello resident",
+        "af_heart",
+        Language.EN_US,
+        use_gpu=False,
+        tts_provider="kokoro",
+    )
+
+    assert wav.startswith(b"RIFF")
+    assert manager.calls == [("kokoro", "kokoro-82m", "cpu")]
+    assert pipelines and pipelines[0].calls[0]["voice"] == "af_heart"
+
+
+def test_cpu_preview_bypasses_a_busy_gpu(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    _install_variant(model_store, tmp_path, "kokoro-82m")
+    manager = _FakeResidencyManager(busy_on_gpu=True)
+
+    class _AudioPipeline:
+        def __init__(self, engine) -> None:
+            self.engine = engine
+
+        def __call__(self, text, voice=None, speed=1.0, split_pattern=None, **kwargs):
+            return [
+                SimpleNamespace(
+                    graphemes=text,
+                    sample_rate=24000,
+                    audio=np.ones(2400, dtype=np.float32) * 0.05,
+                )
+            ]
+
+    monkeypatch.setattr("abogen.tts_plugin.utils.Pipeline", _AudioPipeline)
+    monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: True)
+    monkeypatch.setattr(
+        "abogen.application.engines.residency.get_residency_manager", lambda: manager
+    )
+    monkeypatch.setattr(voice_preview, "_select_device", lambda: "cpu")
+
+    wav = voice_preview.generate_preview_wav(
+        "Hello CPU",
+        "af_heart",
+        Language.EN_US,
+        use_gpu=False,
+        tts_provider="kokoro",
+    )
+
+    assert wav.startswith(b"RIFF")
+    assert manager.calls and manager.calls[0][2] == "cpu"
+
+
+def test_cpu_preview_never_reports_a_busy_gpu(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    from abogen.tts_plugin.errors import EngineError, GpuBusyError
+
+    _install_variant(model_store, tmp_path, "kokoro-82m")
+    manager = _FakeResidencyManager(busy_always=True)
+    monkeypatch.setattr(
+        "abogen.tts_plugin.utils.Pipeline",
+        lambda engine: (lambda *args, **kwargs: []),
+    )
+    monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: True)
+    monkeypatch.setattr(
+        "abogen.application.engines.residency.get_residency_manager", lambda: manager
+    )
+    monkeypatch.setattr(voice_preview, "_select_device", lambda: "cpu")
+
+    with pytest.raises(EngineError) as excinfo:
+        voice_preview.generate_preview_wav(
+            "Hello CPU",
+            "af_heart",
+            Language.EN_US,
+            use_gpu=False,
+            tts_provider="kokoro",
+        )
+
+    assert not isinstance(excinfo.value, GpuBusyError)
+    assert manager.calls and manager.calls[0][2] == "cpu"
+
+
+def test_gpu_failure_detection_ignores_input_and_programming_errors() -> None:
+    from abogen.tts_plugin.errors import InvalidInputError
+
+    assert voice_preview._is_gpu_failure(
+        AttributeError("device attribute is missing")
+    ) is False
+    assert voice_preview._is_gpu_failure(
+        ValueError("cuda device string is invalid")
+    ) is False
+    assert voice_preview._is_gpu_failure(
+        InvalidInputError("Dot.TTS needs a reference recording")
+    ) is False
+    assert voice_preview._is_gpu_failure(
+        RuntimeError("CUDA error: initialization failed")
+    ) is True
+
+
+def test_out_of_memory_and_runtime_mismatch_offer_fix_actions() -> None:
+    from abogen.adapters.http.errors import map_tts_exception
+    from abogen.tts_plugin.errors import ModelLoadError, OutOfMemoryError
+
+    status_code, payload = map_tts_exception(
+        OutOfMemoryError(
+            "Dot.TTS Soar needs about 16.8 GB of GPU memory.",
+            engine_id="dots_tts",
+            variant_id="dots-tts-soar",
+            estimated_cpu_seconds=42.0,
+        )
+    )
+    assert status_code == 503
+    assert payload["error"]["action"]["type"] == "retry_on_cpu"
+    assert payload["error"]["action"]["estimated_cpu_seconds"] == 42.0
+
+    status_code, payload = map_tts_exception(
+        ModelLoadError(
+            "Dot.TTS could not load because torch and torchaudio do not match.",
+            engine_id="dots_tts",
+        )
+    )
+    assert status_code == 422
+    assert payload["error"]["action"]["type"] == "repair_runtime"
+    assert payload["error"]["action"]["engine_id"] == "dots_tts"

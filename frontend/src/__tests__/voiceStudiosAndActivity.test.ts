@@ -73,22 +73,18 @@ test("TagPromptInput supports choices-only mode, exclusive groups, an anchored p
   assert.ok(source.includes("{surpriseLabel}"), "the button renders the surprise label");
 });
 
-test("VoiceDesignerModal shows take cards, lock and save, take history, and duplicate and edit", () => {
-  const source = readSrc("components/voices/VoiceDesignerModal.tsx");
+test("ModelVoiceDesignerModal shows takes, save and use, and saved take history", () => {
+  const source = readSrc("components/voices/ModelVoiceDesignerModal.tsx");
 
-  // Take cards are selectable role=button cards with a seed badge.
-  assert.ok(source.includes('role="button"'), "take cards are keyboard selectable");
-  assert.ok(source.includes("aria-pressed={active}"), "the selected take is announced");
-  assert.ok(source.includes("Take {index + 1}"), "each card is labelled Take N");
-  assert.ok(source.includes("seed {take.seed}"), "each card shows its seed");
-  assert.ok(source.includes("sm:grid-cols-3"), "takes render as a small card grid");
-
-  assert.ok(source.includes('"Lock & Save"'), "the primary action locks and saves");
-  assert.ok(source.includes("Takes history"), "saved take history is shown");
-  assert.ok(source.includes("Duplicate and edit"), "history offers duplicate and edit");
-  assert.ok(source.includes("Duplicate & edit"), "the row action offers duplicate and edit");
-  assert.ok(source.includes("duplicateDesignedVoice"), "duplicate calls the designed voice API");
-  assert.ok(source.includes("discardIfNeeded"), "the designer protects unsaved work");
+  assert.ok(source.includes('role="listbox"'), "takes are an accessible listbox");
+  assert.ok(source.includes('role="option"'), "each take is a listbox option");
+  assert.ok(source.includes("aria-selected={selected}"), "the selected take is announced");
+  assert.ok(source.includes("Take {index + 1}"), "each row is labelled Take N");
+  assert.ok(source.includes("seed {take.seed}"), "each row shows its seed");
+  assert.ok(source.includes("Saved takes"), "saved take history is shown");
+  assert.ok(source.includes("handleSave"), "the voice is saved through one handler");
+  assert.ok(source.includes('"Save & use"'), "the primary action saves and uses the voice");
+  assert.ok(source.includes("duplicateDesignedVoice") === false, "duplication lives on the catalog rows");
 
   assert.ok(
     !/Kokoro/i.test(source),
@@ -96,7 +92,7 @@ test("VoiceDesignerModal shows take cards, lock and save, take history, and dupl
   );
 });
 
-test("VoiceCloner and ReferenceAudio provide trim handles, meter, quality fixes, notices, and full row actions", () => {
+test("ModelVoiceClonerModal keeps the audio guides and VoiceCatalog owns clone row actions", () => {
   const reference = readSrc("components/voices/ReferenceAudio.tsx");
 
   // Draggable waveform trim with pointer and keyboard handles.
@@ -112,7 +108,7 @@ test("VoiceCloner and ReferenceAudio provide trim handles, meter, quality fixes,
   assert.ok(reference.includes('role="meter"'), "the microphone meter is accessible");
   assert.ok(reference.includes("export function clipLengthAdvice"), "length advice is shared");
 
-  const cloner = readSrc("components/voices/VoiceClonerModal.tsx");
+  const cloner = readSrc("components/voices/ModelVoiceClonerModal.tsx");
   assert.ok(cloner.includes("AudioWaveform"), "the cloner renders the trim waveform");
   assert.ok(cloner.includes("MicrophoneLevelMeter"), "the cloner renders the input meter");
   assert.ok(cloner.includes("clipLengthAdvice"), "the cloner shows plain length advice");
@@ -120,41 +116,39 @@ test("VoiceCloner and ReferenceAudio provide trim handles, meter, quality fixes,
   assert.ok(cloner.includes("<MicrophoneLevelMeter"), "the meter is mounted while recording");
 
   // Quality analysis and one-click fixes.
-  assert.ok(cloner.includes("qualityIssues"), "quality issues are listed");
-  assert.ok(cloner.includes("analysis?.issues"), "quality issues come from the analysis");
+  assert.ok(cloner.includes("analysis.issues"), "quality issues come from the analysis");
   assert.ok(cloner.includes("noise_warning"), "noise advice is shown");
   assert.ok(cloner.includes('handleProcessAudio("trim")'), "one-click trim silence");
   assert.ok(cloner.includes('handleProcessAudio("normalize")'), "one-click normalize loudness");
   assert.ok(cloner.includes('trim_silence'), "the backend receives trim silence");
   assert.ok(cloner.includes('form.append("normalize"'), "the backend receives normalize");
   assert.ok(cloner.includes("Trim silence"), "the trim fix has a visible label");
-  assert.ok(cloner.includes("Normalize loudness"), "the normalize fix has a visible label");
+  assert.ok(cloner.includes("Normalize volume"), "the normalize fix has a visible label");
 
   // Consent, watermark, and local storage notices.
   assert.ok(
-    cloner.includes("I confirm I have the right and permission to use this voice."),
+    cloner.includes("I confirm I have permission to use this voice"),
     "the consent checkbox copy is present",
   );
   assert.ok(cloner.includes("consentConfirmed"), "consent is enforced before saving");
   assert.ok(cloner.includes("watermarkNote"), "engine watermark notes are shown");
-  assert.ok(
-    cloner.includes("Reference clips stay on this device"),
-    "the local storage path notice is present",
-  );
+  assert.ok(cloner.includes("Saved on this device"), "the local storage path notice is present");
   assert.ok(cloner.includes("storageDir"), "the notice names the storage folder");
 
-  // Rename, replace sample, duplicate, export, and delete.
+  // Rename, replace sample, duplicate, export, and delete live on the
+  // catalog's clone rows, where the voice is actually used.
+  const catalog = readSrc("components/voices/VoiceCatalog.tsx");
   for (const label of ["Rename", "Replace sample", "Duplicate", "Export WAV", "Delete"]) {
-    assert.ok(cloner.includes(`label: "${label}"`), `row action ${label} exists`);
+    assert.ok(catalog.includes(`label: "${label}"`), `row action ${label} exists`);
   }
   for (const handler of [
     "handleRenameClone",
-    "startReplacingSample",
+    "handleReplaceCloneSample",
     "handleDuplicateClone",
     "handleExportClone",
     "handleDeleteClone",
   ]) {
-    assert.ok(cloner.includes(handler), `row action handler ${handler} exists`);
+    assert.ok(catalog.includes(handler), `row action handler ${handler} exists`);
   }
 });
 
@@ -195,15 +189,17 @@ test("ActivityPage renders notification cards, a top-right dismiss, grouped list
   assert.ok(source.includes("api.clearActivity()"), "Clear finished clears the registry");
 });
 
-test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a single-row toolbar", () => {
+test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a calm two-row toolbar", () => {
   const source = readSrc("pages/ModelsPage.tsx");
 
   assert.ok(
     source.includes('ariaLabel="Storage and GPU memory"'),
     "the storage popover is labelled for assistive tech",
   );
+  assert.ok(source.includes("ModelFoldersControl"), "the storage popover renders the shared ModelFoldersControl");
   assert.ok(source.includes("GPU memory"), "GPU memory is reported");
   assert.ok(source.includes("gpu_used_by_abogen_bytes"), "used GPU memory is shown");
+  assert.ok(source.includes("gpu_holders"), "active GPU holders are displayed");
   assert.ok(source.includes("loaded_models"), "loaded models can be unloaded from the popover");
 
   assert.ok(
@@ -221,23 +217,36 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
   assert.ok(refreshBlock.includes("<RefreshCw"), "the refresh icon is present");
   assert.ok(!/>\s*Refresh\s*</.test(refreshBlock), "no visible Refresh text label");
 
-  // One tabs/toolbar row, with tab-specific add actions.
+  // Two-row toolbar: Row 1 has wrapped full-label tabs and contextual Add provider;
+  // Row 2 has plain-text install-state switch on left, Search + Filters popover on right.
   assert.equal(
     source.match(/<UnderlineTabs\b/g)?.length,
     1,
     "the page has a single tab strip",
   );
   assert.ok(
-    source.includes("lg:flex-row lg:items-end lg:justify-between"),
-    "tabs and the toolbar share one row on desktop",
+    source.includes('className="flex-wrap"') && !source.includes("overflow-x-auto"),
+    "tabs wrap cleanly with no horizontal scroll strip",
   );
   assert.ok(
-    source.indexOf('{tab === "local" && (') < source.indexOf("Add weights"),
-    "Add weights only appears on the Local tab",
+    !source.includes("Add weights"),
+    "global Add weights button is removed from the Models toolbar",
   );
   assert.ok(
     source.indexOf('{tab === "cloud" && (') < source.indexOf("Add provider"),
     "Add provider only appears on the API Providers tab",
+  );
+  assert.ok(
+    source.includes('aria-label="Filter engines by install state"'),
+    "text-style install state switch is present",
+  );
+  assert.ok(
+    source.includes('ariaLabel="Model filters"'),
+    "single Filters popover is present",
+  );
+  assert.ok(
+    source.includes("EngineAboutModal"),
+    "About icon opens the shared EngineAboutModal",
   );
   assert.ok(!source.includes("Add Voice Server"), "no permanent Add Voice Server button");
   assert.ok(
@@ -247,6 +256,17 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
   assert.ok(
     !existsSync(new URL("../components/models/HfTokenModal.tsx", import.meta.url)),
     "the separate Hugging Face token modal no longer exists",
+  );
+
+  const engineDialog = readSrc("components/models/EngineDialog.tsx");
+  assert.ok(
+    engineDialog.includes("Add weights"),
+    "Add weights lives inside each engine's variant list in EngineDialog",
+  );
+  const foldersCategory = readSrc("pages/settings/FoldersCategory.tsx");
+  assert.ok(
+    foldersCategory.includes("ModelFoldersControl"),
+    "Settings > Library & Integrations shares ModelFoldersControl",
   );
 });
 

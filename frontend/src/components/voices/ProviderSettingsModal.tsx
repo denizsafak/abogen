@@ -3,7 +3,7 @@ import type { ProviderDescriptor } from "../../api/types";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { Button, Dropdown, Input, Modal, ModalFooter, Slider, Switch } from "../ui";
-import { SettingsField } from "../settings/SettingsField";
+import { SettingsField, SettingsGroup } from "../settings/SettingsField";
 import { formatProviderName } from "./voiceUtils";
 
 export interface ProviderSettingsModalProps {
@@ -93,6 +93,33 @@ export function ProviderSettingsModal({
     }
   };
 
+  // The footer belongs to the modal container, not to the scrollable body,
+  // so its divider spans the full panel width and never doubles the last
+  // settings separator.
+  const footer =
+    !isBuiltIn && providerParams.length > 0 ? (
+      <ModalFooter
+        start={
+          <Button variant="ghost" size="sm" onClick={handleResetDefaults}>
+            Reset defaults
+          </Button>
+        }
+      >
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant="primary" disabled={saving} onClick={() => void handleSaveExtra()}>
+          {saving ? "Saving..." : "Save Changes"}
+        </Button>
+      </ModalFooter>
+    ) : (
+      <ModalFooter>
+        <Button variant="secondary" onClick={onClose}>
+          Close
+        </Button>
+      </ModalFooter>
+    );
+
   return (
     <Modal
       open={open}
@@ -100,10 +127,13 @@ export function ProviderSettingsModal({
       title={`${displayName} Settings`}
       subtitle={provider.description}
       maxWidth="max-w-lg"
+      footer={footer}
     >
       <div className="space-y-5">
         {isSupertonic && schemaByKey.get("supertonic_total_steps") && (
-          <SettingsField item={schemaByKey.get("supertonic_total_steps")!} />
+          <SettingsGroup>
+            <SettingsField item={schemaByKey.get("supertonic_total_steps")!} />
+          </SettingsGroup>
         )}
 
         {!isBuiltIn && (
@@ -215,31 +245,6 @@ export function ProviderSettingsModal({
             )}
           </div>
         )}
-
-        <div className="border-t border-[var(--c-border)] pt-3">
-          {!isBuiltIn && providerParams.length > 0 ? (
-            <ModalFooter
-              start={
-                <Button variant="ghost" size="sm" onClick={handleResetDefaults}>
-                  Reset defaults
-                </Button>
-              }
-            >
-              <Button variant="ghost" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button variant="primary" disabled={saving} onClick={() => void handleSaveExtra()}>
-                {saving ? "Saving..." : "Save Changes"}
-              </Button>
-            </ModalFooter>
-          ) : (
-            <ModalFooter>
-              <Button variant="secondary" onClick={onClose}>
-                Close
-              </Button>
-            </ModalFooter>
-          )}
-        </div>
       </div>
     </Modal>
   );

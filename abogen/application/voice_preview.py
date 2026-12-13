@@ -243,6 +243,18 @@ def _resolve_pipeline(language: Language, use_gpu: bool) -> Tuple[Any, bool]:
     raise RuntimeError("Preview pipeline is unavailable") from last_error
 
 
+#: A test or caller may replace ``_resolve_pipeline`` to inject an in-process
+#: pipeline. The original identity tells the Kokoro branch to honour that
+#: injection instead of silently starting an isolated worker.
+_DEFAULT_RESOLVE_PIPELINE = _resolve_pipeline
+
+
+def _has_cached_preview_pipeline(language: Language) -> bool:
+    """True when an in-process Kokoro pipeline was injected or cached."""
+    with _preview_pipeline_lock:
+        return any(key[0] == language for key in _preview_pipelines)
+
+
 def _manifest_engine(provider: str) -> Any:
     try:
         from abogen.domain.engine_manifest import get_engine
@@ -306,11 +318,15 @@ def _is_gpu_failure(exc: BaseException) -> bool:
     """True when the failure is a GPU/CUDA/load problem a CPU can survive."""
     from abogen.tts_plugin.errors import (
         GpuBusyError,
+        InvalidInputError,
         ModelLoadError,
     )
     from abogen.tts_plugin.seeding import is_oom_error
 
     if isinstance(exc, _no_fallback_errors()):
+        return False
+    # Programming and input errors are never a reason to switch devices.
+    if isinstance(exc, (AttributeError, ValueError, TypeError, InvalidInputError)):
         return False
     if is_oom_error(exc) or isinstance(exc, (GpuBusyError, ModelLoadError)):
         return True
@@ -658,6 +674,113 @@ def generate_preview_wav(
             "",
         )
 
+    engine_label = (
+        str(getattr(getattr(selection, "engine", None), "name", "") or "")
+        if selection is not None
+        else ""
+    ) or provider
+
+    def _run_cpu(runner: Callable[[str], Iterable[Any]]) -> Iterable[Any]:
+        from abogen.tts_plugin.errors import EngineError, GpuBusyError
+
+        try:
+            return runner("cpu")
+        except GpuBusyError as exc:
+            # CPU and GPU requests never compete, so a CPU preview must never
+            # surface a "GPU is busy" error.
+            raise EngineError(
+                f"{engine_label} could not start on the CPU. Close other apps "
+                "that use a lot of memory and try again."
+            ) from exc
+
+    def _run_with_gpu_fallback(
+        runner: Callable[[str], Iterable[Any]],
+    ) -> Iterable[Any]:
+        if primary_device == "cpu":
+            return _run_cpu(runner)
+        _emit_stage(
+            stage_callback,
+            event_bus,
+            preview_id,
+            provider,
+            "loading_weights",
+            None,
+            "",
+        )
+        try:
+            return runner(primary_device)
+        except Exception as exc:
+            # Capability and input errors must never silently switch variant
+            # or device; only a GPU/CUDA/load failure may.
+            if isinstance(exc, _no_fallback_errors()) or not _is_gpu_failure(exc):
+                raise
+            policy = _gpu_fallback_policy()
+            if policy == "never":
+                raise
+            reason = (
+                str(getattr(exc, "gpu_error", "") or "")
+                or str(exc)
+                or type(exc).__name__
+            ).strip()
+            estimate = _estimate_cpu_seconds(text)
+            if policy == "ask" and not allow_cpu_fallback:
+                from abogen.tts_plugin.errors import GpuFallbackRequiredError
+
+                raise GpuFallbackRequiredError(
+                    f"{engine_label} could not start on the GPU: {reason} "
+                    "It can run on the CPU instead.",
+                    engine_id=provider,
+                    variant_id=variant_id,
+                    gpu_error=reason,
+                    estimated_cpu_seconds=estimate,
+                    fix_action={
+                        "type": "retry_on_cpu",
+                        "estimated_cpu_seconds": estimate,
+                    },
+                ) from exc
+            _emit_stage(
+                stage_callback,
+                event_bus,
+                preview_id,
+                provider,
+                "loading_weights",
+                None,
+                "GPU unavailable; switching to CPU",
+            )
+            _logger.warning(
+                "Preview device %s failed for %s: %s",
+                primary_device,
+                provider,
+                exc,
+            )
+            return _run_cpu(runner)
+
+    def _run_resident_engine(
+        device: str,
+        invoke: Callable[[Any, str], Iterable[Any]],
+    ) -> List[Any]:
+        from abogen.application.engines.residency import get_residency_manager
+        from abogen.tts_plugin.utils import Pipeline
+
+        if selection is None:
+            raise RuntimeError("No installed weights were selected for this preview.")
+        manager = get_residency_manager()
+        with manager.acquire(
+            provider,
+            selection.variant.id,
+            selection.path,
+            selection.capability,
+            device,
+            priority="preview",
+            language=language_value,
+            progress_cb=_worker_progress,
+            cancel_event=cancel_event,
+        ) as engine:
+            _ensure_preview_active(cancel_event)
+            if engine is None:
+                raise RuntimeError("The preview model could not be loaded right now.")
+            return list(invoke(Pipeline(engine), device))
+
     try:
         segments: Iterable[Any]
 
@@ -675,22 +798,54 @@ def generate_preview_wav(
                 supertonic_kwargs["seed"] = seed
             segments = pipeline(normalized_text, **supertonic_kwargs)
         elif provider == "kokoro":
-            pipeline, pipeline_uses_gpu = _resolve_pipeline(language, use_gpu)
-            if pipeline is None:
-                raise RuntimeError("Preview pipeline is unavailable")
-
-            voice_choice: Any = voice_spec
-            if voice_spec and "*" in voice_spec:
-                from abogen.domain.voice_loader import resolve_voice
-
-                voice_choice = resolve_voice(voice_spec, pipeline, pipeline_uses_gpu)
-
-            segments = pipeline(
-                normalized_text,
-                voice=voice_choice,
-                speed=speed,
-                split_pattern=preview_split,
+            # Kokoro keeps its worker warm through the residency manager too,
+            # but an injected or already cached in-process pipeline wins so
+            # tests and embedders keep their explicit override.
+            resident_kokoro = (
+                selection is not None
+                and _runtime_installed(provider)
+                and not _has_cached_preview_pipeline(language)
+                and _resolve_pipeline is _DEFAULT_RESOLVE_PIPELINE
             )
+            if resident_kokoro:
+
+                def _invoke_kokoro(pipeline: Any, device: str) -> Iterable[Any]:
+                    voice_choice: Any = voice_spec
+                    if voice_spec and "*" in voice_spec:
+                        from abogen.domain.voice_loader import resolve_voice
+
+                        voice_choice = resolve_voice(
+                            voice_spec, pipeline, device != "cpu"
+                        )
+                    return pipeline(
+                        normalized_text,
+                        voice=voice_choice,
+                        speed=speed,
+                        split_pattern=preview_split,
+                    )
+
+                segments = _run_with_gpu_fallback(
+                    lambda device: _run_resident_engine(device, _invoke_kokoro)
+                )
+            else:
+                pipeline, pipeline_uses_gpu = _resolve_pipeline(language, use_gpu)
+                if pipeline is None:
+                    raise RuntimeError("Preview pipeline is unavailable")
+
+                voice_choice = voice_spec
+                if voice_spec and "*" in voice_spec:
+                    from abogen.domain.voice_loader import resolve_voice
+
+                    voice_choice = resolve_voice(
+                        voice_spec, pipeline, pipeline_uses_gpu
+                    )
+
+                segments = pipeline(
+                    normalized_text,
+                    voice=voice_choice,
+                    speed=speed,
+                    split_pattern=preview_split,
+                )
         else:
             # Manifest engines with an isolated runtime keep their worker warm
             # through the residency manager, so a second preview is instant.
@@ -722,88 +877,20 @@ def generate_preview_wav(
                     raise
 
             def _run_resident(device: str) -> List[Any]:
-                from abogen.application.engines.residency import (
-                    get_residency_manager,
-                )
-                from abogen.tts_plugin.utils import Pipeline
-
-                manager = get_residency_manager()
-                with manager.acquire(
-                    provider,
-                    selection.variant.id,
-                    selection.path,
-                    selection.capability,
-                    device,
-                    priority="preview",
-                    language=language_value,
-                    progress_cb=_worker_progress,
-                    cancel_event=cancel_event,
-                ) as engine:
-                    _ensure_preview_active(cancel_event)
-                    if engine is None:
-                        raise RuntimeError(
-                            "The preview model could not be loaded right now."
-                        )
-                    pipeline = Pipeline(engine)
-                    return list(
-                        pipeline(
-                            normalized_text,
-                            voice=voice_spec,
-                            speed=speed,
-                            split_pattern=preview_split,
-                            **extra,
-                        )
+                def _invoke(pipeline: Any, _device: str) -> Iterable[Any]:
+                    return pipeline(
+                        normalized_text,
+                        voice=voice_spec,
+                        speed=speed,
+                        split_pattern=preview_split,
+                        **extra,
                     )
+
+                return _run_resident_engine(device, _invoke)
 
             runner = _run_resident if resident else _run_generic
-            if primary_device == "cpu":
-                segments = runner("cpu")
-            else:
-                _emit_stage(
-                    stage_callback,
-                    event_bus,
-                    preview_id,
-                    provider,
-                    "loading_weights",
-                    None,
-                    "",
-                )
-                try:
-                    segments = runner(primary_device)
-                except Exception as exc:
-                    # Capability and input errors must never silently switch
-                    # variant or device; only a GPU/CUDA/load failure may.
-                    if isinstance(exc, _no_fallback_errors()) or not _is_gpu_failure(exc):
-                        raise
-                    policy = _gpu_fallback_policy()
-                    if policy == "never":
-                        raise
-                    if policy == "ask" and not allow_cpu_fallback:
-                        from abogen.tts_plugin.errors import GpuFallbackRequiredError
+            segments = _run_with_gpu_fallback(runner)
 
-                        raise GpuFallbackRequiredError(
-                            f"{provider} could not start on the GPU.",
-                            engine_id=provider,
-                            variant_id=variant_id,
-                            gpu_error=str(exc),
-                            estimated_cpu_seconds=_estimate_cpu_seconds(text),
-                        ) from exc
-                    _emit_stage(
-                        stage_callback,
-                        event_bus,
-                        preview_id,
-                        provider,
-                        "loading_weights",
-                        None,
-                        "GPU unavailable; switching to CPU",
-                    )
-                    _logger.warning(
-                        "Preview device %s failed for %s: %s",
-                        primary_device,
-                        provider,
-                        exc,
-                    )
-                    segments = runner("cpu")
 
         _ensure_preview_active(cancel_event)
         _emit_stage(

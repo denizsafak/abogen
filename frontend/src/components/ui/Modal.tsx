@@ -260,7 +260,7 @@ export function Modal({
               onClick={onClose}
               aria-label="Close modal"
               data-dismiss-focus=""
-              className="rounded-sm"
+              className="min-h-[44px] min-w-[44px] rounded-sm sm:min-h-0 sm:min-w-0"
             >
               <X size={16} />
             </IconButton>

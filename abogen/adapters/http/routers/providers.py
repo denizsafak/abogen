@@ -280,6 +280,11 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
         out_voices = [_serialize_generic(v) for v in raw_voices]
         if "voice_cloning" in (getattr(manifest, "capabilities", ()) or ()):
             for rec in list_cloned_voices():
+                # A clone belongs to the model that created it. Clones saved
+                # without an engine id stay visible everywhere, so reference
+                # voices created before model binding remain accessible.
+                if rec.engine_id and rec.engine_id != plugin_id:
+                    continue
                 out_voices.append(
                     {
                         "id": f"clone:{rec.id}",

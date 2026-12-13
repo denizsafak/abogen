@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
 import {
   AudioLines,
   CheckCircle2,
@@ -8,7 +7,6 @@ import {
   Cloud,
   Download,
   Folder,
-  FolderOpen,
   Info,
   Languages,
   Loader2,
@@ -34,12 +32,13 @@ import type { ModelDownloadNotice } from "../api/sse";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import { CapabilityList } from "../components/models/CapabilityList";
 import { CustomWeightsModal } from "../components/models/CustomWeightsModal";
-import { EngineDialog, type EngineDialogMode } from "../components/models/EngineDialog";
+import { EngineAboutModal } from "../components/models/EngineAboutModal";
+import { EngineDialog } from "../components/models/EngineDialog";
+import { ModelFoldersControl } from "../components/models/ModelFoldersControl";
 import {
   Alert,
   Badge,
   Button,
-  CopyButton,
   Dropdown,
   IconButton,
   Input,
@@ -49,7 +48,6 @@ import {
   Popover,
   ProgressBar,
   SearchInput,
-  SegmentedControl,
   UnderlineTabs,
   cn,
   useDialog,
@@ -67,6 +65,20 @@ import { useToast } from "../lib/toast";
 
 type ModelsTab = "local" | "cloud" | "spacy";
 type InstallFilter = "all" | "installed" | "available";
+
+const INSTALL_FILTERS: { value: InstallFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "installed", label: "Installed" },
+  { value: "available", label: "Available" },
+];
+
+const CAPABILITY_FILTERS = [
+  { value: "all", label: "All capabilities" },
+  { value: "preset_voices", label: "Preset voices" },
+  { value: "voice_cloning", label: "Voice cloning" },
+  { value: "voice_design", label: "Voice design" },
+  { value: "voice_blend", label: "Voice mixing" },
+];
 
 /** Shared human size label for storage and GPU readouts. */
 function formatBytes(bytes: number): string {
@@ -103,7 +115,6 @@ export function ModelsPage({
 }: {
   modelNotice?: ModelDownloadNotice | null;
 }) {
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
@@ -119,17 +130,18 @@ export function ModelsPage({
   // License gate modal before installing restricted models
   const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
   const [pendingInstallModel, setPendingInstallModel] = useState<ModelCatalogEntry | null>(null);
-  const [pendingInstallBatch, setPendingInstallBatch] = useState<string[] | null>(null);
+  const [pendingInstallBatch, setPendingInstallBatch] = useState<{
+    ids: string[];
+    targetFolder?: string;
+  } | null>(null);
 
   // Provider configuration modals
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [customInitialEngine, setCustomInitialEngine] = useState<string | undefined>(undefined);
   const [runtimeBusy, setRuntimeBusy] = useState<string | null>(null);
-  const [engineDialog, setEngineDialog] = useState<{
-    engineId: string;
-    mode: EngineDialogMode;
-  } | null>(null);
+  const [engineDialogId, setEngineDialogId] = useState<string | null>(null);
+  const [aboutEngine, setAboutEngine] = useState<EngineCatalogEntry | null>(null);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
   const [configurePreset, setConfigurePreset] = useState<ApiProviderPreset | null>(null);
@@ -248,16 +260,17 @@ export function ModelsPage({
 
   const dialogEngine = useMemo(
     () =>
-      engineDialog
+      engineDialogId
         ? (catalogData?.engines ?? []).find(
-            (engine) => engine.id === engineDialog.engineId,
+            (engine) => engine.id === engineDialogId,
           ) ?? null
         : null,
-    [catalogData?.engines, engineDialog],
+    [catalogData?.engines, engineDialogId],
   );
 
-  const openEngineDialog = (engine: EngineCatalogEntry, mode: EngineDialogMode) => {
-    setEngineDialog({ engineId: engine.id, mode });
+  const openEngineDialog = (engine: EngineCatalogEntry) => {
+    setAboutEngine(null);
+    setEngineDialogId(engine.id);
   };
 
   const refreshModels = async () => {
@@ -266,13 +279,14 @@ export function ModelsPage({
     await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
     await queryClient.invalidateQueries({ queryKey: ["providers"] });
     await queryClient.invalidateQueries({ queryKey: ["activity"] });
+    await queryClient.invalidateQueries({ queryKey: ["model-storage"] });
   };
 
-  const runInstallBatch = async (variantIds: string[]) => {
+  const runInstallBatch = async (variantIds: string[], targetFolder?: string) => {
     if (variantIds.length === 0) return;
     try {
       for (const variantId of variantIds) {
-        const res = await api.installVariant(variantId);
+        const res = await api.installVariant(variantId, targetFolder);
         if (!res.started && !res.already_installed) {
           toastError(res.message || `Could not install ${variantId}.`);
         }
@@ -288,7 +302,7 @@ export function ModelsPage({
     }
   };
 
-  const handleInstallMany = (variantIds: string[]) => {
+  const handleInstallMany = (variantIds: string[], targetFolder?: string) => {
     if (variantIds.length === 0) return;
     const accepted = acceptedLicenseKeys(settingValues.accepted_engine_licenses);
     const models = catalogData?.models ?? [];
@@ -311,11 +325,29 @@ export function ModelsPage({
         summary: blocked.quality_notes,
         restrictions: [],
       };
-      setPendingInstallBatch(variantIds);
+      setPendingInstallBatch({ ids: variantIds, targetFolder });
       setReviewLicense(info);
       return;
     }
-    void runInstallBatch(variantIds);
+    void runInstallBatch(variantIds, targetFolder);
+  };
+
+  const handleMoveVariant = async (
+    variant: EngineVariantEntry,
+    targetFolder: string,
+  ) => {
+    setBusyId(variant.id);
+    try {
+      const res = await api.moveModelVariant(variant.id, targetFolder);
+      success(res.message || `Moving ${variant.name}...`);
+      await refreshModels();
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : `Could not move ${variant.name}.`,
+      );
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const customEngineChoices = useMemo(() => {
@@ -374,7 +406,7 @@ export function ModelsPage({
   const activeModelId = catalogData?.active_model_id || null;
 
   const executeUnifiedInstall = async (entry: ModelCatalogEntry) => {
-    setEngineDialog(null);
+    setEngineDialogId(null);
     setBusyId(entry.id);
     try {
       const res = await api.installVariant(entry.id);
@@ -620,10 +652,15 @@ export function ModelsPage({
     }
     return readyEngines.size;
   }, [catalogData?.models]);
+  const downloadedModelCount = useMemo(
+    () => (catalogData?.models ?? []).filter((model) => model.installed).length,
+    [catalogData?.models],
+  );
   const spacyInstalledCount = (catalogData?.spacy_models ?? []).filter((s) => s.installed).length;
 
   const memory = memoryData ?? catalogData?.memory ?? null;
   const loadedModels = memory?.loaded_models ?? [];
+  const gpuHolders = memory?.gpu_holders ?? [];
 
   const installedEngines = useMemo(
     () =>
@@ -638,6 +675,11 @@ export function ModelsPage({
     ? `Hugging Face: ${catalogData?.hf_token?.username || "connected"}`
     : "Hugging Face: not connected";
 
+  const activeFilterCount = capabilityFilter === "all" ? 0 : 1;
+  const capabilityFilterLabel =
+    CAPABILITY_FILTERS.find((option) => option.value === capabilityFilter)?.label ??
+    "Filtered";
+
   return (
     <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
       <PageHeader
@@ -647,7 +689,7 @@ export function ModelsPage({
           <div className="flex flex-wrap items-center gap-2">
             <Popover
               ariaLabel="Storage and GPU memory"
-              panelClassName="w-80 space-y-3"
+              panelClassName="w-[21rem] max-w-[calc(100vw-2rem)] space-y-3"
               trigger={(triggerProps) => (
                 <button {...triggerProps} type="button" className={chipTriggerClass}>
                   <Folder className="h-3.5 w-3.5" aria-hidden="true" />
@@ -660,29 +702,8 @@ export function ModelsPage({
               {catalogData ? (
                 <>
                   <div className="space-y-1.5">
-                    <div className={kickerClass}>Models folder</div>
-                    <div className="flex items-start gap-1">
-                      <span
-                        className="min-w-0 flex-1 break-all font-mono text-[11px] leading-relaxed text-[var(--c-ink-2)]"
-                        title={catalogData.models_dir}
-                      >
-                        {catalogData.models_dir}
-                      </span>
-                      <CopyButton
-                        text={catalogData.models_dir}
-                        label="Copy models folder path"
-                        title="Copy path"
-                      />
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="h-8"
-                      onClick={() => void api.openPath(catalogData.models_dir)}
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      Open folder
-                    </Button>
+                    <div className={kickerClass}>Model storage</div>
+                    <ModelFoldersControl mode="compact" />
                   </div>
 
                   {installedEngines.length > 0 && (
@@ -704,23 +725,11 @@ export function ModelsPage({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5">
-                    <div className="min-w-0">
-                      <div className="text-[11.5px] font-medium text-[var(--c-ink)]">
-                        {catalogData.disk_free_label} free
-                      </div>
-                      <div className="text-[10.5px] text-[var(--c-ink-3)]">
-                        on the models disk
-                      </div>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      className="h-8 shrink-0"
-                      onClick={() => navigate("/settings/folders")}
-                    >
-                      Change folder
-                    </Button>
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5 text-[11.5px]">
+                    <span className="text-[var(--c-ink-2)]">Models disk</span>
+                    <span className="shrink-0 tabular-nums text-[var(--c-ink-3)]">
+                      {catalogData.disk_free_label} free
+                    </span>
                   </div>
 
                   <div className="space-y-2 border-t border-[var(--c-border)] pt-2.5">
@@ -804,6 +813,28 @@ export function ModelsPage({
                             </div>
                           );
                         })}
+                      </div>
+                    )}
+
+                    {gpuHolders.length > 0 && (
+                      <div className="space-y-1 border-t border-[var(--c-border)] pt-2">
+                        <div className={kickerClass}>Holding the GPU</div>
+                        {gpuHolders.map((holder) => (
+                          <div
+                            key={`${holder.engine_id}:${holder.variant_id}`}
+                            className="flex items-center justify-between gap-2 text-[11.5px]"
+                          >
+                            <span className="min-w-0 truncate text-[var(--c-ink-2)]">
+                              {holder.variant_name}
+                              <span className="ml-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                                {formatBytes(holder.memory_bytes || holder.measured_bytes)}
+                              </span>
+                            </span>
+                            <span className="shrink-0 text-[10.5px] text-[var(--c-ink-3)]">
+                              {holder.state === "loading" ? "Loading" : "In use"}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -925,124 +956,56 @@ export function ModelsPage({
         </div>
       )}
 
-      <div className="flex flex-col gap-3 border-b border-[var(--c-border)] lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0 overflow-x-auto">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--c-border)]">
           <UnderlineTabs
             ariaLabel="Models sections"
             bordered={false}
-            className="min-w-max"
+            className="flex-wrap"
             value={tab}
             onChange={(v) => setTab(v as ModelsTab)}
             options={[
               {
                 value: "local",
-                label: `Local (${localInstalledCount}/${totalEngineCount})`,
+                label: (
+                  <>
+                    Local
+                    <span className="font-normal tabular-nums text-[var(--c-ink-3)]">
+                      {localInstalledCount}/{totalEngineCount}
+                    </span>
+                  </>
+                ),
               },
               {
                 value: "cloud",
-                label: `API Providers (${apiProviders.length})`,
+                label: (
+                  <>
+                    API providers
+                    <span className="font-normal tabular-nums text-[var(--c-ink-3)]">
+                      {apiProviders.length}
+                    </span>
+                  </>
+                ),
               },
               {
                 value: "spacy",
-                label: `spaCy Languages (${spacyInstalledCount}/${catalogData?.spacy_models?.length ?? 0})`,
+                label: (
+                  <>
+                    spaCy languages
+                    <span className="font-normal tabular-nums text-[var(--c-ink-3)]">
+                      {spacyInstalledCount}/{catalogData?.spacy_models?.length ?? 0}
+                    </span>
+                  </>
+                ),
               },
             ]}
           />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-          <SearchInput
-            value={search}
-            onChange={setSearch}
-            placeholder="Search models, languages, or licenses..."
-            aria-label="Search models"
-            className="w-full sm:w-56"
-          />
-
-          {tab === "local" && (
-            <>
-              <div className="hidden items-center gap-2 md:flex">
-                <SegmentedControl
-                  size="sm"
-                  className="w-auto shrink-0"
-                  ariaLabel="Filter engines by install state"
-                  value={installFilter}
-                  onChange={(value) => setInstallFilter(value as InstallFilter)}
-                  options={[
-                    { value: "all", label: "All" },
-                    { value: "installed", label: "Installed" },
-                    { value: "available", label: "Available" },
-                  ]}
-                />
-                <Dropdown
-                  ariaLabel="Filter engines by capability"
-                  value={capabilityFilter}
-                  onValueChange={setCapabilityFilter}
-                  className="w-48 shrink-0"
-                  triggerClassName="h-8"
-                  options={[
-                    { value: "all", label: "All capabilities" },
-                    { value: "preset_voices", label: "Preset voices" },
-                    { value: "voice_cloning", label: "Voice cloning" },
-                    { value: "voice_design", label: "Voice design" },
-                    { value: "voice_blend", label: "Voice mixing" },
-                  ]}
-                />
-              </div>
-              <div className="md:hidden">
-                <Popover
-                  ariaLabel="Model filters"
-                  panelClassName="w-64 space-y-2"
-                  trigger={(triggerProps) => (
-                    <button {...triggerProps} type="button" className={chipTriggerClass}>
-                      <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                      Filters
-                    </button>
-                  )}
-                >
-                  <SegmentedControl
-                    size="sm"
-                    ariaLabel="Filter engines by install state"
-                    value={installFilter}
-                    onChange={(value) => setInstallFilter(value as InstallFilter)}
-                    options={[
-                      { value: "all", label: "All" },
-                      { value: "installed", label: "Installed" },
-                      { value: "available", label: "Available" },
-                    ]}
-                  />
-                  <Dropdown
-                    ariaLabel="Filter engines by capability"
-                    value={capabilityFilter}
-                    onValueChange={setCapabilityFilter}
-                    options={[
-                      { value: "all", label: "All capabilities" },
-                      { value: "preset_voices", label: "Preset voices" },
-                      { value: "voice_cloning", label: "Voice cloning" },
-                      { value: "voice_design", label: "Voice design" },
-                      { value: "voice_blend", label: "Voice mixing" },
-                    ]}
-                  />
-                </Popover>
-              </div>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setCustomInitialEngine(undefined);
-                  setCustomModalOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add weights
-              </Button>
-            </>
-          )}
 
           {tab === "cloud" && (
             <Button
               size="sm"
-              variant="primary"
+              variant="secondary"
+              className="mb-2"
               onClick={() => {
                 setEditingProvider(null);
                 setConfigurePreset(null);
@@ -1053,6 +1016,111 @@ export function ModelsPage({
               Add provider
             </Button>
           )}
+        </div>
+
+        <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+          {tab === "local" && (
+            <div
+              role="group"
+              aria-label="Filter engines by install state"
+              className="order-2 flex flex-wrap items-center gap-4 md:order-1"
+            >
+              {INSTALL_FILTERS.map((option) => {
+                const active = installFilter === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setInstallFilter(option.value)}
+                    className={cn(
+                      "ds-focus -mx-1 cursor-pointer rounded-xs px-1 py-0.5 text-[12px] transition-colors",
+                      active
+                        ? "font-semibold text-[var(--c-ink)] underline decoration-[var(--c-accent)] decoration-2 underline-offset-4"
+                        : "font-medium text-[var(--c-ink-3)] hover:text-[var(--c-ink-2)]",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div
+            className={cn(
+              "flex flex-wrap items-center gap-2",
+              tab === "local"
+                ? "order-1 md:order-2 md:justify-end"
+                : "order-1 md:ml-auto",
+            )}
+          >
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search models, languages, or licenses..."
+              aria-label="Search models"
+              className="w-full sm:w-60"
+            />
+
+            {tab === "local" && (
+              <>
+                <Popover
+                  ariaLabel="Model filters"
+                  panelClassName="w-64 space-y-2"
+                  trigger={(triggerProps) => (
+                    <Button
+                      {...triggerProps}
+                      size="sm"
+                      variant="secondary"
+                      className="h-11 shrink-0"
+                    >
+                      <SlidersHorizontal
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                      {activeFilterCount > 0
+                        ? `Filters (${activeFilterCount})`
+                        : "Filters"}
+                    </Button>
+                  )}
+                >
+                  <div className="space-y-1">
+                    <div className={kickerClass}>Capabilities</div>
+                    <Dropdown
+                      ariaLabel="Filter engines by capability"
+                      value={capabilityFilter}
+                      onValueChange={setCapabilityFilter}
+                      options={CAPABILITY_FILTERS}
+                    />
+                  </div>
+                  {activeFilterCount > 0 && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 w-full justify-start"
+                      onClick={() => setCapabilityFilter("all")}
+                    >
+                      Clear filters
+                    </Button>
+                  )}
+                </Popover>
+
+                {capabilityFilter !== "all" && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--c-ink-3)]">
+                    {capabilityFilterLabel}
+                    <button
+                      type="button"
+                      className={inlineActionClass}
+                      onClick={() => setCapabilityFilter("all")}
+                    >
+                      Clear
+                    </button>
+                  </span>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1117,7 +1185,7 @@ export function ModelsPage({
                   const kokoro = (catalogData?.engines ?? []).find(
                     (engine) => engine.id === "kokoro",
                   );
-                  if (kokoro) openEngineDialog(kokoro, "setup");
+                  if (kokoro) openEngineDialog(kokoro);
                 }}
               >
                 Set up Kokoro
@@ -1148,14 +1216,7 @@ export function ModelsPage({
 
             return (
               <ListSectionRow key={engine.id}>
-                <span
-                  className={cn(
-                    "mt-0.5 shrink-0",
-                    engine.ready_count > 0
-                      ? "text-[var(--c-success)]"
-                      : "text-[var(--c-ink-3)]",
-                  )}
-                >
+                <span className="mt-0.5 shrink-0 text-[var(--c-local)]">
                   <AudioLines className="h-4 w-4" />
                 </span>
 
@@ -1204,14 +1265,14 @@ export function ModelsPage({
                   <IconButton
                     title={`About ${engineLabel}`}
                     aria-label={`About ${engineLabel}`}
-                    onClick={() => openEngineDialog(engine, "info")}
+                    onClick={() => setAboutEngine(engine)}
                   >
                     <Info className="h-4 w-4" />
                   </IconButton>
                   <Button
                     size="sm"
                     variant={allReady ? "ghost" : "secondary"}
-                    onClick={() => openEngineDialog(engine, "setup")}
+                    onClick={() => openEngineDialog(engine)}
                   >
                     {setupLabel}
                   </Button>
@@ -1449,18 +1510,28 @@ export function ModelsPage({
       )}
 
       <EngineDialog
-        open={engineDialog !== null}
+        open={engineDialogId !== null}
         engine={dialogEngine}
-        mode={engineDialog?.mode ?? "info"}
+        mode="setup"
         runtimeBusy={runtimeBusy === dialogEngine?.id}
         acceptedLicenses={acceptedLicenseKeys(settingValues.accepted_engine_licenses)}
         activityItems={activityData?.items ?? []}
-        onClose={() => setEngineDialog(null)}
-        onModeChange={(mode) =>
-          setEngineDialog((current) => (current ? { ...current, mode } : current))
-        }
+        modelStorageConfigured={catalogData?.model_storage_configured}
+        installedCount={downloadedModelCount}
+        defaultModelFolder={catalogData?.models_dir}
+        defaultModelFreeLabel={catalogData?.disk_free_label}
+        onClose={() => setEngineDialogId(null)}
+        onOpenAbout={(engine) => {
+          setEngineDialogId(null);
+          setAboutEngine(engine);
+        }}
         onInstall={(variantIds) => void handleInstallMany(variantIds)}
-        onInstallOne={(variantId) => void handleInstallMany([variantId])}
+        onInstallOne={(variantId, targetFolder) =>
+          void handleInstallMany([variantId], targetFolder)
+        }
+        onMoveVariant={(variant, targetFolder) =>
+          void handleMoveVariant(variant, targetFolder)
+        }
         onAcceptLicense={(acceptanceKey) => {
           const next = Array.from(
             new Set([
@@ -1471,7 +1542,7 @@ export function ModelsPage({
           void setSetting("accepted_engine_licenses", next, { notify: false });
         }}
         onUse={(variant) => {
-          setEngineDialog(null);
+          setEngineDialogId(null);
           if (dialogEngine) {
             void handleSelectEngineVariant(dialogEngine.id, variant.id);
           }
@@ -1479,11 +1550,18 @@ export function ModelsPage({
         onRemove={handleDeleteModel}
         onCancel={(engine) => void handleCancelEngine(engine)}
         onAddWeights={(engine) => {
-          setEngineDialog(null);
+          setEngineDialogId(null);
           setCustomInitialEngine(engine.id);
           setCustomModalOpen(true);
         }}
         onRuntimeAction={handleRuntimeAction}
+      />
+
+      <EngineAboutModal
+        open={aboutEngine !== null}
+        engine={aboutEngine}
+        onClose={() => setAboutEngine(null)}
+        onSetup={(engine) => openEngineDialog(engine)}
       />
 
       <EngineLicenseAcceptanceModal
@@ -1510,7 +1588,7 @@ export function ModelsPage({
           setPendingInstallModel(null);
           setPendingInstallBatch(null);
           if (batch) {
-            void runInstallBatch(batch);
+            void runInstallBatch(batch.ids, batch.targetFolder);
           } else if (model) {
             void executeUnifiedInstall(model);
           }

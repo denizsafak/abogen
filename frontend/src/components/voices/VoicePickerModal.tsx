@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../../api/client";
+import { api, type ClonedVoiceRecord, type DesignedVoiceRecord } from "../../api/client";
 import type { ApiProviderPreset, ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import {
@@ -15,8 +15,8 @@ import { KokoroVoiceMixerModal } from "./KokoroVoiceMixerModal";
 import { ProviderSettingsModal } from "./ProviderSettingsModal";
 import { EngineLicenseAcceptanceModal } from "./EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "./VoiceCatalog";
-import { VoiceClonerModal } from "./VoiceClonerModal";
-import { VoiceDesignerModal } from "./VoiceDesignerModal";
+import { ModelVoiceClonerModal } from "./ModelVoiceClonerModal";
+import { ModelVoiceDesignerModal } from "./ModelVoiceDesignerModal";
 import {
   makeVoiceKey,
   type EnrichedVoiceItem,
@@ -62,7 +62,9 @@ export function VoicePickerModal({
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixerProfileName, setMixerProfileName] = useState<string | null>(null);
   const [clonerProvider, setClonerProvider] = useState<ProviderDescriptor | null>(null);
+  const [clonerInitial, setClonerInitial] = useState<ClonedVoiceRecord | null>(null);
   const [designerProvider, setDesignerProvider] = useState<ProviderDescriptor | null>(null);
+  const [designerInitial, setDesignerInitial] = useState<DesignedVoiceRecord | null>(null);
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [apiModalProvider, setApiModalProvider] = useState<ProviderDescriptor | null>(null);
   const [apiModalOpen, setApiModalOpen] = useState(false);
@@ -162,8 +164,14 @@ export function VoicePickerModal({
             setMixerProfileName(name ?? null);
             setMixerOpen(true);
           }}
-          onOpenVoiceCloner={(prov) => setClonerProvider(prov)}
-          onOpenVoiceDesigner={(prov) => setDesignerProvider(prov)}
+          onOpenVoiceCloner={(prov, initialVoice) => {
+            setClonerProvider(prov);
+            setClonerInitial(initialVoice ?? null);
+          }}
+          onOpenVoiceDesigner={(prov, initialVoice) => {
+            setDesignerProvider(prov);
+            setDesignerInitial(initialVoice ?? null);
+          }}
           onConfigureProvider={handleConfigureProvider}
         />
       </Modal>
@@ -212,11 +220,18 @@ export function VoicePickerModal({
         onClose={() => setSettingsProvider(null)}
       />
 
-      <VoiceClonerModal
+      <ModelVoiceClonerModal
         open={clonerProvider !== null}
         provider={clonerProvider}
-        providers={providers}
-        onClose={() => setClonerProvider(null)}
+        initialVoice={clonerInitial}
+        onClose={() => {
+          setClonerProvider(null);
+          setClonerInitial(null);
+        }}
+        onSaved={() => {
+          void queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
+          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+        }}
         onUseVoice={(voiceId, displayName) => {
           if (!clonerProvider) return;
           handleSelect({
@@ -237,11 +252,22 @@ export function VoicePickerModal({
         }}
       />
 
-      <VoiceDesignerModal
+      <ModelVoiceDesignerModal
         open={designerProvider !== null}
         provider={designerProvider}
-        providers={providers}
-        onClose={() => setDesignerProvider(null)}
+        initialVoice={designerInitial}
+        onClose={() => {
+          setDesignerProvider(null);
+          setDesignerInitial(null);
+        }}
+        onSaved={() => {
+          if (designerProvider) {
+            void queryClient.invalidateQueries({
+              queryKey: ["designed-voices", designerProvider.id],
+            });
+          }
+          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+        }}
         onUseVoice={(voiceId, displayName) => {
           if (!designerProvider) return;
           handleSelect({

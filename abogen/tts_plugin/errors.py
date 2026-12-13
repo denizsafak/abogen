@@ -6,7 +6,7 @@ Engines should never raise raw exceptions; they must use EngineError or its subt
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Dict, Optional
 
 
 class EngineError(Exception):
@@ -14,9 +14,13 @@ class EngineError(Exception):
 
     All engine operations that can fail should raise EngineError or one of its subtypes.
     After dispose(), all methods except dispose() raise EngineError.
+
+    ``fix_action`` is an optional small dict the UI can turn into a button, for
+    example ``{"type": "retry_on_cpu"}`` or ``{"type": "repair_runtime"}``. The
+    HTTP error mapper uses it when present and derives one otherwise.
     """
 
-    pass
+    fix_action: Optional[Dict[str, Any]] = None
 
 
 class ModelNotFoundError(EngineError):
@@ -26,9 +30,37 @@ class ModelNotFoundError(EngineError):
 
 
 class ModelLoadError(EngineError):
-    """Raised when a model fails to load."""
+    """Raised when a model fails to load.
 
-    pass
+    ``fix_action`` may name a repair step (for example ``repair_runtime`` when
+    torch and torchaudio do not match). Subclasses that set their own attributes
+    before calling ``super().__init__`` keep them, because the defaults here are
+    placeholders rather than resets.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        engine_id: Optional[str] = None,
+        variant_id: Optional[str] = None,
+        gpu_error: Optional[str] = None,
+        estimated_cpu_seconds: Optional[float] = None,
+        fix_action: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if engine_id is not None or not hasattr(self, "engine_id"):
+            self.engine_id = engine_id or ""
+        if variant_id is not None or not hasattr(self, "variant_id"):
+            self.variant_id = variant_id or ""
+        if gpu_error is not None or not hasattr(self, "gpu_error"):
+            self.gpu_error = gpu_error or str(message or "")
+        if estimated_cpu_seconds is not None or not hasattr(
+            self, "estimated_cpu_seconds"
+        ):
+            self.estimated_cpu_seconds = estimated_cpu_seconds
+        if fix_action is not None:
+            self.fix_action = fix_action
+        super().__init__(message or "This voice engine failed to load.")
 
 
 class NetworkError(EngineError):
@@ -79,11 +111,13 @@ class OutOfMemoryError(EngineError):
         variant_id: str = "",
         gpu_error: str = "",
         estimated_cpu_seconds: Optional[float] = None,
+        fix_action: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.engine_id = engine_id
         self.variant_id = variant_id
         self.gpu_error = gpu_error or str(message or "")
         self.estimated_cpu_seconds = estimated_cpu_seconds
+        self.fix_action = fix_action
         super().__init__(message or "The GPU ran out of memory while loading this voice engine.")
 
 
@@ -141,11 +175,13 @@ class GpuFallbackRequiredError(EngineError):
         variant_id: str = "",
         gpu_error: str = "",
         estimated_cpu_seconds: Optional[float] = None,
+        fix_action: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.engine_id = engine_id
         self.variant_id = variant_id
         self.gpu_error = gpu_error or str(message or "")
         self.estimated_cpu_seconds = estimated_cpu_seconds
+        self.fix_action = fix_action
         super().__init__(
             message
             or "This voice engine could not start on the GPU. It can run on the CPU instead."

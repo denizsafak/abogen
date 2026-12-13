@@ -37,6 +37,30 @@ function parseHex(value: string): { r: number; g: number; b: number } | null {
   };
 }
 
+function relativeLuminance(value: string): number {
+  const rgb = parseHex(value);
+  assert.ok(rgb, `${value} is a hex colour`);
+  const channel = (component: number) => {
+    const scaled = component / 255;
+    return scaled <= 0.04045
+      ? scaled / 12.92
+      : ((scaled + 0.055) / 1.055) ** 2.4;
+  };
+  return (
+    0.2126 * channel(rgb!.r) +
+    0.7152 * channel(rgb!.g) +
+    0.0722 * channel(rgb!.b)
+  );
+}
+
+function contrastRatio(first: string, second: string): number {
+  const a = relativeLuminance(first);
+  const b = relativeLuminance(second);
+  const lighter = Math.max(a, b);
+  const darker = Math.min(a, b);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 /** Slice one named export out of a TSX module by brace counting. */
 function extractFunction(source: string, name: string): string {
   const start = source.indexOf(`export function ${name}`);
@@ -195,3 +219,173 @@ test("VoiceCatalog no longer has Local voices and API voices section title rows"
     "provider groups still render on the single unified surface",
   );
 });
+
+test("globals.css defines the local green tokens for both light and dark themes", () => {
+  const css = readSrc("styles/globals.css");
+
+  const light = extractCssBlock(css, /:root\s*\{/);
+  const dark =
+    extractCssBlock(css, /html\.dark\s*\{/) ??
+    extractCssBlock(css, /\[data-theme=["']dark["']\]\s*\{/);
+
+  assert.ok(light, "light `:root` block exists");
+  assert.ok(dark, "a dark theme block exists");
+
+  for (const token of ["--c-local", "--c-local-soft"]) {
+    const declaration = new RegExp(`${token.replace(/-/g, "\\-")}\\s*:`);
+    assert.match(light!, declaration, `${token} is defined in the light theme`);
+    assert.match(dark!, declaration, `${token} is defined in the dark theme`);
+  }
+
+  const lightLocal = /--c-local\s*:\s*([^;]+);/.exec(light!);
+  const darkLocal = /--c-local\s*:\s*([^;]+);/.exec(dark!);
+  assert.ok(lightLocal && darkLocal, "the base local token has a value in both themes");
+
+  for (const [theme, value] of [
+    ["light", lightLocal![1]],
+    ["dark", darkLocal![1]],
+  ] as const) {
+    const rgb = parseHex(value);
+    assert.ok(rgb, `${theme} --c-local is a hex colour`);
+    assert.ok(
+      rgb!.g > rgb!.r && rgb!.g > rgb!.b,
+      `${theme} --c-local is green (green channel dominates): ${value.trim()}`,
+    );
+  }
+
+  const lightSurface = /--c-surface\s*:\s*([^;]+);/.exec(light!);
+  const darkSurface = /--c-surface\s*:\s*([^;]+);/.exec(dark!);
+  assert.ok(lightSurface && darkSurface, "both themes define a surface colour");
+  assert.ok(
+    contrastRatio(lightLocal![1], lightSurface![1]) >= 3,
+    "light --c-local keeps at least 3:1 contrast on its surface",
+  );
+  assert.ok(
+    contrastRatio(darkLocal![1], darkSurface![1]) >= 3,
+    "dark --c-local keeps at least 3:1 contrast on its surface",
+  );
+
+  // The local identity token is green, never the API blue or a status token.
+  assert.ok(!lightLocal![1].includes("1d4ed8"), "light --c-local is not the API blue");
+  assert.ok(!darkLocal![1].includes("60a5fa"), "dark --c-local is not the API blue");
+});
+
+test("local engine, model and voice icons use the local token while API icons stay blue", () => {
+  const models = readSrc("pages/ModelsPage.tsx");
+  const audioIcon = models.indexOf("<AudioLines");
+  assert.notEqual(audioIcon, -1, "the Models page renders the local engine icon");
+  assert.ok(
+    models.slice(Math.max(0, audioIcon - 300), audioIcon).includes("text-[var(--c-local)]"),
+    "the local engine AudioLines icon paints with the local token",
+  );
+  assert.ok(
+    models.includes("text-[var(--c-success)]"),
+    "genuine ready and installed checks keep the success tone",
+  );
+
+  const catalog = readSrc("components/voices/VoiceCatalog.tsx");
+  assert.ok(
+    catalog.includes('<Cpu className="h-3.5 w-3.5 text-[var(--c-local)]" />'),
+    "the local provider Cpu icon paints with the local token",
+  );
+  assert.ok(
+    catalog.includes('<Cloud className="h-3.5 w-3.5 text-[var(--c-api)]" />'),
+    "the API provider Cloud icon keeps the API token",
+  );
+
+  const activity = readSrc("pages/ActivityPage.tsx");
+  assert.ok(
+    activity.includes('local: "bg-[var(--c-local-soft)] text-[var(--c-local)]"'),
+    "the activity chip tones include a local tone",
+  );
+  for (const kind of ["voice_preview", "voice_clone", "voice_design"]) {
+    const start = activity.indexOf(`case "${kind}"`);
+    assert.notEqual(start, -1, `${kind} has an activity visual mapping`);
+    const nextCase = activity.indexOf("case ", start + 1);
+    const block = activity.slice(start, nextCase === -1 ? undefined : nextCase);
+    assert.ok(
+      block.includes("CHIP_TONES.local"),
+      `${kind} uses the local tone for its local engine/voice work`,
+    );
+  }
+  const runtimeBlock = activity.slice(
+    activity.indexOf('case "runtime_install"'),
+    activity.indexOf('case "voice_clone"'),
+  );
+  assert.ok(
+    runtimeBlock.includes('case "runtime_repair"') &&
+      runtimeBlock.includes("CHIP_TONES.local"),
+    "local runtime install and repair actions use the local tone",
+  );
+  assert.ok(
+    activity.includes('success: "bg-[var(--c-success-soft)] text-[var(--c-success)]"'),
+    "genuine success chips keep their success tone",
+  );
+  assert.ok(
+    activity.includes('if (state === "completed") return "bg-[var(--c-success)]";'),
+    "the completed status dot keeps the success token",
+  );
+});
+
+test("pop-up footers render through the Modal footer prop with full-width dividers", () => {
+  const provider = readSrc("components/voices/ProviderSettingsModal.tsx");
+  assert.ok(provider.includes("footer={footer}"), "ProviderSettingsModal passes its footer to Modal");
+  assert.ok(
+    !provider.includes('<div className="border-t border-[var(--c-border)] pt-3">'),
+    "ProviderSettingsModal no longer wraps the footer in a padded body divider",
+  );
+  assert.ok(
+    provider.includes("<SettingsGroup>") && provider.includes("<SettingsField"),
+    "ProviderSettingsModal wraps its schema settings in a dedicated group",
+  );
+
+  const license = readSrc("components/voices/EngineLicenseAcceptanceModal.tsx");
+  const modalStart = license.indexOf("<Modal");
+  const footerStart = license.indexOf("footer={", modalStart);
+  const bodyStart = license.indexOf('<div className="space-y-4 text-sm', footerStart);
+  assert.ok(modalStart !== -1 && footerStart > modalStart, "the license modal passes a footer prop");
+  assert.ok(bodyStart > footerStart, "the license modal body follows the footer prop");
+
+  const newPage = readSrc("pages/NewAudiobookPage.tsx");
+  assert.ok(
+    newPage.includes("footer={\n            <ModalFooter>"),
+    "the Speakers and Pronunciations modal passes ModalFooter through the footer prop",
+  );
+});
+
+test("SettingsField keeps the trailing separator on the last visible row", () => {
+  const field = readSrc("components/settings/SettingsField.tsx");
+
+  assert.ok(
+    field.includes("export function SettingsGroup"),
+    "the shared SettingsGroup container is exported for pop-up bodies",
+  );
+  assert.ok(
+    field.includes('data-setting-visible={dependencyVisible ? "true" : "false"}'),
+    "every field marks its resolved visibility for the trailing rule",
+  );
+  assert.ok(
+    field.includes("[&:not(:has(~[data-setting-visible=true]))>div>div]:border-b-0"),
+    "the last visible row drops its bottom border even when hidden children follow",
+  );
+});
+
+test("DESIGN.md documents the local icon token next to the API tokens", () => {
+  const design = readFileSync(new URL("../../../DESIGN.md", import.meta.url), "utf8");
+
+  const row = /`--c-local`\s*\|\s*`#15803d`\s*\|\s*`#4ade80`\s*\|([^\n]+)/.exec(design);
+  assert.ok(row, "DESIGN.md lists --c-local with its light and dark values");
+  assert.match(
+    row![1],
+    /local engine, model and voice icons only/i,
+    "the local token role is limited to local icons",
+  );
+  assert.match(row![1], /never text/i, "the local token is never used for text");
+  assert.match(
+    row![1],
+    /distinct from `--c-success`/i,
+    "the local token is explicitly distinct from success checkmarks",
+  );
+  assert.match(row![1], /3:1/i, "the local token records its minimum contrast");
+});
+

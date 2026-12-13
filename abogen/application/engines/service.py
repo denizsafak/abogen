@@ -16,6 +16,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from abogen.application.engines.model_store import (
@@ -42,7 +43,7 @@ from abogen.domain.engine_manifest import (
     iter_variants,
     order_capabilities,
 )
-from abogen.domain.model_paths import format_size_bytes
+from abogen.domain.model_paths import format_size_bytes, validate_model_folder
 
 
 @dataclass
@@ -55,6 +56,15 @@ class _Operation:
     started_at: float
 
 
+def _same_folder(first: str, second: str) -> bool:
+    if not str(first or "").strip() or not str(second or "").strip():
+        return False
+    try:
+        return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
+    except OSError:
+        return str(first) == str(second)
+
+
 @dataclass
 class _PendingInstall:
     """One selected model waiting for the engine's current install to finish."""
@@ -62,6 +72,7 @@ class _PendingInstall:
     variant_id: str
     activity_id: str
     custom: bool = False
+    target_folder: Optional[str] = None
 
 
 class EngineService:
@@ -86,6 +97,7 @@ class EngineService:
         self._lock = threading.RLock()
         self._operations: Dict[str, _Operation] = {}
         self._pending: Dict[str, Deque[_PendingInstall]] = {}
+        self._moves: Dict[str, threading.Event] = {}
         self._compat_cache: Dict[str, Tuple[float, Any]] = {}
         self._hardware_cache: Tuple[float, Any] = (0.0, None)
 
@@ -153,6 +165,223 @@ class EngineService:
             return {}
         return {str(key): str(value) for key, value in raw.items() if value}
 
+    # -- model storage folders ----------------------------------------
+
+    def _storage_settings(self) -> Tuple[List[str], str, bool]:
+        settings = self._settings()
+        raw = settings.get("model_folders")
+        folders: List[str] = []
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, str) and item.strip():
+                    folders.append(item.strip())
+        elif isinstance(raw, str) and raw.strip():
+            folders.append(raw.strip())
+        active = str(settings.get("active_model_folder") or "").strip()
+        configured = bool(settings.get("model_storage_configured"))
+        if not active and folders:
+            active = folders[0]
+        return folders, active, configured
+
+    def list_storage_folders(self) -> Dict[str, Any]:
+        """Return configured storage folders without creating or deleting anything."""
+        folders, active, configured = self._storage_settings()
+        items: List[Dict[str, Any]] = []
+        for folder in folders:
+            info = validate_model_folder(folder, create=False)
+            items.append(
+                {
+                    "path": info["path"] or folder,
+                    "configured_path": folder,
+                    "exists": bool(info["writable"]) or Path(folder).expanduser().is_dir(),
+                    "writable": bool(info["writable"]),
+                    "free_bytes": int(info["free_bytes"]),
+                    "free_label": format_size_bytes(int(info["free_bytes"])),
+                    "warning": info["warning"],
+                    "error": info["error"],
+                    "active": _same_folder(folder, active),
+                }
+            )
+        return {
+            "folders": items,
+            "active_model_folder": active,
+            "model_storage_configured": configured,
+            "models_dir": str(self.store.models_dir),
+            "runtimes_dir": str(self.runtime.runtimes_dir),
+        }
+
+    def add_storage_folder(self, path: str) -> Dict[str, Any]:
+        """Register a storage folder. Existing files are never touched."""
+        info = validate_model_folder(path)
+        if not info["ok"]:
+            return {"ok": False, "message": info["error"], "validation": info}
+        resolved = info["path"]
+        folders, active, configured = self._storage_settings()
+        if not any(_same_folder(item, resolved) for item in folders):
+            folders.append(resolved)
+        if not active:
+            active = resolved
+        self._update_settings(
+            {
+                "model_folders": folders,
+                "active_model_folder": active,
+                "model_storage_configured": True,
+            }
+        )
+        return {
+            "ok": True,
+            "folder": resolved,
+            "active_model_folder": active,
+            "model_storage_configured": True,
+            "folders": folders,
+            "validation": info,
+        }
+
+    def remove_storage_folder(self, path: str) -> Dict[str, Any]:
+        """Unregister a storage folder without deleting any model files."""
+        folders, active, _configured = self._storage_settings()
+        remaining = [item for item in folders if not _same_folder(item, path)]
+        removed = len(remaining) != len(folders)
+        if not removed:
+            return {"ok": False, "message": "That folder is not registered.", "folders": folders}
+        new_active = active
+        if _same_folder(active, path):
+            new_active = remaining[0] if remaining else ""
+        self._update_settings(
+            {
+                "model_folders": remaining,
+                "active_model_folder": new_active,
+                "model_storage_configured": bool(remaining),
+            }
+        )
+        return {
+            "ok": True,
+            "folder": path,
+            "active_model_folder": new_active,
+            "model_storage_configured": bool(remaining),
+            "folders": remaining,
+        }
+
+    def set_active_storage_folder(self, path: str) -> Dict[str, Any]:
+        """Choose where new model and runtime installs are written."""
+        info = validate_model_folder(path)
+        if not info["ok"]:
+            return {"ok": False, "message": info["error"], "validation": info}
+        resolved = info["path"]
+        folders, _active, _configured = self._storage_settings()
+        if not any(_same_folder(item, resolved) for item in folders):
+            folders.append(resolved)
+        self._update_settings(
+            {
+                "model_folders": folders,
+                "active_model_folder": resolved,
+                "model_storage_configured": True,
+            }
+        )
+        return {
+            "ok": True,
+            "active_model_folder": resolved,
+            "model_storage_configured": True,
+            "folders": folders,
+            "validation": info,
+        }
+
+    def start_move_variant(
+        self, variant_id: str, target_folder: str
+    ) -> Dict[str, Any]:
+        """Move a verified install to another folder, tracked as an activity."""
+        record = self.store.get_record(variant_id)
+        if record is None:
+            return {"started": False, "message": f"Unknown model: {variant_id}"}
+        info = validate_model_folder(target_folder, create=False)
+        if not info["ok"] and info["error"] and "not available" not in info["error"]:
+            return {"started": False, "message": info["error"], "validation": info}
+        target = info["path"] or str(Path(target_folder).expanduser())
+        name = record.custom_name or variant_id
+        activity_id = f"model_move:{variant_id}"
+        with self._lock:
+            if activity_id in self._moves:
+                return {"started": False, "message": f"{name} is already moving."}
+            cancel = threading.Event()
+            self._moves[activity_id] = cancel
+            self._activity_start(
+                kind="model_move",
+                title=f"Moving {name}",
+                subtitle=f"To {target}",
+                engine_id=record.engine_id,
+                variant_id=variant_id,
+                metadata={
+                    "engine_id": record.engine_id,
+                    "variant_id": variant_id,
+                    "target_folder": target,
+                },
+            )
+            thread = threading.Thread(
+                target=self._run_move_variant,
+                args=(variant_id, target, activity_id, cancel),
+                name=f"abogen-move-{variant_id}",
+                daemon=True,
+            )
+            if self._activity is not None:
+                try:
+                    self._activity.register_cancel(
+                        activity_id, lambda: cancel.set()
+                    )
+                except Exception:
+                    pass
+            thread.start()
+        return {
+            "started": True,
+            "variant_id": variant_id,
+            "activity_id": activity_id,
+            "target_folder": target,
+            "message": f"Moving {name}.",
+        }
+
+    def _run_move_variant(
+        self,
+        variant_id: str,
+        target: str,
+        activity_id: str,
+        cancel: threading.Event,
+    ) -> None:
+        try:
+            self.store.move_variant(
+                variant_id,
+                Path(target),
+                progress=lambda ratio, message: self._activity_update(
+                    activity_id,
+                    progress=min(0.995, max(0.0, ratio)),
+                    message=message,
+                ),
+                cancel_event=cancel,
+            )
+            if cancel.is_set():
+                self._activity_cancel(activity_id)
+                return
+            self._activity_finish(
+                activity_id,
+                message="The model was moved",
+                result_summary=f"Verified and stored in {target}.",
+                actions=["open", "dismiss"],
+            )
+        except DownloadCancelled:
+            self._activity_cancel(activity_id)
+        except Exception as exc:
+            self._activity_fail(
+                activity_id,
+                message="Could not move the model",
+                error=str(exc) or type(exc).__name__,
+            )
+        finally:
+            with self._lock:
+                self._moves.pop(activity_id, None)
+            if self._activity is not None:
+                try:
+                    self._activity.unregister_cancel(activity_id)
+                except Exception:
+                    pass
+
     # -- hardware and compatibility -----------------------------------
 
     def hardware(self, *, refresh: bool = False) -> Any:
@@ -181,6 +410,7 @@ class EngineService:
         preferences = self._settings().get("engine_variant_preferences")
         if not isinstance(preferences, dict):
             preferences = {}
+        storage_folders, active_folder, storage_configured = self._storage_settings()
         hardware = self.hardware(refresh=refresh)
         engines: List[Dict[str, Any]] = []
         flat: List[Dict[str, Any]] = []
@@ -213,6 +443,7 @@ class EngineService:
                         "installed_at": state.installed_at,
                         "verified_at": state.verified_at,
                         "legacy": state.legacy,
+                        "storage_folder": state.storage_folder,
                         "is_custom": bool(state.custom or (record and record.custom)),
                         "custom_name": (record.custom_name if record else "") or "",
                         "source": (record.source if record is not None else variant.source),
@@ -281,6 +512,7 @@ class EngineService:
                         "installed_at": state.installed_at,
                         "verified_at": state.verified_at,
                         "legacy": state.legacy,
+                        "storage_folder": state.storage_folder,
                         "is_custom": True,
                         "custom_name": record.custom_name,
                         "source": record.source,
@@ -315,6 +547,9 @@ class EngineService:
                 "author": engine.author,
                 "license_name": engine.license_name,
                 "license_url": engine.license_url,
+                "model_card_url": engine.model_card_url,
+                "source_url": engine.source_url,
+                "docs_url": engine.docs_url,
                 "languages": list(engine.languages),
                 "capabilities": engine_capabilities,
                 "capability_labels": [
@@ -354,6 +589,9 @@ class EngineService:
             "preferences": preferences,
             "models_dir": str(self.store.models_dir),
             "runtimes_dir": str(self.runtime.runtimes_dir),
+            "storage_folders": storage_folders,
+            "active_model_folder": active_folder,
+            "model_storage_configured": storage_configured,
             "hardware": hardware.to_dict(),
             "hf_token": huggingface_token.status(),
             "disk_free_bytes": int(hardware.disk_free_bytes),
@@ -470,8 +708,11 @@ class EngineService:
             self._pending.get(engine_id)
         )
 
-    def start_install(self, variant_id: str) -> Dict[str, Any]:
+    def start_install(
+        self, variant_id: str, target_folder: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Install runtime (when needed) and verified weights."""
+        folder = str(target_folder).strip() if target_folder else ""
         pair = get_variant(variant_id)
         if pair is None:
             record = self.store.get_record(variant_id)
@@ -488,11 +729,13 @@ class EngineService:
                 }
             variant = engine.variant(variant_id)
             if variant is None:
-                return self._start_custom_install(engine, record)
+                return self._start_custom_install(engine, record, folder)
         engine, variant = pair
-        return self._start_install(engine, variant)
+        return self._start_install(engine, variant, folder)
 
-    def _start_custom_install(self, engine: EngineManifest, record: Any) -> Dict[str, Any]:
+    def _start_custom_install(
+        self, engine: EngineManifest, record: Any, target_folder: str = ""
+    ) -> Dict[str, Any]:
         with self._lock:
             if engine.id in self._operations or self._pending.get(engine.id):
                 if self._variant_has_work(engine.id, record.variant_id):
@@ -510,7 +753,9 @@ class EngineService:
                     metadata={
                         "engine_id": engine.id,
                         "variant_id": record.variant_id,
+                        "target_folder": target_folder,
                     },
+                    target_folder=target_folder or None,
                 )
             cancel = threading.Event()
             activity_id = self._activity_start(
@@ -519,11 +764,15 @@ class EngineService:
                 subtitle=f"Preparing {engine.name}",
                 engine_id=engine.id,
                 variant_id=record.variant_id,
-                metadata={"engine_id": engine.id, "variant_id": record.variant_id},
+                metadata={
+                    "engine_id": engine.id,
+                    "variant_id": record.variant_id,
+                    "target_folder": target_folder,
+                },
             )
             thread = threading.Thread(
                 target=self._run_custom_install,
-                args=(engine, record, activity_id, cancel),
+                args=(engine, record, activity_id, cancel, target_folder or None),
                 name=f"abogen-install-{engine.id}",
                 daemon=True,
             )
@@ -546,7 +795,12 @@ class EngineService:
             "message": f"Installing {record.custom_name or record.variant_id}.",
         }
 
-    def _start_install(self, engine: EngineManifest, variant: VariantManifest) -> Dict[str, Any]:
+    def _start_install(
+        self,
+        engine: EngineManifest,
+        variant: VariantManifest,
+        target_folder: str = "",
+    ) -> Dict[str, Any]:
         state = self.store.state_for(engine, variant)
         runtime_status = self.runtime.status(engine.id)
         runtime_required = self._runtime_required(engine)
@@ -591,7 +845,9 @@ class EngineService:
                         "engine_id": engine.id,
                         "variant_id": variant.id,
                         "size_bytes": variant.size_bytes,
+                        "target_folder": target_folder,
                     },
+                    target_folder=target_folder or None,
                 )
             activity_id = self._activity_start(
                 kind="runtime_install" if needs_runtime else "model_download",
@@ -607,12 +863,13 @@ class EngineService:
                     "engine_id": engine.id,
                     "variant_id": variant.id,
                     "size_bytes": variant.size_bytes,
+                    "target_folder": target_folder,
                 },
             )
             cancel = threading.Event()
             thread = threading.Thread(
                 target=self._run_install,
-                args=(engine, variant, activity_id, cancel),
+                args=(engine, variant, activity_id, cancel, target_folder or None),
                 name=f"abogen-install-{engine.id}",
                 daemon=True,
             )
@@ -654,6 +911,7 @@ class EngineService:
         title: str,
         subtitle: str,
         metadata: Dict[str, Any],
+        target_folder: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Register a selected model behind the engine's current install."""
         activity_id = self._activity_start(
@@ -671,6 +929,7 @@ class EngineService:
                 variant_id=variant_id,
                 activity_id=activity_id,
                 custom=custom,
+                target_folder=target_folder,
             )
         )
         if self._activity is not None:
@@ -758,7 +1017,13 @@ class EngineService:
                         continue
                     thread = threading.Thread(
                         target=self._run_custom_install,
-                        args=(engine, record, item.activity_id, cancel),
+                        args=(
+                            engine,
+                            record,
+                            item.activity_id,
+                            cancel,
+                            item.target_folder,
+                        ),
                         name=f"abogen-install-{engine.id}",
                         daemon=True,
                     )
@@ -777,7 +1042,13 @@ class EngineService:
                     variant = pair[1]
                     thread = threading.Thread(
                         target=self._run_install,
-                        args=(engine, variant, item.activity_id, cancel),
+                        args=(
+                            engine,
+                            variant,
+                            item.activity_id,
+                            cancel,
+                            item.target_folder,
+                        ),
                         name=f"abogen-install-{engine.id}",
                         daemon=True,
                     )
@@ -829,6 +1100,7 @@ class EngineService:
         variant: VariantManifest,
         activity_id: str,
         cancel: threading.Event,
+        target_folder: Optional[str] = None,
     ) -> None:
         needs_runtime = False
         try:
@@ -841,15 +1113,17 @@ class EngineService:
                     message=f"Creating the {engine.name} runtime",
                     progress=0.01,
                 )
-                self.runtime.install(
-                    engine.id,
-                    progress=lambda ratio, message: self._activity_update(
+                runtime_kwargs: Dict[str, Any] = {
+                    "progress": lambda ratio, message: self._activity_update(
                         activity_id,
                         progress=min(0.44, 0.01 + max(0.0, ratio) * 0.43),
                         message=message,
                     ),
-                    cancel_event=cancel,
-                )
+                    "cancel_event": cancel,
+                }
+                if target_folder:
+                    runtime_kwargs["target_folder"] = target_folder
+                self.runtime.install(engine.id, **runtime_kwargs)
             if cancel.is_set():
                 self._activity_cancel(activity_id)
                 return
@@ -860,16 +1134,18 @@ class EngineService:
                 message=f"Downloading {variant.name}",
                 progress=base,
             )
-            self.store.install(
-                variant.id,
-                progress=lambda ratio, message: self._activity_update(
+            install_kwargs: Dict[str, Any] = {
+                "progress": lambda ratio, message: self._activity_update(
                     activity_id,
                     progress=min(0.995, base + max(0.0, min(1.0, ratio)) * span),
                     message=message,
                 ),
-                cancel_event=cancel,
-                token=huggingface_token.read_token() or None,
-            )
+                "cancel_event": cancel,
+                "token": huggingface_token.read_token() or None,
+            }
+            if target_folder:
+                install_kwargs["target_folder"] = target_folder
+            self.store.install(variant.id, **install_kwargs)
             if cancel.is_set():
                 self._activity_cancel(activity_id)
                 return
@@ -911,31 +1187,36 @@ class EngineService:
         record: Any,
         activity_id: str,
         cancel: threading.Event,
+        target_folder: Optional[str] = None,
     ) -> None:
         needs_runtime = False
         try:
             runtime_status = self.runtime.status(engine.id)
             needs_runtime = self._runtime_required(engine) and not runtime_status.installed
             if needs_runtime:
-                self.runtime.install(
-                    engine.id,
-                    progress=lambda ratio, message: self._activity_update(
+                runtime_kwargs: Dict[str, Any] = {
+                    "progress": lambda ratio, message: self._activity_update(
                         activity_id,
                         progress=min(0.44, 0.01 + max(0.0, ratio) * 0.43),
                         message=message,
                     ),
-                    cancel_event=cancel,
-                )
-            self.store.install(
-                record.variant_id,
-                progress=lambda ratio, message: self._activity_update(
+                    "cancel_event": cancel,
+                }
+                if target_folder:
+                    runtime_kwargs["target_folder"] = target_folder
+                self.runtime.install(engine.id, **runtime_kwargs)
+            install_kwargs: Dict[str, Any] = {
+                "progress": lambda ratio, message: self._activity_update(
                     activity_id,
                     progress=0.45 + max(0.0, min(1.0, ratio)) * 0.54,
                     message=message,
                 ),
-                cancel_event=cancel,
-                token=huggingface_token.read_token() or None,
-            )
+                "cancel_event": cancel,
+                "token": huggingface_token.read_token() or None,
+            }
+            if target_folder:
+                install_kwargs["target_folder"] = target_folder
+            self.store.install(record.variant_id, **install_kwargs)
             self._activate_if_unset(engine.id, record.variant_id)
             self._activity_finish(
                 activity_id,
@@ -1109,6 +1390,28 @@ class EngineService:
                 "cancelled": True,
                 "engine_id": operation.engine_id,
                 "variant_id": operation.variant_id,
+            }
+
+        with self._lock:
+            move_match = next(
+                (
+                    activity_id
+                    for activity_id in self._moves
+                    if key in {activity_id, activity_id.split(":", 1)[-1]}
+                ),
+                None,
+            )
+            move_cancel = self._moves.get(move_match) if move_match else None
+        if move_match is not None and move_cancel is not None:
+            move_cancel.set()
+            if self._activity is not None:
+                try:
+                    self._activity.cancel(move_match)
+                except Exception:
+                    pass
+            return {
+                "cancelled": True,
+                "variant_id": move_match.split(":", 1)[-1],
             }
 
         if pending_match is not None:

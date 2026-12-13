@@ -11,15 +11,13 @@ from __future__ import annotations
 import importlib.util
 import io
 import threading
+import wave
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
-import soundfile as sf
 
 from abogen.domain.audio_helpers import to_float32
-from abogen.domain.cloned_voices import get_cloned_voice
-from abogen.domain.designed_voices import get_designed_voice
 from abogen.tts_plugin.capabilities import VoiceLister
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError, ModelNotFoundError
@@ -52,7 +50,17 @@ def encode_wav_and_segment(
     if pcm.size == 0:
         raise EngineError("Engine produced empty audio")
     buf = io.BytesIO()
-    sf.write(buf, pcm, int(sample_rate), format="WAV", subtype="PCM_16")
+    try:
+        import soundfile as sf
+
+        sf.write(buf, pcm, int(sample_rate), format="WAV", subtype="PCM_16")
+    except ImportError:
+        pcm_i16 = np.clip(np.round(pcm * 32767.0), -32768, 32767).astype("<i2")
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(int(sample_rate))
+            wav.writeframes(pcm_i16.tobytes())
     wav_bytes = buf.getvalue()
     duration = float(pcm.shape[0]) / float(sample_rate)
     segment = AudioSegment(
@@ -96,12 +104,16 @@ class OptionalLocalSession(EngineSession):
             clone_wav = candidate
             clone_transcript = str(req_params_early.get("clone_transcript") or "")
         elif raw_voice.lower().startswith("clone:"):
+            from abogen.domain.cloned_voices import get_cloned_voice
+
             resolved = get_cloned_voice(raw_voice)
             if resolved is None:
                 raise ModelNotFoundError(f"Cloned reference voice not found: {raw_voice}")
             record, clone_wav = resolved
             clone_transcript = record.transcript
         elif raw_voice.lower().startswith("design:"):
+            from abogen.domain.designed_voices import get_designed_voice
+
             designed = get_designed_voice(raw_voice)
             if designed is None:
                 raise ModelNotFoundError(f"Designed voice not found: {raw_voice}")

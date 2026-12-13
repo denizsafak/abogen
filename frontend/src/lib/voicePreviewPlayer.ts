@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 
 export interface VoicePreviewParams {
@@ -18,6 +18,13 @@ export interface VoicePreviewParams {
   preview_id?: string;
   /** Installed weights variant that owns the selected voice. */
   variant_id?: string;
+  /** Unsaved reference clip for draft voice clone preview. */
+  draftClone?: {
+    file: File;
+    transcript?: string;
+    trimStart?: number;
+    trimEnd?: number;
+  };
 }
 
 /** Live pipeline stage streamed by the backend while a preview is prepared. */
@@ -49,6 +56,8 @@ export interface VoicePreviewStructuredError {
   estimatedCpuSeconds: number | null;
   variantIds: string[];
   engineId: string;
+  /** Raw GPU failure text the engine reported, when it carried one. */
+  gpuError?: string | null;
   /** The key and params needed to retry the same preview. */
   key: string;
   params: VoicePreviewParams;
@@ -61,6 +70,12 @@ export interface VoicePreviewSnapshot {
   error: string | null;
   stage: VoicePreviewStage;
   structuredError: VoicePreviewStructuredError | null;
+  /**
+   * Ticket for the current error. It increments with every new failure so
+   * one failed preview can be consumed exactly once, no matter how many
+   * components, Effects or StrictMode mounts are listening.
+   */
+  errorId: number;
 }
 
 type Listener = (snap: VoicePreviewSnapshot) => void;
@@ -112,6 +127,10 @@ function readStructuredError(
       : typeof action?.estimated_cpu_seconds === "number"
         ? action.estimated_cpu_seconds
         : null;
+  const gpuError =
+    typeof detail.gpu_error === "string" && detail.gpu_error.trim()
+      ? detail.gpu_error.trim()
+      : null;
 
   return {
     status: error.status,
@@ -134,6 +153,7 @@ function readStructuredError(
     estimatedCpuSeconds: estimated,
     variantIds: actionVariants.length > 0 ? actionVariants : detailVariants,
     engineId: typeof detail.engine_id === "string" ? detail.engine_id : "",
+    gpuError,
     key,
     params,
   };
@@ -155,6 +175,7 @@ class InlineVoicePreviewController {
     error: null,
     stage: null,
     structuredError: null,
+    errorId: 0,
   };
 
   /**
@@ -233,14 +254,50 @@ class InlineVoicePreviewController {
         error: null,
         stage: null,
         structuredError: null,
+        errorId: this.state.errorId,
       });
     }
+  }
+
+  /**
+   * Emit a new failure. The error ticket (`errorId`) always moves forward so
+   * consumers holding an older snapshot cannot claim the new failure.
+   */
+  private emitError(
+    error: string | null,
+    structuredError: VoicePreviewStructuredError | null,
+  ): void {
+    this.emit({
+      playingKey: null,
+      loadingKey: null,
+      error,
+      stage: null,
+      structuredError,
+      errorId: this.state.errorId + 1,
+    });
   }
 
   clearError(): void {
     if (this.state.error !== null || this.state.structuredError !== null) {
       this.emit({ ...this.state, error: null, structuredError: null });
     }
+  }
+
+  /**
+   * Atomically claim and clear the current error for one consumer.
+   *
+   * The state is cleared synchronously before this returns, so a second
+   * Effect, a StrictMode double mount or another subscribed panel gets
+   * `false` for the very same error. Passing the `errorId` the caller saw
+   * also rejects stale snapshots, which keeps one failed preview down to a
+   * single toast across the whole app.
+   */
+  consumeError(expectedId?: number): boolean {
+    const snapshot = this.state;
+    if (snapshot.error === null && snapshot.structuredError === null) return false;
+    if (expectedId !== undefined && expectedId !== snapshot.errorId) return false;
+    this.emit({ ...snapshot, error: null, structuredError: null });
+    return true;
   }
 
   /**
@@ -284,13 +341,38 @@ class InlineVoicePreviewController {
       error: null,
       stage: "loading_engine",
       structuredError: null,
+      errorId: this.state.errorId,
     });
 
     try {
-      const blob = await api.previewVoice(
-        { ...params, preview_id: previewId },
-        controller.signal,
-      );
+      let blob: Blob;
+      if (params.draftClone) {
+        const form = new FormData();
+        form.append("file", params.draftClone.file);
+        form.append("text", params.text);
+        if (params.tts_provider) form.append("tts_provider", params.tts_provider);
+        if (params.variant_id) form.append("variant_id", params.variant_id);
+        if (params.language) form.append("language", params.language);
+        if (params.speed !== undefined) form.append("speed", String(params.speed));
+        if (params.draftClone.transcript) {
+          form.append("transcript", params.draftClone.transcript);
+        }
+        if (params.draftClone.trimStart !== undefined && params.draftClone.trimStart > 0) {
+          form.append("trim_start", String(params.draftClone.trimStart));
+        }
+        if (params.draftClone.trimEnd !== undefined && params.draftClone.trimEnd > 0) {
+          form.append("trim_end", String(params.draftClone.trimEnd));
+        }
+        if (params.allow_cpu_fallback) {
+          form.append("allow_cpu_fallback", "true");
+        }
+        blob = await api.previewDraftClonedVoice(form, controller.signal);
+      } else {
+        blob = await api.previewVoice(
+          { ...params, preview_id: previewId },
+          controller.signal,
+        );
+      }
       if (controller.signal.aborted || this.abortController !== controller) {
         return;
       }
@@ -312,13 +394,7 @@ class InlineVoicePreviewController {
       audio.onerror = () => {
         if (this.audio === audio) {
           this.stop();
-          this.emit({
-            playingKey: null,
-            loadingKey: null,
-            error: "Unable to play preview audio.",
-            stage: null,
-            structuredError: null,
-          });
+          this.emitError("Unable to play preview audio.", null);
         }
       };
 
@@ -330,6 +406,7 @@ class InlineVoicePreviewController {
           error: null,
           stage: "playing",
           structuredError: null,
+          errorId: this.state.errorId,
         });
       }
     } catch (err) {
@@ -340,22 +417,13 @@ class InlineVoicePreviewController {
       this.lastFailure = structured;
       this.stop();
       if (structured) {
-        this.emit({
-          playingKey: null,
-          loadingKey: null,
-          error: structured.message,
-          stage: null,
-          structuredError: structured,
-        });
+        this.emitError(structured.message, structured);
         return;
       }
-      this.emit({
-        playingKey: null,
-        loadingKey: null,
-        error: err instanceof Error ? err.message : "Voice preview failed",
-        stage: null,
-        structuredError: null,
-      });
+      this.emitError(
+        err instanceof Error ? err.message : "Voice preview failed",
+        null,
+      );
     }
   }
 }
@@ -378,11 +446,21 @@ export function useVoicePreview() {
     return voicePreviewController.subscribe(setSnap);
   }, []);
 
+  // Stable identity: error Effects depend on it, and a new function on every
+  // render would re-run them (harmless after the first claim, but noisy).
+  const consumeError = useCallback(
+    (expectedId?: number) => voicePreviewController.consumeError(expectedId),
+    [],
+  );
+
   return {
     ...snap,
     togglePreview: (key: string, params: VoicePreviewParams) =>
       voicePreviewController.toggle(key, params),
     stopPreview: () => voicePreviewController.stop(),
+    /** Claim the current error once; duplicates and stale ids get false. */
+    consumeError,
+    /** Clear without claiming (kept for callers that only need a reset). */
     clearError: () => voicePreviewController.clearError(),
     retryWithCpuFallback: () => voicePreviewController.retryWithCpuFallback(),
   };

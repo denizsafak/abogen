@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import re
+import tempfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
@@ -471,6 +473,95 @@ async def process_cloned_voice_audio(
         "audio_base64": base64.b64encode(wav_bytes).decode("ascii"),
         "analysis": analysis,
     }
+
+
+@router.post("/api/voices/clones/preview")
+async def preview_draft_cloned_voice(
+    request: Request,
+    file: UploadFile = File(...),
+    text: str = Form(...),
+    tts_provider: str = Form(default=""),
+    variant_id: str = Form(default=""),
+    language: Optional[str] = Form(default=None),
+    speed: Optional[float] = Form(default=None),
+    transcript: str = Form(default=""),
+    trim_start: float = Form(default=0.0),
+    trim_end: float = Form(default=0.0),
+    use_gpu: Optional[bool] = Form(default=None),
+    allow_cpu_fallback: bool = Form(default=False),
+) -> Response:
+    """Preview an unsaved draft voice clone without writing to cloned_voices/."""
+    audio_bytes = await file.read()
+    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+
+    runtime = _get_runtime(request)
+    settings = runtime.settings_service.get_all()
+    effective_use_gpu = bool(settings.get("use_gpu", True)) if use_gpu is None else use_gpu
+    effective_lang = resolve_web_effective_language(language, settings.get("language"))
+    parsed_language = _parse_language(effective_lang)
+    effective_speed = float(settings.get("speed", 1.0)) if speed is None else speed
+
+    provider_id_clean = (tts_provider or "kokoro").strip().lower()
+    engine_models = settings.get("engine_models") if isinstance(settings.get("engine_models"), dict) else {}
+    effective_model = str(engine_models.get(provider_id_clean) or "").strip()
+    variant_clean = (variant_id or "").strip()
+    if variant_clean and not effective_model:
+        try:
+            from abogen.application.engines.selection import resolve_variant_path
+
+            variant_path = resolve_variant_path(provider_id_clean, variant_clean)
+        except Exception:
+            variant_path = None
+        if variant_path is not None:
+            effective_model = str(variant_path)
+
+    all_provider_params = settings.get("provider_params") if isinstance(settings.get("provider_params"), dict) else {}
+    provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
+    merged_extra: Dict[str, Any] = dict(provider_extra or {})
+
+    tmp_wav_path: Optional[Path] = None
+    try:
+        processed_wav, _analysis = process_audio_bytes(
+            audio_bytes,
+            filename=file.filename or "",
+            trim_start=trim_start,
+            trim_end=trim_end if trim_end > 0 else None,
+        )
+        with tempfile.NamedTemporaryFile(
+            prefix="abogen-draft-clone-", suffix=".wav", delete=False
+        ) as handle:
+            handle.write(processed_wav)
+            tmp_wav_path = Path(handle.name)
+
+        merged_extra["clone_audio_path"] = str(tmp_wav_path)
+        if transcript.strip():
+            merged_extra["clone_transcript"] = transcript.strip()
+
+        preview_wav = generate_preview_wav(
+            text=text,
+            voice_spec="clone:__draft__",
+            language=parsed_language,
+            speed=effective_speed,
+            use_gpu=effective_use_gpu,
+            tts_provider=provider_id_clean,
+            tts_model=effective_model,
+            provider_params=merged_extra,
+            allow_cpu_fallback=allow_cpu_fallback,
+            activity_registry=runtime.activity,
+            event_bus=runtime.event_bus,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+    finally:
+        if tmp_wav_path is not None:
+            tmp_wav_path.unlink(missing_ok=True)
+
+    return Response(
+        content=preview_wav,
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/api/voices/clones", status_code=201)

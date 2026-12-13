@@ -520,49 +520,39 @@ test("VoiceCatalog defaults all providers collapsed and wires Cloner & Designer 
   assert.ok(catalog.includes("onOpenVoiceCloner"), "provider header wires Voice Cloner studio");
   assert.ok(catalog.includes("onOpenVoiceDesigner"), "provider header wires Voice Designer studio");
 
-  const cloner = readSrc("../components/voices/VoiceClonerModal.tsx");
-  assert.ok(
-    cloner.includes('height="h-[90dvh] md:h-[min(44rem,90dvh)]"'),
-    "VoiceClonerModal is a standalone workspace with its own height, not the mixer shell",
-  );
-  assert.ok(cloner.includes("mx-auto w-full max-w-2xl"), "the cloner workspace is one centred guide column");
-  for (const step of [
-    "1. Add a reference clip",
-    "2. Trim the clip",
-    "3. Check the quality",
-    "4. Name it and add the transcript",
-  ]) {
-    assert.ok(cloner.includes(step), `cloner walks the job in order: ${step}`);
+  const cloner = readSrc("../components/voices/ModelVoiceClonerModal.tsx");
+  assert.ok(cloner.includes("CLONE_STEPS"), "the model-fixed cloner walks four named steps");
+  for (const step of ["Add sample", "Check & trim", "Name & preview", "Save"]) {
+    assert.ok(cloner.includes(`"${step}"`), `the cloner keeps the step: ${step}`);
   }
   assert.ok(cloner.includes("AudioWaveform") && cloner.includes("onTrimChange"), "the cloner trims on the reference waveform handles");
-  assert.ok(cloner.includes("Trim start (sec)") && cloner.includes("Trim end (sec)"), "trim handles have exact numeric fields");
   assert.ok(cloner.includes("clipLengthAdvice"), "the cloner gives plain length advice");
   assert.ok(
-    cloner.includes("qualityIssues") && cloner.includes("Trim silence") && cloner.includes("Normalize loudness"),
+    cloner.includes("analysis.issues") && cloner.includes("Trim silence") && cloner.includes("Normalize volume"),
     "the quality check reports issues and offers fixes",
   );
   assert.ok(cloner.includes("watermarkNote"), "the cloner surfaces the engine watermark note");
   assert.ok(
-    cloner.includes("I confirm I have the right and permission to use this voice."),
+    cloner.includes("I confirm I have permission to use this voice"),
     "the cloner asks for consent before saving",
   );
-  assert.ok(cloner.includes("Reference clips stay on this device"), "the cloner states where clips are stored");
-  assert.ok(cloner.includes("Cloner settings"), "VoiceClonerModal has gear Settings popup");
+  assert.ok(cloner.includes("Saved on this device"), "the cloner states where clips are stored");
+  assert.equal(cloner.includes("<Dropdown"), false, "the model is fixed by the caller");
 
-  const designer = readSrc("../components/voices/VoiceDesignerModal.tsx");
+  const designer = readSrc("../components/voices/ModelVoiceDesignerModal.tsx");
   assert.ok(
-    designer.includes('height="h-[90dvh] md:h-[min(42rem,90dvh)]"'),
-    "VoiceDesignerModal is a standalone workspace with its own height, not the mixer shell",
+    designer.includes('bodyLayout="fill"'),
+    "the designer is a guided workspace, not the mixer shell",
   );
-  assert.ok(designer.includes("mx-auto w-full max-w-2xl"), "the designer workspace is one centred text column");
-  assert.ok(designer.includes("Describe the voice"), "the designer starts from the voice description");
+  assert.ok(designer.includes("mx-auto w-full max-w-xl"), "the designer workspace is one centred text column");
+  assert.ok(designer.includes("Voice description"), "the designer starts from the voice description");
   assert.ok(designer.includes("<TagPromptInput"), "the designer uses the shared tag prompt input");
   assert.ok(
     designer.includes("Generate takes") && designer.includes("handleGenerateTakes"),
     "the designer generates comparable takes",
   );
-  assert.ok(designer.includes("Lock & Save"), "the chosen take is locked and saved");
-  assert.ok(designer.includes("Voice Designer settings"), "VoiceDesignerModal has gear Settings popup");
+  assert.ok(designer.includes("Save & use"), "the chosen voice is saved and used");
+  assert.equal(designer.includes("<Dropdown"), false, "the model is fixed by the caller");
 });
 
 test("API voices carry the blue API badge in picker and selected-voice labels", () => {

@@ -32,6 +32,59 @@ from abogen.tts_plugin.types import EngineConfig
 from .engine import KokoroEngine
 
 
+def _apply_host_spacy_fallback() -> None:
+    """Resolve host-installed spaCy models inside the isolated Kokoro runtime."""
+    import json
+    import os
+
+    raw = os.environ.get("ABOGEN_HOST_SPACY_MODELS", "").strip()
+    if not raw:
+        return
+    try:
+        mapping = json.loads(raw)
+    except Exception:
+        return
+    if not isinstance(mapping, dict) or not mapping:
+        return
+    host_models = {
+        str(k): str(v)
+        for k, v in mapping.items()
+        if isinstance(k, str) and isinstance(v, str) and Path(v).is_dir()
+    }
+    if not host_models:
+        return
+
+    try:
+        import spacy
+        import spacy.util as spacy_util
+    except Exception:
+        return
+
+    if getattr(spacy.load, "_abogen_host_spacy_patched", False):
+        return
+
+    orig_is_package = spacy_util.is_package
+    orig_load = spacy.load
+
+    def _is_package(name: str, *args: Any, **kwargs: Any) -> bool:
+        if orig_is_package(name, *args, **kwargs):
+            return True
+        return isinstance(name, str) and name in host_models
+
+    def _load(name: Any, *args: Any, **kwargs: Any) -> Any:
+        if (
+            isinstance(name, str)
+            and name in host_models
+            and not orig_is_package(name)
+        ):
+            return orig_load(host_models[name], *args, **kwargs)
+        return orig_load(name, *args, **kwargs)
+
+    _load._abogen_host_spacy_patched = True  # type: ignore[attr-defined]
+    spacy_util.is_package = _is_package  # type: ignore[assignment]
+    spacy.load = _load  # type: ignore[assignment]
+
+
 def _load_kpipeline() -> Any:
     """Lazy-load Kokoro dependencies."""
     # Transformers 5.x moved AlbertModel out of top-level imports.
@@ -40,6 +93,10 @@ def _load_kpipeline() -> Any:
     if not hasattr(transformers, "AlbertModel"):
         from transformers.models.albert import AlbertModel as _AlbertModel
         transformers.AlbertModel = _AlbertModel
+
+    # Allow Kokoro's isolated venv to load host-installed spaCy models without
+    # crossing Strict Offline Mode to the network.
+    _apply_host_spacy_fallback()
 
     # misaki's English G2P calls spacy.cli.download directly when the model is
     # missing. Guard that path when the user enabled Strict Offline Mode.

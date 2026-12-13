@@ -30,6 +30,8 @@ export function AudioWaveform({
   file,
   startSeconds,
   endSeconds,
+  playbackTime,
+  playing = false,
   className,
   onDuration,
   onTrimChange,
@@ -37,6 +39,8 @@ export function AudioWaveform({
   file: File | null;
   startSeconds?: number;
   endSeconds?: number;
+  playbackTime?: number;
+  playing?: boolean;
   className?: string;
   onDuration?: (seconds: number) => void;
   onTrimChange?: (startSeconds: number, endSeconds: number) => void;
@@ -207,10 +211,19 @@ export function AudioWaveform({
 
   const handleClass = (handle: "start" | "end") =>
     cn(
-      "absolute top-1/2 h-10 w-2.5 cursor-ew-resize touch-none rounded-full border border-[var(--c-accent)] bg-[var(--c-surface)] ds-focus",
+      "group absolute top-1/2 flex h-12 w-3.5 cursor-ew-resize touch-none items-center justify-center rounded-sm border-2 border-[var(--c-accent)] bg-[var(--c-surface)] shadow-none ds-focus transition-colors",
       duration <= 0 && "cursor-not-allowed opacity-50",
       dragging === handle && "bg-[var(--c-accent-soft)]",
     );
+
+  const playTime =
+    playbackTime !== undefined && duration > 0
+      ? clamp(playbackTime, range.start, range.end)
+      : null;
+  const playPct =
+    playTime !== null && duration > 0 ? clamp((playTime / duration) * 100, 0, 100) : null;
+  const showPlayhead =
+    playPct !== null && (playing || (playTime !== null && playTime > range.start + 0.02));
 
   // Keep each pill fully inside the box at the range ends (no half-clipped
   // handles when the parent clips overflow).
@@ -223,102 +236,138 @@ export function AudioWaveform({
   };
 
   return (
-    <div
-      className={cn("relative", className)}
-      role="group"
-      aria-label="Reference audio trim range"
-    >
+    <div className={cn("space-y-1.5", className)}>
       <div
-        ref={trackRef}
-        className="relative flex h-16 items-center gap-px overflow-hidden rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/50 px-2"
+        className="relative"
+        role="group"
+        aria-label="Reference audio trim range"
       >
-        {bars.map((peak, index) => (
-          <span
-            key={index}
-            aria-hidden="true"
-            className="min-w-px flex-1 rounded-full bg-[var(--c-ink-3)]"
-            style={{ height: `${Math.round(peak * 100)}%`, opacity: peaks ? 0.7 : 0.25 }}
-          />
-        ))}
+        <div
+          ref={trackRef}
+          className="relative flex h-20 items-center gap-[2px] overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/45 px-2.5"
+        >
+          {bars.map((peak, index) => {
+            const barTime = duration > 0 ? ((index + 0.5) / bars.length) * duration : 0;
+            const inRange = duration <= 0 || (barTime >= range.start && barTime <= range.end);
+            const played =
+              showPlayhead && playTime !== null && inRange && barTime <= playTime;
+            return (
+              <span
+                key={index}
+                aria-hidden="true"
+                className={cn(
+                  "min-w-[2px] flex-1 rounded-full transition-colors duration-75",
+                  played
+                    ? "bg-[var(--c-accent)]"
+                    : inRange
+                      ? "bg-[var(--c-ink-3)]"
+                      : "bg-[var(--c-ink-3)]",
+                )}
+                style={{
+                  height: `${Math.max(12, Math.round(peak * 86))}%`,
+                  opacity: played ? 0.95 : inRange ? (peaks ? 0.55 : 0.28) : 0.16,
+                }}
+              />
+            );
+          })}
 
-        {startPct > 0 && (
+          {startPct > 0 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--c-canvas)]/65"
+              style={{ width: `${startPct}%` }}
+            />
+          )}
+          {endPct < 100 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 bg-[var(--c-canvas)]/65"
+              style={{ width: `${100 - endPct}%` }}
+            />
+          )}
+
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-0 bg-[var(--c-canvas)]/70"
-            style={{ width: `${startPct}%` }}
+            className="pointer-events-none absolute inset-y-0 w-0.5 bg-[var(--c-accent)]"
+            style={{ left: `${startPct}%` }}
           />
-        )}
-        {endPct < 100 && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 right-0 bg-[var(--c-canvas)]/70"
-            style={{ width: `${100 - endPct}%` }}
+            className="pointer-events-none absolute inset-y-0 w-0.5 bg-[var(--c-accent)]"
+            style={{ left: `${endPct}%` }}
           />
-        )}
 
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 w-px bg-[var(--c-accent)]"
-          style={{ left: `${startPct}%` }}
-        />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 w-px bg-[var(--c-accent)]"
-          style={{ left: `${endPct}%` }}
-        />
+          {showPlayhead && playPct !== null && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 w-0.5 bg-[var(--c-ink)]"
+              style={{ left: `${playPct}%` }}
+            />
+          )}
+        </div>
 
-        {duration > 0 && (
-          <span className="pointer-events-none absolute bottom-1 right-1.5 rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--c-ink-2)]">
+        <div
+          role="slider"
+          tabIndex={duration > 0 ? 0 : -1}
+          aria-label="Trim start"
+          aria-valuemin={0}
+          aria-valuemax={roundTenth(duration)}
+          aria-valuenow={roundTenth(range.start)}
+          aria-valuetext={`${range.start.toFixed(1)} seconds`}
+          aria-disabled={duration <= 0}
+          onKeyDown={onHandleKeyDown("start")}
+          onPointerDown={onHandlePointerDown("start")}
+          onPointerMove={onHandlePointerMove("start")}
+          onPointerUp={onHandlePointerEnd("start")}
+          onPointerCancel={onHandlePointerEnd("start")}
+          className={handleClass("start")}
+          style={handleStyle(startPct)}
+        >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none flex gap-px"
+          >
+            <span className="h-4 w-px bg-[var(--c-accent)]" />
+            <span className="h-4 w-px bg-[var(--c-accent)]" />
+          </span>
+        </div>
+
+        <div
+          role="slider"
+          tabIndex={duration > 0 ? 0 : -1}
+          aria-label="Trim end"
+          aria-valuemin={0}
+          aria-valuemax={roundTenth(duration)}
+          aria-valuenow={roundTenth(range.end)}
+          aria-valuetext={`${range.end.toFixed(1)} seconds`}
+          aria-disabled={duration <= 0}
+          onKeyDown={onHandleKeyDown("end")}
+          onPointerDown={onHandlePointerDown("end")}
+          onPointerMove={onHandlePointerMove("end")}
+          onPointerUp={onHandlePointerEnd("end")}
+          onPointerCancel={onHandlePointerEnd("end")}
+          className={handleClass("end")}
+          style={handleStyle(endPct)}
+        >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none flex gap-px"
+          >
+            <span className="h-4 w-px bg-[var(--c-accent)]" />
+            <span className="h-4 w-px bg-[var(--c-accent)]" />
+          </span>
+        </div>
+      </div>
+
+      {duration > 0 && (
+        <div className="flex items-center justify-between text-[11px] tabular-nums text-[var(--c-ink-3)]">
+          <span>Start {range.start.toFixed(1)}s</span>
+          <span className="font-medium text-[var(--c-ink-2)]">
             {trimmedSeconds.toFixed(1)}s selected
           </span>
-        )}
-      </div>
-
-      <div
-        role="slider"
-        tabIndex={duration > 0 ? 0 : -1}
-        aria-label="Trim start"
-        aria-valuemin={0}
-        aria-valuemax={roundTenth(duration)}
-        aria-valuenow={roundTenth(range.start)}
-        aria-valuetext={`${range.start.toFixed(1)} seconds`}
-        aria-disabled={duration <= 0}
-        onKeyDown={onHandleKeyDown("start")}
-        onPointerDown={onHandlePointerDown("start")}
-        onPointerMove={onHandlePointerMove("start")}
-        onPointerUp={onHandlePointerEnd("start")}
-        onPointerCancel={onHandlePointerEnd("start")}
-        className={handleClass("start")}
-        style={handleStyle(startPct)}
-      >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-1/2 h-3 w-px -translate-x-1/2 -translate-y-1/2 bg-[var(--c-accent)]"
-        />
-      </div>
-
-      <div
-        role="slider"
-        tabIndex={duration > 0 ? 0 : -1}
-        aria-label="Trim end"
-        aria-valuemin={0}
-        aria-valuemax={roundTenth(duration)}
-        aria-valuenow={roundTenth(range.end)}
-        aria-valuetext={`${range.end.toFixed(1)} seconds`}
-        aria-disabled={duration <= 0}
-        onKeyDown={onHandleKeyDown("end")}
-        onPointerDown={onHandlePointerDown("end")}
-        onPointerMove={onHandlePointerMove("end")}
-        onPointerUp={onHandlePointerEnd("end")}
-        onPointerCancel={onHandlePointerEnd("end")}
-        className={handleClass("end")}
-        style={handleStyle(endPct)}
-      >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-1/2 h-3 w-px -translate-x-1/2 -translate-y-1/2 bg-[var(--c-accent)]"
-        />
-      </div>
+          <span>End {range.end.toFixed(1)}s</span>
+        </div>
+      )}
     </div>
   );
 }

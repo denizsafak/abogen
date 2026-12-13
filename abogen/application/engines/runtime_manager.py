@@ -26,7 +26,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from abogen.domain.engine_manifest import EngineManifest, RuntimeManifest, get_engine
-from abogen.domain.model_paths import format_size_bytes, resolve_models_dir
+from abogen.domain.model_paths import (
+    format_size_bytes,
+    load_configured_model_folders,
+    resolve_models_dir,
+    resolve_runtimes_dir,
+    resolve_settings_dir,
+)
 
 RUNTIME_STATE_NOT_INSTALLED = "not_installed"
 RUNTIME_STATE_INSTALLING = "installing"
@@ -34,6 +40,13 @@ RUNTIME_STATE_INSTALLED = "installed"
 RUNTIME_STATE_BROKEN = "broken"
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _same_runtime_path(first: Path, second: Path) -> bool:
+    try:
+        return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
+    except OSError:
+        return str(first) == str(second)
 
 
 class RuntimeInstallCancelled(RuntimeError):
@@ -185,6 +198,35 @@ def _driver_major(version: str) -> int:
         return 0
 
 
+def _discover_host_spacy_models() -> Dict[str, str]:
+    """Return ``{model_name: model_data_dir}`` for spaCy models in the host venv.
+
+    Isolated engine runtimes (such as Kokoro's venv running ``misaki``) do not
+    install their own copies of host-managed spaCy models. Passing their data
+    directories lets ``spacy.load`` resolve them offline without touching the
+    network or sharing full ``site-packages`` across incompatible environments.
+    """
+    try:
+        import spacy.util as spacy_util
+
+        names = spacy_util.get_installed_models()
+    except Exception:
+        return {}
+    discovered: Dict[str, str] = {}
+    for name in names or ():
+        try:
+            pkg_path = Path(spacy_util.get_package_path(name))
+        except Exception:
+            continue
+        if (pkg_path / "config.cfg").is_file():
+            discovered[str(name)] = str(pkg_path)
+            continue
+        match = next((p.parent for p in pkg_path.rglob("config.cfg") if p.is_file()), None)
+        if match is not None:
+            discovered[str(name)] = str(match)
+    return discovered
+
+
 class RuntimeManager:
     """Create, verify, repair and remove isolated engine runtimes."""
 
@@ -205,6 +247,7 @@ class RuntimeManager:
         self._lock = threading.RLock()
         self._installing: set[str] = set()
         self._processes: Dict[str, subprocess.Popen[str]] = {}
+        self._extra_runtime_roots: set[Path] = set()
 
     # -- paths ---------------------------------------------------------
 
@@ -215,16 +258,56 @@ class RuntimeManager:
         env = os.environ.get("ABOGEN_RUNTIMES_DIR", "").strip()
         if env:
             return Path(env).expanduser()
-        try:
-            from abogen.utils import get_user_settings_dir
+        return resolve_runtimes_dir()
 
-            return Path(get_user_settings_dir()) / "runtimes"
+    def runtimes_dirs(self) -> List[Path]:
+        """Return every folder that may already contain engine runtimes.
+
+        Configured model folders come first, then the primary folder, then the
+        legacy ``<settings>/runtimes`` location. Detection scans all of them so
+        an existing runtime is never re-downloaded after a storage change.
+        """
+        candidates: List[Path] = []
+        if self._runtimes_dir is not None:
+            candidates.append(self._runtimes_dir)
+        candidates.extend(sorted(self._extra_runtime_roots, key=str))
+        env = os.environ.get("ABOGEN_RUNTIMES_DIR", "").strip()
+        if env:
+            candidates.append(Path(env).expanduser())
+        try:
+            for folder in load_configured_model_folders():
+                candidates.append(Path(folder).expanduser() / "runtimes")
         except Exception:
-            return Path.home() / ".config" / "abogen" / "runtimes"
+            pass
+        if self._models_dir is not None:
+            candidates.append(Path(self._models_dir).expanduser() / "runtimes")
+        candidates.append(resolve_settings_dir() / "runtimes")
+        result: List[Path] = []
+        seen: set[str] = set()
+        for candidate in candidates:
+            try:
+                key = str(candidate.expanduser().resolve())
+            except OSError:
+                key = str(candidate)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(candidate.expanduser())
+        return result
 
     def runtime_dir(self, engine_id: str) -> Path:
         safe = "".join(ch for ch in engine_id if ch.isalnum() or ch in "_-")
         return self.runtimes_dir / safe
+
+    def locate_runtime_dir(self, engine_id: str) -> Optional[Path]:
+        """Return the folder that holds this engine's runtime, wherever it is."""
+        for root in self.runtimes_dirs():
+            candidate = root / "".join(
+                ch for ch in engine_id if ch.isalnum() or ch in "_-"
+            )
+            if (candidate / "abogen-runtime.json").is_file():
+                return candidate
+        return None
 
     def marker_path(self, engine_id: str) -> Path:
         return self.runtime_dir(engine_id) / "abogen-runtime.json"
@@ -276,15 +359,30 @@ class RuntimeManager:
                 installed=False,
                 reason="Unknown engine.",
             )
-        marker = self.marker_path(engine.id)
+        safe = "".join(ch for ch in engine.id if ch.isalnum() or ch in "_-")
+        first_broken: Optional[RuntimeStatus] = None
+        for root in self.runtimes_dirs():
+            candidate = root / safe
+            if not (candidate / "abogen-runtime.json").is_file():
+                continue
+            status = self._status_at(engine, candidate)
+            if status.installed:
+                return status
+            if first_broken is None:
+                first_broken = status
+        if first_broken is not None:
+            return first_broken
         log = self.log_path(engine.id)
-        if not marker.is_file():
-            return RuntimeStatus(
-                engine_id=engine.id,
-                state=RUNTIME_STATE_NOT_INSTALLED,
-                installed=False,
-                log_path=str(log) if log.is_file() else "",
-            )
+        return RuntimeStatus(
+            engine_id=engine.id,
+            state=RUNTIME_STATE_NOT_INSTALLED,
+            installed=False,
+            log_path=str(log) if log.is_file() else "",
+        )
+
+    def _status_at(self, engine: EngineManifest, root: Path) -> RuntimeStatus:
+        marker = root / "abogen-runtime.json"
+        log = root / "logs" / "install.log"
         try:
             data = json.loads(marker.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -641,6 +739,7 @@ class RuntimeManager:
         *,
         progress: Optional[Callable[[float, str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        target_folder: Optional[Path] = None,
     ) -> RuntimeStatus:
         """Build, self-test and atomically activate an isolated runtime."""
         engine = get_engine(engine_id)
@@ -655,15 +754,42 @@ class RuntimeManager:
             self._installing.add(engine.id)
         reporter = progress or (lambda ratio, message: None)
         started = time.monotonic()
-        final_dir = self.runtime_dir(engine.id)
-        temp_dir = self.runtimes_dir / f".{engine.id}.tmp-{uuid.uuid4().hex[:8]}"
+        target = (
+            Path(target_folder).expanduser().resolve()
+            if target_folder is not None
+            else None
+        )
+        if target is not None:
+            final_dir = target / "runtimes" / "".join(
+                ch for ch in engine.id if ch.isalnum() or ch in "_-"
+            )
+            temp_root = target / "tmp"
+            self._extra_runtime_roots.add(target / "runtimes")
+        else:
+            final_dir = self.runtime_dir(engine.id)
+            temp_root = self.runtimes_dir
+        temp_dir = temp_root / f".{engine.id}.tmp-{uuid.uuid4().hex[:8]}"
         final_dir.mkdir(parents=True, exist_ok=True)
-        log_path = self.log_path(engine.id)
+        log_path = final_dir / "logs" / "install.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
         env.setdefault("PIP_DISABLE_PIP_VERSION_CHECK", "1")
         env.setdefault("UV_LINK_MODE", "copy")
         env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+        if target is not None:
+            # Nothing large may land on the system drive when a removable or
+            # secondary drive was chosen for model storage.
+            try:
+                temp_root.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            env["UV_CACHE_DIR"] = str(temp_root)
+            env["PIP_CACHE_DIR"] = str(temp_root)
+            env["TMPDIR"] = str(temp_root)
+            env["TEMP"] = str(temp_root)
+            env["TMP"] = str(temp_root)
+            env["HF_HOME"] = str(target / "huggingface")
+            env["HF_HUB_CACHE"] = str(target / "huggingface" / "hub")
         try:
             with open(log_path, "a", encoding="utf-8") as log_handle:
                 log_handle.write(
@@ -853,7 +979,7 @@ class RuntimeManager:
 
     def worker_environment(self, engine_id: str, *, offline: bool = True) -> Dict[str, str]:
         """Return the environment for a worker process, offline by default."""
-        root = self.runtime_dir(engine_id)
+        root = self.locate_runtime_dir(engine_id) or self.runtime_dir(engine_id)
         env = dict(os.environ)
         env["PYTHONPATH"] = self._python_path(root, env)
         # The worker runs in an isolated venv without the app's dependencies;
@@ -875,6 +1001,9 @@ class RuntimeManager:
         # Workers outlive a crashed app; let them notice their parent is gone
         # instead of holding GPU memory forever.
         env["ABOGEN_PARENT_PID"] = str(os.getpid())
+        host_spacy = _discover_host_spacy_models()
+        if host_spacy:
+            env["ABOGEN_HOST_SPACY_MODELS"] = json.dumps(host_spacy)
         if offline:
             env["HF_HUB_OFFLINE"] = "1"
             env["TRANSFORMERS_OFFLINE"] = "1"
@@ -897,17 +1026,110 @@ class RuntimeManager:
             proc = self._processes.get(engine_id)
             if proc is not None:
                 self._terminate(proc)
-        target = self.runtime_dir(engine_id)
-        if not target.exists():
-            return False
-        # Keep the last installation log for the user, outside the removed tree.
-        log_dir = self.runtimes_dir / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log = self.log_path(engine_id)
-        if log.is_file():
-            shutil.copy2(log, log_dir / f"{engine_id}-install.log")
-        shutil.rmtree(target, ignore_errors=True)
-        return not target.exists()
+        targets: List[Path] = []
+        located = self.locate_runtime_dir(engine_id)
+        if located is not None:
+            targets.append(located)
+        primary = self.runtime_dir(engine_id)
+        if not any(_same_runtime_path(primary, item) for item in targets):
+            targets.append(primary)
+        removed = False
+        for target in targets:
+            if not target.exists():
+                continue
+            # Keep the last installation log for the user, outside the removed tree.
+            log_dir = target.parent / "logs"
+            try:
+                log_dir.mkdir(parents=True, exist_ok=True)
+                log = target / "logs" / "install.log"
+                if log.is_file():
+                    shutil.copy2(log, log_dir / f"{engine_id}-install.log")
+            except OSError:
+                pass
+            shutil.rmtree(target, ignore_errors=True)
+            removed = removed or not target.exists()
+        return removed
+
+    def move_runtime(
+        self,
+        engine_id: str,
+        target_folder: Path,
+        *,
+        progress: Optional[Callable[[float, str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> RuntimeStatus:
+        """Move an installed runtime to ``<target_folder>/runtimes`` safely."""
+        engine = get_engine(engine_id)
+        if engine is None:
+            raise ValueError(f"Unknown engine: {engine_id}")
+        source = self.locate_runtime_dir(engine.id) or self.runtime_dir(engine.id)
+        if not source.exists():
+            raise RuntimeError(f"No installed runtime was found for {engine.name}.")
+        target = Path(target_folder).expanduser().resolve()
+        target_root = target / "runtimes"
+        destination = target_root / "".join(
+            ch for ch in engine.id if ch.isalnum() or ch in "_-"
+        )
+        if _same_runtime_path(source, destination):
+            return self.status(engine.id)
+
+        reporter = progress or (lambda ratio, message: None)
+        staging = target / "tmp" / f".move-runtime-{engine.id}"
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            reporter(0.1, "Copying runtime")
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeInstallCancelled("Moving the runtime was cancelled.")
+            shutil.copytree(source, staging, symlinks=False)
+            reporter(0.7, "Verifying runtime")
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeInstallCancelled("Moving the runtime was cancelled.")
+            marker = staging / "abogen-runtime.json"
+            if not marker.is_file():
+                raise RuntimeError("The copied runtime has no marker file.")
+            try:
+                data = json.loads(marker.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise RuntimeError(f"The copied runtime marker is unreadable: {exc}") from exc
+            python_path = Path(str(data.get("python_path") or ""))
+            # The interpreter path is inside the moved tree; check the staged
+            # copy, then rewrite the marker to the final location.
+            relative = None
+            try:
+                relative = python_path.relative_to(source)
+            except ValueError:
+                relative = None
+            staged_python = staging / relative if relative is not None else python_path
+            if not staged_python.is_file():
+                raise RuntimeError("The copied runtime has no Python interpreter.")
+            if relative is not None:
+                python_path = destination / relative
+            data["python_path"] = str(python_path)
+            source_dir = str(data.get("source_dir") or "")
+            if source_dir:
+                try:
+                    rel_source = Path(source_dir).relative_to(source)
+                    data["source_dir"] = str(destination / rel_source)
+                except ValueError:
+                    pass
+            marker.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+            if destination.exists():
+                shutil.rmtree(destination, ignore_errors=True)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staging, destination)
+            self._extra_runtime_roots.add(target_root)
+            if not _same_runtime_path(source, destination):
+                shutil.rmtree(source, ignore_errors=True)
+            reporter(1.0, "Runtime moved")
+            return self.status(engine.id)
+        except RuntimeInstallCancelled:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
 
     def cancel(self, engine_id: str) -> bool:
         """Terminate an in-progress runtime install."""

@@ -66,6 +66,8 @@ All colors live once in `:root` (light) and `html.dark` (dark) inside `frontend/
 | `--c-api` | `#1d4ed8` | `#60a5fa` | API/cloud accent: API voice badges, provider markers, cloud download icons (WCAG AA on surfaces) |
 | `--c-api-strong` | `#1e40af` | `#93c5fd` | Emphasized API labels and links on soft API tints |
 | `--c-api-soft` | `rgba(29, 78, 216, 0.11)` | `rgba(96, 165, 250, 0.15)` | Soft API/cloud chip and icon background |
+| `--c-local` | `#15803d` | `#4ade80` | Local engine, model and voice icons only, never text; distinct from `--c-success` checkmarks (>= 3:1 contrast on surfaces) |
+| `--c-local-soft` | `rgba(21, 128, 61, 0.11)` | `rgba(74, 222, 128, 0.14)` | Soft local engine/model/voice chip background |
 
 ---
 

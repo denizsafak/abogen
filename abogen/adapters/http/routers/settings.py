@@ -41,6 +41,16 @@ def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -
         for folder in folders:
             if isinstance(folder, str) and folder.strip():
                 resolve_allowed_path(folder, runtime)
+    model_folders = values.get("model_folders")
+    if isinstance(model_folders, list):
+        for folder in model_folders:
+            if isinstance(folder, str) and folder.strip():
+                resolve_allowed_path(folder, runtime)
+    elif isinstance(model_folders, str) and model_folders.strip():
+        resolve_allowed_path(model_folders, runtime)
+    active_model_folder = values.get("active_model_folder")
+    if isinstance(active_model_folder, str) and active_model_folder.strip():
+        resolve_allowed_path(active_model_folder, runtime)
     default_output = values.get("output_folder")
     if isinstance(default_output, str) and default_output.strip():
         resolve_allowed_path(default_output, runtime)

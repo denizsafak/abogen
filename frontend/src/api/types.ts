@@ -520,7 +520,8 @@ export type InstallState =
   | "downloading"
   | "installed"
   | "update_available"
-  | "broken";
+  | "broken"
+  | "unavailable";
 
 export interface EngineVariantEntry extends ModelCatalogEntry {
   description?: string;
@@ -529,6 +530,8 @@ export interface EngineVariantEntry extends ModelCatalogEntry {
   state: InstallState;
   ready: boolean;
   broken_reason?: string;
+  /** Folder that holds this install (empty for new or local variants). */
+  storage_folder?: string;
   size_on_disk: number;
   size_on_disk_label?: string;
   runtime_required: boolean;
@@ -541,10 +544,14 @@ export interface EngineVariantEntry extends ModelCatalogEntry {
   active?: boolean;
   voice_ids?: string[];
   voice_count?: number;
+  // repo_id, quality_notes, license_name and license_url are inherited from
+  // ModelCatalogEntry; the fields below are variant-specific.
   license_commercial?: boolean;
   min_vram_gb?: number;
   min_ram_gb?: number;
   requires_gpu?: boolean;
+  /** Plain note when generated audio carries a neural watermark. */
+  watermark_note?: string;
 }
 
 export interface ModelCatalogEntry {
@@ -621,6 +628,10 @@ export interface EngineCatalogEntry {
   author: string;
   license_name: string;
   license_url: string;
+  /** Official model card, source repository and documentation links. */
+  model_card_url?: string;
+  source_url?: string;
+  docs_url?: string;
   languages: string[];
   capabilities: string[];
   capability_labels: string[];
@@ -676,8 +687,13 @@ export interface MemoryStatusResponse {
   ram_used_bytes: number;
   ram_free_bytes: number;
   loaded_models: LoadedModelStatus[];
+  /** Loaded models that currently hold GPU memory (leases or loading). */
+  gpu_holders?: GpuHolderInfo[];
   unloaded?: number;
 }
+
+/** One loaded model occupying GPU memory right now. */
+export type GpuHolderInfo = LoadedModelStatus;
 
 export interface ActivityItem {
   id: string;
@@ -728,6 +744,43 @@ export interface SpacyModelCatalogEntry {
   license_name: string;
 }
 
+/**
+ * One configured folder that may hold model weights and engine runtimes.
+ * Removing it from the list never deletes files on disk.
+ */
+export interface ModelStorageFolder {
+  path: string;
+  /** Default folder for new installs. */
+  is_active: boolean;
+  /** False when the drive or folder is not reachable right now. */
+  available: boolean;
+  writable: boolean;
+  free_bytes: number;
+  free_label: string;
+  used_bytes: number;
+  used_label: string;
+  /** Installed models stored in this folder. */
+  model_count: number;
+  warning: string;
+  error: string;
+}
+
+/** Response of GET /api/models/storage. */
+export interface ModelStorageResponse {
+  folders: ModelStorageFolder[];
+  active_folder: string;
+  configured: boolean;
+}
+
+/** Mutation response shared by the storage folder endpoints. */
+export interface ModelStorageChangeResponse {
+  ok: boolean;
+  folder?: string;
+  folders: string[];
+  active_model_folder: string;
+  model_storage_configured: boolean;
+}
+
 export interface ModelsCatalogResponse {
   models_dir: string;
   disk_free_bytes: number;
@@ -740,6 +793,12 @@ export interface ModelsCatalogResponse {
   models: ModelCatalogEntry[];
   engines?: EngineCatalogEntry[];
   runtimes_dir?: string;
+  /** Every folder model weights and runtimes may use (settings value). */
+  storage_folders?: string[];
+  /** Folder new installs are written to by default. */
+  active_model_folder?: string;
+  /** False until the user chose a model storage folder for the first time. */
+  model_storage_configured?: boolean;
   hardware?: {
     system: string;
     machine: string;

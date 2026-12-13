@@ -104,6 +104,29 @@ def language_for_voice_id(voice_id: str | None) -> Language:
     return language_for_code(voice_id)
 
 
+def _resolve_formula_voice(
+    pipeline: Any, voice_spec: Any, cache: dict[str, Any]
+) -> Any:
+    """Resolve a Kokoro voice formula to its weighted tensor, cached by spec.
+
+    Plain voice names and already-resolved tensors pass through untouched, so
+    the caller can always hand the result straight to ``KPipeline``.
+    """
+    if not isinstance(voice_spec, str):
+        return voice_spec
+    spec = str(voice_spec)
+    if "*" not in spec:
+        return spec
+    cached = cache.get(spec)
+    if cached is not None:
+        return cached
+    from abogen.voice_formulas import get_new_voice
+
+    tensor = get_new_voice(pipeline, spec, False)
+    cache[spec] = tensor
+    return tensor
+
+
 def _create_batched_pipeline(pipeline: Any) -> Any:
     """Return a BatchedPipeline for CUDA pipelines, else None."""
     if getattr(pipeline, "model", None) is None:
@@ -181,10 +204,24 @@ class KokoroSession:
     NOT thread-safe.
     """
 
-    def __init__(self, pipeline: Any) -> None:
+    def __init__(
+        self, pipeline: Any, voice_cache: dict[str, Any] | None = None
+    ) -> None:
         self._pipeline = pipeline
         self._batched = _create_batched_pipeline(pipeline)
+        self._voice_cache = voice_cache if voice_cache is not None else {}
         self._disposed = False
+
+    def resolve_voice(self, voice_spec: Any) -> Any:
+        """Return a voice key the pipeline accepts.
+
+        Formula specs (containing ``*``) become a weighted tensor and are
+        cached, so the same mix is only loaded once per engine.
+        """
+        from abogen.domain.voice_loader import validate_voice_spec
+
+        validate_voice_spec(voice_spec)
+        return _resolve_formula_voice(self._pipeline, voice_spec, self._voice_cache)
 
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
         """Synthesize audio from text using Kokoro."""
@@ -231,24 +268,32 @@ class KokoroSession:
         from abogen.domain.voice_loader import validate_voice_spec
 
         requests = list(requests)
+        voices: list[Any] = []
         for _request in requests:
             try:
                 # ``voice.key`` may be a resolved tensor for formula
                 # voices; validate_voice_spec passes those through
                 # without evaluating them as booleans/strings.
                 validate_voice_spec(_request.voice.key)
+                # Resolve formula strings here, inside the process that owns
+                # the pipeline. KPipeline cannot load a raw '*' spec.
+                voices.append(
+                    _resolve_formula_voice(
+                        self._pipeline, _request.voice.key, self._voice_cache
+                    )
+                )
             except ValueError as exc:
                 raise EngineError(str(exc)) from exc
         calls = (
             dict(
                 text=request.text,
-                voice=request.voice.key,
+                voice=voices[index],
                 speed=split_speed(
                     request.parameters.values.get("speed", 1.0), KOKORO_SPEED_RANGE
                 )[0],
                 split_pattern=request.parameters.values.get("split_pattern", None),
             )
-            for request in requests
+            for index, request in enumerate(requests)
         )
         if self._batched is not None:
             from plugins.kokoro.batching import SpeechCall
@@ -272,13 +317,31 @@ class KokoroEngine:
 
     def __init__(self, pipeline: Any) -> None:
         self._pipeline = pipeline
+        # Formula tensors live as long as the engine (and are shared with its
+        # sessions), so repeated previews of the same mix are free.
+        self._voice_formula_cache: dict[str, Any] = {}
         self._disposed = False
+
+    def resolve_voice(self, voice_spec: Any) -> Any:
+        """Resolve a voice spec to what ``KPipeline`` accepts.
+
+        Plain catalog names and already-resolved tensors are returned as-is;
+        a ``*`` formula becomes a weighted tensor cached on this engine.
+        """
+        if self._disposed:
+            raise EngineError("Engine disposed")
+        from abogen.domain.voice_loader import validate_voice_spec
+
+        validate_voice_spec(voice_spec)
+        return _resolve_formula_voice(
+            self._pipeline, voice_spec, self._voice_formula_cache
+        )
 
     def createSession(self) -> KokoroSession:
         """Create a new KokoroSession."""
         if self._disposed:
             raise EngineError("Engine disposed")
-        return KokoroSession(self._pipeline)
+        return KokoroSession(self._pipeline, voice_cache=self._voice_formula_cache)
 
     def dispose(self) -> None:
         """Release engine resources. Idempotent."""

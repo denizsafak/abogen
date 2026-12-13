@@ -9,6 +9,7 @@ Operations:
 
 - ``ping``: health check.
 - ``load``: create an engine for one installed variant path.
+- ``resolve_voice``: validate a voice spec and warm its formula tensor cache.
 - ``synthesize``: write one WAV result and return segment metadata.
 - ``clone`` / ``design``: synthesize with an explicit reference or prompt.
 - ``unload``: release the engine.
@@ -28,9 +29,12 @@ import warnings
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-PROTOCOL_VERSION = "1.0"
+# 1.1 adds the ``resolve_voice`` operation. Requests are version-agnostic, so
+# a 1.0 client keeps working; the version only advertises the extra operation.
+PROTOCOL_VERSION = "1.1"
 PROTOCOL_ENV = "ABOGEN_WORKER_PROTOCOL"
 PARENT_PID_ENV = "ABOGEN_PARENT_PID"
+WORKER_DEVICE_ENV = "ABOGEN_WORKER_DEVICE"
 WORKER_TEMP_PREFIX = "abogen-worker-"
 WATCHDOG_INTERVAL_SECONDS = 0.5
 PR_SET_PDEATHSIG = 1
@@ -275,6 +279,7 @@ class WorkerState:
         self.device: str = "cpu"
         self.language = "en-US"
         self._temp_paths: list[Path] = []
+        self._resolved_voices: Dict[str, Any] = {}
 
     def _register_temp_path(self, path: Path) -> None:
         """Remember one file this worker created so it can be removed on exit.
@@ -307,6 +312,7 @@ class WorkerState:
         self.engine_id = ""
         self.variant_id = ""
         self.model_path = ""
+        self._resolved_voices.clear()
         self._cleanup_temp_paths()
         with contextlib.suppress(Exception):
             import gc
@@ -334,11 +340,18 @@ class WorkerState:
         variant_id = str(request.get("variant_id") or "").strip()
         capability = str(request.get("capability") or "").strip()
         device = str(request.get("device") or "cpu").strip() or "cpu"
+        language = str(request.get("language") or "en-US")
         if not engine_id:
             raise ValueError("engine is required")
         if not model_path:
             raise ValueError("model_path is required")
-        if self.engine_id == engine_id and self.variant_id == variant_id and self.engine is not None:
+        if (
+            self.engine_id == engine_id
+            and self.variant_id == variant_id
+            and self.device == device
+            and self.language == language
+            and self.engine is not None
+        ):
             return {
                 "ok": True,
                 "loaded": True,
@@ -357,7 +370,7 @@ class WorkerState:
 
         config = EngineConfig(
             device=device,
-            language=_safe_language(str(request.get("language") or "en-US")),
+            language=_safe_language(language),
             model=model_path,
             variant_id=variant_id,
             capability=capability,
@@ -376,6 +389,7 @@ class WorkerState:
         self.variant_id = variant_id
         self.model_path = model_path
         self.device = device
+        self.language = language
         _progress(stream, request_id, "loading_weights", 1.0)
         return {
             "ok": True,
@@ -386,6 +400,36 @@ class WorkerState:
             "rss_bytes": _rss_bytes(),
             "pid": os.getpid(),
         }
+
+    def resolve_voice(
+        self,
+        request: Dict[str, Any],
+        stream=None,
+        request_id: Any = None,
+    ) -> Dict[str, Any]:
+        """Validate a voice spec and warm the engine's formula tensor cache.
+
+        Formula specs (``af_heart*0.6+af_bella*0.4``) must be resolved in the
+        process that owns the pipeline: the main process never imports the
+        engine packages. The resolved tensor stays cached in the engine (and
+        here by spec), so the next ``synthesize`` for the same mix is cheap.
+        """
+        voice = str(request.get("voice") or "").strip()
+        if not voice:
+            raise ValueError("voice is required")
+        if self.engine is None:
+            raise RuntimeError("No engine is loaded in this worker.")
+        if voice in self._resolved_voices:
+            return {"ok": True, "resolved": True, "voice": voice}
+        resolver = getattr(self.engine, "resolve_voice", None)
+        if callable(resolver):
+            resolved = resolver(voice)
+        else:
+            from abogen.domain.voice_loader import validate_voice_spec
+
+            resolved = validate_voice_spec(voice)
+        self._resolved_voices[voice] = resolved
+        return {"ok": True, "resolved": True, "voice": voice}
 
     def _preload_weights(self, capability: str) -> None:
         """Force lazy engine weights into memory while ``load`` still owns the call.
@@ -583,6 +627,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 2
         return _self_test(engine_id)
 
+    if os.environ.get(WORKER_DEVICE_ENV, "").strip().lower() == "cpu":
+        # A CPU worker must never touch CUDA, even if an engine probes
+        # torch.cuda.is_available(); an empty list hides every device.
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
     stream = _protocol_stream()
     warnings.filterwarnings("ignore")
     state = WorkerState()
@@ -604,6 +653,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                         stream,
                         {"id": request_id, "ok": True, **state.load(request, stream, request_id)},
                     )
+                elif op == "resolve_voice":
+                    with contextlib.redirect_stdout(sys.stderr):
+                        payload = state.resolve_voice(request, stream, request_id)
+                    _write(stream, {"id": request_id, "ok": True, **payload})
                 elif op == "synthesize":
                     with contextlib.redirect_stdout(sys.stderr):
                         payload = state.synthesize(request, stream, request_id)

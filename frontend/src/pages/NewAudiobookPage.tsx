@@ -1050,6 +1050,13 @@ export function NewAudiobookPage() {
           title="Speakers & Book Pronunciations"
           subtitle="Optionally assign distinct character voices or book-specific pronunciation rules."
           maxWidth="max-w-2xl"
+          footer={
+            <ModalFooter>
+              <Button variant="primary" onClick={() => setDetailsOpen(false)}>
+                Done
+              </Button>
+            </ModalFooter>
+          }
         >
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1129,12 +1136,6 @@ export function NewAudiobookPage() {
                 placeholder="Acheron=Ack-uh-ron"
               />
             </div>
-
-            <ModalFooter>
-              <Button variant="primary" onClick={() => setDetailsOpen(false)}>
-                Done
-              </Button>
-            </ModalFooter>
           </div>
         </Modal>
       )}

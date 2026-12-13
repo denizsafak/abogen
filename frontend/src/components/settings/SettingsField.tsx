@@ -60,6 +60,23 @@ export function SettingsGroupHeading({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * A dedicated container for one run of `SettingsField` rows, for example
+ * the settings section of a pop-up body. Keeping the fields in their own
+ * group (instead of mixing them with footer or informational blocks) lets
+ * the first/last row styling belong to the field list itself, so a single
+ * visible setting never leaves a doubled or dangling separator.
+ */
+export function SettingsGroup({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return <div className={cn("min-w-0", className)}>{children}</div>;
+}
+
 const VoicePickerModal = lazy(async () => {
   const mod = await import("../voices/VoicePickerModal");
   return { default: mod.VoicePickerModal };
@@ -518,9 +535,15 @@ export function SettingsField({
         "grid transition-[grid-template-rows,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
         dependencyVisible ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
         // First/last rows drop their outer padding so the surrounding
-        // container's own padding is the only inset on every edge.
+        // container's own padding is the only inset on every edge. The
+        // trailing separator follows the last *visible* row, not merely
+        // the last DOM child, so a collapsed conditional child (or a
+        // group with one visible setting) never leaves a dangling rule.
         "first:[&>div>div]:pt-0 last:[&>div>div]:border-b-0 last:[&>div>div]:pb-0",
+        "[&:not(:has(~[data-setting-visible=true]))>div>div]:border-b-0",
+        "[&:not(:has(~[data-setting-visible=true]))>div>div]:pb-0",
       )}
+      data-setting-visible={dependencyVisible ? "true" : "false"}
       aria-hidden={!dependencyVisible || undefined}
       inert={!dependencyVisible}
     >

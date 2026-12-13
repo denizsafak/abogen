@@ -49,6 +49,10 @@ GPU_SAFETY_MARGIN_BYTES = 512 * 1024 * 1024
 #: How long previews and the reader wait for a busy GPU before giving up.
 BUSY_WAIT_SECONDS = 2.0
 
+#: A reservation that stays in the "loading" state longer than this is treated
+#: as dead (the loading thread died or the worker never answered) and pruned.
+STALE_LOADING_SECONDS = 300.0
+
 #: How long the idle reaper sleeps between checks.
 REAPER_INTERVAL_SECONDS = 30.0
 
@@ -232,6 +236,7 @@ class LoadedModelEntry:
     worker_pid: int = 0
     engine: Any = None
     state: str = "loading"
+    loading_since: float = 0.0
 
     def memory_bytes(self) -> int:
         """Best known footprint of this entry."""
@@ -377,6 +382,10 @@ class ModelResidencyManager:
         free = self._free_bytes(device, reading)
         if _is_gpu_device(device) and not reading.gpu_available:
             return False
+        if not _is_gpu_device(device) and int(reading.ram_total_bytes) <= 0:
+            # Without any RAM telemetry, refusing every CPU load would be
+            # worse than letting the engine fail on its own allocation.
+            return True
         margin = GPU_SAFETY_MARGIN_BYTES if _is_gpu_device(device) else 0
         available = free - margin - self._reserved_bytes_locked(device)
         return available >= max(0, int(needed))
@@ -404,6 +413,143 @@ class ModelResidencyManager:
         ]
         entries.sort(key=lambda item: (item.last_used_at, item.loaded_at))
         return entries
+
+    # -- stale reservation recovery -------------------------------------
+
+    def _entry_is_stale(self, entry: LoadedModelEntry) -> str:
+        """Return a short reason when an entry no longer owns real memory."""
+        if entry.state == "loading":
+            since = entry.loading_since or 0.0
+            if since > 0 and (time.monotonic() - since) > STALE_LOADING_SECONDS:
+                return "it stayed in the loading state for too long"
+            return ""
+        engine = entry.engine
+        if engine is None:
+            return "its engine is gone"
+        alive = getattr(engine, "alive", None)
+        if alive is None:
+            # WorkerEngine exposes the process through its worker.
+            worker = getattr(engine, "worker", None)
+            alive = getattr(worker, "alive", None)
+        if alive is None:
+            return ""
+        try:
+            is_alive = bool(alive() if callable(alive) else alive)
+        except Exception:
+            is_alive = False
+        if is_alive:
+            return ""
+        return "its worker process is gone"
+
+    def _prune_stale_entries_locked(self) -> int:
+        """Drop dead workers and stuck loads so they stop blocking admission."""
+        removed = 0
+        for entry in list(self._entries.values()):
+            reason = self._entry_is_stale(entry)
+            if not reason:
+                continue
+            _log.warning(
+                "Dropping stale model reservation %s/%s on %s because %s",
+                entry.engine_id,
+                entry.variant_id,
+                entry.device,
+                reason,
+            )
+            self._dispose_entry_locked(entry)
+            removed += 1
+        if removed:
+            self._invalidate_snapshot()
+            self._condition.notify_all()
+        return removed
+
+    # -- human readable admission failures ------------------------------
+
+    @staticmethod
+    def _gb(value: int) -> float:
+        return max(0, int(value)) / float(1024**3)
+
+    def _holder_names(self, entries: List[LoadedModelEntry]) -> str:
+        names: List[str] = []
+        for entry in entries:
+            name = entry.variant_name or entry.variant_id or entry.engine_id
+            if name and name not in names:
+                names.append(name)
+        return ", ".join(names) or "another model"
+
+    def _gpu_busy_error(
+        self,
+        entries: List[LoadedModelEntry],
+        *,
+        engine_id: str,
+        variant_id: str,
+    ) -> GpuBusyError:
+        names = self._holder_names(entries)
+        loading = any(entry.state == "loading" for entry in entries)
+        if loading:
+            message = f"The GPU is busy loading {names}. Try again in a moment."
+        else:
+            message = f"The GPU is busy with {names}. Try again in a moment."
+        _log.info(
+            "GPU admission rejected for %s/%s: %s",
+            engine_id,
+            variant_id,
+            message,
+        )
+        return GpuBusyError(message, engine_id=engine_id, variant_id=variant_id)
+
+    def _gpu_oom_error(
+        self,
+        *,
+        engine_id: str,
+        variant_id: str,
+        variant_name: str,
+        needed: int,
+        reading: MemorySnapshot,
+    ) -> OutOfMemoryError:
+        label = variant_name or variant_id or engine_id
+        if not reading.gpu_available:
+            message = (
+                f"{label} needs a CUDA GPU, but none is available right now. "
+                "Switch this engine to the CPU or connect the GPU again."
+            )
+        else:
+            message = (
+                f"{label} needs about {self._gb(needed):.1f} GB of GPU memory, "
+                f"but only {self._gb(reading.gpu_free_bytes):.1f} GB is free on "
+                f"{reading.gpu_name or 'the GPU'}. Close other GPU apps or choose "
+                "a smaller variant / the CPU."
+            )
+        _log.warning("GPU out of memory for %s/%s: %s", engine_id, variant_id, message)
+        return OutOfMemoryError(
+            message, engine_id=engine_id, variant_id=variant_id
+        )
+
+    def _cpu_oom_error(
+        self,
+        *,
+        engine_id: str,
+        variant_id: str,
+        variant_name: str,
+        needed: int,
+        reading: MemorySnapshot,
+    ) -> OutOfMemoryError:
+        label = variant_name or variant_id or engine_id
+        if reading.ram_total_bytes > 0 and needed > reading.ram_total_bytes:
+            message = (
+                f"{label} needs about {self._gb(needed):.1f} GB of RAM, but this "
+                f"computer has only {self._gb(reading.ram_total_bytes):.1f} GB "
+                "in total. Use a smaller model or install more memory."
+            )
+        else:
+            message = (
+                f"{label} needs about {self._gb(needed):.1f} GB of RAM, but only "
+                f"{self._gb(reading.ram_free_bytes):.1f} GB is free. Close other "
+                "apps or use a smaller model."
+            )
+        _log.warning("CPU out of memory for %s/%s: %s", engine_id, variant_id, message)
+        return OutOfMemoryError(
+            message, engine_id=engine_id, variant_id=variant_id
+        )
 
     # -- entry lifecycle ------------------------------------------------
 
@@ -477,17 +623,36 @@ class ModelResidencyManager:
         priority: str,
         timeout: float,
         cancel_event: Any = None,
+        variant_name: str = "",
     ) -> bool:
-        """Try to make space; returns False when warm-up should skip."""
+        """Try to make space; returns False when warm-up should skip.
+
+        CPU and GPU devices have separate arbitration. A CPU load never waits on
+        a GPU lease and never raises :class:`GpuBusyError`: it either fits after
+        evicting idle CPU models or reports a plain RAM shortage. A GPU load
+        only reports busy when something really holds the device; otherwise a
+        shortfall is a plain out-of-memory error.
+        """
         rank = PRIORITY_RANKS.get(priority, PRIORITY_RANKS["preview"])
         # These are wall-clock waits, so they must use time.monotonic() rather
         # than self._clock(): the configured clock may be a deterministic test
         # clock that only moves when it is advanced explicitly.
         deadline = time.monotonic() + max(0.0, float(timeout))
-        waited = False
+        if not _is_gpu_device(device):
+            return self._make_room_cpu_locked(
+                engine_id=engine_id,
+                variant_id=variant_id,
+                variant_name=variant_name,
+                device=device,
+                needed=needed,
+                rank=rank,
+                cancel_event=cancel_event,
+            )
         while True:
             if _cancel_requested(cancel_event):
                 return False
+            # Dead workers and stuck loads must not block a new model.
+            self._prune_stale_entries_locked()
             # A model limit applies even when memory would fit: heavy models
             # are kept to one at a time by default so the GPU does not get
             # fragmented by several partially free weight sets.
@@ -511,16 +676,24 @@ class ModelResidencyManager:
                 return False
 
             busy = self._busy_entries_locked(device)
+            loading = [
+                entry
+                for entry in self._device_entries_locked(device)
+                if entry.state == "loading"
+            ]
+
             if rank < PRIORITY_RANKS["job"]:
                 # Preview/reader: wait briefly, then report a busy GPU instead
                 # of queueing behind a long conversion.
                 busy_deadline = time.monotonic() + max(0.0, float(BUSY_WAIT_SECONDS))
-                while time.monotonic() < busy_deadline:
+                while busy or loading:
                     if _cancel_requested(cancel_event):
                         return False
-                    # The per-device model limit still holds while waiting: only
-                    # admit when both the limit and memory allow it. Idle models
-                    # are evicted first, busy ones are never touched.
+                    now = time.monotonic()
+                    if now >= busy_deadline:
+                        break
+                    self._condition.wait(timeout=max(0.01, busy_deadline - now))
+                    self._prune_stale_entries_locked()
                     max_loaded = self._max_loaded_models(device, needed)
                     limit_blocked = (
                         max_loaded is not None
@@ -528,48 +701,151 @@ class ModelResidencyManager:
                     )
                     if limit_blocked:
                         if self._evict_idle_locked(device):
+                            busy = self._busy_entries_locked(device)
+                            loading = [
+                                entry
+                                for entry in self._device_entries_locked(device)
+                                if entry.state == "loading"
+                            ]
                             continue
                     else:
                         reading = self.snapshot(fresh=True)
                         if self._fits_locked(device, needed, reading):
                             return True
-                    if not self._busy_entries_locked(device):
-                        break
-                    remaining = busy_deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._condition.wait(timeout=max(0.01, remaining))
-                if busy:
-                    raise GpuBusyError(
-                        "GPU is busy generating an audiobook. Try again when the "
-                        "current chapter finishes.",
+                    busy = self._busy_entries_locked(device)
+                    loading = [
+                        entry
+                        for entry in self._device_entries_locked(device)
+                        if entry.state == "loading"
+                    ]
+                if busy or loading:
+                    raise self._gpu_busy_error(
+                        busy or loading,
                         engine_id=engine_id,
                         variant_id=variant_id,
                     )
-                raise GpuBusyError(
-                    "The GPU is busy with another model. Try again in a moment.",
+                # Nothing holds the GPU any more. If it still does not fit, the
+                # problem is VRAM, not a busy device.
+                reading = self.snapshot(fresh=True)
+                if self._fits_locked(device, needed, reading):
+                    return True
+                raise self._gpu_oom_error(
                     engine_id=engine_id,
                     variant_id=variant_id,
+                    variant_name=variant_name,
+                    needed=needed,
+                    reading=reading,
                 )
 
             # Job priority: wait for lower-priority leases to finish.
+            if not busy and not loading:
+                reading = self.snapshot(fresh=True)
+                if self._fits_locked(device, needed, reading):
+                    return True
+                raise self._gpu_oom_error(
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                    variant_name=variant_name,
+                    needed=needed,
+                    reading=reading,
+                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise GpuBusyError(
-                    "The GPU stayed busy for too long. Try again in a moment.",
+                raise self._gpu_busy_error(
+                    busy or loading,
                     engine_id=engine_id,
                     variant_id=variant_id,
                 )
-            waited = True
             self._condition.wait(timeout=min(remaining, 1.0))
             if _cancel_requested(cancel_event):
                 return False
             if time.monotonic() >= deadline:
-                raise GpuBusyError(
-                    "The GPU stayed busy for too long. Try again in a moment.",
+                busy = self._busy_entries_locked(device)
+                loading = [
+                    entry
+                    for entry in self._device_entries_locked(device)
+                    if entry.state == "loading"
+                ]
+                if busy or loading:
+                    raise self._gpu_busy_error(
+                        busy or loading,
+                        engine_id=engine_id,
+                        variant_id=variant_id,
+                    )
+
+    def _make_room_cpu_locked(
+        self,
+        *,
+        engine_id: str,
+        variant_id: str,
+        variant_name: str,
+        device: str,
+        needed: int,
+        rank: int,
+        cancel_event: Any,
+    ) -> bool:
+        """Admit a CPU model without touching GPU arbitration.
+
+        CPU models only compete for RAM. Idle models are evicted first; a short
+        wait is allowed only while another CPU model is actively leased and
+        letting it go idle would make the new model fit. A shortfall that cannot
+        be fixed by releasing a lease is an out-of-memory error, never a busy
+        GPU error.
+        """
+        busy_deadline = time.monotonic() + max(0.0, float(BUSY_WAIT_SECONDS))
+        while True:
+            if _cancel_requested(cancel_event):
+                return False
+            self._prune_stale_entries_locked()
+            limit_blocked = False
+            max_loaded = self._max_loaded_models(device, needed)
+            if max_loaded is not None and len(self._device_entries_locked(device)) >= max_loaded:
+                if self._evict_idle_locked(device):
+                    continue
+                limit_blocked = True
+
+            reading = self.snapshot(fresh=True)
+            if not limit_blocked and self._fits_locked(device, needed, reading):
+                return True
+
+            if self._evict_idle_locked(device):
+                continue
+
+            if rank <= PRIORITY_RANKS["warmup"]:
+                return False
+
+            busy = self._busy_entries_locked(device)
+            if not busy:
+                raise self._cpu_oom_error(
                     engine_id=engine_id,
                     variant_id=variant_id,
+                    variant_name=variant_name,
+                    needed=needed,
+                    reading=reading,
                 )
+
+            # Waiting is only worthwhile when letting a busy CPU model finish
+            # would let this one fit. Otherwise the shortage is real now.
+            if reading.ram_total_bytes > 0 and needed > 0:
+                reclaimable = sum(entry.memory_bytes() for entry in busy)
+                if reading.ram_free_bytes + reclaimable < needed:
+                    raise self._cpu_oom_error(
+                        engine_id=engine_id,
+                        variant_id=variant_id,
+                        variant_name=variant_name,
+                        needed=needed,
+                        reading=reading,
+                    )
+            now = time.monotonic()
+            if now >= busy_deadline:
+                raise self._cpu_oom_error(
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                    variant_name=variant_name,
+                    needed=needed,
+                    reading=reading,
+                )
+            self._condition.wait(timeout=max(0.01, min(busy_deadline - now, 0.2)))
 
     # -- loading --------------------------------------------------------
 
@@ -682,6 +958,7 @@ class ModelResidencyManager:
         with self._condition:
             if self._closed:
                 raise EngineError("The model residency manager is closed.")
+            self._prune_stale_entries_locked()
             existing = self._entries.get(key)
             if existing is not None and existing.state == "loaded" and existing.engine is not None:
                 existing.active_leases += 1
@@ -699,6 +976,7 @@ class ModelResidencyManager:
         with self._condition:
             if self._closed:
                 raise EngineError("The model residency manager is closed.")
+            self._prune_stale_entries_locked()
             existing = self._entries.get(key)
             if existing is not None:
                 existing.active_leases += 1
@@ -709,12 +987,16 @@ class ModelResidencyManager:
                 # Someone else is already loading these weights: wait for it.
                 # Wall-clock wait, so time.monotonic() (not self._clock()).
                 deadline = time.monotonic() + max(0.0, float(timeout))
-                while existing.state == "loading" and time.monotonic() < deadline:
-                    if _cancel_requested(cancel_event):
-                        break
-                    self._condition.wait(timeout=0.05)
-                if existing.state == "loaded" and existing.engine is not None:
-                    return existing
+                try:
+                    while existing.state == "loading" and time.monotonic() < deadline:
+                        if _cancel_requested(cancel_event):
+                            break
+                        self._condition.wait(timeout=0.05)
+                    if existing.state == "loaded" and existing.engine is not None:
+                        return existing
+                except BaseException:
+                    existing.active_leases = max(0, existing.active_leases - 1)
+                    raise
                 existing.active_leases = max(0, existing.active_leases - 1)
                 raise EngineError(
                     f"{variant_name or variant_id} did not finish loading. Try again."
@@ -723,6 +1005,7 @@ class ModelResidencyManager:
             ready = self._make_room_locked(
                 engine_id=engine_id,
                 variant_id=variant_id,
+                variant_name=variant_name,
                 device=device,
                 needed=estimated,
                 priority=priority,
@@ -744,51 +1027,64 @@ class ModelResidencyManager:
                 active_leases=1,
                 priority=rank,
                 state="loading",
+                loading_since=time.monotonic(),
             )
             self._entries[key] = entry
-            before = self.snapshot(fresh=True)
-
-        try:
-            self._load_engine(
-                entry, path, capability, language, progress_cb, cancel_event
-            )
-        except Exception as exc:
-            if is_oom_error(exc):
-                with self._condition:
-                    self._evict_all_idle_except_locked(key)
-                    self._flush_cuda_locked()
-                    self._invalidate_snapshot()
-                try:
-                    self._load_engine(
-                        entry, path, capability, language, progress_cb, cancel_event
-                    )
-                except Exception as retry_exc:
-                    with self._condition:
-                        self._dispose_entry_locked(entry)
-                        self._condition.notify_all()
-                    if is_oom_error(retry_exc):
-                        raise OutOfMemoryError(
-                            f"Not enough GPU memory for {variant_name or variant_id}. "
-                            "Unload other models or switch to a smaller variant / CPU.",
-                            engine_id=engine_id,
-                            variant_id=variant_id,
-                            gpu_error=str(retry_exc),
-                        ) from retry_exc
-                    raise
-            else:
-                with self._condition:
-                    self._dispose_entry_locked(entry)
-                    self._condition.notify_all()
+            try:
+                before = self.snapshot(fresh=True)
+            except BaseException:
+                self._dispose_entry_locked(entry)
+                self._condition.notify_all()
                 raise
 
-        after = self.snapshot(fresh=True)
-        with self._condition:
-            self._refine_measurement(entry, before, after)
-            entry.state = "loaded"
-            entry.loaded_at = self._clock()
-            entry.last_used_at = self._clock()
-            self._condition.notify_all()
-        return entry
+        try:
+            try:
+                self._load_engine(
+                    entry, path, capability, language, progress_cb, cancel_event
+                )
+            except Exception as exc:
+                if is_oom_error(exc):
+                    with self._condition:
+                        self._evict_all_idle_except_locked(key)
+                        self._flush_cuda_locked()
+                        self._invalidate_snapshot()
+                    try:
+                        self._load_engine(
+                            entry, path, capability, language, progress_cb, cancel_event
+                        )
+                    except Exception as retry_exc:
+                        if is_oom_error(retry_exc):
+                            raise OutOfMemoryError(
+                                f"Not enough GPU memory for {variant_name or variant_id}. "
+                                "Unload other models or switch to a smaller variant / CPU.",
+                                engine_id=engine_id,
+                                variant_id=variant_id,
+                                gpu_error=str(retry_exc),
+                            ) from retry_exc
+                        raise
+                else:
+                    raise
+
+            after = self.snapshot(fresh=True)
+            with self._condition:
+                self._refine_measurement(entry, before, after)
+                entry.state = "loaded"
+                entry.loading_since = 0.0
+                entry.loaded_at = self._clock()
+                entry.last_used_at = self._clock()
+                self._condition.notify_all()
+            return entry
+        except BaseException:
+            # A failed load or a broken measurement must never leave a ghost
+            # "loading" reservation holding leases or memory estimates.
+            with self._condition:
+                current = self._entries.get(key)
+                if current is entry:
+                    self._dispose_entry_locked(entry)
+                else:
+                    entry.active_leases = 0
+                self._condition.notify_all()
+            raise
 
     def _release(self, entry: LoadedModelEntry) -> None:
         with self._condition:
@@ -852,8 +1148,15 @@ class ModelResidencyManager:
         """Return a memory and loaded-model snapshot for the Models page."""
         reading = self.snapshot()
         with self._lock:
+            self._prune_stale_entries_locked()
             entries = list(self._entries.values())
             loaded = [entry.to_dict() for entry in entries]
+            holders = [
+                entry.to_dict()
+                for entry in entries
+                if _is_gpu_device(entry.device)
+                and (entry.active_leases > 0 or entry.state == "loading")
+            ]
         used_by_abogen = sum(
             entry.memory_bytes()
             for entry in entries
@@ -870,6 +1173,7 @@ class ModelResidencyManager:
             "ram_used_bytes": int(reading.ram_used_bytes),
             "ram_free_bytes": int(reading.ram_free_bytes),
             "loaded_models": loaded,
+            "gpu_holders": holders,
         }
 
     # -- lifecycle ------------------------------------------------------
@@ -951,27 +1255,37 @@ class _ResidencyLease:
     def __exit__(self, exc_type, exc, tb) -> bool:
         entry = self._entry
         self._entry = None
-        if entry is not None:
-            self._manager._release(entry)
-        if exc is not None and is_oom_error(exc):
-            variant_name = entry.variant_name if entry is not None else self._variant_id
-            try:
-                with self._manager._condition:
-                    self._manager._evict_all_idle_except_locked(
-                        entry.key if entry is not None else ("", "", "")
-                    )
-                    self._manager._flush_cuda_locked()
-                    self._manager._invalidate_snapshot()
-            except Exception:
-                pass
-            raise OutOfMemoryError(
-                f"Not enough GPU memory for {variant_name or self._variant_id}. "
-                "Unload other models or switch to a smaller variant / CPU.",
-                engine_id=self._engine_id,
-                variant_id=self._variant_id,
-                gpu_error=str(exc),
-            ) from exc
-        return False
+        self._engine = None
+        try:
+            if exc is not None and is_oom_error(exc):
+                variant_name = (
+                    entry.variant_name if entry is not None else self._variant_id
+                )
+                try:
+                    with self._manager._condition:
+                        self._manager._evict_all_idle_except_locked(
+                            entry.key if entry is not None else ("", "", "")
+                        )
+                        self._manager._flush_cuda_locked()
+                        self._manager._invalidate_snapshot()
+                except Exception:
+                    pass
+                raise OutOfMemoryError(
+                    f"Not enough GPU memory for {variant_name or self._variant_id}. "
+                    "Unload other models or switch to a smaller variant / CPU.",
+                    engine_id=self._engine_id,
+                    variant_id=self._variant_id,
+                    gpu_error=str(exc),
+                ) from exc
+            return False
+        finally:
+            # Whatever happened, the lease must be returned so a failed request
+            # can never keep a warm model marked as busy.
+            if entry is not None:
+                try:
+                    self._manager._release(entry)
+                except Exception:
+                    _log.warning("Failed to release a residency lease", exc_info=True)
 
 
 _default_manager: Optional[ModelResidencyManager] = None

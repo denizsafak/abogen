@@ -106,9 +106,15 @@ def resolve_voice(
 
     # Load voice
     if "*" in voice_spec:
-        if pipeline is None or not hasattr(pipeline, "load_single_voice"):
+        resolver = getattr(pipeline, "resolve_voice", None)
+        if pipeline is not None and callable(resolver):
+            # A worker engine must resolve the mix in its own process; it
+            # returns the original spec and keeps the tensor cached there.
+            loaded_voice = resolver(voice_spec, use_gpu)
+        elif pipeline is None or not hasattr(pipeline, "load_single_voice"):
             return voice_spec
-        loaded_voice = get_new_voice(pipeline, voice_spec, use_gpu)
+        else:
+            loaded_voice = get_new_voice(pipeline, voice_spec, use_gpu)
     else:
         loaded_voice = voice_spec
     
@@ -151,9 +157,13 @@ def load_voice_cached(
 
     # Load voice
     if "*" in voice_name:
-        if pipeline is None or not hasattr(pipeline, "load_single_voice"):
+        resolver = getattr(pipeline, "resolve_voice", None)
+        if pipeline is not None and callable(resolver):
+            loaded_voice = resolver(voice_name, use_gpu)
+        elif pipeline is None or not hasattr(pipeline, "load_single_voice"):
             return voice_name
-        loaded_voice = get_new_voice(pipeline, voice_name, use_gpu)
+        else:
+            loaded_voice = get_new_voice(pipeline, voice_name, use_gpu)
     else:
         loaded_voice = voice_name
 

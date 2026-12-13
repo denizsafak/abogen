@@ -494,6 +494,80 @@ accelerators such as `flash-attn` are labelled optional speed-ups; harmless
 third-party notices (SoX, flash-attn) are filtered from worker output and never
 shown as failures.
 
+## Model storage audit and configurable folders
+
+### Where the data actually lives
+
+The audited Linux installation stored model data in several unrelated places,
+and nothing told the user how much space each one used:
+
+| Location | Measured size (Linux) | Written by |
+|---|---|---|
+| `<settings>/runtimes/` | about 37 GB | `RuntimeManager`: one isolated venv per engine, including torch and torchaudio |
+| `<settings>/huggingface/hub/`, `supertonic/`, `xet/` | about 17 GB | Hugging Face snapshots, Supertonic weights and the xet chunk cache |
+| `~/.cache/uv/`, `~/.cache/pip/` | about 15 GB | uv and pip wheel/built-package caches used to build runtimes |
+| `~/.cache/huggingface/hub/`, `~/.cache/supertonic3/`, `~/.cache/abogen/` | varies | legacy PyQt and pre-refactor cache layouts, detected in place |
+
+The total is dominated by runtimes (torch), not by the weights themselves.
+That matters because runtimes, Hugging Face caches and installer caches are
+all ordinary files: every consumer reaches them through a path resolver, and
+every install record stores an absolute path. Moving a folder therefore does
+not require changing engine code, only telling the resolvers where the folder
+is. The one exception is a Python virtual environment, whose entry scripts
+embed absolute interpreter paths; that is why existing runtimes are detected
+in place and new or moved runtimes are rebuilt or copied as a tree, never
+relinked from a foreign prefix.
+
+### Feasibility
+
+- Weights are loaded from an absolute path recorded in
+  `installs.json`; loading never receives a repository id and never
+  downloads.
+- Hugging Face accepts an explicit cache directory and
+  `HF_HUB_DISABLE_SYMLINKS=1`, so a folder on another drive can hold
+  self-contained copies instead of symlinks into a `blobs` directory.
+- uv and pip accept `UV_CACHE_DIR`, `PIP_CACHE_DIR` and `TMPDIR`, so their
+  multi-gigabyte work can be pointed at the same drive.
+- Runtimes are isolated trees under `runtimes/<engine_id>`; detection scans
+  every known folder before declaring an engine missing.
+
+### New per-folder layout
+
+Each configured storage folder is self-contained:
+
+```
+<folder>/abogen/installs.json      verified install records for this folder
+<folder>/weights/<engine>/<variant>/  symlink-free weights copied from a download
+<folder>/huggingface/hub/          Hugging Face cache used during downloads
+<folder>/runtimes/<engine_id>/     isolated Python runtime and install log
+<folder>/tmp/                      staging for downloads and verified moves
+```
+
+Rules that make the layout safe:
+
+- `model_folders` lists every folder the user registered; the active folder
+  is where new installs go. Adding or removing a folder never deletes files.
+- Install records are read from the primary (legacy) folder and from every
+  configured folder. A verified install on another drive is reused, not
+  downloaded again.
+- A record whose folder or mount point is absent is reported as
+  `unavailable` with "Storage folder is unavailable. Reconnect the drive to
+  use this model." It is not rewritten as `broken` or `not_installed`, so
+  reconnecting the drive restores it to `installed`.
+- A move copies into `<folder>/tmp/.move-<id>`, verifies every recorded size
+  and SHA-256, places the tree in `<folder>/weights`, writes the new record,
+  and only then removes the old record and old app-owned copy. Cancel or
+  failure removes the staging copy and leaves the original untouched.
+- A download into a chosen folder stages under `tmp/` and is copied into
+  `weights/` with symlinks dereferenced, so unplugging the drive never leaves
+  dangling links.
+- Runtimes are detected under every `<folder>/runtimes` and the legacy
+  `<settings>/runtimes`; a new runtime writes its uv/pip caches and temporary
+  files under `<folder>/tmp`.
+- Remote web sessions keep the existing filesystem jail: `model_folders`,
+  `active_model_folder`, and every storage endpoint path must resolve inside
+  the configured roots.
+
 ## Migration
 
 - Existing standard Hugging Face cache entries are discovered and recorded as
