@@ -11,9 +11,14 @@ from pathlib import Path
 import pytest
 
 from abogen.application.activity import (
+    ActivityRecord,
     ActivityRegistry,
+    STATE_CANCELLED,
     STATE_COMPLETED,
+    STATE_FAILED,
     STATE_NEEDS_ATTENTION,
+    STATE_PAUSED,
+    STATE_QUEUED,
     STATE_RUNNING,
 )
 from abogen.application.engines.model_store import (
@@ -269,6 +274,71 @@ def test_activity_persistence_restart_and_cancel(tmp_path: Path) -> None:
 
     restarted.update(second.id, state=STATE_COMPLETED, result_summary="Done")
     assert restarted.summary()["badge"] >= 1
+
+
+def test_activity_clear_finished_clears_all_inactive_states() -> None:
+    from abogen.application.events import EventBus
+
+    bus = EventBus(max_progress_hz=1000)
+    seen: list[dict] = []
+    unsubscribe = bus.subscribe(lambda envelope: seen.append(envelope.to_dict()))
+    registry = ActivityRegistry(persist=False, event_bus=bus)
+    inactive = {
+        "done": STATE_COMPLETED,
+        "cancelled": STATE_CANCELLED,
+        "failed": STATE_FAILED,
+        "attention": STATE_NEEDS_ATTENTION,
+    }
+    for name, state in inactive.items():
+        registry.start(kind="system", title=name, activity_id=name, state=state)
+    for name, state in {
+        "running": STATE_RUNNING,
+        "queued": STATE_QUEUED,
+        "paused": STATE_PAUSED,
+    }.items():
+        registry.start(kind="system", title=name, activity_id=name, state=state)
+
+    seen.clear()
+    assert registry.clear_finished() == 4
+    remaining = {item["id"] for item in registry.list()}
+    assert remaining == {"running", "queued", "paused"}
+    assert registry.summary()["total"] == 3
+
+    changed = [event for event in seen if event["type"] == "activity.changed"]
+    assert {event["data"]["activity_id"] for event in changed} == set(inactive)
+    assert all(event["data"]["state"] in inactive.values() for event in changed)
+    unsubscribe()
+
+
+def test_activity_to_dict_marks_failed_and_attention_as_finished() -> None:
+    for state in (STATE_COMPLETED, STATE_CANCELLED, STATE_FAILED, STATE_NEEDS_ATTENTION):
+        record = ActivityRecord(id=state, kind="system", title=state, state=state)
+        payload = record.to_dict()
+        assert payload["finished"] is True
+        assert payload["active"] is False
+    for state in (STATE_QUEUED, STATE_RUNNING, STATE_PAUSED):
+        record = ActivityRecord(id=state, kind="system", title=state, state=state)
+        payload = record.to_dict()
+        assert payload["finished"] is False
+        assert payload["active"] is True
+
+
+def test_activity_dismiss_emits_changed_event() -> None:
+    from abogen.application.events import EventBus
+
+    bus = EventBus(max_progress_hz=1000)
+    seen: list[dict] = []
+    unsubscribe = bus.subscribe(lambda envelope: seen.append(envelope.to_dict()))
+    registry = ActivityRegistry(persist=False, event_bus=bus)
+    registry.start(
+        kind="system", title="done", activity_id="done", state=STATE_COMPLETED
+    )
+    seen.clear()
+    assert registry.dismiss("done") is True
+    assert registry.get("done") is None
+    assert [event["type"] for event in seen] == ["activity.changed"]
+    assert seen[0]["data"]["activity_id"] == "done"
+    unsubscribe()
 
 
 def test_hf_token_storage_masking_and_env_override(tmp_path: Path, monkeypatch) -> None:
@@ -750,3 +820,41 @@ def test_default_downloader_progress_bar_supports_tqdm_concurrency(
     assert path == snapshot_dir
     assert reported, "download progress reached the activity callback"
     assert all(0.0 <= ratio <= 0.99 for ratio in reported)
+
+
+def test_worker_environment_uses_the_active_models_folder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    models = tmp_path / "external-drive"
+    (settings / "config.json").write_text(
+        json.dumps(
+            {
+                "model_folders": [str(models)],
+                "active_model_folder": str(models),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
+    for key in (
+        "ABOGEN_HF_HOME",
+        "HF_HOME",
+        "ABOGEN_HF_HOME_AUTO",
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "TRANSFORMERS_CACHE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    manager = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        hardware=_hardware(tmp_path),
+    )
+    env = manager.worker_environment("pocket_tts", offline=False)
+
+    assert env["HF_HOME"] == str(models / "huggingface")
+    assert env["HF_HUB_CACHE"] == str(models / "huggingface" / "hub")
+    assert env["HUGGINGFACE_HUB_CACHE"] == str(models / "huggingface" / "hub")
+    assert env["TRANSFORMERS_CACHE"] == str(models / "huggingface" / "hub")

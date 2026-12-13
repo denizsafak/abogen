@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 import tempfile
 from pathlib import Path
@@ -56,6 +57,7 @@ from abogen.domain.designed_voices import (
 )
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.speaker_configs import delete_config, list_configs, load_configs, save_configs
+from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
 from abogen.tts_plugin.utils import get_voices, is_plugin_registered
 from abogen.voice_profiles import (
@@ -71,6 +73,8 @@ from abogen.voice_profiles import (
 )
 
 router = APIRouter(tags=["voices"])
+
+_log = logging.getLogger("abogen.http.voices")
 
 #: Reference recordings are capped so a huge upload cannot exhaust memory.
 MAX_REFERENCE_AUDIO_BYTES = 50 * 1024 * 1024
@@ -338,7 +342,21 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
             activity_registry=runtime.activity,
             event_bus=runtime.event_bus,
         )
+    except EngineError as exc:
+        _log.warning(
+            "Voice preview failed (provider=%s, voice=%s): %s",
+            payload.tts_provider,
+            payload.voice,
+            exc,
+        )
+        return _error_response(exc)
     except Exception as exc:
+        _log.warning(
+            "Voice preview failed (provider=%s, voice=%s): %s",
+            payload.tts_provider,
+            payload.voice,
+            exc,
+        )
         return _error_response(exc)
     return Response(
         content=wav_bytes,

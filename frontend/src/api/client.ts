@@ -23,7 +23,6 @@ import type {
   LibraryBooksResponse,
   MemoryStatusResponse,
   ModelStorageChangeResponse,
-  ModelStorageFolder,
   ModelStorageResponse,
   ModelsCatalogResponse,
   ModelsStatusResponse,
@@ -41,63 +40,9 @@ import type {
 export { ApiError, apiFetch } from "./http";
 export * from "./types";
 
-/** Storage listing exactly as the server serialises it today. */
-interface RawStorageFolder {
-  path?: string;
-  configured_path?: string;
-  is_active?: boolean;
-  active?: boolean;
-  available?: boolean;
-  exists?: boolean;
-  writable?: boolean;
-  free_bytes?: number;
-  free_label?: string;
-  used_bytes?: number;
-  used_label?: string;
-  model_count?: number;
-  warning?: string;
-  error?: string;
-}
-
-interface RawStorageResponse {
-  folders?: RawStorageFolder[];
-  active_folder?: string;
-  active_model_folder?: string;
-  configured?: boolean;
-  model_storage_configured?: boolean;
-}
-
-function storageFolderFromRaw(
-  raw: RawStorageFolder,
-  activeFolder: string,
-): ModelStorageFolder {
-  const path = raw.path || raw.configured_path || "";
-  return {
-    path,
-    is_active: raw.is_active ?? raw.active ?? (Boolean(path) && path === activeFolder),
-    available: raw.available ?? Boolean(raw.writable || raw.exists),
-    writable: Boolean(raw.writable),
-    free_bytes: Number(raw.free_bytes ?? 0),
-    free_label: raw.free_label ?? "",
-    used_bytes: Number(raw.used_bytes ?? 0),
-    used_label: raw.used_label ?? "",
-    model_count: Number(raw.model_count ?? 0),
-    warning: raw.warning ?? "",
-    error: raw.error ?? "",
-  };
-}
-
-/** Read the model storage listing into the shared folder shape. */
+/** Read the shared single model storage folder state. */
 async function fetchModelStorage(): Promise<ModelStorageResponse> {
-  const raw = await apiFetch<RawStorageResponse>("/api/models/storage");
-  const activeFolder = raw.active_folder ?? raw.active_model_folder ?? "";
-  return {
-    folders: (raw.folders ?? []).map((folder) =>
-      storageFolderFromRaw(folder, activeFolder),
-    ),
-    active_folder: activeFolder,
-    configured: raw.configured ?? raw.model_storage_configured ?? false,
-  };
+  return apiFetch<ModelStorageResponse>("/api/models/storage");
 }
 
 export const api = {
@@ -577,31 +522,10 @@ export const api = {
   getModelsCatalog: () => apiFetch<ModelsCatalogResponse>("/api/models/catalog"),
   getMemoryStatus: () => apiFetch<MemoryStatusResponse>("/api/models/memory"),
   getModelStorage: fetchModelStorage,
-  addModelStorageFolder: (path: string) =>
-    apiFetch<ModelStorageChangeResponse>("/api/models/storage/folders", {
-      method: "POST",
-      body: JSON.stringify({ path }),
-    }),
-  removeModelStorageFolder: (path: string) =>
-    apiFetch<ModelStorageChangeResponse>(
-      `/api/models/storage/folders?path=${encodeURIComponent(path)}`,
-      { method: "DELETE" },
-    ),
   setActiveModelStorageFolder: (path: string) =>
     apiFetch<ModelStorageChangeResponse>("/api/models/storage/active", {
       method: "PUT",
       body: JSON.stringify({ path }),
-    }),
-  moveModelVariant: (variantId: string, targetFolder: string) =>
-    apiFetch<{
-      started: boolean;
-      variant_id?: string;
-      activity_id?: string;
-      target_folder?: string;
-      message: string;
-    }>("/api/models/storage/move", {
-      method: "POST",
-      body: JSON.stringify({ variant_id: variantId, target_folder: targetFolder }),
     }),
   unloadModel: (payload?: { engine_id?: string; variant_id?: string }) =>
     apiFetch<MemoryStatusResponse>("/api/models/unload", {
@@ -663,7 +587,7 @@ export const api = {
       `/api/models/engines/${encodeURIComponent(engineId)}/install`,
       { method: "POST" }
     ),
-  installVariant: (variantId: string, targetFolder?: string) =>
+  installVariant: (variantId: string) =>
     apiFetch<{
       started: boolean;
       already_installed?: boolean;
@@ -673,9 +597,6 @@ export const api = {
       message: string;
     }>(`/api/models/variants/${encodeURIComponent(variantId)}/install`, {
       method: "POST",
-      ...(targetFolder
-        ? { body: JSON.stringify({ target_folder: targetFolder }) }
-        : {}),
     }),
   removeVariant: (variantId: string) =>
     apiFetch<{ removed: boolean; deleted: boolean; model_id: string }>(

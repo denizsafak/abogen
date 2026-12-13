@@ -43,7 +43,13 @@ from abogen.domain.engine_manifest import (
     iter_variants,
     order_capabilities,
 )
-from abogen.domain.model_paths import format_size_bytes, validate_model_folder
+from abogen.domain.model_paths import (
+    format_size_bytes,
+    sync_hf_env_for_active_folder,
+    validate_model_folder,
+)
+
+LOCK_REASON = "Remove all installed models before changing the models folder."
 
 
 @dataclass
@@ -97,7 +103,6 @@ class EngineService:
         self._lock = threading.RLock()
         self._operations: Dict[str, _Operation] = {}
         self._pending: Dict[str, Deque[_PendingInstall]] = {}
-        self._moves: Dict[str, threading.Event] = {}
         self._compat_cache: Dict[str, Tuple[float, Any]] = {}
         self._hardware_cache: Tuple[float, Any] = (0.0, None)
 
@@ -178,209 +183,126 @@ class EngineService:
         elif isinstance(raw, str) and raw.strip():
             folders.append(raw.strip())
         active = str(settings.get("active_model_folder") or "").strip()
-        configured = bool(settings.get("model_storage_configured"))
         if not active and folders:
             active = folders[0]
+        # A persisted active folder is enough to consider storage configured;
+        # older config files did not always write the explicit flag.
+        configured = bool(settings.get("model_storage_configured")) or bool(active)
         return folders, active, configured
 
-    def list_storage_folders(self) -> Dict[str, Any]:
-        """Return configured storage folders without creating or deleting anything."""
-        folders, active, configured = self._storage_settings()
-        items: List[Dict[str, Any]] = []
-        for folder in folders:
-            info = validate_model_folder(folder, create=False)
-            items.append(
-                {
-                    "path": info["path"] or folder,
-                    "configured_path": folder,
-                    "exists": bool(info["writable"]) or Path(folder).expanduser().is_dir(),
-                    "writable": bool(info["writable"]),
-                    "free_bytes": int(info["free_bytes"]),
-                    "free_label": format_size_bytes(int(info["free_bytes"])),
-                    "warning": info["warning"],
-                    "error": info["error"],
-                    "active": _same_folder(folder, active),
-                }
-            )
+    def has_installed_models(self) -> Tuple[bool, int]:
+        """Return whether any weights or runtime are installed, and the count."""
+        count = 0
+        seen: set[str] = set()
+        for engine in ENGINE_MANIFESTS:
+            for variant in engine.variants:
+                state = self.store.state_for(engine, variant)
+                if state.installed:
+                    count += 1
+                    seen.add(variant.id)
+            try:
+                if self.runtime.status(engine.id).installed:
+                    count += 1
+            except Exception:
+                pass
+        for record in self.store.list_records():
+            if record.variant_id in seen:
+                continue
+            if self.store.state_for_record(record).installed:
+                count += 1
+        return count > 0, count
+
+    def _disk_free_bytes(self, folder: str) -> int:
+        info = validate_model_folder(folder, create=False)
+        return int(info.get("free_bytes") or 0)
+
+    def _folder_payload(self, folder: str) -> Dict[str, Any]:
+        info = validate_model_folder(folder, create=False)
         return {
+            "path": info["path"] or folder,
+            "configured_path": folder,
+            "exists": bool(info["writable"]) or Path(folder).expanduser().is_dir(),
+            "writable": bool(info["writable"]),
+            "free_bytes": int(info["free_bytes"]),
+            "free_label": format_size_bytes(int(info["free_bytes"])),
+            "warning": info["warning"],
+            "error": info["error"],
+            "active": True,
+        }
+
+    def list_storage_folders(self) -> Dict[str, Any]:
+        """Return the single active storage folder without changing anything."""
+        folders, active, configured = self._storage_settings()
+        folder = active or (folders[0] if folders else "")
+        items = [self._folder_payload(folder)] if folder else []
+        disk_free = (
+            self._disk_free_bytes(folder)
+            if folder
+            else self._disk_free_bytes(str(self.store.models_dir))
+        )
+        locked, installed_count = self.has_installed_models()
+        return {
+            "folder": items[0] if items else None,
             "folders": items,
-            "active_model_folder": active,
+            "active_model_folder": folder,
             "model_storage_configured": configured,
+            "locked": locked,
+            "installed_model_count": installed_count,
+            "lock_reason": LOCK_REASON if locked else "",
             "models_dir": str(self.store.models_dir),
             "runtimes_dir": str(self.runtime.runtimes_dir),
-        }
-
-    def add_storage_folder(self, path: str) -> Dict[str, Any]:
-        """Register a storage folder. Existing files are never touched."""
-        info = validate_model_folder(path)
-        if not info["ok"]:
-            return {"ok": False, "message": info["error"], "validation": info}
-        resolved = info["path"]
-        folders, active, configured = self._storage_settings()
-        if not any(_same_folder(item, resolved) for item in folders):
-            folders.append(resolved)
-        if not active:
-            active = resolved
-        self._update_settings(
-            {
-                "model_folders": folders,
-                "active_model_folder": active,
-                "model_storage_configured": True,
-            }
-        )
-        return {
-            "ok": True,
-            "folder": resolved,
-            "active_model_folder": active,
-            "model_storage_configured": True,
-            "folders": folders,
-            "validation": info,
-        }
-
-    def remove_storage_folder(self, path: str) -> Dict[str, Any]:
-        """Unregister a storage folder without deleting any model files."""
-        folders, active, _configured = self._storage_settings()
-        remaining = [item for item in folders if not _same_folder(item, path)]
-        removed = len(remaining) != len(folders)
-        if not removed:
-            return {"ok": False, "message": "That folder is not registered.", "folders": folders}
-        new_active = active
-        if _same_folder(active, path):
-            new_active = remaining[0] if remaining else ""
-        self._update_settings(
-            {
-                "model_folders": remaining,
-                "active_model_folder": new_active,
-                "model_storage_configured": bool(remaining),
-            }
-        )
-        return {
-            "ok": True,
-            "folder": path,
-            "active_model_folder": new_active,
-            "model_storage_configured": bool(remaining),
-            "folders": remaining,
+            "disk_free_bytes": disk_free,
+            "disk_free_label": format_size_bytes(disk_free),
         }
 
     def set_active_storage_folder(self, path: str) -> Dict[str, Any]:
-        """Choose where new model and runtime installs are written."""
+        """Choose the single folder for model and runtime installs."""
         info = validate_model_folder(path)
         if not info["ok"]:
             return {"ok": False, "message": info["error"], "validation": info}
         resolved = info["path"]
-        folders, _active, _configured = self._storage_settings()
-        if not any(_same_folder(item, resolved) for item in folders):
-            folders.append(resolved)
+        _folders, active, _configured = self._storage_settings()
+        locked, installed_count = self.has_installed_models()
+        if locked and not _same_folder(active, resolved):
+            return {
+                "ok": False,
+                "locked": True,
+                "message": LOCK_REASON,
+                "active_model_folder": active,
+                "installed_model_count": installed_count,
+            }
         self._update_settings(
             {
-                "model_folders": folders,
+                "model_folders": [resolved],
                 "active_model_folder": resolved,
                 "model_storage_configured": True,
             }
         )
+        try:
+            sync_hf_env_for_active_folder()
+        except Exception:
+            pass
+        # Both caches hold a hardware report whose disk fields were probed
+        # against the previous folder.
+        self._hardware_cache = (0.0, None)
+        try:
+            self.runtime._hardware = None  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        disk_free = self._disk_free_bytes(resolved)
         return {
             "ok": True,
+            "folder": resolved,
+            "folders": [resolved],
             "active_model_folder": resolved,
             "model_storage_configured": True,
-            "folders": folders,
+            "locked": False,
+            "installed_model_count": installed_count,
+            "lock_reason": "",
+            "disk_free_bytes": disk_free,
+            "disk_free_label": format_size_bytes(disk_free),
             "validation": info,
         }
-
-    def start_move_variant(
-        self, variant_id: str, target_folder: str
-    ) -> Dict[str, Any]:
-        """Move a verified install to another folder, tracked as an activity."""
-        record = self.store.get_record(variant_id)
-        if record is None:
-            return {"started": False, "message": f"Unknown model: {variant_id}"}
-        info = validate_model_folder(target_folder, create=False)
-        if not info["ok"] and info["error"] and "not available" not in info["error"]:
-            return {"started": False, "message": info["error"], "validation": info}
-        target = info["path"] or str(Path(target_folder).expanduser())
-        name = record.custom_name or variant_id
-        activity_id = f"model_move:{variant_id}"
-        with self._lock:
-            if activity_id in self._moves:
-                return {"started": False, "message": f"{name} is already moving."}
-            cancel = threading.Event()
-            self._moves[activity_id] = cancel
-            self._activity_start(
-                kind="model_move",
-                title=f"Moving {name}",
-                subtitle=f"To {target}",
-                engine_id=record.engine_id,
-                variant_id=variant_id,
-                metadata={
-                    "engine_id": record.engine_id,
-                    "variant_id": variant_id,
-                    "target_folder": target,
-                },
-            )
-            thread = threading.Thread(
-                target=self._run_move_variant,
-                args=(variant_id, target, activity_id, cancel),
-                name=f"abogen-move-{variant_id}",
-                daemon=True,
-            )
-            if self._activity is not None:
-                try:
-                    self._activity.register_cancel(
-                        activity_id, lambda: cancel.set()
-                    )
-                except Exception:
-                    pass
-            thread.start()
-        return {
-            "started": True,
-            "variant_id": variant_id,
-            "activity_id": activity_id,
-            "target_folder": target,
-            "message": f"Moving {name}.",
-        }
-
-    def _run_move_variant(
-        self,
-        variant_id: str,
-        target: str,
-        activity_id: str,
-        cancel: threading.Event,
-    ) -> None:
-        try:
-            self.store.move_variant(
-                variant_id,
-                Path(target),
-                progress=lambda ratio, message: self._activity_update(
-                    activity_id,
-                    progress=min(0.995, max(0.0, ratio)),
-                    message=message,
-                ),
-                cancel_event=cancel,
-            )
-            if cancel.is_set():
-                self._activity_cancel(activity_id)
-                return
-            self._activity_finish(
-                activity_id,
-                message="The model was moved",
-                result_summary=f"Verified and stored in {target}.",
-                actions=["open", "dismiss"],
-            )
-        except DownloadCancelled:
-            self._activity_cancel(activity_id)
-        except Exception as exc:
-            self._activity_fail(
-                activity_id,
-                message="Could not move the model",
-                error=str(exc) or type(exc).__name__,
-            )
-        finally:
-            with self._lock:
-                self._moves.pop(activity_id, None)
-            if self._activity is not None:
-                try:
-                    self._activity.unregister_cancel(activity_id)
-                except Exception:
-                    pass
 
     # -- hardware and compatibility -----------------------------------
 
@@ -412,6 +334,10 @@ class EngineService:
             preferences = {}
         storage_folders, active_folder, storage_configured = self._storage_settings()
         hardware = self.hardware(refresh=refresh)
+        # The catalogue always reports the live disk of the folder that will
+        # receive the next install, never an unrelated settings or root disk.
+        storage_probe = active_folder or str(self.store.models_dir)
+        disk_free = self._disk_free_bytes(storage_probe)
         engines: List[Dict[str, Any]] = []
         flat: List[Dict[str, Any]] = []
 
@@ -594,8 +520,8 @@ class EngineService:
             "model_storage_configured": storage_configured,
             "hardware": hardware.to_dict(),
             "hf_token": huggingface_token.status(),
-            "disk_free_bytes": int(hardware.disk_free_bytes),
-            "disk_free_label": format_size_bytes(int(hardware.disk_free_bytes)),
+            "disk_free_bytes": int(disk_free),
+            "disk_free_label": format_size_bytes(int(disk_free)),
             "platform": hardware.system,
         }
 
@@ -1390,28 +1316,6 @@ class EngineService:
                 "cancelled": True,
                 "engine_id": operation.engine_id,
                 "variant_id": operation.variant_id,
-            }
-
-        with self._lock:
-            move_match = next(
-                (
-                    activity_id
-                    for activity_id in self._moves
-                    if key in {activity_id, activity_id.split(":", 1)[-1]}
-                ),
-                None,
-            )
-            move_cancel = self._moves.get(move_match) if move_match else None
-        if move_match is not None and move_cancel is not None:
-            move_cancel.set()
-            if self._activity is not None:
-                try:
-                    self._activity.cancel(move_match)
-                except Exception:
-                    pass
-            return {
-                "cancelled": True,
-                "variant_id": move_match.split(":", 1)[-1],
             }
 
         if pending_match is not None:

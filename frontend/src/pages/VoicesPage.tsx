@@ -19,6 +19,7 @@ import {
   UnderlineTabs,
   useDialog,
 } from "../components/ui";
+import { ListSection, ListSectionRow } from "../components/ui/primitives";
 import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ModelVoiceClonerModal } from "../components/voices/ModelVoiceClonerModal";
@@ -220,11 +221,29 @@ export function VoicesPage() {
     }
   };
 
-  // One cloning-capable engine is enough to start a new reference voice; the
-  // modal itself is fixed to that model.
+  // All cloning-capable engines, ready ones first: a new reference voice needs
+  // a model that can run now, and the modal stays fixed to that model.
+  const readyCloningProviders = providers.filter((provider) =>
+    providerSupportsCapability(provider, "voice_cloning"),
+  );
+  const declaredCloningProviders = providers.filter(
+    (provider) =>
+      (provider.capabilities ?? []).includes("voice_cloning") ||
+      (provider.all_capabilities ?? []).includes("voice_cloning"),
+  );
+  const cloningProviders = [
+    ...readyCloningProviders,
+    ...declaredCloningProviders.filter(
+      (provider) =>
+        !readyCloningProviders.some((ready) => ready.id === provider.id),
+    ),
+  ];
+  // Start on the active narrator when it can clone; otherwise use the first
+  // ready cloning engine before any engine that is only declared capable.
   const cloningProvider =
-    providers.find((provider) => providerSupportsCapability(provider, "voice_cloning")) ??
-    providers.find((provider) => (provider.capabilities ?? []).includes("voice_cloning")) ??
+    cloningProviders.find((provider) => provider.id === defaultProviderId) ??
+    readyCloningProviders[0] ??
+    cloningProviders[0] ??
     null;
 
   const openCloner = (
@@ -390,25 +409,6 @@ export function VoicesPage() {
         ]}
       />
 
-      {tab === "catalog" && localEnginesAwaitingInstall.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--c-border)] px-4 py-3">
-          <p className="min-w-0 text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
-            {localEnginesAwaitingInstall.length}{" "}
-            {localEnginesAwaitingInstall.length === 1
-              ? "local engine is"
-              : "local engines are"}{" "}
-            not installed. Install a model to see its voices here.
-          </p>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => navigate("/models")}
-          >
-            Manage models
-          </Button>
-        </div>
-      )}
-
       {tab === "catalog" && (
         <VoiceCatalog
           providers={visibleProviders}
@@ -431,6 +431,25 @@ export function VoicesPage() {
           onDeleteProfile={(name) => void handleDeleteProfile(name)}
           onConfigureProvider={handleConfigureProvider}
         />
+      )}
+
+      {tab === "catalog" && localEnginesAwaitingInstall.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--c-border)] px-4 py-3">
+          <p className="min-w-0 text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
+            {localEnginesAwaitingInstall.length}{" "}
+            {localEnginesAwaitingInstall.length === 1
+              ? "local engine is"
+              : "local engines are"}{" "}
+            not installed. Install a model to see its voices here.
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => navigate("/models")}
+          >
+            Manage models
+          </Button>
+        </div>
       )}
 
       {tab === "cast" && (
@@ -469,11 +488,11 @@ export function VoicesPage() {
             </Button>
           </div>
 
-          <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
+          <ListSection>
             {(speakerConfigsData?.configs ?? []).map((cfg) => (
-              <div key={cfg.name} className="flex items-center justify-between gap-3 py-3 text-sm">
-                <div>
-                  <div className="font-medium text-[var(--c-ink)]">{cfg.name}</div>
+              <ListSectionRow key={cfg.name}>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-medium text-[var(--c-ink)]">{cfg.name}</div>
                   <div className="text-xs text-[var(--c-ink-3)]">
                     Language: {String(cfg.language || "en-US")}
                   </div>
@@ -489,26 +508,28 @@ export function VoicesPage() {
                 >
                   <Trash2 className="h-3.5 w-3.5 text-red-500" />
                 </Button>
-              </div>
+              </ListSectionRow>
             ))}
             {(speakerConfigsData?.configs ?? []).length === 0 && (
-              <div className="py-8 text-center text-xs text-[var(--c-ink-3)]">
+              <div className="py-10 text-center text-xs text-[var(--c-ink-3)]">
                 No cast presets saved yet.
               </div>
             )}
-          </div>
+          </ListSection>
         </div>
       )}
 
       {tab === "clones" && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="min-w-0 text-xs leading-relaxed text-[var(--c-ink-2)]">
+        <ListSection
+          description={
+            <>
               Local reference voices are stored on this device
               {clonesData?.storage_dir ? ` (${clonesData.storage_dir})` : ""}. They are
               available in cloning-capable engines such as Pocket TTS, Chatterbox,
               Qwen3-TTS, and VoxCPM.
-            </p>
+            </>
+          }
+          action={
             <Button
               size="sm"
               variant="secondary"
@@ -517,16 +538,21 @@ export function VoicesPage() {
               <Mic className="h-3.5 w-3.5" />
               New reference voice
             </Button>
-          </div>
-
-          <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-            {(clonesData?.voices ?? []).map((clone) => (
-              <div key={clone.id} className="flex items-start justify-between gap-3 py-3 text-sm">
-                <div className="min-w-0 space-y-1">
+          }
+        >
+          {(clonesData?.voices ?? []).map((clone) => {
+            const engineName = clone.engine_id
+              ? providers.find((provider) => provider.id === clone.engine_id)?.name ??
+                clone.engine_id
+              : null;
+            return (
+              <ListSectionRow key={clone.id}>
+                <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-[var(--c-ink)]">{clone.name}</span>
                     <Badge className="tabular-nums">{clone.duration_seconds.toFixed(1)}s</Badge>
                     <Badge className="tabular-nums">{clone.sample_rate} Hz</Badge>
+                    {engineName && <Badge>Engine: {engineName}</Badge>}
                     {clone.noise_warning ? (
                       <Badge tone="warning">Noisy / quiet warning</Badge>
                     ) : (
@@ -582,23 +608,23 @@ export function VoicesPage() {
                     },
                   ]}
                 />
-              </div>
-            ))}
-            {(clonesData?.voices ?? []).length === 0 && (
-              <div className="space-y-1 py-8">
-                <p className="text-xs text-[var(--c-ink-3)]">
-                  No local reference voices saved yet.
-                </p>
-                <NoPresetVoicesNotice
-                  engineName={cloningProvider?.name}
-                  isSetUp={cloningProvider !== null}
-                  onSetUp={() => navigate("/models")}
-                  onCloneVoice={() => openCloner(cloningProvider)}
-                />
-              </div>
-            )}
-          </div>
-        </div>
+              </ListSectionRow>
+            );
+          })}
+          {(clonesData?.voices ?? []).length === 0 && (
+            <div className="space-y-1 px-4 py-8 sm:px-5">
+              <p className="text-xs text-[var(--c-ink-3)]">
+                No local reference voices saved yet.
+              </p>
+              <NoPresetVoicesNotice
+                engineName={cloningProvider?.name}
+                isSetUp={cloningProvider !== null}
+                onSetUp={() => navigate("/models")}
+                onCloneVoice={() => openCloner(cloningProvider)}
+              />
+            </div>
+          )}
+        </ListSection>
       )}
 
       <KokoroVoiceMixerModal

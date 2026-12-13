@@ -74,14 +74,11 @@ export const ENGINE_LICENSES: EngineLicenseInfo[] = [
     engineName: "Chatterbox",
     licenseName: "MIT License (weights and code) + PerTh Watermark",
     licenseUrl: "https://github.com/resemble-ai/chatterbox",
-    acceptanceKey: "chatterbox:mit-perth-2026",
-    requiresAcceptance: true,
+    acceptanceKey: "",
+    requiresAcceptance: false,
     summary:
-      "Chatterbox is MIT licensed for personal and commercial use. Generated audio embeds Resemble AI's PerTh perceptual neural watermark by default.",
-    restrictions: [
-      "Only clone voices you own or have explicit permission to use.",
-      "Generated audio contains an imperceptible PerTh provenance watermark embedded by the upstream runtime.",
-    ],
+      "Chatterbox is MIT licensed for personal and commercial use, so no acceptance step is required. Generated audio embeds Resemble AI's PerTh perceptual neural watermark by default.",
+    restrictions: [],
   },
   {
     engineId: "kitten_tts",

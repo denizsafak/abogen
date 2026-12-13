@@ -9,7 +9,6 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
-  AlertTriangle,
   ArrowLeftRight,
   ArrowUpRight,
   AudioLines,
@@ -103,6 +102,7 @@ const CHIP_TONES = {
   blend: "bg-[var(--c-cap-blend-soft)] text-[var(--c-cap-blend)]",
   warning: "bg-[var(--c-warning-soft)] text-[var(--c-warning)]",
   success: "bg-[var(--c-success-soft)] text-[var(--c-success)]",
+  danger: "bg-[var(--c-danger-soft)] text-[var(--c-danger)]",
   neutral: "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",
 } as const;
 
@@ -260,6 +260,7 @@ function ActivityCard({
   onDetails: () => void;
 }) {
   const { icon: KindIcon, chip } = kindVisual(item.kind);
+  const chipTone = item.state === "failed" ? CHIP_TONES.danger : chip;
   const attention = item.state === "failed" || item.state === "needs_attention";
   const retryable = !item.active && item.actions.includes("retry");
   const canPause = item.kind === "audiobook" && item.state === "running";
@@ -292,23 +293,37 @@ function ActivityCard({
           : "Open";
 
   return (
-    <Card className="relative p-4">
-      <IconButton
-        type="button"
-        aria-label={`Dismiss ${item.title}`}
-        title="Dismiss"
-        onClick={onDismiss}
-        className="absolute right-2 top-2 h-7 w-7 text-[var(--c-ink-3)]"
-      >
-        <X className="h-3.5 w-3.5" />
-      </IconButton>
+    <Card
+      className={cn(
+        "relative p-4",
+        item.state === "failed" &&
+          "border-[color-mix(in_srgb,var(--c-danger)_24%,var(--c-border))] bg-[color-mix(in_srgb,var(--c-danger)_6%,var(--c-surface))]",
+      )}
+    >
+      <div className="absolute right-2 top-2 flex items-center gap-0.5">
+        <CopyButton
+          text={copyText(item)}
+          label={`Copy ${item.title} message`}
+          title="Copy message"
+          className="h-7 w-7 text-[var(--c-ink-3)]"
+        />
+        <IconButton
+          type="button"
+          aria-label={`Dismiss ${item.title}`}
+          title="Dismiss"
+          onClick={onDismiss}
+          className="h-7 w-7 text-[var(--c-ink-3)]"
+        >
+          <X className="h-3.5 w-3.5" />
+        </IconButton>
+      </div>
 
       <div className="flex items-start gap-3">
         <span
           aria-hidden="true"
           className={cn(
             "flex h-9 w-9 shrink-0 items-center justify-center rounded-md",
-            chip,
+            chipTone,
           )}
         >
           <KindIcon className="h-4 w-4" />
@@ -381,32 +396,9 @@ function ActivityCard({
           )}
 
           {attention && (
-            <div className="mt-2 rounded-md border border-[var(--c-border)] bg-[var(--c-danger-soft)] px-3 py-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--c-danger)]">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {item.state === "needs_attention" ? "Needs your input" : "Could not finish"}
-              </div>
-              <p className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
-                {failureCause(item)}
-              </p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                {retryable && (
-                  <Button size="sm" variant="secondary" onClick={onRetry}>
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Retry
-                  </Button>
-                )}
-                {item.route && (
-                  <Button size="sm" variant="ghost" onClick={onOpen}>
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                    {openLabel}
-                  </Button>
-                )}
-                <Button size="sm" variant="ghost" onClick={onDetails}>
-                  Details
-                </Button>
-              </div>
-            </div>
+            <p className="mt-1.5 whitespace-pre-wrap break-words text-[12px] text-[var(--c-ink-2)]">
+              {failureCause(item)}
+            </p>
           )}
 
           <div className="mt-2.5 flex flex-wrap items-center gap-1">
@@ -433,28 +425,23 @@ function ActivityCard({
                 Resume
               </Button>
             )}
-            {retryable && !attention && (
+            {retryable && (
               <Button size="sm" variant="ghost" onClick={onRetry}>
                 <RefreshCw className="h-3.5 w-3.5" />
                 Retry
               </Button>
             )}
-            {item.route && !attention && (
+            {item.route && (
               <Button size="sm" variant="ghost" onClick={onOpen}>
                 <ArrowUpRight className="h-3.5 w-3.5" />
-                Open
+                {openLabel}
               </Button>
             )}
-            {(item.error || item.log_path) && !attention && (
+            {(item.error || item.log_path) && (
               <Button size="sm" variant="ghost" onClick={onDetails}>
                 Details
               </Button>
             )}
-            <CopyButton
-              text={copyText(item)}
-              label={`Copy ${item.title} message`}
-              title="Copy message"
-            />
           </div>
         </div>
       </div>
@@ -502,16 +489,28 @@ export function ActivityPage() {
   const running = filtered.filter((item) => item.state === "running");
   const queued = filtered.filter((item) => item.state === "queued");
   const paused = filtered.filter((item) => item.state === "paused");
-  const attention = filtered.filter(
-    (item) => item.state === "failed" || item.state === "needs_attention",
-  );
   const history = filtered
-    .filter((item) => item.state === "completed" || item.state === "cancelled")
+    .filter(
+      (item) =>
+        item.state === "completed" ||
+        item.state === "cancelled" ||
+        item.state === "failed" ||
+        item.state === "needs_attention",
+    )
+    .sort((a, b) => {
+      const aStamp = a.finished_at ?? a.updated_at;
+      const bStamp = b.finished_at ?? b.updated_at;
+      return bStamp - aStamp;
+    })
     .slice(0, 40);
 
   const detailsItem = items.find((item) => item.id === detailsId) ?? null;
-  const finishedCount = items.filter(
-    (item) => item.state === "completed" || item.state === "cancelled",
+  const clearedCount = items.filter(
+    (item) =>
+      item.state === "completed" ||
+      item.state === "cancelled" ||
+      item.state === "failed" ||
+      item.state === "needs_attention",
   ).length;
 
   const counts = {
@@ -530,9 +529,12 @@ export function ActivityPage() {
     try {
       await action();
       if (successMessage) success(successMessage);
-      await refresh();
     } catch (err) {
       toastError(err instanceof Error ? err.message : failureMessage);
+    } finally {
+      // Always reconcile with the registry, even when the action threw, so
+      // the list cannot keep showing stale entries.
+      await refresh();
     }
   };
 
@@ -657,16 +659,26 @@ export function ActivityPage() {
           <Button
             size="sm"
             variant="secondary"
-            disabled={finishedCount === 0}
+            disabled={clearedCount === 0}
             onClick={() =>
               void act(async () => {
-                await api.clearActivity();
-                await api.clearFinishedJobs();
-              }, "Cleared finished activity.")
+                const [activityResult] = await Promise.allSettled([
+                  api.clearActivity(),
+                  api.clearFinishedJobs(),
+                ]);
+                await Promise.all([
+                  queryClient.invalidateQueries({ queryKey: ["activity"] }),
+                  queryClient.invalidateQueries({ queryKey: ["activity-summary"] }),
+                ]);
+                // A jobs-side error must never block clearing activity cards.
+                if (activityResult.status === "rejected") {
+                  throw activityResult.reason;
+                }
+              }, "Cleared activity.")
             }
           >
             <Trash2 className="h-3.5 w-3.5" />
-            Clear finished
+            Clear
           </Button>
         }
       />
@@ -702,9 +714,6 @@ export function ActivityPage() {
             count={running.length + queued.length + paused.length}
           >
             {[...running, ...queued, ...paused].map(renderCard)}
-          </ActivityGroup>
-          <ActivityGroup title="Needs attention" count={attention.length}>
-            {attention.map(renderCard)}
           </ActivityGroup>
           <ActivityGroup title="Earlier" count={history.length}>
             {history.map(renderCard)}

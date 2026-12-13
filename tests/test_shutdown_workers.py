@@ -191,7 +191,7 @@ def test_app_runtime_close_stops_a_residency_worker(tmp_path: Path, monkeypatch)
 
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"),
-    reason="PR_SET_PDEATHSIG is a Linux feature",
+    reason="uses /proc to confirm a worker pid is really gone",
 )
 def test_worker_exits_after_its_parent_is_killed(tmp_path: Path) -> None:
     helper_script = textwrap.dedent(
@@ -250,4 +250,58 @@ def test_worker_exits_after_its_parent_is_killed(tmp_path: Path) -> None:
                 os.kill(worker_pid, signal.SIGKILL)
             except OSError:
                 pass
+        _force_kill(helper)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="the regression is specific to Linux PR_SET_PDEATHSIG thread semantics",
+)
+def test_parent_guard_from_a_short_lived_thread_keeps_the_worker_alive() -> None:
+    """Arming the guard from an exiting thread must not kill the process.
+
+    Linux PR_SET_PDEATHSIG is tied to the spawning thread, not the parent
+    process. FastAPI sync endpoints run on short-lived anyio worker threads,
+    so a guard armed there must survive that thread exiting.
+    """
+    helper_script = textwrap.dedent(
+        """
+        import threading
+        import time
+
+        from abogen.tts_plugin import worker
+
+        class _State:
+            def unload(self):
+                pass
+
+        def arm():
+            worker._install_parent_guard(_State())
+
+        thread = threading.Thread(target=arm)
+        thread.start()
+        thread.join()
+        # The spawning thread is gone now; the process must still be here.
+        time.sleep(1.0)
+        print("alive", flush=True)
+        time.sleep(5)
+        """
+    )
+    env = dict(os.environ)
+    env["ABOGEN_PARENT_PID"] = str(os.getpid())
+    helper = subprocess.Popen(
+        [sys.executable, "-c", helper_script],
+        cwd=str(REPO_ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        ready, _, _ = select.select([helper.stdout], [], [], 20)
+        assert ready, "the helper did not report back after arming the guard"
+        assert helper.stdout.readline().strip() == "alive"
+        assert helper.poll() is None, "the worker died with its spawning thread"
+    finally:
         _force_kill(helper)

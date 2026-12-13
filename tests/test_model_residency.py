@@ -8,6 +8,7 @@ priority admission, OOM retry-once, idle unload and the memory endpoints.
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ from abogen.application.engines.residency import (
     MemorySnapshot,
     ModelResidencyManager,
 )
-from abogen.tts_plugin.errors import GpuBusyError, OutOfMemoryError
+from abogen.tts_plugin.errors import EngineError, GpuBusyError, OutOfMemoryError
 
 _CUSTOM_17 = "qwen3-tts-1.7b-customvoice"
 _BASE_17 = "qwen3-tts-1.7b-base"
@@ -43,23 +44,31 @@ class _FakeEngine:
 
     @property
     def alive(self) -> bool:
-        """A fake worker is alive while it owns loaded weights."""
-        return self in self.factory.live
+        """A fake worker is alive while it owns loaded weights or is loading."""
+        return self in self.factory.live or self in self.factory.loading
 
     def ensure_loaded(self, variant_id: str, model_path, capability: str) -> None:
         self.variant_id = variant_id
         self.factory.attempts.append(variant_id)
-        plain_error = self.factory.fail_plain.get(variant_id, "")
-        if plain_error:
-            raise RuntimeError(plain_error)
-        remaining = self.factory.fail_plan.get(variant_id, 0)
-        if remaining > 0:
-            self.factory.fail_plan[variant_id] = remaining - 1
-            raise RuntimeError(
-                "CUDA out of memory. Tried to allocate 2.00 GiB"
-            )
-        self.loaded = True
-        self.factory.live.append(self)
+        self.factory.loading.append(self)
+        try:
+            gate = self.factory.load_gate
+            if gate is not None:
+                gate.wait(10.0)
+            plain_error = self.factory.fail_plain.get(variant_id, "")
+            if plain_error:
+                raise RuntimeError(plain_error)
+            remaining = self.factory.fail_plan.get(variant_id, 0)
+            if remaining > 0:
+                self.factory.fail_plan[variant_id] = remaining - 1
+                raise RuntimeError(
+                    "CUDA out of memory. Tried to allocate 2.00 GiB"
+                )
+            self.loaded = True
+            self.factory.live.append(self)
+        finally:
+            if self in self.factory.loading:
+                self.factory.loading.remove(self)
 
     def _release(self) -> None:
         self.loaded = False
@@ -80,10 +89,14 @@ class _EngineFactory:
         self.created: list[_FakeEngine] = []
         self.attempts: list[str] = []
         self.live: list[_FakeEngine] = []
+        self.loading: list[_FakeEngine] = []
         self.unloaded: list[str] = []
         self.disposed: list[str] = []
         self.fail_plan: dict[str, int] = {}
         self.fail_plain: dict[str, str] = {}
+        #: When set, a load blocks on this gate so tests can inspect the
+        #: in-flight "loading" entry from another thread.
+        self.load_gate: threading.Event | None = None
 
     def __call__(self, engine_id: str, *, device: str = "cpu", language: str = "en-US"):
         engine = _FakeEngine(self, engine_id, device)
@@ -447,6 +460,135 @@ def test_stuck_loading_reservation_is_pruned(monkeypatch) -> None:
 
     assert status["loaded_models"] == []
     assert status["gpu_holders"] == []
+
+
+def test_loading_entry_with_a_dead_worker_is_stale_immediately() -> None:
+    """A worker that dies mid-load must not block admission for 300 seconds."""
+    manager, factory, _clock = _manager()
+    key = ("qwen3_tts", _CUSTOM_17, "cuda")
+    dead_engine = factory("qwen3_tts", device="cuda")
+    assert dead_engine.alive is False
+
+    entry = LoadedModelEntry(
+        key=key,
+        engine_id="qwen3_tts",
+        variant_id=_CUSTOM_17,
+        variant_name="1.7B CustomVoice",
+        device="cuda",
+        estimated_bytes=_FOOTPRINT,
+        active_leases=1,
+        state="loading",
+        loading_since=time.monotonic(),
+    )
+    entry.engine = dead_engine
+    manager._entries[key] = entry
+
+    assert manager._entry_is_stale(entry) == "its worker process died while loading"
+
+
+# ---------------------------------------------------------------------------
+# In-flight loads: waiting callers share the real failure
+# ---------------------------------------------------------------------------
+
+
+def _entry_key(variant_id: str, device: str = "cuda"):
+    return ("qwen3_tts", variant_id, device)
+
+
+def _wait_for_loading_entry(manager, key, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        entry = manager._entries.get(key)
+        if entry is not None and entry.state == "loading":
+            return entry
+        time.sleep(0.01)
+    raise AssertionError(f"no loading entry for {key}")
+
+
+def test_waiting_caller_sees_the_real_load_error() -> None:
+    """A waiter must receive the loader's failure, not a generic message."""
+    manager, factory, _clock = _manager()
+    gate = threading.Event()
+    factory.load_gate = gate
+    factory.fail_plain[_CUSTOM_17] = "CUDA error: device-side assert triggered"
+    loader_errors: list[BaseException] = []
+    waiter_errors: list[BaseException] = []
+
+    def _load() -> None:
+        try:
+            with _lease(manager, _CUSTOM_17, timeout=30.0):
+                pass
+        except BaseException as exc:
+            loader_errors.append(exc)
+
+    loader = threading.Thread(target=_load)
+    loader.start()
+    _wait_for_loading_entry(manager, _entry_key(_CUSTOM_17))
+
+    def _wait() -> None:
+        try:
+            with _lease(manager, _CUSTOM_17, timeout=30.0):
+                pass
+        except BaseException as exc:
+            waiter_errors.append(exc)
+
+    waiter = threading.Thread(target=_wait)
+    waiter.start()
+    time.sleep(0.1)
+    gate.set()
+    loader.join(10.0)
+    waiter.join(10.0)
+
+    assert len(loader_errors) == 1
+    assert "device-side assert" in str(loader_errors[0])
+    assert len(waiter_errors) == 1
+    assert "device-side assert" in str(waiter_errors[0])
+    assert "did not finish loading" not in str(waiter_errors[0])
+    assert manager._entries == {}
+
+
+def test_small_timeout_still_times_out_while_a_load_is_in_flight() -> None:
+    """Tiny (test/probe) timeouts must stay fast, not stretch to 180 s."""
+    manager, factory, _clock = _manager()
+    gate = threading.Event()
+    factory.load_gate = gate
+    loader_errors: list[BaseException] = []
+
+    def _load() -> None:
+        try:
+            with _lease(manager, _CUSTOM_17, timeout=30.0):
+                pass
+        except BaseException as exc:
+            loader_errors.append(exc)
+
+    loader = threading.Thread(target=_load)
+    loader.start()
+    _wait_for_loading_entry(manager, _entry_key(_CUSTOM_17))
+
+    started = time.monotonic()
+    with pytest.raises(EngineError) as excinfo:
+        with _lease(manager, _CUSTOM_17, timeout=0.1):
+            pass
+    elapsed = time.monotonic() - started
+
+    assert "did not finish loading" in str(excinfo.value)
+    assert elapsed < 3.0
+
+    gate.set()
+    loader.join(10.0)
+    assert loader_errors == []
+
+
+def test_real_preview_timeout_waits_the_cold_load_budget() -> None:
+    assert residency_module.LOADING_WAIT_TIMEOUT_SECONDS == 180.0
+    # A 30 s preview budget is stretched so a 5 GB cold load can finish.
+    assert residency_module._loading_wait_budget(30.0) == 180.0
+    assert residency_module._loading_wait_budget(180.0) == 180.0
+    # An explicit longer budget is never shortened.
+    assert residency_module._loading_wait_budget(300.0) == 300.0
+    # Small timeouts stay small so timeout tests remain fast.
+    assert residency_module._loading_wait_budget(0.1) == pytest.approx(0.1)
+    assert residency_module._loading_wait_budget(4.99) == pytest.approx(4.99)
 
 
 # ---------------------------------------------------------------------------

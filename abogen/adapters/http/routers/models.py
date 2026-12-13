@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from abogen.adapters.http.runtime import AppRuntime
@@ -46,11 +46,6 @@ class ModelInstallRequest(BaseModel):
 
 class StorageFolderRequest(BaseModel):
     path: str = Field(default="", max_length=4000)
-
-
-class StorageMoveRequest(BaseModel):
-    variant_id: str = Field(default="", max_length=200)
-    target_folder: str = Field(default="", max_length=4000)
 
 
 def _storage_path(runtime: AppRuntime, raw: str) -> str:
@@ -196,36 +191,6 @@ def get_model_storage(request: Request) -> dict:
     return _get_runtime(request).engine_service.list_storage_folders()
 
 
-@router.post("/storage/folders")
-def add_model_storage_folder(
-    payload: StorageFolderRequest, request: Request
-) -> dict:
-    runtime = _get_runtime(request)
-    path = _storage_path(runtime, payload.path)
-    result = runtime.engine_service.add_storage_folder(path)
-    if not result.get("ok"):
-        raise HTTPException(status_code=400, detail=result)
-    return result
-
-
-@router.delete("/storage/folders")
-def remove_model_storage_folder(
-    request: Request,
-    payload: Optional[StorageFolderRequest] = None,
-    path: Optional[str] = Query(default=None, max_length=4000),
-) -> dict:
-    runtime = _get_runtime(request)
-    raw = (payload.path if payload is not None else "") or path or ""
-    if not raw.strip():
-        raise HTTPException(status_code=400, detail="A storage folder is required.")
-    resolved = str(resolve_allowed_path(raw, runtime))
-    result = runtime.engine_service.remove_storage_folder(resolved)
-    if not result.get("ok"):
-        status = 404 if "not registered" in str(result.get("message", "")) else 400
-        raise HTTPException(status_code=status, detail=result)
-    return result
-
-
 @router.put("/storage/active")
 def set_active_model_storage(
     payload: StorageFolderRequest, request: Request
@@ -233,22 +198,10 @@ def set_active_model_storage(
     runtime = _get_runtime(request)
     path = _storage_path(runtime, payload.path)
     result = runtime.engine_service.set_active_storage_folder(path)
+    if result.get("locked"):
+        raise HTTPException(status_code=409, detail=result)
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result)
-    return result
-
-
-@router.post("/storage/move")
-def move_model_storage(payload: StorageMoveRequest, request: Request) -> dict:
-    runtime = _get_runtime(request)
-    variant_id = (payload.variant_id or "").strip()
-    if not variant_id:
-        raise HTTPException(status_code=400, detail="A model id is required.")
-    path = _storage_path(runtime, payload.target_folder)
-    result = runtime.engine_service.start_move_variant(variant_id, path)
-    if not result.get("started"):
-        status = 404 if "Unknown model" in str(result.get("message", "")) else 409
-        raise HTTPException(status_code=status, detail=result)
     return result
 
 

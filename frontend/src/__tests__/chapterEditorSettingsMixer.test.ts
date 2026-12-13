@@ -537,7 +537,11 @@ test("VoiceCatalog defaults all providers collapsed and wires Cloner & Designer 
     "the cloner asks for consent before saving",
   );
   assert.ok(cloner.includes("Saved on this device"), "the cloner states where clips are stored");
-  assert.equal(cloner.includes("<Dropdown"), false, "the model is fixed by the caller");
+  assert.equal(cloner.includes("showEnginePicker"), false, "the engine has no picker");
+  assert.ok(
+    cloner.includes('const engineId = provider?.id ?? catalogEntry?.id ?? ""'),
+    "the engine always comes from the caller",
+  );
 
   const designer = readSrc("../components/voices/ModelVoiceDesignerModal.tsx");
   assert.ok(

@@ -157,7 +157,7 @@ export const STRINGS = {
     emptyDescription: "Books, model downloads and setup tasks will show their progress here.",
     activeSection: "Generating now",
     queuedSection: "Up next",
-    failedSection: "Needs attention",
+    earlierSection: "Earlier",
   },
   settings: {
     title: "Settings",

@@ -12,16 +12,22 @@ function sliceBetween(source: string, startMarker: string, endMarker: string): s
   return source.slice(start, end);
 }
 
-test("ModelVoiceClonerModal is model-fixed and has no engine picker", () => {
+test("ModelVoiceClonerModal always uses the engine the user opened it from", () => {
   const path = "components/voices/ModelVoiceClonerModal.tsx";
   assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), "the modal file exists");
   const source = readSrc(path);
 
-  // The caller fixes the provider/model, so the component never renders an
-  // engine dropdown or a variant picker.
-  assert.equal(source.includes("<Dropdown"), false, "no engine dropdown is rendered");
-  assert.equal(source.includes("Voice cloning engine"), false, "no engine picker label");
-  assert.equal(source.includes("Voice cloning model"), false, "no variant picker label");
+  // The engine is fixed by the caller; there is no picker in any mode.
+  assert.equal(
+    source.includes("availableProviders"),
+    false,
+    "the modal no longer accepts a provider list",
+  );
+  assert.equal(source.includes("showEnginePicker"), false, "no engine picker state exists");
+  assert.equal(source.includes("providerChoices"), false, "no choice list is derived");
+  assert.equal(source.includes("Voice cloning engine"), false, "no engine picker label exists");
+  assert.equal(source.includes("Voice cloning model"), false, "no variant picker label exists");
+  assert.equal(source.includes("<Dropdown"), false, "no dropdown is rendered");
 
   // The fixed model is a quiet title, never a selector.
   assert.ok(source.includes("Clone a voice for ${engineName}"), "create title names the engine");
@@ -29,7 +35,10 @@ test("ModelVoiceClonerModal is model-fixed and has no engine picker", () => {
     source.includes("Replace sample for ${initialVoice.name}"),
     "replace title names the saved voice",
   );
-  assert.ok(source.includes("const engineId = provider?.id ?? catalogEntry?.id ?? \"\""));
+  assert.ok(
+    source.includes('const engineId = provider?.id ?? catalogEntry?.id ?? ""'),
+    "the fixed provider supplies the engine id",
+  );
 });
 
 test("ModelVoiceClonerModal derives requirements from the variant manifest", () => {
@@ -51,7 +60,11 @@ test("ModelVoiceClonerModal derives requirements from the variant manifest", () 
 
   // The transcript explanation and its field exist only inside the manifest
   // requirement branch, so models that do not need text hide both.
-  const transcriptBranch = sliceBetween(source, "{requiresTranscript && (", ")}");
+  const transcriptBranch = sliceBetween(
+    source,
+    "const transcriptField = requiresTranscript ? (",
+    "const languageField =",
+  );
   assert.ok(
     transcriptBranch.includes(
       "This model needs the exact words spoken in your sample so it can align the voice.",
@@ -75,13 +88,16 @@ test("ModelVoiceClonerModal derives requirements from the variant manifest", () 
 
   // Languages come from the manifest and the selector only appears when there
   // is more than one supported language.
-  assert.ok(source.includes("catalogEntry?.languages"), "manifest languages are used");
+  assert.ok(
+    source.includes("catalogEntry?.languages"),
+    "manifest languages are used",
+  );
   assert.ok(
     source.includes("const showLanguageSelect = languageOptions.length > 1"),
     "the language selector is conditional",
   );
   assert.ok(
-    source.includes("{showLanguageSelect && ("),
+    source.includes("const languageField = showLanguageSelect ? ("),
     "the language selector is hidden for single-language models",
   );
 });
@@ -107,7 +123,46 @@ test("ModelVoiceClonerModal walks four calm steps with Back and Next", () => {
   assert.ok(source.includes("Next"), "Next navigation exists");
   assert.ok(source.includes("setStep((current) => current + 1)"), "Next advances one step");
   assert.ok(source.includes("setStep((current) => Math.max(0, current - 1))"), "Back goes back");
-  assert.ok(source.includes("Step {step + 1} of {CLONE_STEPS.length}"), "the step is announced");
+
+  // The stepper lives at the top of the body, not in the footer.
+  assert.ok(source.includes('aria-label="Clone steps"'), "the stepper is labelled");
+  const footerStart = source.indexOf("footer={");
+  const footerEnd = source.indexOf("</ModalFooter>", footerStart);
+  assert.ok(footerStart !== -1 && footerEnd > footerStart, "the footer exists");
+  assert.equal(
+    source.slice(footerStart, footerEnd).includes("stepIndicator"),
+    false,
+    "the footer only holds action buttons",
+  );
+  assert.ok(
+    source.indexOf("!initialVoice &&") < source.indexOf("{step === 0 && stepOne}"),
+    "the stepper renders at the top of the create body",
+  );
+  assert.equal(source.includes("Step {step + 1} of"), false, "the old step counter is gone");
+});
+
+test("ModelVoiceClonerModal edits a saved clone on one single page", () => {
+  const source = readSrc("components/voices/ModelVoiceClonerModal.tsx");
+
+  assert.ok(source.includes("const editView = ("), "edit mode is one single-page view");
+  assert.ok(
+    source.includes("{initialVoice ? (\n          editView"),
+    "the body renders the single page for an existing clone",
+  );
+  assert.ok(source.includes('"Save changes"'), "edit mode offers Save changes");
+  assert.ok(source.includes('"Replace sample"'), "attaching a clip offers Replace sample");
+  assert.ok(
+    source.includes("Optional. Add a clip only when you want to replace the saved sample."),
+    "replacing the reference audio is optional",
+  );
+  assert.ok(
+    source.includes("needsConsent ? consentBlock :"),
+    "permission is asked only when a new clip is attached",
+  );
+  assert.ok(
+    source.includes("await api.updateClonedVoice(initialVoice.id"),
+    "metadata-only edits keep the saved sample",
+  );
 });
 
 test("ModelVoiceClonerModal shows consent, disclosure, storage and delete guidance", () => {
@@ -117,8 +172,10 @@ test("ModelVoiceClonerModal shows consent, disclosure, storage and delete guidan
     source.includes("I confirm I have permission to use this voice"),
     "the one-line consent is present",
   );
-  assert.ok(source.includes("What counts as permission?"), "the disclosure is expandable");
-  assert.ok(source.includes("Do not clone"), "the disclosure explains permission");
+  assert.ok(source.includes("What counts as permission?"), "the permission heading is present");
+  assert.ok(source.includes("Do not clone"), "the explanation covers permission");
+  assert.equal(source.includes("<details"), false, "the explanation is always visible");
+  assert.equal(source.includes("<summary"), false, "no disclosure toggle wraps the explanation");
   assert.ok(source.includes("Saved on this device"), "the storage location is shown");
   assert.ok(source.includes("use Delete on its voice row"), "the delete path is explained");
   assert.ok(
@@ -170,7 +227,20 @@ test("ModelVoiceClonerModal supports file-loaded cancel card, live waveform, opt
 
   assert.ok(cloner.includes("resolveAutoCloneName"), "exports automatic voice naming helper");
   assert.ok(cloner.includes("Voice name (optional)"), "voice name label is marked optional");
-  assert.ok(cloner.includes('aria-label="Cancel"'), "file-loaded box has a Cancel button");
+  assert.ok(
+    cloner.includes('aria-label="Remove audio file"'),
+    "file-loaded box has a minimal remove control",
+  );
+  assert.ok(cloner.includes('<X className="h-4 w-4"'), "the remove control uses a small X icon");
+  assert.ok(
+    cloner.includes("bg-transparent border-0 p-1"),
+    "the X control has no background, border or outline",
+  );
+  assert.equal(
+    cloner.includes('aria-label="Cancel"'),
+    false,
+    "the loaded-file box no longer offers a Cancel button",
+  );
   assert.ok(cloner.includes("<FileAudio"), "file-loaded box displays an audio file icon");
   assert.ok(cloner.includes("draftClone:"), "draft preview passes unsaved clip via preview controller");
   assert.ok(player.includes("api.previewDraftClonedVoice"), "preview controller hits draft preview endpoint");

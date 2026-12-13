@@ -42,6 +42,24 @@ def _is_cpu_device(device: str) -> bool:
     )
 
 
+def _select_cuda_precision() -> str:
+    """Pick the native CUDA precision for this GPU.
+
+    Turing and earlier cards (for example sm_75) do not support bfloat16, so
+    asking for it forces slow software emulation with extra memory overhead.
+    Use float16 there, and bfloat16 only where the hardware supports it.
+    """
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        if bool(torch.cuda.is_bf16_supported()):
+            return "bfloat16"
+    except Exception:
+        # Unknown support: keep the previous default rather than guessing.
+        return "bfloat16"
+    return "float16"
+
+
 def _is_runtime_mismatch(exc: BaseException) -> bool:
     text = f"{type(exc).__name__}: {exc}".lower()
     if "torch" not in text:
@@ -126,7 +144,11 @@ def _default_runtime_factory(
         )
     target = str(model_path or model_id)
     is_local = model_path is not None and Path(model_path).expanduser().exists()
-    precision = "bfloat16" if str(device or "").startswith("cuda") else "float32"
+    precision = (
+        _select_cuda_precision()
+        if str(device or "").startswith("cuda")
+        else "float32"
+    )
     try:
         from dots_tts.runtime import DotsTtsRuntime  # type: ignore[import-not-found]
 

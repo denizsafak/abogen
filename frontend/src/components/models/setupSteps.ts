@@ -5,16 +5,15 @@ import type {
 } from "../../api/types";
 
 /**
- * Guided engine setup plan (Task C4).
+ * Engine setup helpers.
  *
- * Pure, side-effect free logic shared by the engine dialog and the tests:
- * the dialog renders exactly what this module computes, so the visible
- * steps, the primary action and the download/disk estimates can never
- * drift from the state the rest of the app already knows.
+ * Pure, side-effect free logic shared by the engine dialog, the Models page
+ * and the tests: the pop-up lists variants directly and this module picks a
+ * sensible starting variant, derives live activity progress and keeps the
+ * download/disk estimates in one place.
  *
- * One model is set up per guided flow. Optional extra variants are not
- * part of the pop-up; they stay available as simple row actions in the
- * engine details view.
+ * The Models page shows install progress inline, so an install started from
+ * the pop-up never leaves a dialog open with a checklist to watch.
  */
 
 export type SetupStepId = "license" | "runtime" | "weights" | "verify";
@@ -52,13 +51,49 @@ export const DISK_HEADROOM = 1.15;
 const RUNTIME_ACTIVITY_KINDS = ["runtime_install", "runtime_repair"];
 const MODEL_ACTIVITY_KINDS = ["model_download", "huggingface"];
 
+/** Kinds that describe an install in flight, in either stage. */
+export const INSTALL_ACTIVITY_KINDS = [
+  ...RUNTIME_ACTIVITY_KINDS,
+  ...MODEL_ACTIVITY_KINDS,
+];
+
+function activityVariantId(item: ActivityItem): string {
+  const raw = item.metadata?.variant_id ?? item.metadata?.model_id;
+  return raw === undefined || raw === null ? "" : String(raw);
+}
+
+function activityMatchesEngine(
+  engine: EngineCatalogEntry,
+  item: ActivityItem,
+): boolean {
+  const rawEngine = item.metadata?.engine_id;
+  if (
+    rawEngine !== undefined &&
+    rawEngine !== null &&
+    String(rawEngine) === engine.id
+  ) {
+    return true;
+  }
+  // Older or custom activities may omit engine_id; their variant id still
+  // identifies the engine unambiguously.
+  const variantId = activityVariantId(item);
+  if (variantId) {
+    return engine.variants.some((variant) => variant.id === variantId);
+  }
+  const suffix = item.id.includes(":")
+    ? item.id.slice(item.id.indexOf(":") + 1)
+    : item.id;
+  return (
+    suffix === engine.id ||
+    engine.variants.some((variant) => variant.id === suffix)
+  );
+}
+
 function engineActivities(
   engine: EngineCatalogEntry,
   items: ActivityItem[] | undefined,
 ): ActivityItem[] {
-  return (items ?? []).filter(
-    (item) => String(item.metadata?.engine_id ?? "") === engine.id,
-  );
+  return (items ?? []).filter((item) => activityMatchesEngine(engine, item));
 }
 
 function latestActivity(
@@ -69,12 +104,52 @@ function latestActivity(
   const matches = items.filter(
     (item) =>
       kinds.includes(item.kind) &&
-      (variantId === undefined ||
-        String(item.metadata?.variant_id ?? "") === variantId),
+      (variantId === undefined || activityVariantId(item) === variantId),
   );
-  return (
-    matches.sort((a, b) => b.updated_at - a.updated_at)[0] ?? null
-  );
+  const sorted = [...matches].sort((a, b) => {
+    // A running item is always the live one, even if a queued or finished
+    // record was touched more recently by an unrelated update.
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return b.updated_at - a.updated_at;
+  });
+  return sorted[0] ?? null;
+}
+
+export interface EngineActivityProgress {
+  activity: ActivityItem;
+  /** Fraction between 0 and 1. */
+  progress: number;
+  /** Rounded percentage for labels. */
+  percent: number;
+  /** Current stage text reported by the backend. */
+  label: string;
+}
+
+/**
+ * Live install activity for one engine (optionally one variant), used by the
+ * engine pop-up and the Models rows so both runtime_install and
+ * model_download items show their percentage from the same source.
+ */
+export function findEngineActivityProgress(params: {
+  engine: EngineCatalogEntry;
+  activityItems?: ActivityItem[];
+  variantId?: string;
+}): EngineActivityProgress | null {
+  const { engine, activityItems, variantId } = params;
+  const activities = engineActivities(engine, activityItems);
+  let live = latestActivity(activities, INSTALL_ACTIVITY_KINDS, variantId);
+  if (!live && variantId) {
+    live = latestActivity(activities, INSTALL_ACTIVITY_KINDS);
+  }
+  if (!live || !live.active) return null;
+  const progress = Math.max(0, Math.min(1, live.progress ?? 0));
+  const label = (live.subtitle || live.title || "Installing").trim();
+  return {
+    activity: live,
+    progress,
+    percent: Math.round(progress * 100),
+    label,
+  };
 }
 
 function formatActivityProgress(activity: ActivityItem | null): string {
@@ -85,9 +160,14 @@ function formatActivityProgress(activity: ActivityItem | null): string {
 }
 
 /**
- * The variant a guided flow starts on: resume an interrupted or broken
- * installation first, otherwise the recommended variant, otherwise the
- * first variant the engine declares.
+ * The variant a guided flow starts on, in priority order:
+ *
+ * 1. Resume an interrupted or broken installation.
+ * 2. The variant that is already active.
+ * 3. Any installed or ready variant (never jump to an uninstalled default
+ *    when the user already installed another variant).
+ * 4. The variant the engine recommends.
+ * 5. The first variant the engine declares.
  */
 export function pickDefaultSetupVariant(
   engine: EngineCatalogEntry,
@@ -100,6 +180,12 @@ export function pickDefaultSetupVariant(
       (variant.installed && !variant.ready),
   );
   if (resumable) return resumable;
+  const active = engine.variants.find((variant) => variant.active);
+  if (active) return active;
+  const installed = engine.variants.find(
+    (variant) => variant.ready || variant.installed,
+  );
+  if (installed) return installed;
   return engine.variants.find((variant) => variant.is_default) ?? engine.variants[0];
 }
 

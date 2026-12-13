@@ -349,6 +349,119 @@ def test_omnivoice_presets_valid_device_map_and_preview_lru(tmp_path, monkeypatc
     voice_preview.clear_preview_pipelines()
 
 
+def test_omnivoice_clone_prompt_never_asks_for_online_asr(tmp_path) -> None:
+    """No transcript must clone from audio, never download Whisper offline."""
+    from plugins.omnivoice.engine import OmniVoiceEngine
+
+    calls: list[tuple[str, str]] = []
+
+    def _create_prompt(*, ref_audio: str, ref_text: str) -> str:
+        calls.append((ref_audio, ref_text))
+        return "prompt"
+
+    runtime = SimpleNamespace(create_voice_clone_prompt=_create_prompt)
+    engine = OmniVoiceEngine(runtime_factory=lambda: runtime)
+    sample = tmp_path / "sample.wav"
+    sample.write_bytes(b"RIFF")
+
+    assert engine._voice_clone_prompt(runtime, sample, "") == "prompt"
+    # Empty string (not None) skips OmniVoice's online ASR download.
+    assert calls == [(str(sample), "")]
+
+    assert (
+        engine._voice_clone_prompt(runtime, sample, "  Chapters begin.  ")
+        == "prompt"
+    )
+    assert calls[-1] == (str(sample), "Chapters begin.")
+    engine.dispose()
+
+
+def test_omnivoice_generate_fallback_keeps_cloning_offline(tmp_path) -> None:
+    """The generate() fallback must also pass "" instead of None."""
+    from plugins.omnivoice.engine import OmniVoiceEngine
+
+    captured: list[dict] = []
+
+    def _generate(**kwargs):
+        captured.append(dict(kwargs))
+        return np.ones(480, dtype=np.float32)
+
+    runtime = SimpleNamespace(sample_rate=24000, generate=_generate)
+    engine = OmniVoiceEngine(runtime_factory=lambda: runtime)
+    sample = tmp_path / "sample.wav"
+    sample.write_bytes(b"RIFF")
+
+    for transcript, expected in (("", ""), ("  Hello there.  ", "Hello there.")):
+        engine.synthesize_with_runtime(
+            runtime,
+            text="Hello.",
+            voice_key="default",
+            language="en-US",
+            speed=1.0,
+            clone_wav=sample,
+            clone_transcript=transcript,
+            parameters={"speed": 1.0},
+        )
+        assert captured[-1]["ref_text"] == expected
+        assert captured[-1]["ref_text"] is not None
+    engine.dispose()
+
+
+def test_dots_tts_selects_native_cuda_precision(monkeypatch) -> None:
+    """Turing (no bf16) gets float16; newer GPUs keep bfloat16."""
+    from plugins.dots_tts import engine as dots_engine
+
+    torch = pytest.importorskip("torch")
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
+    assert dots_engine._select_cuda_precision() == "float16"
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    assert dots_engine._select_cuda_precision() == "bfloat16"
+
+    def _unsupported_probe():
+        raise RuntimeError("CUDA probe failed")
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", _unsupported_probe)
+    assert dots_engine._select_cuda_precision() == "bfloat16"
+
+
+def test_dots_tts_default_factory_uses_native_cuda_precision(monkeypatch) -> None:
+    from plugins.dots_tts import engine as dots_engine
+
+    torch = pytest.importorskip("torch")
+    import sys
+    import types
+
+    calls: list[dict] = []
+
+    class _FakeRuntime:
+        @staticmethod
+        def from_pretrained(target, **kwargs):
+            calls.append(dict(kwargs))
+            return SimpleNamespace(device="cuda", model=None)
+
+    runtime_module = types.ModuleType("dots_tts.runtime")
+    runtime_module.DotsTtsRuntime = _FakeRuntime
+    package = types.ModuleType("dots_tts")
+    package.__path__ = []  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "dots_tts", package)
+    monkeypatch.setitem(sys.modules, "dots_tts.runtime", runtime_module)
+    monkeypatch.setattr(dots_engine, "is_available", lambda: True)
+    monkeypatch.setattr(dots_engine, "is_offline_mode", lambda: False)
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
+    dots_engine._default_runtime_factory("rednote-hilab/dots.tts-soar", "cuda")
+    assert calls[-1]["precision"] == "float16"
+
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    dots_engine._default_runtime_factory("rednote-hilab/dots.tts-soar", "cuda")
+    assert calls[-1]["precision"] == "bfloat16"
+
+    dots_engine._default_runtime_factory("rednote-hilab/dots.tts-soar", "cpu")
+    assert calls[-1]["precision"] == "float32"
+
+
 def test_http_designed_voices_clone_update_provider_params_and_preview_instruct(tmp_path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
     from abogen.adapters.http.app import create_api_app

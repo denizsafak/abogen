@@ -43,6 +43,7 @@ import {
   cn,
   useDialog,
 } from "../ui";
+import { ListSection } from "../ui/primitives";
 import { LanguageSelect } from "./LanguageSelect";
 import { NoPresetVoicesNotice } from "./NoPresetVoicesNotice";
 import {
@@ -681,7 +682,7 @@ export function VoiceCatalog({
           </p>
         </div>
       ) : (
-        <div className="corner-outer-lg overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] divide-y divide-[var(--c-border)]">
+        <ListSection>
           {orderedGroups.map((group) => {
             const pid = group.provider.id;
             const isExpanded = isFiltering ? true : Boolean(expandedMap[pid]);
@@ -1142,7 +1143,7 @@ export function VoiceCatalog({
               </section>
             );
           })}
-        </div>
+        </ListSection>
       )}
     </div>
   );

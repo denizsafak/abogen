@@ -49,7 +49,16 @@ test("model voice cloner and designer are model-fixed studio surfaces", () => {
   assert.ok(cloner.includes("clipLengthAdvice"), "cloner gives plain length advice");
   assert.ok(cloner.includes("readCloneVariantMeta"), "requirements come from the variant manifest");
   assert.ok(cloner.includes("initialVoice"), "a saved clone can replace its sample");
-  assert.equal(cloner.includes("<Dropdown"), false, "the cloner has no engine picker");
+  assert.equal(cloner.includes("showEnginePicker"), false, "there is no engine picker at all");
+  assert.ok(
+    cloner.includes('const engineId = provider?.id ?? catalogEntry?.id ?? ""'),
+    "the engine always comes from the caller",
+  );
+  assert.ok(cloner.includes("const editView = ("), "a saved clone is edited on one page");
+  assert.ok(
+    cloner.indexOf("{stepIndicator}") < cloner.indexOf("{step === 0 && stepOne}"),
+    "the create stepper sits at the top of the body",
+  );
   assert.ok(
     cloner.includes('maxWidth="max-w-xl"'),
     "cloner is a focused model-fixed pop-up",

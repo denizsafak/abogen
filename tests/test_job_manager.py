@@ -63,7 +63,7 @@ def test_job_manager_enqueue_batch_runs_and_persists(tmp_path: Path) -> None:
             time.sleep(0.02)
         assert mgr.get_job(retried.id).state.status == JobStatus.COMPLETED
 
-        # Clear finished removes completed jobs
+        # Clear removes completed jobs
         cleared = mgr.clear_finished()
         assert cleared == 3
         assert mgr.list_jobs() == []

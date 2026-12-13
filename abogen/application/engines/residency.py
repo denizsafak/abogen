@@ -49,6 +49,25 @@ GPU_SAFETY_MARGIN_BYTES = 512 * 1024 * 1024
 #: How long previews and the reader wait for a busy GPU before giving up.
 BUSY_WAIT_SECONDS = 2.0
 
+#: A caller with a real (>= 5 s) timeout waits this long for a model that is
+#: already loading. Cold-loading a multi-gigabyte model into an isolated worker
+#: can easily take minutes, so a 30 s preview budget must not abandon it.
+LOADING_WAIT_TIMEOUT_SECONDS = 180.0
+
+
+def _loading_wait_budget(timeout: float) -> float:
+    """How long a caller may wait for a model that is already loading.
+
+    A real caller timeout (5 s or more, e.g. the 30 s preview budget) is a UI
+    budget, not a load budget, so it stretches to
+    :data:`LOADING_WAIT_TIMEOUT_SECONDS`. Tiny timeouts (tests, probes) are
+    honoured exactly so a timeout test stays fast.
+    """
+    requested = max(0.0, float(timeout))
+    if requested >= 5.0:
+        return max(requested, LOADING_WAIT_TIMEOUT_SECONDS)
+    return requested
+
 #: A reservation that stays in the "loading" state longer than this is treated
 #: as dead (the loading thread died or the worker never answered) and pruned.
 STALE_LOADING_SECONDS = 300.0
@@ -237,6 +256,9 @@ class LoadedModelEntry:
     engine: Any = None
     state: str = "loading"
     loading_since: float = 0.0
+    #: Set by the loading thread when the load failed, so callers waiting on
+    #: this entry can raise the real error instead of a generic message.
+    load_error: Optional[BaseException] = None
 
     def memory_bytes(self) -> int:
         """Best known footprint of this entry."""
@@ -419,6 +441,11 @@ class ModelResidencyManager:
     def _entry_is_stale(self, entry: LoadedModelEntry) -> str:
         """Return a short reason when an entry no longer owns real memory."""
         if entry.state == "loading":
+            # A load can attach its engine before it finishes, and the worker
+            # can die mid-load. Never wait the full loading timeout for a
+            # process that is already gone.
+            if entry.engine is not None and self._engine_alive_state(entry.engine) is False:
+                return "its worker process died while loading"
             since = entry.loading_since or 0.0
             if since > 0 and (time.monotonic() - since) > STALE_LOADING_SECONDS:
                 return "it stayed in the loading state for too long"
@@ -426,20 +453,24 @@ class ModelResidencyManager:
         engine = entry.engine
         if engine is None:
             return "its engine is gone"
+        if self._engine_alive_state(engine) is False:
+            return "its worker process is gone"
+        return ""
+
+    @staticmethod
+    def _engine_alive_state(engine: Any) -> Optional[bool]:
+        """Return the engine's liveness, or None when it cannot report it."""
         alive = getattr(engine, "alive", None)
         if alive is None:
             # WorkerEngine exposes the process through its worker.
             worker = getattr(engine, "worker", None)
             alive = getattr(worker, "alive", None)
         if alive is None:
-            return ""
+            return None
         try:
-            is_alive = bool(alive() if callable(alive) else alive)
+            return bool(alive() if callable(alive) else alive)
         except Exception:
-            is_alive = False
-        if is_alive:
-            return ""
-        return "its worker process is gone"
+            return False
 
     def _prune_stale_entries_locked(self) -> int:
         """Drop dead workers and stuck loads so they stop blocking admission."""
@@ -985,11 +1016,22 @@ class ModelResidencyManager:
                 if existing.state == "loaded" and existing.engine is not None:
                     return existing
                 # Someone else is already loading these weights: wait for it.
+                # A real caller timeout (>= 5 s) is a UI budget, not a load
+                # budget, so it waits the longer loading budget instead.
                 # Wall-clock wait, so time.monotonic() (not self._clock()).
-                deadline = time.monotonic() + max(0.0, float(timeout))
+                requested_timeout = float(timeout)
+                wait_budget = _loading_wait_budget(requested_timeout)
+                deadline = time.monotonic() + max(0.0, wait_budget)
                 try:
                     while existing.state == "loading" and time.monotonic() < deadline:
                         if _cancel_requested(cancel_event):
+                            break
+                        if existing.load_error is not None:
+                            break
+                        if self._entry_is_stale(existing):
+                            # The loading worker died: prune it now instead of
+                            # sitting here until the full timeout expires.
+                            self._prune_stale_entries_locked()
                             break
                         self._condition.wait(timeout=0.05)
                     if existing.state == "loaded" and existing.engine is not None:
@@ -998,6 +1040,17 @@ class ModelResidencyManager:
                     existing.active_leases = max(0, existing.active_leases - 1)
                     raise
                 existing.active_leases = max(0, existing.active_leases - 1)
+                if existing.load_error is not None:
+                    # The load failed while we waited: surface the real cause
+                    # (OOM, CUDA error, missing weights) to this caller too.
+                    raise existing.load_error
+                _log.warning(
+                    "Model %s/%s on %s did not finish loading (state=%s); try again.",
+                    engine_id,
+                    variant_id,
+                    device,
+                    existing.state,
+                )
                 raise EngineError(
                     f"{variant_name or variant_id} did not finish loading. Try again."
                 )
@@ -1074,10 +1127,21 @@ class ModelResidencyManager:
                 entry.last_used_at = self._clock()
                 self._condition.notify_all()
             return entry
-        except BaseException:
+        except BaseException as exc:
             # A failed load or a broken measurement must never leave a ghost
             # "loading" reservation holding leases or memory estimates.
+            _log.warning(
+                "Model %s/%s on %s failed to load: %s: %s",
+                engine_id,
+                variant_id,
+                device,
+                type(exc).__name__,
+                exc,
+            )
             with self._condition:
+                # Record the real failure first: callers waiting on this entry
+                # must raise the true cause, not "did not finish loading".
+                entry.load_error = exc
                 current = self._entries.get(key)
                 if current is entry:
                     self._dispose_entry_locked(entry)

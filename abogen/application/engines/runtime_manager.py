@@ -21,15 +21,18 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from abogen.domain.engine_manifest import EngineManifest, RuntimeManifest, get_engine
 from abogen.domain.model_paths import (
     format_size_bytes,
+    has_configured_model_folder,
     load_configured_model_folders,
-    resolve_models_dir,
+    resolve_active_model_folder,
+    resolve_hf_home,
+    resolve_hf_hub_cache,
     resolve_runtimes_dir,
     resolve_settings_dir,
 )
@@ -126,6 +129,17 @@ class RuntimeStatus:
         }
 
 
+def _probe_disk_free(path: Path) -> int:
+    """Return live free bytes for ``path``, walking up to an existing parent."""
+    probe = Path(path).expanduser()
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        return int(shutil.disk_usage(probe).free)
+    except OSError:
+        return 0
+
+
 def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
     """Detect OS, memory, disk and NVIDIA/Apple accelerator details safely."""
     system = sys.platform
@@ -138,13 +152,7 @@ def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
         ram_gb = round(float(pages * page_size) / (1024**3), 1)
     except (ValueError, OSError, AttributeError):
         ram_gb = 0.0
-    probe = Path(disk_probe or resolve_models_dir()).expanduser()
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
-    try:
-        disk_free = int(shutil.disk_usage(probe).free)
-    except OSError:
-        disk_free = 0
+    disk_free = _probe_disk_free(Path(disk_probe or resolve_active_model_folder()))
 
     cuda_available = False
     cuda_name = ""
@@ -341,10 +349,18 @@ class RuntimeManager:
         return tail[-max_chars:] if tail else ""
 
     def hardware(self, *, refresh: bool = False) -> HardwareReport:
-        if self._hardware is not None and not refresh:
-            return self._hardware
-        report = detect_hardware(disk_probe=self._models_dir or resolve_models_dir())
-        if self._hardware is None:
+        probe = self._models_dir or resolve_active_model_folder()
+        if self._hardware is None or refresh:
+            report = detect_hardware(disk_probe=probe)
+            self._hardware = report
+        else:
+            report = self._hardware
+        # Disk usage changes whenever models are installed, removed or the
+        # storage folder switches, so it is always read live even when the
+        # slower CPU/GPU details come from the cached report.
+        live_free = _probe_disk_free(probe)
+        if live_free != report.disk_free_bytes:
+            report = replace(report, disk_free_bytes=live_free)
             self._hardware = report
         return report
 
@@ -783,13 +799,24 @@ class RuntimeManager:
                 temp_root.mkdir(parents=True, exist_ok=True)
             except OSError:
                 pass
-            env["UV_CACHE_DIR"] = str(temp_root)
-            env["PIP_CACHE_DIR"] = str(temp_root)
+            env["UV_CACHE_DIR"] = str(target / "uv-cache")
+            env["PIP_CACHE_DIR"] = str(target / "uv-cache")
             env["TMPDIR"] = str(temp_root)
             env["TEMP"] = str(temp_root)
             env["TMP"] = str(temp_root)
-            env["HF_HOME"] = str(target / "huggingface")
-            env["HF_HUB_CACHE"] = str(target / "huggingface" / "hub")
+            hf_home = target / "huggingface"
+            hf_hub_cache = hf_home / "hub"
+        else:
+            if has_configured_model_folder():
+                uv_cache = resolve_active_model_folder() / "uv-cache"
+                env["UV_CACHE_DIR"] = str(uv_cache)
+                env["PIP_CACHE_DIR"] = str(uv_cache)
+            hf_home = resolve_hf_home()
+            hf_hub_cache = resolve_hf_hub_cache()
+        env["HF_HOME"] = str(hf_home)
+        env["HF_HUB_CACHE"] = str(hf_hub_cache)
+        env["HUGGINGFACE_HUB_CACHE"] = str(hf_hub_cache)
+        env["TRANSFORMERS_CACHE"] = str(hf_hub_cache)
         try:
             with open(log_path, "a", encoding="utf-8") as log_handle:
                 log_handle.write(
@@ -988,6 +1015,12 @@ class RuntimeManager:
         from abogen.domain.model_paths import resolve_settings_dir
 
         env.setdefault("ABOGEN_SETTINGS_DIR", str(resolve_settings_dir()))
+        hf_home = resolve_hf_home()
+        hf_hub_cache = resolve_hf_hub_cache()
+        env["HF_HOME"] = str(hf_home)
+        env["HF_HUB_CACHE"] = str(hf_hub_cache)
+        env["HUGGINGFACE_HUB_CACHE"] = str(hf_hub_cache)
+        env["TRANSFORMERS_CACHE"] = str(hf_hub_cache)
         env["PYTHONUNBUFFERED"] = "1"
         env["TOKENIZERS_PARALLELISM"] = "false"
         env["HF_HUB_DISABLE_TELEMETRY"] = "1"

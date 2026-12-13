@@ -97,6 +97,8 @@ class ActivityRecord:
         payload["finished"] = self.state in {
             STATE_COMPLETED,
             STATE_CANCELLED,
+            STATE_FAILED,
+            STATE_NEEDS_ATTENTION,
         }
         return payload
 
@@ -467,15 +469,19 @@ class ActivityRegistry:
         }
 
     def dismiss(self, activity_id: str) -> bool:
+        removed: Optional[ActivityRecord] = None
         with self._lock:
             record = self._records.get(activity_id)
             if record is None:
                 return False
             if record.state in _ACTIVE_STATES:
                 return False
-            self._records.pop(activity_id, None)
+            removed = self._records.pop(activity_id, None)
             self._cancel_callbacks.pop(activity_id, None)
             self._save()
+        if removed is not None:
+            # Broadcast the removal so SSE clients and badges refresh now.
+            self._notify(removed)
         return True
 
     def clear_finished(self) -> int:
@@ -483,13 +489,24 @@ class ActivityRegistry:
             removable = [
                 key
                 for key, record in self._records.items()
-                if record.state in {STATE_COMPLETED, STATE_CANCELLED}
+                if record.state
+                in {
+                    STATE_COMPLETED,
+                    STATE_CANCELLED,
+                    STATE_FAILED,
+                    STATE_NEEDS_ATTENTION,
+                }
             ]
+            removed = [self._records[key] for key in removable]
             for key in removable:
                 self._records.pop(key, None)
             if removable:
                 self._save()
-        return len(removable)
+        for record in removed:
+            # One change event per removed record keeps SSE clients and
+            # badges in sync immediately after a bulk clear.
+            self._notify(record)
+        return len(removed)
 
     def read_log(self, activity_id: str, *, max_chars: int = 200_000) -> str:
         record = self.get(activity_id)

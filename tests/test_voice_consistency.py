@@ -101,6 +101,7 @@ def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
     ever sees this test's own directories.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(tmp_path / "settings"))
     monkeypatch.setenv("ABOGEN_HF_HOME", str(tmp_path / "hf"))
     monkeypatch.setenv("ABOGEN_HF_HOME_AUTO", str(tmp_path / "hf_auto"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))

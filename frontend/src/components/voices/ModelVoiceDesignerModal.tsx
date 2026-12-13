@@ -509,15 +509,21 @@ export function ModelVoiceDesignerModal({
     }
     if (Object.keys(problems).length > 0) {
       setErrors(problems);
-      if (problems.name) {
-        setStep(2);
-        if (typeof document !== "undefined") {
-          window.requestAnimationFrame(() => {
-            document.getElementById("designer-voice-name")?.focus();
-          });
-        }
-      } else if (problems.prompt || problems.seed) {
-        setStep(0);
+      // The single-page edit view has no steps to jump to, so it only shows
+      // the inline error and moves focus to the field that needs attention.
+      if (!isEditing) {
+        if (problems.name) setStep(2);
+        else if (problems.prompt || problems.seed) setStep(0);
+      }
+      if (typeof document !== "undefined") {
+        const targetId = problems.name
+          ? "designer-voice-name"
+          : problems.seed
+            ? "designer-seed"
+            : "designer-prompt";
+        window.requestAnimationFrame(() => {
+          document.getElementById(targetId)?.focus();
+        });
       }
       return;
     }
@@ -600,52 +606,65 @@ export function ModelVoiceDesignerModal({
   if (!provider) return null;
 
   const stepIndicator = (
-    <ol className="flex items-center gap-1.5" aria-label="Design steps">
-      {DESIGN_STEPS.map((label, index) => {
-        const state = index < step ? "done" : index === step ? "current" : "todo";
-        const clickable = canReachStep(index);
-        return (
-          <li key={label} className="flex min-w-0 flex-1 items-center gap-1.5">
-            <button
-              type="button"
-              disabled={!clickable}
-              aria-current={state === "current" ? "step" : undefined}
-              onClick={() => goToStep(index)}
-              className={cn(
-                "flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-md px-1 text-left transition-colors ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
-                clickable ? "cursor-pointer" : "cursor-default opacity-60",
+    <nav aria-label="Design steps" className="w-full">
+      <ol className="flex items-center gap-2">
+        {DESIGN_STEPS.map((label, index) => {
+          const state = index < step ? "done" : index === step ? "current" : "todo";
+          const clickable = canReachStep(index);
+          return (
+            <li key={label} className="flex min-w-0 flex-1 items-center gap-2">
+              <button
+                type="button"
+                disabled={!clickable}
+                aria-current={state === "current" ? "step" : undefined}
+                onClick={() => goToStep(index)}
+                className={cn(
+                  "flex min-h-[44px] min-w-[44px] items-center gap-2 rounded-md px-1 text-left transition-colors ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
+                  clickable ? "cursor-pointer" : "cursor-default opacity-60",
+                )}
+              >
+                <span
+                  className={cn(
+                    "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-medium tabular-nums",
+                    state === "current" &&
+                      "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                    state === "done" &&
+                      "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                    state === "todo" &&
+                      "border-[var(--c-border)] text-[var(--c-ink-3)]",
+                  )}
+                >
+                  {state === "done" ? (
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    index + 1
+                  )}
+                </span>
+                <span
+                  className={cn(
+                    "truncate text-[11px]",
+                    state === "current"
+                      ? "font-medium text-[var(--c-ink)]"
+                      : "text-[var(--c-ink-3)]",
+                  )}
+                >
+                  {label}
+                </span>
+              </button>
+              {index < DESIGN_STEPS.length - 1 && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "h-px min-w-3 flex-1",
+                    index < step ? "bg-[var(--c-accent)]/45" : "bg-[var(--c-border)]",
+                  )}
+                />
               )}
-            >
-              <span
-                className={cn(
-                  "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-medium tabular-nums",
-                  state === "current" &&
-                    "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
-                  state === "done" &&
-                    "border-transparent bg-[var(--c-success-soft)] text-[var(--c-success)]",
-                  state === "todo" &&
-                    "border-[var(--c-border)] text-[var(--c-ink-3)]",
-                )}
-              >
-                {state === "done" ? (
-                  <Check className="h-3 w-3" aria-hidden="true" />
-                ) : (
-                  index + 1
-                )}
-              </span>
-              <span
-                className={cn(
-                  "hidden truncate text-[11px] sm:inline",
-                  state === "current" ? "font-medium text-[var(--c-ink)]" : "text-[var(--c-ink-3)]",
-                )}
-              >
-                {label}
-              </span>
-            </button>
-          </li>
-        );
-      })}
-    </ol>
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
   );
 
   const stepDescribe = (
@@ -1071,6 +1090,43 @@ export function ModelVoiceDesignerModal({
     </section>
   );
 
+  // Editing a saved voice is one calm page: name, prompt (or attributes),
+  // seed, then a compact audition row. There are no steps to walk.
+  const editView = (
+    <div className="space-y-5">
+      <div className="space-y-1.5">
+        <label
+          htmlFor="designer-voice-name"
+          className="block text-xs font-medium text-[var(--c-ink)]"
+        >
+          Voice name
+        </label>
+        <Input
+          id="designer-voice-name"
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            setErrors((prev) => ({ ...prev, name: undefined }));
+          }}
+          aria-invalid={Boolean(errors.name) || undefined}
+          aria-describedby={errors.name ? "designer-name-error" : undefined}
+          placeholder="e.g. Warm Documentary Narrator"
+        />
+        {errors.name && (
+          <p id="designer-name-error" className="text-xs text-[var(--c-danger)]">
+            {errors.name}
+          </p>
+        )}
+      </div>
+
+      {stepDescribe}
+
+      <div className="border-t border-[var(--c-border)] pt-4">{stepAudition}</div>
+
+      {errors.general && <Alert tone="danger">{errors.general}</Alert>}
+    </div>
+  );
+
   const canGoNext =
     step === 0
       ? Boolean(builtInstruct)
@@ -1092,38 +1148,63 @@ export function ModelVoiceDesignerModal({
       bodyLayout="fill"
       height="h-[90dvh] md:h-[min(36rem,90dvh)]"
       footer={
-        <ModalFooter start={<div className="min-w-0 flex-1">{stepIndicator}</div>}>
-          {step > 0 ? (
+        isEditing ? (
+          <ModalFooter>
             <Button
               variant="ghost"
               className={TOUCH_TARGET}
               disabled={saving}
-              onClick={() => setStep((current) => Math.max(0, current - 1))}
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              Back
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              className={TOUCH_TARGET}
               onClick={() => void requestClose()}
             >
               Close
             </Button>
-          )}
-          {step < DESIGN_STEPS.length - 1 ? (
-            <>
-              {isEditing && dirty && (
-                <Button
-                  variant="secondary"
-                  disabled={saving || !engineSpec}
-                  className={TOUCH_TARGET}
-                  onClick={() => void handleSave(false)}
-                >
-                  {saving ? "Saving..." : "Save changes"}
-                </Button>
+            <Button
+              variant="primary"
+              disabled={saving || !engineSpec}
+              className={TOUCH_TARGET}
+              onClick={() => void handleSave(false)}
+            >
+              {saving && (
+                <Loader2
+                  className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
               )}
+              {saving ? "Saving..." : "Save changes"}
+            </Button>
+            {onUseVoice && (
+              <Button
+                variant="secondary"
+                disabled={saving || !engineSpec}
+                className={TOUCH_TARGET}
+                onClick={() => void handleSave(true)}
+              >
+                Save & use
+              </Button>
+            )}
+          </ModalFooter>
+        ) : (
+          <ModalFooter>
+            {step > 0 ? (
+              <Button
+                variant="ghost"
+                className={TOUCH_TARGET}
+                disabled={saving}
+                onClick={() => setStep((current) => Math.max(0, current - 1))}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                Back
+              </Button>
+            ) : (
+              <Button
+                variant="ghost"
+                className={TOUCH_TARGET}
+                onClick={() => void requestClose()}
+              >
+                Close
+              </Button>
+            )}
+            {step < DESIGN_STEPS.length - 1 ? (
               <Button
                 variant="primary"
                 className={TOUCH_TARGET}
@@ -1133,52 +1214,43 @@ export function ModelVoiceDesignerModal({
                 Next
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
-            </>
-          ) : (
-            <>
-              {onUseVoice && (
+            ) : (
+              <>
+                {onUseVoice && (
+                  <Button
+                    variant="secondary"
+                    disabled={saving || !engineSpec}
+                    className={TOUCH_TARGET}
+                    onClick={() => void handleSave(false)}
+                  >
+                    Save only
+                  </Button>
+                )}
                 <Button
-                  variant="secondary"
+                  variant={saveIsPrimary ? "primary" : "secondary"}
                   disabled={saving || !engineSpec}
                   className={TOUCH_TARGET}
-                  onClick={() => void handleSave(false)}
+                  onClick={() => void handleSave(true)}
                 >
-                  Save only
+                  {saving && (
+                    <Loader2
+                      className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {saving ? "Saving..." : onUseVoice ? "Save & use" : "Save voice"}
                 </Button>
-              )}
-              <Button
-                variant={saveIsPrimary ? "primary" : "secondary"}
-                disabled={saving || !engineSpec}
-                className={TOUCH_TARGET}
-                onClick={() => void handleSave(true)}
-              >
-                {saving && (
-                  <Loader2
-                    className="h-4 w-4 animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                )}
-                {saving ? "Saving..." : onUseVoice ? "Save & use" : "Save voice"}
-              </Button>
-            </>
-          )}
-        </ModalFooter>
+              </>
+            )}
+          </ModalFooter>
+        )
       }
     >
       <div className="h-full min-h-0 overflow-y-auto">
         <div className="mx-auto w-full max-w-xl space-y-5 px-5 py-5">
-          <div className="flex items-center justify-between text-[11px] text-[var(--c-ink-3)]">
-            <span>
-              Step {step + 1} of {DESIGN_STEPS.length}
-            </span>
-            {selectedTake ? (
-              <span className="text-[var(--c-ink-2)]">
-                Take {selectedTakeIndex + 1} selected
-              </span>
-            ) : initialVoice ? (
-              <span>Editing saved voice</span>
-            ) : null}
-          </div>
+          {!isEditing && !noInstalledDesignModel && engineSpec && (
+            <div className="border-b border-[var(--c-border)] pb-4">{stepIndicator}</div>
+          )}
           {noInstalledDesignModel ? (
             <div className="space-y-3 py-8 text-center">
               <h4 className="text-sm font-semibold text-[var(--c-ink)]">
@@ -1203,6 +1275,8 @@ export function ModelVoiceDesignerModal({
               This model does not publish a voice design schema. Choose a design-capable
               model instead.
             </Alert>
+          ) : isEditing ? (
+            editView
           ) : (
             <>
               {step === 0 && stepDescribe}

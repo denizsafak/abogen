@@ -484,6 +484,9 @@ def warmup_voice_engine(
             device,
             priority="warmup",
             language=language_value,
+            # Warm-up must never block or cancel a preview: when weights are
+            # already loading, soon-arriving previews take over that same
+            # entry, and this short budget simply bows out.
             timeout=1.0,
         ) as loaded:
             if loaded is None:
@@ -759,7 +762,10 @@ def generate_preview_wav(
         device: str,
         invoke: Callable[[Any, str], Iterable[Any]],
     ) -> List[Any]:
-        from abogen.application.engines.residency import get_residency_manager
+        from abogen.application.engines.residency import (
+            LOADING_WAIT_TIMEOUT_SECONDS,
+            get_residency_manager,
+        )
         from abogen.tts_plugin.utils import Pipeline
 
         if selection is None:
@@ -773,6 +779,10 @@ def generate_preview_wav(
             device,
             priority="preview",
             language=language_value,
+            # A warm-up (or another preview) may already be loading these
+            # weights. Wait the full cold-load budget instead of failing after
+            # the short preview timeout while a 5 GB model is still loading.
+            timeout=LOADING_WAIT_TIMEOUT_SECONDS,
             progress_cb=_worker_progress,
             cancel_event=cancel_event,
         ) as engine:

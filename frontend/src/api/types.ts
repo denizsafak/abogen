@@ -745,13 +745,10 @@ export interface SpacyModelCatalogEntry {
 }
 
 /**
- * One configured folder that may hold model weights and engine runtimes.
- * Removing it from the list never deletes files on disk.
+ * The single folder that holds model weights and engine runtimes.
  */
 export interface ModelStorageFolder {
   path: string;
-  /** Default folder for new installs. */
-  is_active: boolean;
   /** False when the drive or folder is not reachable right now. */
   available: boolean;
   writable: boolean;
@@ -761,24 +758,31 @@ export interface ModelStorageFolder {
   used_label: string;
   /** Installed models stored in this folder. */
   model_count: number;
-  warning: string;
-  error: string;
+  warning?: string;
+  error?: string;
 }
 
 /** Response of GET /api/models/storage. */
 export interface ModelStorageResponse {
+  folder?: ModelStorageFolder | null;
   folders: ModelStorageFolder[];
-  active_folder: string;
-  configured: boolean;
-}
-
-/** Mutation response shared by the storage folder endpoints. */
-export interface ModelStorageChangeResponse {
-  ok: boolean;
-  folder?: string;
-  folders: string[];
   active_model_folder: string;
   model_storage_configured: boolean;
+  locked: boolean;
+  installed_model_count: number;
+  lock_reason?: string;
+  models_dir: string;
+  runtimes_dir: string;
+  disk_free_bytes?: number;
+  disk_free_label?: string;
+}
+
+/** Response of PUT /api/models/storage/active. */
+export interface ModelStorageChangeResponse {
+  ok: boolean;
+  active_model_folder: string;
+  model_storage_configured: boolean;
+  locked: boolean;
 }
 
 export interface ModelsCatalogResponse {

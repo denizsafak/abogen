@@ -22,6 +22,7 @@ def test_bootstrap_process_sets_env_and_is_idempotent(monkeypatch, tmp_path) -> 
         "HUGGINGFACE_HUB_CACHE",
         "TRANSFORMERS_CACHE",
         "ABOGEN_HF_HOME",
+        "ABOGEN_HF_HOME_AUTO",
         "MIOPEN_FIND_MODE",
         "MIOPEN_CONV_PRECISE_ROCM_TUNING",
     )
@@ -58,6 +59,7 @@ def test_bootstrap_process_sets_env_and_is_idempotent(monkeypatch, tmp_path) -> 
         assert os.environ["HF_HUB_CACHE"] == os.path.join(expected_hf, "hub")
         assert os.environ["HUGGINGFACE_HUB_CACHE"] == os.path.join(expected_hf, "hub")
         assert os.environ["TRANSFORMERS_CACHE"] == os.path.join(expected_hf, "hub")
+        assert os.environ["ABOGEN_HF_HOME_AUTO"] == expected_hf
         assert os.environ["MIOPEN_FIND_MODE"] == "FAST"
         assert os.environ["MIOPEN_CONV_PRECISE_ROCM_TUNING"] == "0"
     finally:

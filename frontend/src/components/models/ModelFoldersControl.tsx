@@ -1,16 +1,15 @@
-import { useId, useState } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   FolderOpen,
   Loader2,
-  Plus,
-  Trash2,
+  Lock,
 } from "lucide-react";
-import { api, type ModelStorageFolder } from "../../api/client";
+import { api } from "../../api/client";
 import { useToast } from "../../lib/toast";
 import { FileBrowserModal } from "../FileBrowserModal";
-import { Badge, Button, useDialog, cn } from "../ui";
+import { Badge, Button, cn } from "../ui";
 
 export interface ModelFoldersControlProps {
   /**
@@ -21,28 +20,30 @@ export interface ModelFoldersControlProps {
   className?: string;
 }
 
+/** Shown while any model or engine runtime is installed in the folder. */
+const LOCKED_NOTICE =
+  "Locked while models are installed. Remove all installed models to change this folder.";
+
 /**
- * Shared model storage folders control (Task A3).
+ * Single model storage folder control.
  *
- * Lists every folder Abogen may use for model weights and engine runtimes,
- * lets the user choose the default folder for new installs, add another
- * folder through the in-app browser (validated by the backend) and remove
- * a folder from the list. Removing a folder never deletes files on disk;
- * the confirmation says so in plain words.
+ * Abogen stores every model weight and engine runtime in one folder. The
+ * folder is chosen once, before the first model is installed, and is locked
+ * afterwards: while anything is installed, the only way to change it is to
+ * remove every installed model first. Choose and change both go through the
+ * in-app browser and are validated by the backend.
  *
  * Used by the Models page storage popover and by Settings > Library &
- * Integrations, so both surfaces always show the same folders.
+ * Integrations, so both surfaces always show the same folder.
  */
 export function ModelFoldersControl({
   mode = "compact",
   className,
 }: ModelFoldersControlProps) {
   const queryClient = useQueryClient();
-  const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
-  const radioName = useId();
   const [browserOpen, setBrowserOpen] = useState(false);
-  const [busyPath, setBusyPath] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const compact = mode === "compact";
 
   const { data, isPending, isError, refetch } = useQuery({
@@ -58,9 +59,21 @@ export function ModelFoldersControl({
   });
 
   const localMachine = Boolean(caps?.local_machine);
-  const folders = data?.folders ?? [];
+  const folder = data?.folder ?? null;
+  const folderPath =
+    folder?.path ||
+    data?.active_model_folder ||
+    data?.models_dir ||
+    "";
+  const freeLabel = folder?.free_label || data?.disk_free_label || "";
+  const installedCount =
+    data?.installed_model_count ?? folder?.model_count ?? 0;
+  const locked = Boolean(data?.locked);
+  const configured = Boolean(data?.model_storage_configured);
+  const canOpen =
+    localMachine && Boolean(folderPath) && folder?.available !== false;
 
-  const refreshFolders = async () => {
+  const refreshStorage = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["model-storage"] }),
       queryClient.invalidateQueries({ queryKey: ["models-catalog"] }),
@@ -68,66 +81,28 @@ export function ModelFoldersControl({
     ]);
   };
 
-  const handleAdd = async (path: string) => {
+  const handleChoose = async (path: string) => {
     if (!path.trim()) return;
-    setBusyPath(path);
+    setBusy(true);
     try {
-      await api.addModelStorageFolder(path);
-      await refreshFolders();
-      success("Storage folder added.");
-    } catch (err) {
-      toastError(
-        err instanceof Error ? err.message : "Could not add that storage folder.",
-      );
-    } finally {
-      setBusyPath(null);
-    }
-  };
-
-  const handleSetActive = async (folder: ModelStorageFolder) => {
-    if (folder.is_active) return;
-    setBusyPath(folder.path);
-    try {
-      await api.setActiveModelStorageFolder(folder.path);
-      await refreshFolders();
-      success("New installs will use this folder.");
+      await api.setActiveModelStorageFolder(path);
+      await refreshStorage();
+      success("Models will be stored in this folder.");
     } catch (err) {
       toastError(
         err instanceof Error
           ? err.message
-          : "Could not set the default storage folder.",
+          : "Could not use that folder for models.",
       );
     } finally {
-      setBusyPath(null);
+      setBusy(false);
     }
   };
 
-  const handleRemove = async (folder: ModelStorageFolder) => {
-    const ok = await confirm({
-      title: "Remove this folder from the list?",
-      description:
-        "Installed models in this folder stay on disk. Nothing is deleted, they simply stop being managed from Abogen until you add the folder again.",
-      confirmLabel: "Remove from List",
-      destructive: true,
-    });
-    if (!ok) return;
-    setBusyPath(folder.path);
+  const handleOpen = async () => {
+    if (!folderPath) return;
     try {
-      await api.removeModelStorageFolder(folder.path);
-      await refreshFolders();
-      success("Folder removed from the list.");
-    } catch (err) {
-      toastError(
-        err instanceof Error ? err.message : "Could not remove that folder.",
-      );
-    } finally {
-      setBusyPath(null);
-    }
-  };
-
-  const handleOpen = async (folder: ModelStorageFolder) => {
-    try {
-      await api.openPath(folder.path);
+      await api.openPath(folderPath);
     } catch (err) {
       toastError(
         err instanceof Error ? err.message : "Could not open that folder.",
@@ -140,175 +115,114 @@ export function ModelFoldersControl({
       {isPending ? (
         <p className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-          Loading model folders...
+          Loading model folder...
         </p>
       ) : isError ? (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--c-ink-3)]">
-          <span>Could not load the model folders.</span>
+          <span>Could not load the model folder.</span>
           <Button size="sm" variant="ghost" className="h-7" onClick={() => void refetch()}>
             Retry
           </Button>
         </div>
-      ) : folders.length === 0 ? (
-        <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-          No model folders configured yet. Add one to choose where model
-          weights and engine runtimes are stored.
-        </p>
       ) : (
         <div
           className={cn(
+            "min-w-0 space-y-1.5",
             compact
-              ? "space-y-2"
-              : "divide-y divide-[var(--c-border)] rounded-lg border border-[var(--c-border)]",
+              ? "rounded-md border border-[var(--c-border)] p-2.5"
+              : "rounded-lg border border-[var(--c-border)] p-3",
           )}
         >
-          {folders.map((folder) => {
-            const busy = busyPath === folder.path;
-            return (
-              <div
-                key={folder.path}
-                className={cn(
-                  "min-w-0",
-                  compact
-                    ? "space-y-1.5 rounded-md border border-[var(--c-border)] p-2.5"
-                    : "flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between",
-                )}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span
+              className="min-w-0 break-all font-mono text-[11px] font-medium text-[var(--c-ink)]"
+              title={folderPath}
+            >
+              {folderPath || "No models folder chosen yet"}
+            </span>
+            {locked && (
+              <Badge tone="neutral">
+                <Lock className="mr-1 h-3 w-3" aria-hidden="true" />
+                Locked
+              </Badge>
+            )}
+            {folder && !folder.available && (
+              <Badge tone="warning">Drive unavailable</Badge>
+            )}
+          </div>
+
+          {folder && !folder.available && (
+            <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
+              {folder.error ||
+                "This drive is not connected. Reconnect it to use the installed models."}
+            </p>
+          )}
+          {folder && folder.available && !folder.writable && (
+            <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
+              This folder is read only. Model installs need a writable folder.
+            </p>
+          )}
+          {folder?.warning && (
+            <p className="flex items-start gap-1.5 text-[10.5px] leading-relaxed text-[var(--c-warning)]">
+              <AlertTriangle
+                className="mt-0.5 h-3 w-3 shrink-0"
+                aria-hidden="true"
+              />
+              <span>{folder.warning}</span>
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+            {freeLabel && <span>{freeLabel} free</span>}
+            {installedCount > 0 && (
+              <span>
+                {installedCount}{" "}
+                {installedCount === 1 ? "model installed" : "models installed"}
+              </span>
+            )}
+          </div>
+
+          {locked && (
+            <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
+              {data?.lock_reason || LOCKED_NOTICE}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1">
+            {canOpen && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7"
+                onClick={() => void handleOpen()}
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span
-                      className="min-w-0 break-all font-mono text-[11px] font-medium text-[var(--c-ink)]"
-                      title={folder.path}
-                    >
-                      {folder.path}
-                    </span>
-                    {folder.is_active && (
-                      <span className="text-[10.5px] font-medium text-[var(--c-accent)]">
-                        Active
-                      </span>
-                    )}
-                    {!folder.available && (
-                      <Badge tone="warning">Drive unavailable</Badge>
-                    )}
-                  </div>
-
-                  {!folder.available && (
-                    <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
-                      {folder.error ||
-                        "This drive is not connected. Reconnect it, or choose another folder for new installs."}
-                    </p>
-                  )}
-                  {folder.available && !folder.writable && (
-                    <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
-                      This folder is read only. New installs need a writable
-                      folder.
-                    </p>
-                  )}
-                  {folder.warning && (
-                    <p className="flex items-start gap-1.5 text-[10.5px] leading-relaxed text-[var(--c-warning)]">
-                      <AlertTriangle
-                        className="mt-0.5 h-3 w-3 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>{folder.warning}</span>
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                    {folder.used_label && <span>{folder.used_label} used</span>}
-                    {folder.free_label && <span>{folder.free_label} free</span>}
-                    {folder.model_count > 0 && (
-                      <span>
-                        {folder.model_count}{" "}
-                        {folder.model_count === 1 ? "model" : "models"}
-                      </span>
-                    )}
-                  </div>
-
-                  <label
-                    className={cn(
-                      "flex w-fit items-center gap-1.5 text-[10.5px]",
-                      folder.available && folder.writable
-                        ? "cursor-pointer text-[var(--c-ink-2)]"
-                        : "cursor-not-allowed text-[var(--c-ink-3)]",
-                    )}
-                  >
-                    <input
-                      type="radio"
-                      name={radioName}
-                      checked={folder.is_active}
-                      disabled={busy || !folder.available || !folder.writable}
-                      onChange={() => void handleSetActive(folder)}
-                      className="h-3.5 w-3.5 cursor-pointer accent-[var(--c-accent)] ds-focus disabled:cursor-not-allowed"
-                    />
-                    Default for new installs
-                  </label>
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-1">
-                  {localMachine && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7"
-                      disabled={!folder.available}
-                      onClick={() => void handleOpen(folder)}
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                      Open folder
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 hover:text-[var(--c-danger)]"
-                    disabled={busy}
-                    aria-label={`Remove ${folder.path} from the list`}
-                    title="Remove from list (files stay on disk)"
-                    onClick={() => void handleRemove(folder)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Remove from list
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                Open folder
+              </Button>
+            )}
+            {!locked && (
+              <Button
+                size="sm"
+                variant="secondary"
+                className={compact ? "h-8" : undefined}
+                disabled={busy}
+                onClick={() => setBrowserOpen(true)}
+              >
+                {configured ? "Change folder" : "Choose folder"}
+              </Button>
+            )}
+          </div>
         </div>
       )}
-
-      <div
-        className={cn(
-          "flex flex-wrap items-center gap-2",
-          !compact && "border-t border-[var(--c-border)] pt-3",
-        )}
-      >
-        <Button
-          size="sm"
-          variant="secondary"
-          className={compact ? "h-8" : undefined}
-          disabled={busyPath !== null}
-          onClick={() => setBrowserOpen(true)}
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          Add folder
-        </Button>
-        {!compact && (
-          <p className="min-w-0 flex-1 text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
-            The folder is checked before it is added. Removing a folder from
-            this list never deletes model files on disk.
-          </p>
-        )}
-      </div>
 
       <FileBrowserModal
         open={browserOpen}
         mode="folder"
-        title="Add Model Storage Folder"
+        title="Choose Model Storage Folder"
         onClose={() => setBrowserOpen(false)}
         onSelect={(path) => {
           setBrowserOpen(false);
-          void handleAdd(path);
+          void handleChoose(path);
         }}
       />
     </div>

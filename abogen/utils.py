@@ -355,10 +355,9 @@ def get_huggingface_home():
     ``HF_HOME``/``HF_HUB_CACHE`` before importing ``huggingface_hub`` so its
     module-level constants use this directory.
     """
-    from pathlib import Path
     from abogen.domain.model_paths import resolve_hf_home
 
-    resolved = resolve_hf_home(Path(get_user_settings_dir()))
+    resolved = resolve_hf_home()
     return ensure_directory(str(resolved))
 
 

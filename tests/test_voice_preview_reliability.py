@@ -73,6 +73,7 @@ def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
     ever sees this test's own directories.
     """
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(tmp_path / "settings"))
     monkeypatch.setenv("ABOGEN_HF_HOME", str(tmp_path / "hf"))
     monkeypatch.setenv("ABOGEN_HF_HOME_AUTO", str(tmp_path / "hf_auto"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
@@ -262,6 +263,40 @@ def test_preview_endpoint_returns_structured_422(
     body = response.json()
     assert body["error"]["action"]["type"] == "install_variant"
     assert body["error"]["code"] == "variant_not_installed"
+
+
+def test_preview_endpoint_logs_engine_error(monkeypatch, caplog) -> None:
+    from abogen.adapters.http.routers import voices as voices_router
+    from abogen.tts_plugin.errors import EngineError
+
+    def _raise(*args, **kwargs):
+        raise EngineError("OmniVoice local voice did not finish loading. Try again.")
+
+    monkeypatch.setattr(voices_router, "generate_preview_wav", _raise)
+    app = FastAPI()
+    app.include_router(voices_router.router)
+    app.state.runtime = SimpleNamespace(
+        settings_service=SimpleNamespace(get_all=lambda: {}),
+        activity=None,
+        event_bus=None,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="abogen.http.voices"):
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/voices/preview",
+                json={"text": "Hello", "voice": "default", "tts_provider": "omnivoice"},
+            )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "engine_error"
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "Voice preview failed" in message
+        and "provider=omnivoice" in message
+        and "voice=default" in message
+        for message in messages
+    ), messages
 
 
 # ---------------------------------------------------------------------------
@@ -631,12 +666,14 @@ class _FakeResidencyManager:
         from abogen.tts_plugin.errors import GpuBusyError
 
         self.calls: list[tuple[str, str, str]] = []
+        self.kwargs_calls: list[dict] = []
         self.busy_on_gpu = busy_on_gpu
         self.busy_always = busy_always
         self._GpuBusyError = GpuBusyError
 
     def acquire(self, engine_id, variant_id, path, capability, device, **kwargs):
         self.calls.append((str(engine_id), str(variant_id), str(device)))
+        self.kwargs_calls.append(dict(kwargs))
         if self.busy_always or (self.busy_on_gpu and device != "cpu"):
             raise self._GpuBusyError(
                 "The GPU is busy with 1.7B CustomVoice. Try again in a moment.",
@@ -695,6 +732,49 @@ def test_kokoro_preview_uses_residency_when_the_runtime_is_installed(
     assert wav.startswith(b"RIFF")
     assert manager.calls == [("kokoro", "kokoro-82m", "cpu")]
     assert pipelines and pipelines[0].calls[0]["voice"] == "af_heart"
+
+
+def test_resident_preview_waits_the_cold_load_budget(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    """A preview must wait out a 5 GB cold load instead of failing at 30 s."""
+    from abogen.application.engines.residency import LOADING_WAIT_TIMEOUT_SECONDS
+
+    _install_variant(model_store, tmp_path, "kokoro-82m")
+    manager = _FakeResidencyManager()
+
+    class _FakePipeline:
+        def __init__(self, engine) -> None:
+            self.engine = engine
+
+        def __call__(self, text, voice=None, speed=1.0, split_pattern=None, **kwargs):
+            return [
+                SimpleNamespace(
+                    graphemes=text,
+                    sample_rate=24000,
+                    audio=np.ones(2400, dtype=np.float32) * 0.05,
+                )
+            ]
+
+    monkeypatch.setattr("abogen.tts_plugin.utils.Pipeline", _FakePipeline)
+    monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: True)
+    monkeypatch.setattr(
+        "abogen.application.engines.residency.get_residency_manager", lambda: manager
+    )
+    monkeypatch.setattr(voice_preview, "_select_device", lambda: "cpu")
+
+    wav = voice_preview.generate_preview_wav(
+        "Hello resident",
+        "af_heart",
+        Language.EN_US,
+        use_gpu=False,
+        tts_provider="kokoro",
+    )
+
+    assert wav.startswith(b"RIFF")
+    assert LOADING_WAIT_TIMEOUT_SECONDS >= 120.0
+    assert manager.kwargs_calls
+    assert manager.kwargs_calls[0]["timeout"] == LOADING_WAIT_TIMEOUT_SECONDS
 
 
 def test_cpu_preview_bypasses_a_busy_gpu(

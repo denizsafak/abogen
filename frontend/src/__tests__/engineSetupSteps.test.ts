@@ -10,9 +10,11 @@ import type {
 import {
   computeSetupPlan,
   estimatedTimeLabelForBytes,
+  findEngineActivityProgress,
   pickDefaultSetupVariant,
   RUNTIME_ESTIMATE_BYTES,
 } from "../components/models/setupSteps.ts";
+import { licenseInfoForEngine } from "../lib/engineLicenses.ts";
 
 function readSrc(rel: string): string {
   return readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -380,7 +382,7 @@ test("license is skipped for variants without an acceptance requirement", () => 
   );
 });
 
-test("pickDefaultSetupVariant: resumes broken and installed-without-runtime first", () => {
+test("pickDefaultSetupVariant: resume, active, installed, default, first", () => {
   const recommended = variant({ id: "recommended", is_default: true });
   const broken = variant({
     id: "broken",
@@ -390,7 +392,23 @@ test("pickDefaultSetupVariant: resumes broken and installed-without-runtime firs
     state: "broken",
   });
   const optional = variant({ id: "optional", is_default: false });
+  const installedOther = variant({
+    id: "installed-other",
+    is_default: false,
+    installed: true,
+    ready: true,
+    state: "installed",
+  });
+  const active = variant({
+    id: "active",
+    is_default: false,
+    installed: true,
+    ready: true,
+    state: "installed",
+    active: true,
+  });
 
+  // 1. An interrupted or broken install always resumes first.
   assert.equal(
     pickDefaultSetupVariant(
       engine({ variants: [recommended, broken, optional] }),
@@ -410,6 +428,21 @@ test("pickDefaultSetupVariant: resumes broken and installed-without-runtime firs
     "installed-no-runtime",
   );
 
+  // 2. An active variant beats other installed variants and the default.
+  assert.equal(
+    pickDefaultSetupVariant(
+      engine({ variants: [recommended, installedOther, active] }),
+    )?.id,
+    "active",
+  );
+
+  // 3. Installed/ready wins over an uninstalled default variant.
+  assert.equal(
+    pickDefaultSetupVariant(engine({ variants: [recommended, installedOther] }))?.id,
+    "installed-other",
+  );
+
+  // 4. Nothing installed: the default variant, else the first one.
   assert.equal(
     pickDefaultSetupVariant(engine({ variants: [optional, recommended] }))?.id,
     "recommended",
@@ -447,6 +480,70 @@ test("variant choice is offered only when several non-custom variants exist", ()
   assert.equal(chosen.selectedVariant?.id, "b");
 });
 
+test("activity progress surfaces runtime and weight stages with percentages", () => {
+  const demo = engine();
+
+  const runtime = findEngineActivityProgress({
+    engine: demo,
+    activityItems: [
+      activity({
+        kind: "runtime_install",
+        subtitle: "Creating the demo runtime",
+        progress: 0.21,
+      }),
+    ],
+    variantId: "demo-small",
+  });
+  assert.equal(runtime?.percent, 21);
+  assert.equal(runtime?.label, "Creating the demo runtime");
+  assert.equal(runtime?.progress, 0.21);
+
+  const download = findEngineActivityProgress({
+    engine: demo,
+    activityItems: [
+      activity({
+        kind: "model_download",
+        subtitle: "Downloading weights",
+        progress: 0.45,
+      }),
+    ],
+    variantId: "demo-small",
+  });
+  assert.equal(download?.percent, 45);
+  assert.equal(download?.label, "Downloading weights");
+
+  const finished = findEngineActivityProgress({
+    engine: demo,
+    activityItems: [
+      activity({
+        kind: "model_download",
+        subtitle: "Downloading weights",
+        progress: 1,
+        state: "completed",
+        active: false,
+      }),
+    ],
+  });
+  assert.equal(finished, null);
+});
+
+test("permissive MIT Chatterbox needs no acceptance, restrictive models still do", () => {
+  assert.equal(licenseInfoForEngine("chatterbox")?.requiresAcceptance, false);
+  assert.equal(licenseInfoForEngine("kokoro")?.requiresAcceptance, false);
+  for (const gated of [
+    "supertonic",
+    "pocket_tts",
+    "breeze_tts_2",
+    "omnivoice",
+  ]) {
+    assert.equal(
+      licenseInfoForEngine(gated)?.requiresAcceptance,
+      true,
+      `${gated} must keep its acceptance step`,
+    );
+  }
+});
+
 test("estimated time bands stay plain", () => {
   assert.equal(estimatedTimeLabelForBytes(0), "< 1 min");
   assert.equal(estimatedTimeLabelForBytes(200 * MB), "< 1 min");
@@ -455,11 +552,104 @@ test("estimated time bands stay plain", () => {
   assert.equal(estimatedTimeLabelForBytes(20 * GB), "15+ min");
 });
 
-test("no model-selection checkboxes remain in the engine dialog", () => {
+test("engine dialog lists variants directly and closes right after Install", () => {
   const dialog = readSrc("../components/models/EngineDialog.tsx");
+
+  assert.equal(dialog.includes("RadioCardGroup"), false);
+  assert.equal(dialog.includes("SetupStepRow"), false);
+  assert.equal(dialog.includes("Setup steps"), false);
   assert.equal(dialog.includes("Checkbox"), false);
-  assert.equal(dialog.includes('type="checkbox"'), false);
-  assert.equal(dialog.includes("type='checkbox'"), false);
-  assert.ok(dialog.includes("RadioCardGroup"));
-  assert.ok(dialog.includes("computeSetupPlan"));
+  assert.ok(dialog.includes("installVariant"), "one shared install action");
+  assert.ok(dialog.includes("onClose();"), "Install closes the pop-up at once");
+  assert.ok(dialog.includes("onLicenseRequired"), "gated installs open the license pop-up");
+  assert.ok(dialog.includes("findEngineActivityProgress"), "busy rows show live progress");
+  assert.ok(dialog.includes("Add weights"));
+  for (const label of ["Not installed", "Installed", "Installing", "Broken", "Active"]) {
+    assert.ok(dialog.includes(label), `${label} status label exists`);
+  }
+});
+
+test("Models page rows show inline install progress and a cancel action", () => {
+  const page = readSrc("../pages/ModelsPage.tsx");
+
+  assert.ok(page.includes("findEngineActivityProgress"), "rows reuse the shared matcher");
+  assert.ok(page.includes("handleCancelEngine"), "rows cancel the running install");
+  assert.ok(page.includes("onLicenseRequired"), "the dialog opens the license pop-up");
+  assert.ok(page.includes("EngineLicenseAcceptanceModal"), "the separate license modal is wired");
+});
+
+test("model storage is one locked folder with no multi-folder controls", () => {
+  const control = readSrc("../components/models/ModelFoldersControl.tsx");
+
+  for (const removed of [
+    "Add folder",
+    "Default for new installs",
+    "Remove from list",
+  ]) {
+    assert.equal(
+      control.includes(removed),
+      false,
+      `${removed} is removed from the storage control`,
+    );
+  }
+  assert.equal(control.includes("addModelStorageFolder"), false);
+  assert.equal(control.includes("removeModelStorageFolder"), false);
+  assert.equal(control.includes('type="radio"'), false, "no default-folder radio remains");
+
+  assert.ok(control.includes("folder?.path"), "the active folder path is rendered");
+  assert.ok(control.includes("folder?.free_label"), "the folder's free space is rendered");
+  assert.ok(control.includes("installedCount"), "the installed model count is rendered");
+  assert.ok(control.includes("Open folder"), "the folder can still be opened");
+  assert.ok(control.includes("FileBrowserModal"), "choosing a folder uses the in-app browser");
+  assert.ok(control.includes("api.setActiveModelStorageFolder"), "choosing saves the single folder");
+  assert.ok(control.includes('queryKey: ["model-storage"]'), "the shared storage query is reused");
+  assert.ok(control.includes('queryKey: ["models-catalog"]'), "installs refresh after a change");
+
+  // One-time setup: choose before configuring, change only while unlocked.
+  assert.ok(control.includes("Choose folder"));
+  assert.ok(control.includes("Change folder"));
+  assert.ok(control.includes("!locked"));
+  assert.ok(
+    control.includes(
+      "Locked while models are installed. Remove all installed models to change this folder.",
+    ),
+    "the locked state explains how to unlock the folder",
+  );
+});
+
+test("Models page prefers the active model folder's free space over the catalog", () => {
+  const page = readSrc("../pages/ModelsPage.tsx");
+
+  assert.ok(
+    page.includes('queryKey: ["model-storage"]'),
+    "the page shares the storage query",
+  );
+  assert.ok(
+    page.includes(
+      "storageData?.folder?.free_label ||",
+    ),
+    "the active folder free space is preferred",
+  );
+  assert.ok(
+    page.indexOf("storageData?.folder?.free_label") <
+      page.indexOf("catalogData?.disk_free_label"),
+    "the catalog label is only the last fallback",
+  );
+  assert.ok(
+    !page.includes("catalogData.disk_free_label"),
+    "the header and Models disk row no longer read the catalog label directly",
+  );
+  assert.equal(page.includes("moveModelVariant"), false, "no move-between-folders action remains");
+});
+
+test("EngineDialog keeps one-time folder setup and no per-install override", () => {
+  const dialog = readSrc("../components/models/EngineDialog.tsx");
+
+  assert.equal(dialog.includes("targetFolder"), false, "no per-install folder override");
+  assert.equal(dialog.includes("onMoveVariant"), false, "no move-between-folders action");
+  assert.equal(dialog.includes("canMove"), false);
+  assert.ok(dialog.includes("model_storage_configured"), "setup reads the configured flag");
+  assert.ok(dialog.includes("storageData?.locked"), "setup stops once the folder is locked");
+  assert.ok(dialog.includes("api.setActiveModelStorageFolder"), "setup saves the single folder");
+  assert.ok(dialog.includes("Choose a Model Storage Folder"), "setup uses the folder browser");
 });

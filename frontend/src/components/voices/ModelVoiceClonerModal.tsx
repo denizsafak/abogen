@@ -117,10 +117,12 @@ function base64ToFile(base64: string, filename: string): File {
 /**
  * Model-specific voice cloner.
  *
- * The engine and weights variant are fixed by the caller, so there is no
- * engine picker: the pop-up only walks four calm steps for one sample. Every
+ * The engine and weights variant are normally fixed by the caller. When the
+ * caller also passes the installed cloning engines, a new voice can be bound
+ * to any of them; replacing an existing sample always keeps its engine. Every
  * requirement (recommended length, transcript, watermark) comes from the
- * engine variant manifest, and saved clone management stays on the voice rows.
+ * selected engine variant manifest, and saved clone management stays on the
+ * voice rows.
  */
 export function ModelVoiceClonerModal({
   open,
@@ -179,12 +181,13 @@ export function ModelVoiceClonerModal({
   const appLanguage = String(settingValues.language || "en-US");
   const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
 
+  // The engine is always the engine the caller opened this pop-up from.
   const engineId = provider?.id ?? catalogEntry?.id ?? "";
   const engineName = provider
     ? formatProviderName(provider)
     : catalogEntry?.name || "this model";
 
-  // The fixed weights variant supplies every cloning requirement.
+  // The fixed engine's active weights variant supplies every cloning requirement.
   const variants = useMemo(
     () =>
       (catalogEntry?.variants ?? provider?.variants ?? []) as Array<{
@@ -194,7 +197,8 @@ export function ModelVoiceClonerModal({
       }>,
     [catalogEntry, provider],
   );
-  const activeVariantId = provider?.active_variant || catalogEntry?.active_variant || "";
+  const activeVariantId =
+    provider?.active_variant || catalogEntry?.active_variant || "";
   const activeVariant =
     variants.find((variant) => variant.id === activeVariantId) ??
     variants.find((variant) => variant.ready) ??
@@ -531,16 +535,17 @@ export function ModelVoiceClonerModal({
     }
   };
 
-  const resolvedName = useMemo(
-    () =>
-      resolveAutoCloneName(
-        name,
-        audioFile,
-        engineName,
-        (clonesData?.voices ?? []).map((voice) => voice.name),
-      ),
-    [name, audioFile, engineName, clonesData?.voices],
-  );
+  const resolvedName = useMemo(() => {
+    if (initialVoice && !audioFile) {
+      return name.trim() || initialVoice.name;
+    }
+    return resolveAutoCloneName(
+      name,
+      audioFile,
+      engineName,
+      (clonesData?.voices ?? []).map((voice) => voice.name),
+    );
+  }, [name, audioFile, engineName, clonesData?.voices, initialVoice]);
   const isAutoNamed = !name.trim();
 
   const previewKey = `model-cloner:${initialVoice?.id ?? "draft"}`;
@@ -593,7 +598,7 @@ export function ModelVoiceClonerModal({
 
   const handleSave = async (useAfter: boolean) => {
     setFormError(null);
-    if (!audioFile) {
+    if (!audioFile && !initialVoice) {
       setFormError("Add a sample recording or audio file first.");
       return;
     }
@@ -605,13 +610,13 @@ export function ModelVoiceClonerModal({
       setFormError("Confirm that you have permission to use this voice before saving.");
       return;
     }
-    if (effectiveDuration < CLONE_MIN_SECONDS) {
+    if (audioFile && effectiveDuration < CLONE_MIN_SECONDS) {
       setFormError(
         `The sample is ${effectiveDuration.toFixed(1)}s. Cloning needs at least ${CLONE_MIN_SECONDS} seconds.`,
       );
       return;
     }
-    if (effectiveDuration > CLONE_MAX_SECONDS) {
+    if (audioFile && effectiveDuration > CLONE_MAX_SECONDS) {
       setFormError(
         `The sample is ${effectiveDuration.toFixed(1)}s. Trim it to ${CLONE_MAX_SECONDS} seconds or less.`,
       );
@@ -620,14 +625,16 @@ export function ModelVoiceClonerModal({
 
     setSaving(true);
     try {
-      const finalName = resolvedName;
-      const audioForm = new FormData();
-      audioForm.append("file", audioFile);
-      audioForm.append("trim_start", String(trimStart));
-      if (trimEnd > trimStart) audioForm.append("trim_end", String(trimEnd));
+      const finalName = audioFile
+        ? resolvedName
+        : name.trim() || initialVoice?.name || resolvedName;
 
       let saved: ClonedVoiceRecord | null = null;
       if (!initialVoice) {
+        const audioForm = new FormData();
+        audioForm.append("file", audioFile!);
+        audioForm.append("trim_start", String(trimStart));
+        if (trimEnd > trimStart) audioForm.append("trim_end", String(trimEnd));
         audioForm.append("name", finalName);
         audioForm.append("transcript", transcript.trim());
         audioForm.append("consent_confirmed", "true");
@@ -636,7 +643,21 @@ export function ModelVoiceClonerModal({
         const result = await api.createClonedVoice(audioForm);
         saved = result.voice;
         success(`Saved cloned voice "${result.voice.name}".`);
+      } else if (!audioFile) {
+        // Editing metadata only: keep the saved sample and update the rest.
+        const updated = await api.updateClonedVoice(initialVoice.id, {
+          name: finalName,
+          transcript: transcript.trim(),
+          engine_id: engineId,
+          variant_id: variantId,
+        });
+        saved = updated.voice;
+        success(`Saved changes to "${saved.name}".`);
       } else {
+        const audioForm = new FormData();
+        audioForm.append("file", audioFile);
+        audioForm.append("trim_start", String(trimStart));
+        if (trimEnd > trimStart) audioForm.append("trim_end", String(trimEnd));
         const replaced = await api.replaceClonedVoiceAudio(initialVoice.id, audioForm);
         saved = replaced.voice;
         if (
@@ -678,41 +699,200 @@ export function ModelVoiceClonerModal({
     : `Clone a voice for ${engineName}`;
 
   const stepIndicator = (
-    <ol className="flex items-center gap-1.5" aria-label="Clone steps">
-      {CLONE_STEPS.map((label, index) => {
-        const state = index < step ? "done" : index === step ? "current" : "todo";
-        return (
-          <li key={label} className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span
-              aria-current={state === "current" ? "step" : undefined}
-              className={cn(
-                "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-medium tabular-nums",
-                state === "current" &&
-                  "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
-                state === "done" &&
-                  "border-transparent bg-[var(--c-success-soft)] text-[var(--c-success)]",
-                state === "todo" &&
-                  "border-[var(--c-border)] text-[var(--c-ink-3)]",
+    <nav aria-label="Clone steps" className="w-full">
+      <ol className="flex items-center gap-2">
+        {CLONE_STEPS.map((label, index) => {
+          const state = index < step ? "done" : index === step ? "current" : "todo";
+          const reachable = index < step;
+          return (
+            <li key={label} className="flex min-w-0 flex-1 items-center gap-2">
+              <button
+                type="button"
+                aria-current={state === "current" ? "step" : undefined}
+                aria-disabled={index > step}
+                tabIndex={reachable || state === "current" ? 0 : -1}
+                onClick={() => {
+                  if (reachable) setStep(index);
+                }}
+                className={cn(
+                  "flex min-h-[44px] min-w-[44px] items-center gap-2 rounded-md px-1 text-left transition-colors ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
+                  reachable ? "cursor-pointer" : "cursor-default",
+                )}
+              >
+                <span
+                  className={cn(
+                    "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-medium tabular-nums",
+                    state === "current" &&
+                      "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                    state === "done" &&
+                      "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                    state === "todo" &&
+                      "border-[var(--c-border)] text-[var(--c-ink-3)]",
+                  )}
+                >
+                  {state === "done" ? (
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    index + 1
+                  )}
+                </span>
+                <span
+                  className={cn(
+                    "truncate text-[11px]",
+                    state === "current"
+                      ? "font-medium text-[var(--c-ink)]"
+                      : "text-[var(--c-ink-3)]",
+                  )}
+                >
+                  {label}
+                </span>
+              </button>
+              {index < CLONE_STEPS.length - 1 && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "h-px min-w-3 flex-1",
+                    index < step ? "bg-[var(--c-accent)]/45" : "bg-[var(--c-border)]",
+                  )}
+                />
               )}
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+
+  const sampleDropzone = (
+    <div
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault();
+        const dropped = event.dataTransfer.files?.[0];
+        if (dropped) {
+          setAudioFile(dropped);
+          setFormError(null);
+        }
+      }}
+      className={cn(
+        "relative flex flex-col items-center justify-center rounded-lg border border-dashed px-4 text-center transition-colors",
+        audioFile && !recording
+          ? "gap-3 border-[var(--c-local)]/55 bg-[var(--c-local-soft)]/35 py-7"
+          : "gap-3 border-[var(--c-border)] bg-[var(--c-elevated)]/30 py-8",
+      )}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".wav,.mp3,.flac,.ogg,.m4a,audio/*"
+        className="hidden"
+        onChange={(event) => {
+          const picked = event.target.files?.[0] ?? null;
+          if (picked) {
+            setAudioFile(picked);
+            setFormError(null);
+          }
+          event.target.value = "";
+        }}
+      />
+
+      {audioFile && !recording ? (
+        <>
+          <button
+            type="button"
+            onClick={clearAudio}
+            aria-label="Remove audio file"
+            title="Remove audio file"
+            className="absolute right-3 top-3 inline-flex cursor-pointer items-center justify-center rounded-md bg-transparent border-0 p-1 text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus motion-reduce:transition-none"
+          >
+            <X className="h-4 w-4" />
+          </button>
+
+          <span
+            aria-hidden="true"
+            className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--c-local-soft)]"
+            style={{ color: "var(--c-local)" }}
+          >
+            <FileAudio className="h-5 w-5" />
+          </span>
+
+          <div className="max-w-full space-y-0.5 px-6">
+            <p className="truncate text-sm font-semibold text-[var(--c-ink)]">
+              {audioFile.name}
+            </p>
+            <p className="text-[11.5px] tabular-nums text-[var(--c-ink-3)]">
+              File size: {formatFileSize(audioFile.size)}
+              {duration > 0 ? ` · ${duration.toFixed(1)}s` : ""}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <Button
+              size="sm"
+              variant="secondary"
+              className={TOUCH_TARGET}
+              onClick={() => fileInputRef.current?.click()}
             >
-              {state === "done" ? (
-                <Check className="h-3 w-3" aria-hidden="true" />
-              ) : (
-                index + 1
-              )}
-            </span>
-            <span
-              className={cn(
-                "hidden truncate text-[11px] sm:inline",
-                state === "current" ? "text-[var(--c-ink)]" : "text-[var(--c-ink-3)]",
-              )}
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Choose another file
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className={TOUCH_TARGET}
+              onClick={() => void startRecording()}
             >
-              {label}
-            </span>
-          </li>
-        );
-      })}
-    </ol>
+              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+              Record instead
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <Mic className="h-5 w-5 text-[var(--c-ink-3)]" aria-hidden="true" />
+          <p className="text-xs text-[var(--c-ink-2)]">
+            Drop an audio file here, choose one, or record in your browser.
+          </p>
+          <div className="flex w-full flex-col items-stretch justify-center gap-2 sm:w-auto sm:flex-row sm:items-center">
+            <Button
+              variant="secondary"
+              className={TOUCH_TARGET}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Choose audio file
+            </Button>
+            {recording ? (
+              <Button variant="danger" className={TOUCH_TARGET} onClick={stopRecordingStream}>
+                <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                Stop recording ({recordingSeconds}s)
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                className={TOUCH_TARGET}
+                onClick={() => void startRecording()}
+              >
+                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                Record in browser
+              </Button>
+            )}
+          </div>
+          {recording && (
+            <div className="w-full max-w-sm space-y-1.5">
+              <MicrophoneLevelMeter
+                stream={stream}
+                active={recording}
+                label="Microphone input level"
+              />
+              <p className="text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                Recording {recordingSeconds}s
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 
   const stepOne = (
@@ -727,137 +907,108 @@ export function ModelVoiceClonerModal({
           .
         </p>
       </div>
-      <div
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => {
-          event.preventDefault();
-          const dropped = event.dataTransfer.files?.[0];
-          if (dropped) {
-            setAudioFile(dropped);
-            setFormError(null);
-          }
-        }}
-        className={cn(
-          "relative flex flex-col items-center justify-center rounded-lg border border-dashed px-4 text-center transition-colors",
-          audioFile && !recording
-            ? "gap-3 border-[var(--c-local)]/55 bg-[var(--c-local-soft)]/35 py-7"
-            : "gap-3 border-[var(--c-border)] bg-[var(--c-elevated)]/30 py-8",
-        )}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".wav,.mp3,.flac,.ogg,.m4a,audio/*"
-          className="hidden"
-          onChange={(event) => {
-            const picked = event.target.files?.[0] ?? null;
-            if (picked) {
-              setAudioFile(picked);
-              setFormError(null);
-            }
-            event.target.value = "";
-          }}
-        />
-
-        {audioFile && !recording ? (
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={clearAudio}
-              aria-label="Cancel"
-              className={cn("absolute right-3 top-3", TOUCH_TARGET)}
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              Cancel
-            </Button>
-
-            <span
-              aria-hidden="true"
-              className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--c-local-soft)]"
-              style={{ color: "var(--c-local)" }}
-            >
-              <FileAudio className="h-5 w-5" />
-            </span>
-
-            <div className="max-w-full space-y-0.5 px-6">
-              <p className="truncate text-sm font-semibold text-[var(--c-ink)]">
-                {audioFile.name}
-              </p>
-              <p className="text-[11.5px] tabular-nums text-[var(--c-ink-3)]">
-                File size: {formatFileSize(audioFile.size)}
-                {duration > 0 ? ` · ${duration.toFixed(1)}s` : ""}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <Button
-                size="sm"
-                variant="secondary"
-                className={TOUCH_TARGET}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                Choose another file
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                className={TOUCH_TARGET}
-                onClick={() => void startRecording()}
-              >
-                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-                Record instead
-              </Button>
-            </div>
-          </>
-        ) : (
-          <>
-            <Mic className="h-5 w-5 text-[var(--c-ink-3)]" aria-hidden="true" />
-            <p className="text-xs text-[var(--c-ink-2)]">
-              Drop an audio file here, choose one, or record in your browser.
-            </p>
-            <div className="flex w-full flex-col items-stretch justify-center gap-2 sm:w-auto sm:flex-row sm:items-center">
-              <Button
-                variant="secondary"
-                className={TOUCH_TARGET}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                Choose audio file
-              </Button>
-              {recording ? (
-                <Button variant="danger" className={TOUCH_TARGET} onClick={stopRecordingStream}>
-                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                  Stop recording ({recordingSeconds}s)
-                </Button>
-              ) : (
-                <Button
-                  variant="secondary"
-                  className={TOUCH_TARGET}
-                  onClick={() => void startRecording()}
-                >
-                  <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-                  Record in browser
-                </Button>
-              )}
-            </div>
-            {recording && (
-              <div className="w-full max-w-sm space-y-1.5">
-                <MicrophoneLevelMeter
-                  stream={stream}
-                  active={recording}
-                  label="Microphone input level"
-                />
-                <p className="text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                  Recording {recordingSeconds}s
-                </p>
-              </div>
-            )}
-          </>
-        )}
-      </div>
+      {sampleDropzone}
     </section>
+  );
+
+  const trimAndAnalysis = (
+    <>
+      <AudioWaveform
+        file={audioFile!}
+        startSeconds={trimStart}
+        endSeconds={trimEnd > 0 ? trimEnd : undefined}
+        playbackTime={playingSelection ? selectionPlaybackTime : undefined}
+        playing={playingSelection}
+        onDuration={setDuration}
+        onTrimChange={(start, end) => {
+          setTrimStart(start);
+          setTrimEnd(end);
+        }}
+      />
+
+      {analyzing ? (
+        <p className="inline-flex items-center gap-2 text-[11.5px] text-[var(--c-ink-3)]">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          Checking the sample...
+        </p>
+      ) : analysisError ? (
+        <Alert tone="warning">{analysisError}</Alert>
+      ) : analysis ? (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p
+              className={cn(
+                "text-[12px] font-medium",
+                lengthAdvice.tone === "danger"
+                  ? "text-[var(--c-danger)]"
+                  : lengthAdvice.tone === "warning"
+                    ? "text-[var(--c-warning)]"
+                    : "text-[var(--c-success)]",
+              )}
+            >
+              {lengthAdvice.message}
+            </p>
+            <span className="text-[11px] tabular-nums text-[var(--c-ink-3)]">
+              {analysis.sample_rate} Hz · Level {analysis.rms_db.toFixed(1)} dB · Peak{" "}
+              {analysis.peak_db.toFixed(1)} dB
+            </span>
+          </div>
+          {analysis.noise_warning && (
+            <p className="text-[11px] text-[var(--c-warning)]">{analysis.noise_warning}</p>
+          )}
+          {(analysis.silence_leading_sec > 0.15 ||
+            analysis.silence_trailing_sec > 0.15) && (
+            <p className="text-[11px] text-[var(--c-ink-3)]">
+              Silence: {analysis.silence_leading_sec.toFixed(1)}s at the start,{" "}
+              {analysis.silence_trailing_sec.toFixed(1)}s at the end.
+            </p>
+          )}
+          {analysis.issues.length > 0 && (
+            <ul className="space-y-1 pt-0.5">
+              {analysis.issues.map((issue) => (
+                <li
+                  key={issue}
+                  className="rounded-md border border-[var(--c-border)] px-2.5 py-1.5 text-[11px] text-[var(--c-ink-2)]"
+                >
+                  {issue}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--c-border)] pt-3">
+        <Button
+          size="sm"
+          variant="secondary"
+          className={TOUCH_TARGET}
+          disabled={processing !== null || !canTrimSilence}
+          onClick={() => void handleProcessAudio("trim")}
+        >
+          {processing === "trim" ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          Trim silence
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          className={TOUCH_TARGET}
+          disabled={processing !== null}
+          onClick={() => void handleProcessAudio("normalize")}
+        >
+          {processing === "normalize" ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          Normalize volume
+        </Button>
+      </div>
+    </>
   );
 
   const stepTwo = (
@@ -888,105 +1039,146 @@ export function ModelVoiceClonerModal({
       {!audioFile ? (
         <p className="text-[11.5px] text-[var(--c-ink-3)]">Add a sample to check it here.</p>
       ) : (
-        <>
-          <AudioWaveform
-            file={audioFile}
-            startSeconds={trimStart}
-            endSeconds={trimEnd > 0 ? trimEnd : undefined}
-            playbackTime={playingSelection ? selectionPlaybackTime : undefined}
-            playing={playingSelection}
-            onDuration={setDuration}
-            onTrimChange={(start, end) => {
-              setTrimStart(start);
-              setTrimEnd(end);
-            }}
-          />
-
-          {analyzing ? (
-            <p className="inline-flex items-center gap-2 text-[11.5px] text-[var(--c-ink-3)]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              Checking the sample...
-            </p>
-          ) : analysisError ? (
-            <Alert tone="warning">{analysisError}</Alert>
-          ) : analysis ? (
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p
-                  className={cn(
-                    "text-[12px] font-medium",
-                    lengthAdvice.tone === "danger"
-                      ? "text-[var(--c-danger)]"
-                      : lengthAdvice.tone === "warning"
-                        ? "text-[var(--c-warning)]"
-                        : "text-[var(--c-success)]",
-                  )}
-                >
-                  {lengthAdvice.message}
-                </p>
-                <span className="text-[11px] tabular-nums text-[var(--c-ink-3)]">
-                  {analysis.sample_rate} Hz · Level {analysis.rms_db.toFixed(1)} dB · Peak{" "}
-                  {analysis.peak_db.toFixed(1)} dB
-                </span>
-              </div>
-              {analysis.noise_warning && (
-                <p className="text-[11px] text-[var(--c-warning)]">{analysis.noise_warning}</p>
-              )}
-              {(analysis.silence_leading_sec > 0.15 ||
-                analysis.silence_trailing_sec > 0.15) && (
-                <p className="text-[11px] text-[var(--c-ink-3)]">
-                  Silence: {analysis.silence_leading_sec.toFixed(1)}s at the start,{" "}
-                  {analysis.silence_trailing_sec.toFixed(1)}s at the end.
-                </p>
-              )}
-              {analysis.issues.length > 0 && (
-                <ul className="space-y-1 pt-0.5">
-                  {analysis.issues.map((issue) => (
-                    <li
-                      key={issue}
-                      className="rounded-md border border-[var(--c-border)] px-2.5 py-1.5 text-[11px] text-[var(--c-ink-2)]"
-                    >
-                      {issue}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          ) : null}
-
-          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--c-border)] pt-3">
-            <Button
-              size="sm"
-              variant="secondary"
-              className={TOUCH_TARGET}
-              disabled={processing !== null || !canTrimSilence}
-              onClick={() => void handleProcessAudio("trim")}
-            >
-              {processing === "trim" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              Trim silence
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              className={TOUCH_TARGET}
-              disabled={processing !== null}
-              onClick={() => void handleProcessAudio("normalize")}
-            >
-              {processing === "normalize" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              Normalize volume
-            </Button>
-          </div>
-        </>
+        <div className="space-y-4">{trimAndAnalysis}</div>
       )}
     </section>
+  );
+
+  const nameField = (
+    <div className="space-y-1.5">
+      <label
+        htmlFor="model-cloner-name"
+        className="block text-xs font-medium text-[var(--c-ink)]"
+      >
+        Voice name (optional)
+      </label>
+      <Input
+        id="model-cloner-name"
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder={`Leave blank for "${resolvedName}"`}
+      />
+    </div>
+  );
+
+  const transcriptField = requiresTranscript ? (
+    <div className="space-y-1.5">
+      <label
+        htmlFor="model-cloner-transcript"
+        className="block text-xs font-medium text-[var(--c-ink)]"
+      >
+        Exact words in the sample
+      </label>
+      <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
+        This model needs the exact words spoken in your sample so it can align the voice.
+      </p>
+      <Textarea
+        id="model-cloner-transcript"
+        rows={2}
+        value={transcript}
+        onChange={(event) => setTranscript(event.target.value)}
+        placeholder="The exact words spoken in the sample..."
+      />
+    </div>
+  ) : null;
+
+  const languageField = showLanguageSelect ? (
+    <div className="space-y-1.5">
+      <span className="block text-xs font-medium text-[var(--c-ink)]">Preview language</span>
+      <LanguageSelect
+        value={language}
+        onChange={setLanguage}
+        options={languageOptions}
+        ariaLabel="Preview language"
+      />
+    </div>
+  ) : null;
+
+  const previewBlock = (
+    <div className="space-y-2 border-t border-[var(--c-border)] pt-3">
+      <label
+        htmlFor="model-cloner-sample-text"
+        className="block text-xs font-medium text-[var(--c-ink)]"
+      >
+        Preview text
+      </label>
+      <Textarea
+        id="model-cloner-sample-text"
+        rows={2}
+        value={sampleText}
+        onChange={(event) => setSampleText(event.target.value)}
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[10.5px] text-[var(--c-ink-3)]">
+          Uses the shared Language and Speech Speed settings.
+        </p>
+        <Button
+          size="sm"
+          variant="secondary"
+          className={TOUCH_TARGET}
+          disabled={!canPreview}
+          onClick={handlePreview}
+        >
+          {loadingKey === previewKey ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : playingKey === previewKey ? (
+            <Square className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {playingKey === previewKey ? "Stop preview" : "Preview voice"}
+        </Button>
+      </div>
+    </div>
+  );
+
+  const consentBlock = (
+    <div className="space-y-3">
+      <label
+        htmlFor="model-cloner-consent"
+        className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/30 px-3.5 py-2.5 transition-colors hover:border-[var(--c-border-strong)] has-[:checked]:border-[var(--c-accent)]/60 has-[:checked]:bg-[var(--c-accent-soft)]/35"
+      >
+        <input
+          id="model-cloner-consent"
+          type="checkbox"
+          checked={consentConfirmed}
+          onChange={(event) => setConsentConfirmed(event.target.checked)}
+          className="peer sr-only"
+        />
+        <span
+          aria-hidden="true"
+          className={cn(
+            "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors peer-focus-visible:outline-none peer-focus-visible:border-[var(--c-focus-border)]",
+            consentConfirmed
+              ? "border-[var(--c-accent)] bg-[var(--c-accent)] text-[var(--c-accent-ink)]"
+              : "border-[var(--c-border-strong)] bg-[var(--c-surface)] text-transparent",
+          )}
+        >
+          <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
+        </span>
+        <span className="text-xs font-medium text-[var(--c-ink)]">
+          I confirm I have permission to use this voice
+        </span>
+      </label>
+
+      <div className="space-y-1 text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+        <p className="font-medium text-[var(--c-ink-2)]">What counts as permission?</p>
+        <p>
+          Use your own voice, or a voice you have written permission to use. Do not clone
+          someone else's voice without their consent.
+        </p>
+      </div>
+
+      <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
+        {storageDir
+          ? `Saved on this device in ${storageDir}.`
+          : "Saved on this device."}{" "}
+        To delete it, use Delete on its voice row; that removes the reference clip from
+        disk.
+      </p>
+
+      {formError && <Alert tone="danger">{formError}</Alert>}
+    </div>
   );
 
   const stepThree = (
@@ -997,89 +1189,10 @@ export function ModelVoiceClonerModal({
           Optional name, or leave it blank to name automatically.
         </p>
       </div>
-      <div className="space-y-1.5">
-        <label
-          htmlFor="model-cloner-name"
-          className="block text-xs font-medium text-[var(--c-ink)]"
-        >
-          Voice name (optional)
-        </label>
-        <Input
-          id="model-cloner-name"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder={`Leave blank for "${resolvedName}"`}
-        />
-      </div>
-
-      {requiresTranscript && (
-        <div className="space-y-1.5">
-          <label
-            htmlFor="model-cloner-transcript"
-            className="block text-xs font-medium text-[var(--c-ink)]"
-          >
-            Exact words in the sample
-          </label>
-          <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
-            This model needs the exact words spoken in your sample so it can align the voice.
-          </p>
-          <Textarea
-            id="model-cloner-transcript"
-            rows={2}
-            value={transcript}
-            onChange={(event) => setTranscript(event.target.value)}
-            placeholder="The exact words spoken in the sample..."
-          />
-        </div>
-      )}
-
-      {showLanguageSelect && (
-        <div className="space-y-1.5">
-          <span className="block text-xs font-medium text-[var(--c-ink)]">Preview language</span>
-          <LanguageSelect
-            value={language}
-            onChange={setLanguage}
-            options={languageOptions}
-            ariaLabel="Preview language"
-          />
-        </div>
-      )}
-
-      <div className="space-y-2 border-t border-[var(--c-border)] pt-3">
-        <label
-          htmlFor="model-cloner-sample-text"
-          className="block text-xs font-medium text-[var(--c-ink)]"
-        >
-          Preview text
-        </label>
-        <Textarea
-          id="model-cloner-sample-text"
-          rows={2}
-          value={sampleText}
-          onChange={(event) => setSampleText(event.target.value)}
-        />
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-[10.5px] text-[var(--c-ink-3)]">
-            Uses the shared Language and Speech Speed settings.
-          </p>
-          <Button
-            size="sm"
-            variant="secondary"
-            className={TOUCH_TARGET}
-            disabled={!canPreview}
-            onClick={handlePreview}
-          >
-            {loadingKey === previewKey ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : playingKey === previewKey ? (
-              <Square className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            {playingKey === previewKey ? "Stop preview" : "Preview voice"}
-          </Button>
-        </div>
-      </div>
+      {nameField}
+      {transcriptField}
+      {languageField}
+      {previewBlock}
     </section>
   );
 
@@ -1118,52 +1231,38 @@ export function ModelVoiceClonerModal({
         </div>
       </dl>
 
-      <label
-        htmlFor="model-cloner-consent"
-        className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/30 px-3.5 py-2.5 transition-colors hover:border-[var(--c-border-strong)] has-[:checked]:border-[var(--c-accent)]/60 has-[:checked]:bg-[var(--c-accent-soft)]/35"
-      >
-        <input
-          id="model-cloner-consent"
-          type="checkbox"
-          checked={consentConfirmed}
-          onChange={(event) => setConsentConfirmed(event.target.checked)}
-          className="peer sr-only"
-        />
-        <span
-          aria-hidden="true"
-          className={cn(
-            "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors peer-focus-visible:outline-none peer-focus-visible:border-[var(--c-focus-border)]",
-            consentConfirmed
-              ? "border-[var(--c-accent)] bg-[var(--c-accent)] text-[var(--c-accent-ink)]"
-              : "border-[var(--c-border-strong)] bg-[var(--c-surface)] text-transparent",
-          )}
-        >
-          <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
-        </span>
-        <span className="text-xs font-medium text-[var(--c-ink)]">
-          I confirm I have permission to use this voice
-        </span>
-      </label>
+      {consentBlock}
+    </section>
+  );
 
-      <details className="text-[11px] text-[var(--c-ink-3)]">
-        <summary className="min-h-11 cursor-pointer list-none py-1 text-[var(--c-ink-2)] underline-offset-2 hover:text-[var(--c-ink)] hover:underline sm:min-h-0">
-          What counts as permission?
-        </summary>
-        <p className="mt-1 leading-relaxed text-[var(--c-ink-3)]">
-          Use your own voice, or a voice you have written permission to use. Do not clone
-          someone else's voice without their consent.
+  // Editing an existing clone is one calm page: name, an optional replacement
+  // clip with its trim/analysis tools, transcript and preview, then consent
+  // only when a new clip was attached.
+  const editView = (
+    <section className="space-y-5">
+      <div>
+        <h4 className="text-sm font-semibold text-[var(--c-ink)]">Replace sample</h4>
+        <p className="mt-1 text-[11.5px] text-[var(--c-ink-3)]">
+          Update the name or transcript, or add a new clip to replace the saved sample.
         </p>
-      </details>
+      </div>
 
-      <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
-        {storageDir
-          ? `Saved on this device in ${storageDir}.`
-          : "Saved on this device."}{" "}
-        To delete it, use Delete on its voice row; that removes the reference clip from
-        disk.
-      </p>
+      {nameField}
 
-      {formError && <Alert tone="danger">{formError}</Alert>}
+      <div className="space-y-1.5">
+        <span className="block text-xs font-medium text-[var(--c-ink)]">Reference audio</span>
+        <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
+          Optional. Add a clip only when you want to replace the saved sample.
+        </p>
+        {sampleDropzone}
+      </div>
+
+      {audioFile && <div className="space-y-4">{trimAndAnalysis}</div>}
+
+      {transcriptField}
+      {languageField}
+      {previewBlock}
+      {needsConsent ? consentBlock : formError && <Alert tone="danger">{formError}</Alert>}
     </section>
   );
 
@@ -1175,73 +1274,105 @@ export function ModelVoiceClonerModal({
       subtitle="The model is fixed. Your sample, a quick check, and a name are all it needs."
       maxWidth="max-w-xl"
       footer={
-        <ModalFooter start={<div className="min-w-0 flex-1">{stepIndicator}</div>}>
-          {step > 0 ? (
+        initialVoice ? (
+          <ModalFooter>
             <Button
               variant="ghost"
               className={TOUCH_TARGET}
               disabled={saving}
-              onClick={() => setStep((current) => Math.max(0, current - 1))}
+              onClick={onClose}
             >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              Back
-            </Button>
-          ) : (
-            <Button variant="ghost" className={TOUCH_TARGET} onClick={onClose}>
               Cancel
             </Button>
-          )}
-          {step < CLONE_STEPS.length - 1 ? (
             <Button
               variant="primary"
               className={TOUCH_TARGET}
-              disabled={!canGoNext}
-              onClick={() => setStep((current) => current + 1)}
+              disabled={saving}
+              onClick={() => void handleSave(false)}
             >
-              Next
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          ) : (
-            <>
-              {onUseVoice && (
-                <Button
-                  variant="secondary"
-                  className={TOUCH_TARGET}
-                  disabled={saving}
-                  onClick={() => void handleSave(true)}
-                >
-                  Save and use
-                </Button>
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
               )}
+              {saving ? "Saving..." : audioFile ? "Replace sample" : "Save changes"}
+            </Button>
+          </ModalFooter>
+        ) : (
+          <ModalFooter>
+            {step > 0 ? (
+              <Button
+                variant="ghost"
+                className={TOUCH_TARGET}
+                disabled={saving}
+                onClick={() => setStep((current) => Math.max(0, current - 1))}
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                Back
+              </Button>
+            ) : (
+              <Button variant="ghost" className={TOUCH_TARGET} onClick={onClose}>
+                Cancel
+              </Button>
+            )}
+            {step < CLONE_STEPS.length - 1 ? (
               <Button
                 variant="primary"
                 className={TOUCH_TARGET}
-                disabled={saving}
-                onClick={() => void handleSave(false)}
+                disabled={!canGoNext}
+                onClick={() => setStep((current) => current + 1)}
               >
-                {saving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {saving ? "Saving..." : initialVoice ? "Replace sample" : "Save voice"}
+                Next
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
-            </>
-          )}
-        </ModalFooter>
+            ) : (
+              <>
+                {onUseVoice && (
+                  <Button
+                    variant="secondary"
+                    className={TOUCH_TARGET}
+                    disabled={saving}
+                    onClick={() => void handleSave(true)}
+                  >
+                    Save and use
+                  </Button>
+                )}
+                <Button
+                  variant="primary"
+                  className={TOUCH_TARGET}
+                  disabled={saving}
+                  onClick={() => void handleSave(false)}
+                >
+                  {saving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {saving ? "Saving..." : "Save voice"}
+                </Button>
+              </>
+            )}
+          </ModalFooter>
+        )
       }
     >
       <div className="space-y-4">
+        {!initialVoice && (
+          <div className="border-b border-[var(--c-border)] pb-3">{stepIndicator}</div>
+        )}
         {variantMeta.watermarkNote && (
           <p className="text-[11px] text-[var(--c-ink-3)]">{variantMeta.watermarkNote}</p>
         )}
-        <p className="text-[11px] uppercase tracking-wider text-[var(--c-ink-3)] sm:hidden">
-          Step {step + 1} of {CLONE_STEPS.length}: {CLONE_STEPS[step]}
-        </p>
-        {step === 0 && stepOne}
-        {step === 1 && stepTwo}
-        {step === 2 && stepThree}
-        {step === 3 && stepFour}
+        {initialVoice ? (
+          editView
+        ) : (
+          <>
+            {step === 0 && stepOne}
+            {step === 1 && stepTwo}
+            {step === 2 && stepThree}
+            {step === 3 && stepFour}
+          </>
+        )}
       </div>
     </Modal>
   );

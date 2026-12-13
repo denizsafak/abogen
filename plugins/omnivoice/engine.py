@@ -141,10 +141,15 @@ class OmniVoiceEngine(OptionalLocalEngine):
             if self._clone_prompt_runtime is not runtime:
                 self._clone_prompt_cache.clear()
                 self._clone_prompt_runtime = runtime
-            key = (str(clone_wav), clone_transcript or "")
+            key = (str(clone_wav), (clone_transcript or "").strip())
             if key in self._clone_prompt_cache:
                 return self._clone_prompt_cache[key]
-        prompt = create(ref_audio=str(clone_wav), ref_text=clone_transcript or None)
+        # An empty transcript (never None) tells OmniVoice to clone straight
+        # from the audio tokens. None makes it download Whisper ASR to
+        # transcribe the reference, which fails in offline workers.
+        prompt = create(
+            ref_audio=str(clone_wav), ref_text=(clone_transcript or "").strip()
+        )
         with self._lock:
             self._clone_prompt_cache[key] = prompt
         return prompt
@@ -184,8 +189,9 @@ class OmniVoiceEngine(OptionalLocalEngine):
                 kwargs["voice_clone_prompt"] = prompt
             else:
                 kwargs["ref_audio"] = str(clone_wav)
-                if clone_transcript:
-                    kwargs["ref_text"] = clone_transcript
+                # Same rule as the clone prompt: an empty string keeps
+                # generate() offline instead of triggering Whisper ASR.
+                kwargs["ref_text"] = (clone_transcript or "").strip()
         elif validated_instruct:
             kwargs["instruct"] = validated_instruct
 

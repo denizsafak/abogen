@@ -29,8 +29,9 @@ from abogen.domain.model_paths import (
     find_cached_hf_file,
     find_cached_supertonic_dir,
     format_size_bytes,
+    iter_hf_hub_cache_dirs,
+    resolve_active_model_folder,
     resolve_hf_hub_cache,
-    resolve_models_dir,
     resolve_supertonic_cache_dir,
 )
 from abogen.spacy_utils import SPACY_MODELS
@@ -212,8 +213,8 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         languages=("en",),
         license_name="MIT (PerTh watermarked)",
         license_url="https://github.com/resemble-ai/chatterbox",
-        requires_license_acceptance=True,
-        acceptance_key="chatterbox:mit-perth-2026",
+        requires_license_acceptance=False,
+        acceptance_key="",
         quality_notes="Fast GPU narration with paralinguistic tags and voice cloning. Embeds PerTh watermark.",
         supports_cloning=True,
         install_extra="chatterbox",
@@ -229,8 +230,8 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         languages=("23 languages",),
         license_name="MIT (PerTh watermarked)",
         license_url="https://github.com/resemble-ai/chatterbox",
-        requires_license_acceptance=True,
-        acceptance_key="chatterbox:mit-perth-2026",
+        requires_license_acceptance=False,
+        acceptance_key="",
         quality_notes="23-language Chatterbox checkpoint with zero-shot voice cloning. Embeds PerTh watermark.",
         supports_cloning=True,
         install_extra="chatterbox",
@@ -247,8 +248,8 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         languages=("en",),
         license_name="MIT (PerTh watermarked)",
         license_url="https://github.com/resemble-ai/chatterbox",
-        requires_license_acceptance=True,
-        acceptance_key="chatterbox:mit-perth-2026",
+        requires_license_acceptance=False,
+        acceptance_key="",
         quality_notes="Full 500M English Chatterbox checkpoint with CFG & exaggeration controls.",
         supports_cloning=True,
         install_extra="chatterbox",
@@ -844,8 +845,12 @@ class ModelManager:
                 find_cached_hf_file(spec.repo_id, fname, revision=spec.revision) is not None
                 for fname in spec.files
             )
-        repo_folder = resolve_hf_hub_cache() / f"models--{spec.repo_id.replace('/', '--')}" / "snapshots"
-        return repo_folder.is_dir() and any(repo_folder.iterdir())
+        repo_name = f"models--{spec.repo_id.replace('/', '--')}"
+        for cache_dir in iter_hf_hub_cache_dirs():
+            snapshots = cache_dir / repo_name / "snapshots"
+            if snapshots.is_dir() and any(snapshots.iterdir()):
+                return True
+        return False
 
     def get_catalog_entry(self, model_id: str) -> Optional[ModelCatalogSpec]:
         for spec in all_catalog_specs():
@@ -855,7 +860,7 @@ class ModelManager:
 
     def list_catalog(self, *, active_models: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
         """Return the unified model catalog with sizes, licenses, variants, and install state."""
-        models_dir = resolve_models_dir()
+        models_dir = resolve_active_model_folder()
         try:
             probe = models_dir if models_dir.exists() else models_dir.parent
             while not probe.exists() and probe.parent != probe:
@@ -984,7 +989,7 @@ class ModelManager:
                     }
                 return self.start_engine_install(spec.engine_id)
 
-            models_dir = resolve_models_dir()
+            models_dir = resolve_active_model_folder()
             check_disk_space(models_dir, spec.size_bytes + runtime_extra_bytes)
 
             self._cancel_event.clear()
@@ -1080,7 +1085,7 @@ class ModelManager:
         if is_offline_mode():
             raise RuntimeError("Strict Offline Mode is enabled; downloads are blocked.")
 
-        models_dir = resolve_models_dir()
+        models_dir = resolve_active_model_folder()
         check_disk_space(models_dir, spec.size_bytes)
 
         if spec.id == "kokoro-82m":
@@ -1115,7 +1120,7 @@ class ModelManager:
 
         if spec.id == "supertonic-3":
             target = resolve_supertonic_cache_dir()
-            models_root = resolve_models_dir().resolve()
+            models_root = resolve_active_model_folder().resolve()
             resolved = target.resolve()
             if resolved.exists() and (resolved == models_root or models_root in resolved.parents):
                 shutil.rmtree(resolved)
@@ -1169,7 +1174,7 @@ class ModelManager:
                 "but 'git' was not found on PATH."
             )
 
-        check_disk_space(resolve_models_dir(), 500_000_000)
+        check_disk_space(resolve_active_model_folder(), 500_000_000)
         cmd = resolve_installer_command(packages)
         return packages, cmd
 

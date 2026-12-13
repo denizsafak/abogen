@@ -47,18 +47,25 @@ def _configure_huggingface_env() -> None:
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
     try:
-        from pathlib import Path
         from abogen.domain.model_paths import resolve_supertonic_cache_dir
-        from abogen.utils import get_huggingface_home, get_user_settings_dir, load_config
+        from abogen.utils import get_huggingface_home, load_config
 
+        explicit_app = bool(os.environ.get("ABOGEN_HF_HOME", "").strip())
+        env_hf = os.environ.get("HF_HOME", "").strip()
+        auto_hf = os.environ.get("ABOGEN_HF_HOME_AUTO", "").strip()
+        explicit_hf = bool(env_hf and env_hf != auto_hf)
         hf_home = get_huggingface_home()
         hub_cache = os.path.join(hf_home, "hub")
         os.environ["HF_HOME"] = hf_home
         os.environ["HF_HUB_CACHE"] = hub_cache
         os.environ["HUGGINGFACE_HUB_CACHE"] = hub_cache
         os.environ["TRANSFORMERS_CACHE"] = hub_cache
+        if not explicit_app and not explicit_hf:
+            # Remember the value Abogen chose so a models folder change can
+            # move the cache without treating its own value as a user override.
+            os.environ["ABOGEN_HF_HOME_AUTO"] = hf_home
         os.environ.setdefault("HF_XET_CACHE", os.path.join(hf_home, "xet"))
-        supertonic_dir = resolve_supertonic_cache_dir(Path(get_user_settings_dir()))
+        supertonic_dir = resolve_supertonic_cache_dir()
         os.environ.setdefault("SUPERTONIC_CACHE_DIR", str(supertonic_dir))
 
         cfg = load_config() or {}

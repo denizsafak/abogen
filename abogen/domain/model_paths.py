@@ -92,18 +92,47 @@ def resolve_settings_dir() -> Path:
     return path.resolve()
 
 
-def resolve_hf_home(settings_dir: Optional[Path] = None) -> Path:
-    """Return the canonical Hugging Face home directory for Abogen."""
+def _explicit_hf_home_override() -> Optional[Path]:
+    """Return a user-set Hugging Face home override, if one exists.
+
+    ``ABOGEN_HF_HOME_AUTO`` records the value Abogen itself wrote. A matching
+    ``HF_HOME`` is therefore an automatic choice, not a user override, and may
+    be moved when the models folder changes.
+    """
     explicit_app = os.environ.get("ABOGEN_HF_HOME", "").strip()
     if explicit_app:
-        return Path(explicit_app).expanduser()
+        try:
+            return Path(explicit_app).expanduser()
+        except (OSError, ValueError):
+            return None
     env_hf = os.environ.get("HF_HOME", "").strip()
     auto_hf = os.environ.get("ABOGEN_HF_HOME_AUTO", "").strip()
     if env_hf and env_hf != auto_hf:
-        return Path(env_hf).expanduser()
+        try:
+            return Path(env_hf).expanduser()
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def resolve_hf_home(settings_dir: Optional[Path] = None) -> Path:
+    """Return the canonical Hugging Face home directory for Abogen.
+
+    A configured models folder wins when no explicit Hugging Face override is
+    present, so downloads and caches land on the drive the user chose. Passing
+    ``settings_dir`` explicitly keeps the historical ``<settings>/huggingface``
+    location for callers that need the settings-local cache.
+    """
+    override = _explicit_hf_home_override()
+    if override is not None:
+        return override
 
     if settings_dir is not None:
         return Path(settings_dir).expanduser() / "huggingface"
+
+    folder = configured_model_folder()
+    if folder is not None:
+        return folder / "huggingface"
 
     env_settings = os.environ.get("ABOGEN_SETTINGS_DIR", "").strip()
     if env_settings:
@@ -153,11 +182,17 @@ def iter_hf_hub_cache_dirs(settings_dir: Optional[Path] = None) -> List[Path]:
     """Return ordered candidate Hugging Face Hub cache directories (canonical + legacy)."""
     canonical_hub = resolve_hf_hub_cache(settings_dir)
     hf_home = resolve_hf_home(settings_dir)
-    candidates: List[Path] = [
-        canonical_hub,
-        hf_home / "hub",
-        *_standard_user_hf_hub_dirs(),
-    ]
+    candidates: List[Path] = []
+    folder = configured_model_folder()
+    if folder is not None:
+        candidates.append(folder / "huggingface" / "hub")
+    candidates.extend(
+        [
+            canonical_hub,
+            hf_home / "hub",
+            *_standard_user_hf_hub_dirs(),
+        ]
+    )
     # Also include <settings_dir>/huggingface/hub explicitly even when HF_HOME was overridden
     if settings_dir is not None:
         candidates.append(Path(settings_dir).expanduser() / "huggingface" / "hub")
@@ -272,6 +307,9 @@ def is_supertonic_dir_populated(path: Path) -> bool:
 def iter_supertonic_cache_dirs(settings_dir: Optional[Path] = None) -> List[Path]:
     """Return ordered candidate directories for Supertonic models (canonical + legacy)."""
     candidates: List[Path] = []
+    folder = configured_model_folder()
+    if folder is not None:
+        candidates.append(folder / "huggingface" / "supertonic")
     env_dir = os.environ.get("SUPERTONIC_CACHE_DIR", "").strip()
     if env_dir:
         candidates.append(Path(env_dir).expanduser())
@@ -323,7 +361,32 @@ def resolve_supertonic_cache_dir(settings_dir: Optional[Path] = None) -> Path:
 
 def resolve_models_dir(settings_dir: Optional[Path] = None) -> Path:
     """Return the unified models root shared by Web UI, CLI, and legacy PyQt."""
+    if settings_dir is None:
+        folder = configured_model_folder()
+        if folder is not None:
+            return folder
     return resolve_hf_home(settings_dir)
+
+
+def sync_hf_env_for_active_folder() -> Path:
+    """Point Hugging Face environment variables at the active models folder.
+
+    Automatic values Abogen wrote itself (``ABOGEN_HF_HOME_AUTO``) may be
+    replaced when the models folder changes. An explicit ``ABOGEN_HF_HOME`` or
+    an external non-automatic ``HF_HOME`` is always respected and returned
+    unchanged.
+    """
+    hf_home = resolve_hf_home()
+    override = _explicit_hf_home_override()
+    if override is not None:
+        return override
+    hub_cache = hf_home / "hub"
+    os.environ["HF_HOME"] = str(hf_home)
+    os.environ["HF_HUB_CACHE"] = str(hub_cache)
+    os.environ["HUGGINGFACE_HUB_CACHE"] = str(hub_cache)
+    os.environ["TRANSFORMERS_CACHE"] = str(hub_cache)
+    os.environ["ABOGEN_HF_HOME_AUTO"] = str(hf_home)
+    return hf_home
 
 
 # -- Configurable model storage folders -------------------------------
@@ -389,6 +452,29 @@ def _configured_folder_paths(config: Dict[str, Any]) -> List[Path]:
     return _dedupe_paths(folders)
 
 
+def configured_model_folder() -> Optional[Path]:
+    """Return the folder configured in ``config.json``, if any."""
+    return _configured_model_folder(_read_model_storage_config())
+
+
+def has_configured_model_folder() -> bool:
+    """Return True when the user configured a model storage folder."""
+    return configured_model_folder() is not None
+
+
+def _configured_model_folder(config: Dict[str, Any]) -> Optional[Path]:
+    active = config.get(ACTIVE_MODEL_FOLDER_KEY)
+    if isinstance(active, str) and active.strip():
+        try:
+            return Path(active.strip()).expanduser()
+        except (OSError, ValueError):
+            pass
+    folders = _configured_folder_paths(config)
+    if folders:
+        return folders[0]
+    return None
+
+
 def load_configured_model_folders() -> List[Path]:
     """Return every configured model storage folder.
 
@@ -403,16 +489,9 @@ def load_configured_model_folders() -> List[Path]:
 
 def resolve_active_model_folder() -> Path:
     """Return the folder new model and runtime installs should go to."""
-    config = _read_model_storage_config()
-    active = config.get(ACTIVE_MODEL_FOLDER_KEY)
-    if isinstance(active, str) and active.strip():
-        try:
-            return Path(active.strip()).expanduser()
-        except (OSError, ValueError):
-            pass
-    folders = _configured_folder_paths(config)
-    if folders:
-        return folders[0]
+    folder = configured_model_folder()
+    if folder is not None:
+        return folder
     return resolve_hf_home()
 
 
@@ -631,9 +710,11 @@ __all__ = [
     "KOKORO_REPO_ID",
     "KOKORO_REPO_REVISION",
     "MODEL_FOLDERS_KEY",
+    "configured_model_folder",
     "find_cached_hf_file",
     "find_cached_supertonic_dir",
     "format_size_bytes",
+    "has_configured_model_folder",
     "is_supertonic_dir_populated",
     "iter_hf_hub_cache_dirs",
     "iter_supertonic_cache_dirs",
@@ -644,5 +725,6 @@ __all__ = [
     "resolve_models_dir",
     "resolve_runtimes_dir",
     "resolve_supertonic_cache_dir",
+    "sync_hf_env_for_active_folder",
     "validate_model_folder",
 ]

@@ -37,6 +37,7 @@ from abogen.domain.model_paths import (
     find_cached_hf_file,
     find_cached_supertonic_dir,
     format_size_bytes,
+    iter_hf_hub_cache_dirs,
     iter_supertonic_cache_dirs,
     load_configured_model_folders,
     resolve_active_model_folder,
@@ -303,31 +304,31 @@ def _copy_tree_dereferenced(source: Path, destination: Path) -> None:
 
 def _find_hf_snapshot(repo_id: str, revision: Optional[str]) -> Optional[Path]:
     """Return an existing Hugging Face snapshot directory without network."""
-    cache = resolve_hf_hub_cache()
-    repo_dir = cache / f"models--{repo_id.replace('/', '--')}"
-    if not repo_dir.is_dir():
-        return None
-    snapshots = repo_dir / "snapshots"
-    if not snapshots.is_dir():
-        return None
-    candidates: List[Path] = []
-    if revision:
-        candidates.append(snapshots / revision)
-    ref = repo_dir / "refs" / "main"
-    if ref.is_file():
-        try:
-            candidates.append(snapshots / ref.read_text(encoding="utf-8").strip())
-        except OSError:
-            pass
-    candidates.extend(sorted((p for p in snapshots.iterdir() if p.is_dir()), reverse=True))
-    for candidate in candidates:
-        try:
-            if candidate.is_dir() and any(candidate.iterdir()):
-                # Refuse empty snapshot shells that Hugging Face leaves behind.
-                if any(child.is_file() for child in candidate.rglob("*") if child.is_file()):
-                    return candidate
-        except OSError:
+    for cache in iter_hf_hub_cache_dirs():
+        repo_dir = cache / f"models--{repo_id.replace('/', '--')}"
+        if not repo_dir.is_dir():
             continue
+        snapshots = repo_dir / "snapshots"
+        if not snapshots.is_dir():
+            continue
+        candidates: List[Path] = []
+        if revision:
+            candidates.append(snapshots / revision)
+        ref = repo_dir / "refs" / "main"
+        if ref.is_file():
+            try:
+                candidates.append(snapshots / ref.read_text(encoding="utf-8").strip())
+            except OSError:
+                pass
+        candidates.extend(sorted((p for p in snapshots.iterdir() if p.is_dir()), reverse=True))
+        for candidate in candidates:
+            try:
+                if candidate.is_dir() and any(candidate.iterdir()):
+                    # Refuse empty snapshot shells that Hugging Face leaves behind.
+                    if any(child.is_file() for child in candidate.rglob("*") if child.is_file()):
+                        return candidate
+            except OSError:
+                continue
     return None
 
 

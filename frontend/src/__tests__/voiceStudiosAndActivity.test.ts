@@ -25,13 +25,36 @@ test("TagPromptInput supports choices-only mode, exclusive groups, an anchored p
   const freeTextBranch = sliceBetween(
     source,
     'mode === "free_text" ? (',
-    ") : tokens.length === 0 ? (",
+    ") : (",
   );
   assert.ok(freeTextBranch.includes("<Textarea"), "free text keeps the editable textarea");
   assert.equal(
     source.match(/<Textarea\b/g)?.length,
     1,
     "the only textarea is the free-text one",
+  );
+
+  // Choices-only shows every attribute group inline instead of hiding them
+  // behind the Add attribute popover.
+  assert.ok(source.includes("inlineAttributeGroups"), "choices-only renders groups inline");
+  assert.ok(
+    source.includes('{mode === "free_text" && ('),
+    "the Add attribute popover stays for free text only",
+  );
+  const inlineGroups = sliceBetween(
+    source,
+    "const inlineAttributeGroups = (",
+    "return (\n    <div ref={rootRef}",
+  );
+  assert.ok(inlineGroups.includes("Object.entries(groups)"), "every group is listed");
+  assert.ok(inlineGroups.includes("groupLabels?.[group] || group"), "groups carry labels");
+  assert.ok(inlineGroups.includes("aria-pressed={active}"), "chips expose their pressed state");
+  assert.ok(inlineGroups.includes("addToken(token)"), "clicking a chip adds or toggles it");
+  assert.ok(source.includes("attributeChipClass"), "active chips share one highlight style");
+  assert.equal(
+    source.includes("Pick attributes from Add attribute"),
+    false,
+    "choices-only no longer points at a hidden Add attribute button",
   );
 
   // Exclusive groups swap the previous pick inside the same category.
@@ -152,13 +175,17 @@ test("ModelVoiceClonerModal keeps the audio guides and VoiceCatalog owns clone r
   }
 });
 
-test("ActivityPage renders notification cards, a top-right dismiss, grouped lists, kind filters, and Clear finished", () => {
+test("ActivityPage renders notification cards, a top-right copy and dismiss, grouped lists, kind filters, and Clear", () => {
   const source = readSrc("pages/ActivityPage.tsx");
 
   assert.ok(source.includes("function ActivityCard("), "cards are a dedicated component");
   assert.ok(
-    source.includes('className="absolute right-2 top-2 h-7 w-7 text-[var(--c-ink-3)]"'),
-    "the dismiss button is pinned to the top right",
+    source.includes('className="absolute right-2 top-2 flex items-center gap-0.5"'),
+    "copy and dismiss share the top-right cluster",
+  );
+  assert.ok(
+    source.includes('className="h-7 w-7 text-[var(--c-ink-3)]"'),
+    "the dismiss button uses the compact top-right sizing",
   );
   assert.ok(source.includes('aria-label={`Dismiss ${item.title}`}'), "dismiss is labelled per card");
   assert.ok(source.includes("<X className=\"h-3.5 w-3.5\" />"), "dismiss uses an X icon");
@@ -174,19 +201,23 @@ test("ActivityPage renders notification cards, a top-right dismiss, grouped list
   assert.ok(source.includes("if (!item.active) {"), "finished cards skip the confirmation");
   assert.ok(source.includes("dismissWithExit"), "cards animate out before removal");
 
-  // Grouped sections.
+  // Grouped sections: all finished states share the Earlier group.
   assert.ok(source.includes('title="Running"'), "Running group exists");
-  assert.ok(source.includes('title="Needs attention"'), "Needs attention group exists");
+  assert.ok(!source.includes('title="Needs attention"'), "no Needs attention group");
   assert.ok(source.includes('title="Earlier"'), "Earlier group exists");
-  assert.ok(source.includes("Needs your input"), "attention cards explain the state");
+  assert.ok(source.includes("item.state === \"failed\""), "failed items join the Earlier group");
+  assert.ok(source.includes("item.state === \"needs_attention\""), "needs-attention items join the Earlier group");
+  assert.ok(source.includes("failureCause(item)"), "failure cause is rendered plainly");
+  assert.ok(!source.includes("Could not finish"), "no colored failure banner remains");
+  assert.ok(!source.includes("Needs your input"), "no attention banner remains");
 
   // Kind filters and bulk clear.
   assert.ok(source.includes('ariaLabel="Activity kinds"'), "kind filter tabs are labelled");
   for (const label of ["Books", "Models", "Voices", "System"]) {
     assert.ok(source.includes(`label: \`${label} (`), `${label} filter exists`);
   }
-  assert.ok(source.includes("Clear finished"), "Clear finished action exists");
-  assert.ok(source.includes("api.clearActivity()"), "Clear finished clears the registry");
+  assert.ok(source.includes("Cleared activity."), "Clear shows the activity toast");
+  assert.ok(source.includes("api.clearActivity()"), "Clear clears the registry");
 });
 
 test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a calm two-row toolbar", () => {
@@ -218,7 +249,7 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
   assert.ok(!/>\s*Refresh\s*</.test(refreshBlock), "no visible Refresh text label");
 
   // Two-row toolbar: Row 1 has wrapped full-label tabs and contextual Add provider;
-  // Row 2 has plain-text install-state switch on left, Search + Filters popover on right.
+  // Row 2 has Search plus a single Filters popover holding status and capability.
   assert.equal(
     source.match(/<UnderlineTabs\b/g)?.length,
     1,
@@ -237,8 +268,31 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
     "Add provider only appears on the API Providers tab",
   );
   assert.ok(
-    source.includes('aria-label="Filter engines by install state"'),
-    "text-style install state switch is present",
+    !source.includes('role="group"'),
+    "the inline install-state button group is gone from the toolbar",
+  );
+  const filtersPopover = sliceBetween(source, 'ariaLabel="Model filters"', "</Popover>");
+  assert.ok(
+    filtersPopover.includes('ariaLabel="Filter engines by install state"'),
+    "the Filters popover holds the install-state dropdown",
+  );
+  assert.ok(
+    filtersPopover.includes("options={INSTALL_FILTERS}") &&
+      filtersPopover.includes("options={CAPABILITY_FILTERS}"),
+    "the Filters popover holds both status and capability dropdowns",
+  );
+  assert.equal(
+    source.match(/Filter engines by install state/g)?.length,
+    1,
+    "install-state filtering lives only inside the Filters popover",
+  );
+  assert.ok(
+    source.includes("{apiProviders.length}/{totalApiProviderCount}"),
+    "the API providers tab counts configured providers against every listed provider",
+  );
+  assert.ok(
+    !source.includes("One row per engine."),
+    "the local tab no longer carries a helper description row",
   );
   assert.ok(
     source.includes('ariaLabel="Model filters"'),
@@ -270,28 +324,22 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
   );
 });
 
-test("EngineDialog uses radio cards and a guided step list without checkbox multi-select", () => {
+test("EngineDialog uses a simple variant list without radio wizard steps or checkbox multi-select", () => {
   const source = readSrc("components/models/EngineDialog.tsx");
 
-  assert.ok(source.includes("RadioCardGroup"), "radio cards are imported and rendered");
+  assert.ok(!source.includes("RadioCardGroup"), "old radio wizard group is removed");
   assert.ok(
-    source.includes('ariaLabel="Choose a model to set up"'),
-    "the model choice is an accessible radio group",
+    !source.includes('Section title="Setup steps"'),
+    "old guided setup step checklist is removed",
   );
-  assert.ok(
-    source.includes('Section title="Setup steps"'),
-    "the guided setup step list has its own section",
-  );
-  assert.ok(source.includes("SetupStepRow"), "steps render through one shared row");
-  assert.ok(source.includes("computeSetupPlan"), "the guided plan is computed once");
-  assert.ok(source.includes("plan.steps"), "the plan drives the step list");
-  assert.ok(
-    source.includes("guided flow") || source.includes("guided"),
-    "the dialog documents its guided flow",
-  );
+  assert.ok(!source.includes("SetupStepRow"), "old SetupStepRow is removed");
   assert.ok(!source.includes("Checkbox"), "no checkbox multi-select remains");
   assert.ok(
-    source.includes("single choice"),
-    "the setup flow states that the model choice is single-select",
+    source.includes("onLicenseRequired"),
+    "license acceptance is delegated to a separate modal after Install",
+  );
+  assert.ok(
+    source.includes("onClose()"),
+    "dialog closes when starting an installation",
   );
 });

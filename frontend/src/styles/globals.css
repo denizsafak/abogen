@@ -441,6 +441,9 @@ input[type="range"].ds-slider,
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
   height: 20px;
   background: transparent;
   cursor: pointer;

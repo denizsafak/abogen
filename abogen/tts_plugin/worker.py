@@ -578,10 +578,15 @@ def _watchdog_loop(state: "[WorkerState]", expected_ppid: int, direct: bool, sto
 def _install_parent_guard(state: "[WorkerState]"):
     """Tie this worker's lifetime to the process that spawned it.
 
-    Covers a frozen main process, a crashed main process and SIGKILL of the
-    parent (the kernel delivers SIGTERM through prctl on Linux). The watchdog
-    thread is the portable fallback for platforms without parent death
-    signals.
+    The watchdog thread polls the real parent process (``ABOGEN_PARENT_PID``
+    or ``getppid()``), which detects a frozen main process, a crashed main
+    process and SIGKILL of the parent.
+
+    Do not use Linux ``PR_SET_PDEATHSIG`` here: the kernel ties that signal to
+    the spawning *thread*, not the parent process. Servers such as FastAPI run
+    sync endpoints on anyio worker threads that expire after a short idle
+    period, so the kernel would send SIGTERM to this worker as soon as that
+    request thread exits, long before the parent process is gone.
     """
     import signal
     import threading
@@ -589,9 +594,8 @@ def _install_parent_guard(state: "[WorkerState]"):
     explicit = _explicit_parent_pid()
     expected_ppid = _expected_parent_pid()
     direct = explicit <= 0
-    _set_pdeathsig(signal.SIGTERM)
     if expected_ppid > 0 and not _parent_alive(expected_ppid, direct):
-        # The parent died between spawning us and arming the death signal.
+        # The parent died before we could start the watchdog.
         with contextlib.suppress(Exception):
             state.unload()
         os._exit(0)

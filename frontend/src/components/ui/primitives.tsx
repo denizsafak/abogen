@@ -1227,7 +1227,7 @@ export function Slider({
       disabled={disabled}
       onChange={handleChange}
       onInput={handleInput}
-      className={cn("ds-slider", className)}
+      className={cn("ds-slider block w-full min-w-0", className)}
       style={
         { ...propsStyle, "--slider-fill": `${fillPercent}%` } as React.CSSProperties
       }

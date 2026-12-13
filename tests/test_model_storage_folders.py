@@ -7,7 +7,9 @@ no real model weights are involved.
 from __future__ import annotations
 
 import json
+import shutil
 import threading
+from collections import namedtuple
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -28,10 +30,10 @@ from abogen.application.engines.runtime_manager import (
     HardwareReport,
     RuntimeManager,
 )
-from abogen.application.engines.service import EngineService
+from abogen.application.engines.service import LOCK_REASON, EngineService
 from abogen.application.settings_service import SettingsService
 from abogen.domain.engine_manifest import get_engine, get_variant
-from abogen.domain.model_paths import validate_model_folder
+from abogen.domain.model_paths import format_size_bytes, validate_model_folder
 
 VARIANT_ID = "pocket-tts-b6369a24"
 TOKEN = "storage-test-token-0123456789abcdef"
@@ -42,9 +44,16 @@ def isolated_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Keep settings and Hugging Face homes inside the test folder."""
     settings = tmp_path / "settings"
     settings.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf" / "hub"))
+    # Mark the test cache as an automatic value so a configured models folder
+    # can take precedence, exactly like the bootstrap does in a real process.
+    monkeypatch.setenv("ABOGEN_HF_HOME_AUTO", str(tmp_path / "hf"))
+    monkeypatch.delenv("ABOGEN_HF_HOME", raising=False)
     monkeypatch.delenv("ABOGEN_RUNTIMES_DIR", raising=False)
     return settings
 
@@ -137,8 +146,61 @@ def test_install_into_chosen_folder_is_symlink_free_and_recorded(
     assert state.to_dict()["storage_folder"] == str(folder.resolve())
 
 
-def test_storage_folder_management_and_catalog(tmp_path: Path) -> None:
+def test_single_storage_folder_setup_succeeds_with_no_models(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
     store = _store(tmp_path)
+    runtime = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=store.models_dir,
+        hardware=_hardware(tmp_path),
+    )
+    values: Dict[str, Any] = {}
+    service = EngineService(
+        model_store=store,
+        runtime_manager=runtime,
+        settings_provider=lambda: dict(values),
+        settings_updater=lambda patch: values.update(patch),
+    )
+
+    listed = service.list_storage_folders()
+    assert listed["folder"] is None
+    assert listed["folders"] == []
+    assert listed["model_storage_configured"] is False
+    assert listed["locked"] is False
+    assert listed["installed_model_count"] == 0
+    assert listed["lock_reason"] == ""
+    assert listed["disk_free_bytes"] > 0
+
+    folder = tmp_path / "first drive"
+    chosen = service.set_active_storage_folder(str(folder))
+    assert chosen["ok"] is True
+    assert chosen["locked"] is False
+    assert chosen["folders"] == [str(folder.resolve())]
+    assert values["model_folders"] == [str(folder.resolve())]
+    assert values["active_model_folder"] == str(folder.resolve())
+    assert values["model_storage_configured"] is True
+
+    listed = service.list_storage_folders()
+    assert listed["folder"] is not None
+    assert listed["folder"]["path"] == str(folder.resolve())
+    assert len(listed["folders"]) == 1
+    assert listed["active_model_folder"] == str(folder.resolve())
+    assert listed["model_storage_configured"] is True
+    assert listed["locked"] is False
+
+    catalog = service.catalog()
+    assert catalog["active_model_folder"] == str(folder.resolve())
+    assert catalog["model_storage_configured"] is True
+    assert catalog["storage_folders"] == [str(folder.resolve())]
+    assert catalog["models"]
+    assert all("storage_folder" in item for item in catalog["models"])
+
+
+def test_changing_storage_folder_is_locked_until_models_are_removed(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    store = _store(tmp_path, downloader=_symlink_downloader(tmp_path))
     runtime = RuntimeManager(
         runtimes_dir=tmp_path / "runtimes",
         models_dir=store.models_dir,
@@ -154,41 +216,131 @@ def test_storage_folder_management_and_catalog(tmp_path: Path) -> None:
 
     first = tmp_path / "first drive"
     second = tmp_path / "second-drive"
-    listed = service.list_storage_folders()
-    assert listed["folders"] == []
-    assert listed["model_storage_configured"] is False
+    assert service.set_active_storage_folder(str(first))["ok"] is True
+    store.install(VARIANT_ID, target_folder=first)
 
-    added = service.add_storage_folder(str(first))
-    assert added["ok"] is True
-    assert values["model_folders"] == [str(first.resolve())]
+    locked, count = service.has_installed_models()
+    assert locked is True
+    assert count >= 1
+    assert service.list_storage_folders()["locked"] is True
+    assert service.list_storage_folders()["lock_reason"] == LOCK_REASON
+
+    rejected = service.set_active_storage_folder(str(second))
+    assert rejected["ok"] is False
+    assert rejected["locked"] is True
+    assert rejected["message"] == LOCK_REASON
     assert values["active_model_folder"] == str(first.resolve())
-    assert values["model_storage_configured"] is True
+    assert values["model_folders"] == [str(first.resolve())]
 
-    service.add_storage_folder(str(second))
+    removed = service.remove_variant(VARIANT_ID)
+    assert removed["removed"] is True
+    assert service.has_installed_models() == (False, 0)
+    assert service.list_storage_folders()["locked"] is False
+
     switched = service.set_active_storage_folder(str(second))
     assert switched["ok"] is True
-    assert values["active_model_folder"] == str(second.resolve())
-
-    catalog = service.catalog()
-    assert catalog["active_model_folder"] == str(second.resolve())
-    assert catalog["model_storage_configured"] is True
-    assert str(second.resolve()) in catalog["storage_folders"]
-    assert catalog["models"]
-    assert all("storage_folder" in item for item in catalog["models"])
-
-    marker = first / "keep-me.bin"
-    marker.write_bytes(b"user data")
-    removed = service.remove_storage_folder(str(first))
-    assert removed["ok"] is True
     assert values["model_folders"] == [str(second.resolve())]
-    assert marker.exists(), "removing a storage folder must never delete files"
-    assert service.list_storage_folders()["model_storage_configured"] is True
+    assert values["active_model_folder"] == str(second.resolve())
+    assert second.exists(), "switching folders must not create or delete user data"
 
-    service.remove_storage_folder(str(second))
-    assert values["model_folders"] == []
-    assert values["active_model_folder"] == ""
-    assert values["model_storage_configured"] is False
-    assert second.exists(), "the folder itself is left on disk"
+
+def test_installed_runtime_locks_the_storage_folder(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    runtime = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=store.models_dir,
+        hardware=_hardware(tmp_path),
+    )
+    values: Dict[str, Any] = {}
+    service = EngineService(
+        model_store=store,
+        runtime_manager=runtime,
+        settings_provider=lambda: dict(values),
+        settings_updater=lambda patch: values.update(patch),
+    )
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    service.set_active_storage_folder(str(first))
+
+    engine = get_engine("pocket_tts")
+    root = runtime.runtime_dir("pocket_tts")
+    python = runtime._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/usr/bin/env python\n", encoding="utf-8")
+    runtime.marker_path("pocket_tts").write_text(
+        json.dumps(
+            {
+                "engine_id": "pocket_tts",
+                "engine_version": engine.version if engine is not None else "",
+                "python_path": str(python),
+                "python_version": "3.12",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert service.has_installed_models()[0] is True
+    rejected = service.set_active_storage_folder(str(second))
+    assert rejected["locked"] is True
+    assert values["active_model_folder"] == str(first.resolve())
+
+    assert service.remove_runtime("pocket_tts")["removed"] is True
+    assert service.has_installed_models() == (False, 0)
+    assert service.set_active_storage_folder(str(second))["ok"] is True
+
+
+def test_catalog_and_storage_report_the_active_folder_disk(
+    tmp_path: Path, isolated_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active = tmp_path / "external-drive"
+    active.mkdir()
+    _write_settings_config(
+        isolated_storage,
+        model_folders=[str(active)],
+        active_model_folder=str(active),
+        model_storage_configured=True,
+    )
+    holder = {"active_free": 262_000_000_000, "settings_free": 32_100_000_000}
+    Usage = namedtuple("Usage", "total used free")
+
+    def fake_disk_usage(path: Any) -> Any:
+        text = str(path)
+        if text == str(active) or text.startswith(str(active) + "/"):
+            return Usage(0, 0, holder["active_free"])
+        return Usage(0, 0, holder["settings_free"])
+
+    monkeypatch.setattr(shutil, "disk_usage", fake_disk_usage)
+
+    store = _store(tmp_path)
+    runtime = RuntimeManager(runtimes_dir=tmp_path / "runtimes")
+    values: Dict[str, Any] = {
+        "model_folders": [str(active)],
+        "active_model_folder": str(active),
+        "model_storage_configured": True,
+    }
+    service = EngineService(
+        model_store=store,
+        runtime_manager=runtime,
+        settings_provider=lambda: dict(values),
+        settings_updater=lambda patch: values.update(patch),
+    )
+
+    catalog = service.catalog(refresh=True)
+    assert catalog["disk_free_bytes"] == holder["active_free"]
+    assert catalog["disk_free_label"] == format_size_bytes(holder["active_free"])
+    assert catalog["hardware"]["disk_free_bytes"] == holder["active_free"]
+
+    listed = service.list_storage_folders()
+    assert listed["disk_free_bytes"] == holder["active_free"]
+    assert listed["disk_free_label"] == format_size_bytes(holder["active_free"])
+    assert listed["folder"]["free_bytes"] == holder["active_free"]
+
+    # The runtime report is cached for expensive hardware details but its disk
+    # fields are always re-read, so installs and removals show up immediately.
+    assert runtime.hardware().disk_free_bytes == holder["active_free"]
+    holder["active_free"] = 111_000_000_000
+    assert runtime.hardware().disk_free_bytes == holder["active_free"]
+    assert service.catalog(refresh=True)["disk_free_bytes"] == holder["active_free"]
 
 
 def test_move_variant_copies_verifies_switches_and_cleans_old(
@@ -344,7 +496,16 @@ def _make_remote_runtime(
     return runtime, backing
 
 
-def test_remote_mode_storage_paths_are_jailed(tmp_path: Path) -> None:
+def test_remote_mode_storage_paths_are_jailed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.model_store import reset_model_store
+    from abogen.application.engines.runtime_manager import reset_runtime_manager
+
+    # The HTTP runtime resolves the process-wide store and runtime lazily; a
+    # previous test may have populated them from the host configuration.
+    reset_model_store()
+    reset_runtime_manager()
     runtime, backing = _make_remote_runtime(tmp_path)
     app = create_api_app(runtime, static_dir=tmp_path / "no_static")
     outside = tmp_path / "outside-drive"
@@ -355,24 +516,11 @@ def test_remote_mode_storage_paths_are_jailed(tmp_path: Path) -> None:
             client.cookies.set("abogen_session", derive_session_value(TOKEN))
             headers = {"X-Abogen-Client": "1"}
 
-            denied = client.post(
-                "/api/models/storage/folders",
-                json={"path": str(outside)},
-                headers=headers,
-            )
-            assert denied.status_code == 403
-
-            allowed = client.post(
-                "/api/models/storage/folders",
-                json={"path": str(inside)},
-                headers=headers,
-            )
-            assert allowed.status_code == 200
-            assert allowed.json()["folder"] == str(inside.resolve())
-
             listed = client.get("/api/models/storage")
             assert listed.status_code == 200
-            assert listed.json()["active_model_folder"] == str(inside.resolve())
+            assert listed.json()["folder"] is None
+            assert listed.json()["folders"] == []
+            assert listed.json()["locked"] is False
 
             denied_active = client.put(
                 "/api/models/storage/active",
@@ -381,20 +529,53 @@ def test_remote_mode_storage_paths_are_jailed(tmp_path: Path) -> None:
             )
             assert denied_active.status_code == 403
 
-            denied_remove = client.request(
-                "DELETE",
-                "/api/models/storage/folders",
-                json={"path": str(outside)},
+            allowed = client.put(
+                "/api/models/storage/active",
+                json={"path": str(inside)},
                 headers=headers,
             )
-            assert denied_remove.status_code == 403
+            assert allowed.status_code == 200
+            assert allowed.json()["folder"] == str(inside.resolve())
+            assert allowed.json()["folders"] == [str(inside.resolve())]
+            assert allowed.json()["locked"] is False
 
-            denied_move = client.post(
-                "/api/models/storage/move",
-                json={"variant_id": VARIANT_ID, "target_folder": str(outside)},
+            listed = client.get("/api/models/storage")
+            assert listed.status_code == 200
+            assert listed.json()["active_model_folder"] == str(inside.resolve())
+            assert listed.json()["model_storage_configured"] is True
+            assert len(listed.json()["folders"]) == 1
+
+            # The multi-folder API surface is gone, not deprecated.
+            for method, path, payload in (
+                ("POST", "/api/models/storage/folders", {"path": str(inside)}),
+                ("DELETE", "/api/models/storage/folders", {"path": str(inside)}),
+                ("POST", "/api/models/storage/move", {}),
+            ):
+                response = client.request(method, path, json=payload, headers=headers)
+                assert response.status_code in {404, 405}
+
+            # An installed model or runtime locks the single folder, with a
+            # clear conflict response instead of silently switching storage.
+            monkeypatch.setattr(
+                runtime.engine_service, "has_installed_models", lambda: (True, 1)
+            )
+            other = tmp_path / "uploads" / "other-models"
+            locked = client.put(
+                "/api/models/storage/active",
+                json={"path": str(other)},
                 headers=headers,
             )
-            assert denied_move.status_code == 403
+            assert locked.status_code == 409
+            detail = locked.json()["detail"]
+            assert detail["locked"] is True
+            assert detail["message"] == LOCK_REASON
+
+            same = client.put(
+                "/api/models/storage/active",
+                json={"path": str(inside)},
+                headers=headers,
+            )
+            assert same.status_code == 200
 
             denied_setting = client.patch(
                 "/api/settings",
@@ -405,6 +586,8 @@ def test_remote_mode_storage_paths_are_jailed(tmp_path: Path) -> None:
             assert backing.get("model_folders", []) != [str(outside)]
     finally:
         runtime.close()
+        reset_model_store()
+        reset_runtime_manager()
 
 
 def test_remove_deletes_legacy_supertonic_cache_outside_models_dir(

@@ -243,11 +243,19 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
   assert.ok(source.includes("<Modal"), "the modal is built on the shared Modal");
   assert.ok(source.includes('bodyLayout="fill"'), "the workspace fills the shared modal body");
 
-  // Step-by-step designer flow + Edit-mode navigation
+  // Step-by-step create flow + single-page edit mode.
   assert.ok(
     source.includes('export const DESIGN_STEPS = ["Describe", "Audition", "Save"] as const;'),
-    "the designer uses a 3-step flow",
+    "the designer uses a 3-step create flow",
   );
   assert.ok(source.includes('aria-label="Design steps"'), "design stepper is labelled");
-  assert.ok(source.includes("isEditing && dirty"), "edit mode offers direct Save changes");
+  assert.ok(source.includes("const editView = ("), "edit mode renders one single-page view");
+  assert.ok(source.includes("isEditing ? ("), "the footer swaps to edit actions");
+  assert.ok(source.includes('"Save changes"'), "edit mode offers Save changes");
+  assert.equal(source.includes("Step {step + 1} of"), false, "edit mode has no step counter");
+  assert.equal(
+    /isEditing && dirty/.test(source),
+    false,
+    "edit mode does not gate Save changes behind dirty step logic",
+  );
 });

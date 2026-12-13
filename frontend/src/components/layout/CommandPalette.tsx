@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Library,
@@ -28,6 +29,7 @@ export function CommandPalette({
   onOpenActivity?: () => void;
 }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { resolvedTheme, setTheme } = useTheme();
   const [query, setQuery] = useState("");
 
@@ -57,10 +59,21 @@ export function CommandPalette({
         id: "clear",
         label: STRINGS.library.clearFinished,
         icon: Trash2,
-        run: () => void api.clearFinishedJobs(),
+        run: () => {
+          void Promise.allSettled([
+            api.clearActivity(),
+            api.clearFinishedJobs(),
+          ]).then(() =>
+            Promise.all([
+              queryClient.invalidateQueries({ queryKey: ["activity"] }),
+              queryClient.invalidateQueries({ queryKey: ["activity-summary"] }),
+              queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+            ]),
+          );
+        },
       },
     ],
-    [navigate, onOpenActivity, resolvedTheme, setTheme]
+    [navigate, onOpenActivity, queryClient, resolvedTheme, setTheme]
   );
 
   const filtered = actions.filter((a) =>

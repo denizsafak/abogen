@@ -29,6 +29,16 @@ from abogen.domain.engine_manifest import get_engine, get_variant
 from abogen.domain.model_paths import resolve_hf_hub_cache, resolve_models_dir
 
 
+@pytest.fixture(autouse=True)
+def _isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never read a real user config.json while testing model defaults."""
+    settings = tmp_path / "settings"
+    settings.mkdir(exist_ok=True)
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
+    monkeypatch.delenv("ABOGEN_HF_HOME", raising=False)
+    monkeypatch.delenv("ABOGEN_HF_HOME_AUTO", raising=False)
+
+
 def _make_wav_bytes(duration_s: float = 4.0, sr: int = 24000) -> bytes:
     pcm = (0.2 * np.sin(2.0 * np.pi * 210.0 * np.arange(int(duration_s * sr)) / sr)).astype(np.float32)
     buf = io.BytesIO()
@@ -556,3 +566,35 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
             assert client.delete(f"/api/models/custom/{hf_id}", headers=headers).status_code == 200
     finally:
         runtime.close()
+
+
+def test_chatterbox_mit_needs_no_license_acceptance() -> None:
+    """Permissive MIT weights must install without a clickwrap agreement."""
+    from abogen.application.model_manager import MODEL_CATALOG_SPECS
+
+    engine = get_engine("chatterbox")
+    assert engine is not None
+    assert engine.variants
+    for variant in engine.variants:
+        assert variant.license_name == "MIT (PerTh watermarked)"
+        assert variant.requires_license_acceptance is False
+        assert variant.acceptance_key == ""
+
+    chatterbox_specs = [
+        spec for spec in MODEL_CATALOG_SPECS if spec.engine_id == "chatterbox"
+    ]
+    assert chatterbox_specs
+    for spec in chatterbox_specs:
+        assert spec.requires_license_acceptance is False
+        assert spec.acceptance_key == ""
+
+    # Restrictive, non-commercial, gated and OpenRAIL-M models stay gated.
+    for gated_id in (
+        "supertonic-3",
+        "pocket-tts-b6369a24",
+        "breeze-tts-2-q8",
+        "omnivoice-0.6b",
+    ):
+        spec = next(item for item in MODEL_CATALOG_SPECS if item.id == gated_id)
+        assert spec.requires_license_acceptance is True
+        assert spec.acceptance_key

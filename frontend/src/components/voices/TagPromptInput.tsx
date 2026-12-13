@@ -15,14 +15,17 @@ export type TagPromptMode = "free_text" | "choices_only";
  * `choices_only` hides the textarea entirely (no arbitrary typing) and lets
  * the user compose the prompt from the generated attribute list only, with an
  * exclusive-group mode that swaps any previous pick in the same category.
+ * Every attribute group is shown inline below the selected-tag bar (compact
+ * labelled chip rows) instead of hiding behind an add-attribute popover, so
+ * the whole vocabulary is visible and one click away.
  *
  * The whole control is one focal box: chosen tags and the top-right actions
- * live on the bar inside it, and the attribute picker opens as an anchored
- * popover so the surrounding page never shifts. The picker is fully keyboard
- * navigable (arrow keys move between attributes, Enter adds one, Escape
- * closes only the picker and returns focus to its trigger), and tag removal
- * works from the keyboard both through the labelled remove buttons and with
- * Backspace in an empty prompt field.
+ * live on the bar inside it, while free-text mode opens its attribute picker
+ * as an anchored popover so the surrounding page never shifts. The picker is
+ * fully keyboard navigable (arrow keys move between attributes, Enter adds
+ * one, Escape closes only the picker and returns focus to its trigger), and
+ * tag removal works from the keyboard both through the labelled remove
+ * buttons and with Backspace in an empty prompt field.
  */
 export function TagPromptInput({
   id,
@@ -254,6 +257,52 @@ export function TagPromptInput({
     removeToken(tokens[tokens.length - 1]);
   };
 
+  const attributeChipClass = (active: boolean) =>
+    cn(
+      "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border px-2.5 py-1 text-[11px] transition-colors ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
+      active
+        ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
+        : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
+    );
+
+  const inlineAttributeGroups = (
+    <div className="mt-3 space-y-2.5 border-t border-[var(--c-border)] pt-3">
+      {Object.entries(groups)
+        .filter(([, groupTokens]) => groupTokens.length > 0)
+        .map(([group, groupTokens]) => {
+          const label = groupLabels?.[group] || group;
+          return (
+            <div
+              key={group}
+              role="group"
+              aria-label={label}
+              className="flex flex-col gap-1.5 sm:flex-row sm:items-start"
+            >
+              <span className="w-24 shrink-0 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                {label}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {groupTokens.map((token) => {
+                  const active = tokens.includes(token);
+                  return (
+                    <button
+                      key={token}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => addToken(token)}
+                      className={attributeChipClass(active)}
+                    >
+                      {token}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+    </div>
+  );
+
   return (
     <div ref={rootRef} className="relative space-y-1.5">
       <div
@@ -307,37 +356,38 @@ export function TagPromptInput({
                 {surpriseLabel}
               </Button>
             )}
-            <span ref={triggerRef} className="relative inline-flex">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                aria-expanded={menuOpen}
-                aria-haspopup="dialog"
-                aria-controls={menuOpen ? menuId : undefined}
-                onClick={() => (menuOpen ? closeMenu() : openMenu())}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && menuOpen) {
-                    event.stopPropagation();
-                    event.preventDefault();
-                    closeMenu(true);
-                  }
-                }}
-                className="h-7 min-h-[44px] min-w-[44px] gap-1 px-2 text-[11px] sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
-              >
-                <Plus className="h-3 w-3" aria-hidden="true" />
-                {attributesLabel}
-              </Button>
-
-              {menuOpen && (
-                <div
-                  ref={panelRef}
-                  id={menuId}
-                  role="dialog"
-                  aria-label={attributesLabel}
-                  className="absolute right-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-2rem)] space-y-2 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] p-2.5 motion-reduce:transition-none"
-                  onKeyDown={handlePanelKeyDown}
+            {mode === "free_text" && (
+              <span ref={triggerRef} className="relative inline-flex">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={menuOpen}
+                  aria-haspopup="dialog"
+                  aria-controls={menuOpen ? menuId : undefined}
+                  onClick={() => (menuOpen ? closeMenu() : openMenu())}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && menuOpen) {
+                      event.stopPropagation();
+                      event.preventDefault();
+                      closeMenu(true);
+                    }
+                  }}
+                  className="h-7 min-h-[44px] min-w-[44px] gap-1 px-2 text-[11px] sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
                 >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  {attributesLabel}
+                </Button>
+
+                {menuOpen && (
+                  <div
+                    ref={panelRef}
+                    id={menuId}
+                    role="dialog"
+                    aria-label={attributesLabel}
+                    className="absolute right-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-2rem)] space-y-2 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] p-2.5 motion-reduce:transition-none"
+                    onKeyDown={handlePanelKeyDown}
+                  >
                   <Input
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
@@ -385,8 +435,9 @@ export function TagPromptInput({
                     )}
                   </div>
                 </div>
-              )}
-            </span>
+                )}
+              </span>
+            )}
           </div>
         </div>
 
@@ -429,19 +480,24 @@ export function TagPromptInput({
               Type freely, or type / to insert an attribute
             </p>
           </>
-        ) : tokens.length === 0 ? (
-          <p className="mt-2 text-[13px] text-[var(--c-ink-3)]">
-            {onSurpriseMe
-              ? "Pick attributes from Add attribute or click Surprise me"
-              : "Pick attributes from Add attribute"}
-          </p>
         ) : (
-          <p
-            className="mt-2 truncate text-[11px] text-[var(--c-ink-3)]"
-            title={`Engine text: ${value}`}
-          >
-            Engine text: {value}
-          </p>
+          <>
+            {inlineAttributeGroups}
+            {tokens.length === 0 ? (
+              <p className="mt-2 text-[13px] text-[var(--c-ink-3)]">
+                {onSurpriseMe
+                  ? "Pick attributes below or click Surprise me"
+                  : "Pick attributes below"}
+              </p>
+            ) : (
+              <p
+                className="mt-2 truncate text-[11px] text-[var(--c-ink-3)]"
+                title={`Engine text: ${value}`}
+              >
+                Engine text: {value}
+              </p>
+            )}
+          </>
         )}
       </div>
 

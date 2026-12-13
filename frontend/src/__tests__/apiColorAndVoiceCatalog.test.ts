@@ -274,9 +274,17 @@ test("local engine, model and voice icons use the local token while API icons st
   const models = readSrc("pages/ModelsPage.tsx");
   const audioIcon = models.indexOf("<AudioLines");
   assert.notEqual(audioIcon, -1, "the Models page renders the local engine icon");
+  // Installed engines keep the local token; engines with nothing installed use
+  // the same neutral tone as unconfigured API providers.
+  const audioIconBlock = models.slice(Math.max(0, audioIcon - 400), audioIcon);
   assert.ok(
-    models.slice(Math.max(0, audioIcon - 300), audioIcon).includes("text-[var(--c-local)]"),
-    "the local engine AudioLines icon paints with the local token",
+    audioIconBlock.includes("engine.installed_count > 0 || engine.ready_count > 0"),
+    "the local engine icon is toned by install state",
+  );
+  assert.ok(
+    audioIconBlock.includes('"text-[var(--c-local)]"') &&
+      audioIconBlock.includes('"text-[var(--c-ink-3)]"'),
+    "installed engines use the local token while non-installed engines stay neutral",
   );
   assert.ok(
     models.includes("text-[var(--c-success)]"),

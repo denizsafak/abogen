@@ -175,7 +175,7 @@ behind the first.
 
 The Activity page (`/activity`, left navigation) renders that registry with
 running, needs-attention and history sections, kind filters, copy, details
-with the log, cancel/pause/resume/retry/open/dismiss and "Clear finished".
+with the log, cancel/pause/resume/retry/open/dismiss and "Clear".
 A finish or failure toasts while the user is on another page.
 
 Settings categories are lazy modules under `frontend/src/pages/settings/`
@@ -408,12 +408,14 @@ control-C only stopped the main process.
 
 Fix: `abogen/tts_plugin/worker.py` ties each worker's lifetime to its parent:
 
-- On Linux it calls `prctl(PR_SET_PDEATHSIG, SIGTERM)`, so the kernel signals
-  the worker when the parent dies, including `SIGKILL` of the parent.
-- It also runs a lightweight watchdog thread that checks `ABOGEN_PARENT_PID`
+- It runs a lightweight watchdog thread that checks `ABOGEN_PARENT_PID`
   (passed by `worker_environment`) or the real parent pid every 0.5 seconds.
-  Reparenting, a missing pid or a dead pid ends the worker. This is the
-  portable fallback on platforms without parent-death signals.
+  Reparenting, a missing pid or a dead pid ends the worker, including
+  `SIGKILL` of the parent.
+- It deliberately does not use Linux `prctl(PR_SET_PDEATHSIG)`: the kernel
+  ties that signal to the spawning thread, not the parent process, so a
+  thread-pool server (FastAPI sync endpoints run on short-lived anyio worker
+  threads) would kill its worker as soon as an idle request thread exits.
 - `SIGTERM` and `SIGINT` unload the engine first (dispose, garbage collect,
   drop the CUDA cache) and then exit, so no VRAM is left allocated.
 - Shutdown funnels through the single `_run_cleanups` path: application cleanup
