@@ -205,9 +205,35 @@ def audiobookshelf_folders(payload: AudiobookshelfTestRequest, request: Request)
     return {"folders": folders}
 
 
+@router.get("/llm/status")
+def llm_status(request: Request) -> dict:
+    from abogen.domain.settings_core import llm_state
+
+    return llm_state(_get_runtime(request).settings_service.get_all())
+
+
+def _record_llm_result(
+    runtime: AppRuntime,
+    settings: Dict[str, Any],
+    *,
+    ok: bool,
+    message: str,
+) -> None:
+    from abogen.domain.settings_core import record_llm_test
+
+    try:
+        runtime.settings_service.update(
+            record_llm_test(settings, ok=ok, message=message)
+        )
+    except Exception:
+        # The connection result is useful but must never fail the request.
+        pass
+
+
 @router.post("/llm/models")
 def llm_models(payload: LLMModelsRequest, request: Request) -> dict:
-    settings = _get_runtime(request).settings_service.get_all()
+    runtime = _get_runtime(request)
+    settings = runtime.settings_service.get_all()
     base_url = (payload.base_url or settings.get("llm_base_url") or "").strip()
     if not base_url:
         raise HTTPException(status_code=400, detail="LLM base URL is required")
@@ -225,7 +251,14 @@ def llm_models(payload: LLMModelsRequest, request: Request) -> dict:
     try:
         models = list_models(build_llm_configuration(merged))
     except LLMClientError as exc:
+        _record_llm_result(runtime, merged, ok=False, message=_safe_detail(exc))
         raise HTTPException(status_code=400, detail=_safe_detail(exc)) from exc
+    _record_llm_result(
+        runtime,
+        merged,
+        ok=True,
+        message=f"Connected. {len(models)} model(s) available.",
+    )
     return {"models": models}
 
 
@@ -233,7 +266,8 @@ def llm_models(payload: LLMModelsRequest, request: Request) -> dict:
 def llm_preview(payload: LLMPreviewRequest, request: Request) -> dict:
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="Text is required")
-    settings = _get_runtime(request).settings_service.get_all()
+    runtime = _get_runtime(request)
+    settings = runtime.settings_service.get_all()
     preview_base_url = (payload.base_url or settings.get("llm_base_url") or "").strip()
     if payload.api_key is None:
         _require_saved_secret_origin(
@@ -258,5 +292,12 @@ def llm_preview(payload: LLMPreviewRequest, request: Request) -> dict:
             settings=merged,
         )
     except LLMClientError as exc:
+        _record_llm_result(runtime, merged, ok=False, message=_safe_detail(exc))
         raise HTTPException(status_code=400, detail=_safe_detail(exc)) from exc
+    _record_llm_result(
+        runtime,
+        merged,
+        ok=True,
+        message="The endpoint answered an AI cleanup preview.",
+    )
     return {"text": payload.text, "normalized_text": normalized_text}

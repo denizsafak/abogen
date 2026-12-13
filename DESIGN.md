@@ -63,6 +63,9 @@ All colors live once in `:root` (light) and `html.dark` (dark) inside `frontend/
 | `--c-warning-soft` | `rgba(180, 83, 9, 0.11)` | `rgba(251, 191, 36, 0.14)` | Warning badge & alert banner background |
 | `--c-danger` | `#b91c1c` | `#f87171` | Destructive actions, errors, missing files |
 | `--c-danger-soft` | `rgba(185, 28, 28, 0.1)` | `rgba(248, 113, 113, 0.14)` | Error badge & inline error banner background |
+| `--c-api` | `#1d4ed8` | `#60a5fa` | API/cloud accent: API voice badges, provider markers, cloud download icons (WCAG AA on surfaces) |
+| `--c-api-strong` | `#1e40af` | `#93c5fd` | Emphasized API labels and links on soft API tints |
+| `--c-api-soft` | `rgba(29, 78, 216, 0.11)` | `rgba(96, 165, 250, 0.15)` | Soft API/cloud chip and icon background |
 
 ---
 
@@ -92,9 +95,10 @@ Every control imports from `frontend/src/components/ui/` (`primitives.tsx`, `Dro
 
 - **Buttons (`Button`, `IconButton`):** Fixed shared height `--control-height` (`36px`; square icon `--control-height-icon` `36px`) and `rounded-md` (`--radius-md`). Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. All interactive states use clean color transitions + flat active press tint (`--c-active`), plus `.ds-focus` for keyboard navigation.
 - **Inputs & Textareas (`Input`, `Textarea`, `SearchInput`):** Control height `--control-height`, `--c-border-strong` resting border, `--c-ink-3` on hover, and thin neutral `--c-focus-border` outline-free focus. Disabled controls drop to 55% opacity with `cursor-not-allowed`.
-- **Dropdowns & Sliders (`Select`, `Slider`):** Custom accessible popovers (`--c-surface`) and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome.
+- **Dropdowns, Popovers & Sliders (`Select`, `Dropdown`, `Popover`, `Slider`):** Custom accessible popovers (`--c-surface`), anchored `Popover` panels with viewport-safe placement, and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome.
 - **Badges & Status (`Badge`, `StatusBadge`, `StatusDot`, `Alert`):** Compact pill badges (`--radius-full`) and flat inline `Alert` banners (`--radius-md`) powered strictly by semantic `--c-success`, `--c-warning`, `--c-danger`, and `--c-accent` tokens.
 - **Lists & Selection (`ListRow`, `SelectionPill`):** Shared row padding, active selection fill (`--c-active`), Shift/Ctrl range support, and consistent dirty/invalid row states across Chapters and the Kokoro Voice Mixer.
+- **Choice cards (`RadioCard`, `RadioCardGroup`):** Flat bordered cards (`rounded-md`, `--c-border`, `--c-surface`) for richer single-choice options with a title, description, icon or badge. The selected card uses `--c-accent` border with a soft accent fill plus a radio indicator; arrow keys move and select within the group, and `.ds-focus` keeps focus neutral.
 - **Dialogs & Modals (`Modal`, `ModalFooter`, `useDialog`):** Smooth keyframe presence transitions (`--duration-fast` / `--duration-normal` / `--duration-slow` with `--ease-out` / `--ease-in-out`) using `--radius-xl` containers with zero backdrop-blur distortion.
 
 ### Unified Corner Scale
@@ -153,6 +157,6 @@ Abogen intentionally uses **0dp flat elevation**:
 
 When building or updating any UI surface in Abogen:
 1. Check `DESIGN.md` first for color tokens (`--c-*`), type sizes (`--font-*`), spacing (`--space-*`), and corner rules (`--radius-*`).
-2. Import primitives (`Button`, `Input`, `Textarea`, `Select`, `Switch`, `Slider`, `Card`, `Badge`, `Alert`, `LoadingState`, `PageHeader`, `Modal`, `useDialog`, `ListRow`, `SelectionPill`) from `frontend/src/components/ui`.
+2. Import primitives (`Button`, `Input`, `Textarea`, `Select`, `Switch`, `Slider`, `Card`, `Badge`, `Alert`, `LoadingState`, `PageHeader`, `Modal`, `Popover`, `useDialog`, `ListRow`, `RadioCardGroup`, `SelectionPill`) from `frontend/src/components/ui`.
 3. Never hand-roll settings widgets (`<SettingsField>` handles them cleanly from `SETTINGS_REGISTRY`).
 4. Verify in both **light and dark** themes, **desktop and mobile** viewports, and run `cd frontend && npm run typecheck && npm test && npm run build`.

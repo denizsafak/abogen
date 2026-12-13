@@ -126,6 +126,7 @@ def test_launch_local_server_opens_browser_and_initial_file(
 
     rc = launcher.launch_local_server(
         files=[str(sample_txt)],
+        port=0,
         runtime=runtime,
     )
     runtime.close()

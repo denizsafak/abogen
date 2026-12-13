@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.seeding import apply_seed
 
 QWEN3_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="Vivian", name="Vivian", tags=("multilingual", "female")),
@@ -46,17 +47,81 @@ def is_available() -> bool:
     return is_package_installed("qwen_tts") and is_package_installed("torch")
 
 
-def _default_runtime_factory(model_id: str, device: str) -> Any:
+def _resolve_device(device: str) -> str:
+    value = (device or "cpu").strip().lower()
+    if value.startswith("cuda") or value.startswith("mps") or value.startswith("xpu"):
+        return value
+    return "cpu"
+
+
+def _has_meta_parameters(module: Any) -> bool:
+    """Return True when a model still holds unmaterialised meta tensors."""
+    try:
+        for _, parameter in module.named_parameters():
+            if getattr(parameter, "is_meta", False):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def load_qwen_runtime(model_path: str, device: str) -> Any:
+    """Load Qwen3-TTS without the meta-tensor device-map trap.
+
+    The model is materialised on CPU first (no ``device_map``, no lazy meta
+    initialisation), checked for meta parameters, and only then moved to the
+    requested device. The pinned ``qwen-tts``/``transformers`` pair in the
+    engine manifest is required; any other combination is repaired from
+    Models instead of failing during synthesis.
+    """
     if not is_available():
         raise ModelNotFoundError(
-            "Qwen3-TTS runtime is not installed. Install it from Settings > Providers & Models."
+            "Qwen3-TTS runtime is not installed. Install it from Models."
         )
+    target = _resolve_device(device)
+    is_local = Path(model_path).expanduser().exists()
     try:
         from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
-        return Qwen3TTSModel.from_pretrained(model_id, device_map=device)
+        kwargs: dict[str, Any] = {
+            "device_map": None,
+            "local_files_only": is_local,
+            "low_cpu_mem_usage": True,
+        }
+        if target.startswith("cuda"):
+            try:
+                import torch
+
+                if torch.cuda.is_bf16_supported():
+                    kwargs["dtype"] = torch.bfloat16
+            except Exception:
+                pass
+        try:
+            runtime = Qwen3TTSModel.from_pretrained(model_path, **kwargs)
+        except TypeError:
+            kwargs.pop("low_cpu_mem_usage", None)
+            runtime = Qwen3TTSModel.from_pretrained(model_path, **kwargs)
+        model = getattr(runtime, "model", None)
+        if model is not None and _has_meta_parameters(model):
+            raise ModelLoadError(
+                "Qwen3-TTS was created with empty (meta) tensors. Repair the "
+                "Qwen3-TTS runtime from Models, then try again."
+            )
+        if model is not None and target != "cpu" and hasattr(model, "to"):
+            model.to(target)
+            # Qwen3TTSModel caches self.device from CPU load time; update it so
+            # tokenized prompt tensors are created on the moved CUDA device.
+            try:
+                import torch
+
+                runtime.device = getattr(model, "device", None) or torch.device(target)
+            except Exception:
+                runtime.device = target
+        return runtime
+    except ModelLoadError:
+        raise
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load Qwen3-TTS '{model_id}': {exc}") from exc
+        raise ModelLoadError(f"Failed to load Qwen3-TTS '{model_path}': {exc}") from exc
 
 
 class Qwen3TTSEngine(OptionalLocalEngine):
@@ -72,14 +137,71 @@ class Qwen3TTSEngine(OptionalLocalEngine):
         *,
         device: str = "cpu",
         model_id: str = QWEN3_CUSTOM_MODEL,
+        variant_id: str = "",
+        capability: str = "",
         runtime_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.device = device or "cpu"
         self.model_id = model_id
-        super().__init__(
-            voices=QWEN3_VOICES,
-            runtime_factory=runtime_factory or (lambda: _default_runtime_factory(self.model_id, self.device)),
+        self.variant_id = variant_id
+        self.capability = capability
+        self._clone_prompt_cache: Dict[Tuple[str, str], Any] = {}
+        self._clone_prompt_runtime: Any = None
+        if runtime_factory is not None:
+            # Tests and callers that inject a runtime keep the original path.
+            super().__init__(voices=QWEN3_VOICES, runtime_factory=runtime_factory)
+        else:
+            super().__init__(
+                voices=QWEN3_VOICES,
+                runtime_selector=self._select_runtime_for_voice,
+                dispose_runtime=lambda runtime: getattr(runtime, "model", runtime),
+            )
+
+    def _select_runtime_for_voice(self, voice_key: str) -> Tuple[Any, str]:
+        """Select matching weights for a cloned, designed or preset voice.
+
+        The capability check happens here, before any weights are loaded. The
+        Voice Cloner therefore loads Base and the Voice Designer loads
+        VoiceDesign even when another variant was the last one used.
+        """
+        from abogen.application.engines.selection import (
+            resolve_variant_for_capability,
+            voice_capability,
         )
+
+        capability = voice_capability(voice_key)
+        selection = resolve_variant_for_capability("qwen3_tts", capability)
+        if selection.variant.id == self.variant_id and self._runtime is not None:
+            return self._runtime, selection.variant.id
+        runtime = load_qwen_runtime(str(selection.path), self.device)
+        with self._lock:
+            # A new runtime invalidates cached clone prompts built from the old
+            # model instance.
+            self._clone_prompt_cache.clear()
+            self._clone_prompt_runtime = runtime
+        return runtime, selection.variant.id
+
+    def _voice_clone_prompt(
+        self,
+        runtime: Any,
+        clone_wav: Path,
+        clone_transcript: str,
+    ) -> Any:
+        """Return a cached Qwen clone prompt, or None when unsupported."""
+        create = getattr(runtime, "create_voice_clone_prompt", None)
+        if not callable(create):
+            return None
+        with self._lock:
+            if self._clone_prompt_runtime is not runtime:
+                self._clone_prompt_cache.clear()
+                self._clone_prompt_runtime = runtime
+            key = (str(clone_wav), clone_transcript or "")
+            if key in self._clone_prompt_cache:
+                return self._clone_prompt_cache[key]
+        prompt = create(ref_audio=str(clone_wav), ref_text=clone_transcript)
+        with self._lock:
+            self._clone_prompt_cache[key] = prompt
+        return prompt
 
     def synthesize_with_runtime(
         self,
@@ -97,6 +219,7 @@ class Qwen3TTSEngine(OptionalLocalEngine):
         base_lang = (language or "en").split("-")[0].lower()
         qwen_lang = _LANG_MAP.get(base_lang, "Auto")
         instruct = str(parameters.get("instruct") or "").strip() or None
+        apply_seed(parameters.get("seed"), self.device)
         extra: dict[str, Any] = {}
         if parameters.get("temperature") is not None:
             extra["temperature"] = float(parameters["temperature"])
@@ -107,13 +230,22 @@ class Qwen3TTSEngine(OptionalLocalEngine):
                 raise InvalidInputError(
                     "Qwen3-TTS voice cloning requires a reference transcript on the cloned voice."
                 )
-            wavs, sr = runtime.generate_voice_clone(
-                text=text,
-                language=qwen_lang,
-                ref_audio=str(clone_wav),
-                ref_text=clone_transcript,
-                **extra,
-            )
+            prompt = self._voice_clone_prompt(runtime, clone_wav, clone_transcript)
+            if prompt is not None:
+                wavs, sr = runtime.generate_voice_clone(
+                    text=text,
+                    language=qwen_lang,
+                    voice_clone_prompt=prompt,
+                    **extra,
+                )
+            else:
+                wavs, sr = runtime.generate_voice_clone(
+                    text=text,
+                    language=qwen_lang,
+                    ref_audio=str(clone_wav),
+                    ref_text=clone_transcript,
+                    **extra,
+                )
         elif voice_key.lower().startswith("design:") and callable(getattr(runtime, "generate_voice_design", None)):
             wavs, sr = runtime.generate_voice_design(
                 text=text,

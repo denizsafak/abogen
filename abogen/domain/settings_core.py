@@ -7,6 +7,7 @@ Both Web UI and Desktop GUI must reference this registry.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from dataclasses import dataclass
@@ -435,6 +436,20 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Selected model variant or custom weights per local TTS engine",
             help_text="Maps each engine ID to the chosen curated variant ID, Hugging Face repo, or local checkpoint.",
             keywords=("model", "weights", "variant", "quantization", "huggingface")),
+    Setting("engine_variant_preferences", dict, dict,
+            category="voice",
+            hidden_in_settings=True,
+            label="Feature Weights Per Engine",
+            description="Installed variant chosen for cloning, design and preset features",
+            help_text="Maps an engine and capability to the installed weights used for it. Capabilities belong to variants, so a cloning request never loads preset-only weights.",
+            keywords=("engine", "model", "variant", "cloning", "design")),
+    Setting("llm_test", dict, dict,
+            category="llm",
+            hidden_in_settings=True,
+            label="AI Cleanup Connection Check",
+            description="Last result of testing the AI cleanup endpoint",
+            help_text="Stores when the endpoint was last tested and whether it answered. The API key is never stored here.",
+            keywords=("llm", "test", "connection", "status")),
     Setting("supertonic_total_steps", int, 8, min_value=2, max_value=15,
             category="voice",
             ui_widget="slider",
@@ -520,6 +535,28 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Use your graphics card for faster speech generation",
             help_text="Uses your graphics card (CUDA or Apple Silicon MPS) when one is available to turn books into audio much faster. Turn off if you run out of graphics memory. When no compatible GPU is found, engines fall back to the CPU automatically. Engines that cannot use a GPU ignore this setting.",
             keywords=("gpu", "cuda", "mps", "hardware", "speed", "performance")),
+    Setting("gpu_fallback_policy", str, "ask",
+            category="performance",
+            valid_values=("ask", "notify", "never"),
+            option_labels={
+                "ask": "Ask before switching to CPU",
+                "notify": "Switch to CPU and notify",
+                "never": "Never fall back to CPU",
+            },
+            visible_when={"key": "use_gpu", "equals": True},
+            label="When GPU loading fails",
+            description="Choose what happens if a voice engine cannot load on your GPU",
+            help_text="Ask lets you confirm before waiting on a slower CPU load. Notify switches automatically and warns you.",
+            keywords=("gpu", "cpu", "fallback", "cuda", "oom")),
+    Setting("model_idle_unload_minutes", int, 10,
+            category="performance",
+            min_value=0, max_value=120,
+            ui_widget="slider",
+            step=5, unit=" min", presets=(0, 5, 10, 30),
+            label="Unload idle models after",
+            description="Free GPU and system memory when an engine is idle",
+            help_text="Unloads cached models after inactivity. Set to 0 to keep models loaded until another model needs space or Abogen closes.",
+            keywords=("vram", "memory", "unload", "idle", "timeout")),
 
     # ── Text processing ──────────────────────────────────────────
     Setting("replace_single_newlines", bool, True,
@@ -1327,6 +1364,127 @@ _PROMPT_TOKEN_RE = re.compile(r"{{\s*([a-zA-Z0-9_]+)\s*}}")
 def llm_ready(settings: Mapping[str, Any]) -> bool:
     base_url = str(settings.get("llm_base_url") or "").strip()
     return bool(base_url)
+
+
+LLM_STATE_NOT_CONFIGURED = "not_configured"
+LLM_STATE_INCOMPLETE = "incomplete"
+LLM_STATE_UNTESTED = "configured_untested"
+LLM_STATE_WORKING = "working"
+LLM_STATE_FAILING = "failing"
+
+
+class LLMNotConfiguredError(RuntimeError):
+    """Raised before a job when AI cleanup is enabled but cannot work."""
+
+    def __init__(self, state: Mapping[str, Any]) -> None:
+        self.state = dict(state)
+        super().__init__(str(state.get("message") or "AI cleanup is not configured."))
+
+
+def llm_fingerprint(settings: Mapping[str, Any]) -> str:
+    """Fingerprint the endpoint, model and secret without storing the secret."""
+    raw = "\x00".join(
+        (
+            str(settings.get("llm_base_url") or "").strip(),
+            str(settings.get("llm_model") or "").strip(),
+            str(settings.get("llm_api_key") or "").strip(),
+        )
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def llm_state(settings: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return a single, honest AI cleanup state for UI and job preflight."""
+    base_url = str(settings.get("llm_base_url") or "").strip()
+    model = str(settings.get("llm_model") or "").strip()
+    enabled = str(settings.get("normalization_apostrophe_mode") or "off") == "llm"
+    result: Dict[str, Any] = {
+        "state": LLM_STATE_NOT_CONFIGURED,
+        "label": "Not configured",
+        "message": "Add the address of an AI cleanup server to use AI cleanup.",
+        "base_url": base_url,
+        "model": model,
+        "enabled": enabled,
+        "tested_at": 0.0,
+        "can_test": False,
+    }
+    if not base_url:
+        return result
+    result["can_test"] = True
+    if not model:
+        result.update(
+            {
+                "state": LLM_STATE_INCOMPLETE,
+                "label": "Incomplete",
+                "message": "Choose or enter a model name for this AI cleanup server.",
+            }
+        )
+        return result
+    saved = settings.get("llm_test")
+    if isinstance(saved, Mapping) and saved.get("fingerprint") == llm_fingerprint(settings):
+        status = str(saved.get("status") or "")
+        tested_at = float(saved.get("tested_at") or 0.0)
+        message = str(saved.get("message") or "")
+        result["tested_at"] = tested_at
+        if status == "ok":
+            result.update(
+                {
+                    "state": LLM_STATE_WORKING,
+                    "label": "Working",
+                    "message": message or f"{model} answered the last check.",
+                }
+            )
+            return result
+        if status:
+            result.update(
+                {
+                    "state": LLM_STATE_FAILING,
+                    "label": "Not answering",
+                    "message": message or "The last connection check failed.",
+                }
+            )
+            return result
+    result.update(
+        {
+            "state": LLM_STATE_UNTESTED,
+            "label": "Configured, not tested",
+            "message": "Run Test to confirm the server and model answer before converting.",
+        }
+    )
+    return result
+
+
+def record_llm_test(
+    settings: Mapping[str, Any],
+    *,
+    ok: bool,
+    message: str,
+) -> Dict[str, Any]:
+    """Build the settings patch that records a connection check result."""
+    import time
+
+    return {
+        "llm_test": {
+            "fingerprint": llm_fingerprint(settings),
+            "status": "ok" if ok else "error",
+            "message": str(message or "")[:500],
+            "tested_at": time.time(),
+        }
+    }
+
+
+def llm_preflight(settings: Mapping[str, Any]) -> None:
+    """Reject AI cleanup modes that cannot work before a job starts."""
+    state = llm_state(settings)
+    if not state["enabled"]:
+        return
+    if state["state"] in {
+        LLM_STATE_NOT_CONFIGURED,
+        LLM_STATE_INCOMPLETE,
+        LLM_STATE_UNTESTED,
+        LLM_STATE_FAILING,
+    }:
+        raise LLMNotConfiguredError(state)
 
 
 def render_prompt_template(template: str, context: Mapping[str, str]) -> str:

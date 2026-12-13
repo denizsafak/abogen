@@ -25,7 +25,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="Dot.TTS 2B 48 kHz zero-shot voice cloning (Apache-2.0, CUDA recommended)",
     author="studio-dots-ai",
-    capabilities=("voice_list", "voice_clone"),
+    capabilities=("voice_list", "voice_cloning"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -54,10 +54,12 @@ def create_engine(
 ) -> Engine:
     """Create a DotsTTSEngine instance with lazy runtime loading."""
     del context
-    target = str(model_path or config.model or "").strip()
-    if target:
-        return DotsTTSEngine(device=config.device, model_id=target)
-    return DotsTTSEngine(device=config.device)
+    target = str(config.model or "").strip() if model_path is None else ""
+    return DotsTTSEngine(
+        device=config.device,
+        model_id=target or "rednote-hilab/dots.tts-soar",
+        model_path=model_path,
+    )
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

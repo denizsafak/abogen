@@ -14,7 +14,8 @@ radii, spacing, animation timings or focus colours.
 ## Tokens & Corner System (`styles/globals.css`)
 
 All color (`--c-*`), semantic status (`--c-success`, `--c-warning`,
-`--c-danger` + `-soft`), spacing (`--space-1`..`--space-6`), typography
+`--c-danger` + `-soft`), API/cloud accent (`--c-api`, `--c-api-strong`,
+`--c-api-soft`), spacing (`--space-1`..`--space-6`), typography
 (`--font-xs/sm/md/section/lg/title`, `--tracking-tight`), and flat geometry
 tokens are defined once in `:root` (light) and `html.dark` (dark) inside
 `frontend/src/styles/globals.css` and cataloged with hex values in
@@ -88,15 +89,18 @@ or SVG.
 | `IconButton` | Square icon-only buttons at the control height. |
 | `Input` / `Textarea` | Text fields with the shared height, radius and thin neutral focus border. |
 | `Dropdown` | The one dropdown. Options array API, portal menu, keyboard navigation, outside-click/Escape close, viewport-safe placement. |
+| `Popover` | Anchored pop-up panel (`rounded-lg`, `--c-border-strong`, `--c-surface`, no shadow or blur) opened from a trigger render prop. Rendered in a portal with outside-click and Escape close, viewport-safe start/end placement and the shared popover motion, so it never clips inside scroll areas or modals and never closes the hosting modal. Use it for rich anchored content that is not a select list or action menu. |
 | `ActionMenu` | Three-dot trigger (`orientation`: vertical for list rows, horizontal for header/toolbar overflow) opening a portal menu of imperative actions (Export/Rename/Delete, Import/Export All), sharing `Dropdown`'s placement, keyboard and motion behaviour. Items support icons, `disabled`, and a `destructive` danger tone; open state is internal unless controlled; no item is pre-highlighted on open. Use it instead of hand-rolled popovers or rows of icon buttons. |
 | `Select` | Compatibility wrapper with the classic `<select>`/`<option>` API, rendered through `Dropdown`. Prefer `Dropdown` for new code. |
 | `Slider` | Range inputs. No outline, shared track/thumb, mouse-wheel support that respects min/max/step and does not scroll the page. |
 | `Switch` | Toggles (44x24px) with hover and neutral focus states. |
 | `SegmentedControl` | Mutually exclusive choice groups (the Appearance Theme design): bordered track, raised bordered active segment, radio-group keyboard support. Sizes `md`/`sm`, optional grid layout. Use for theme/enum pickers, reader appearance groups, filter groups, view toggles and presets - never hand-roll button rows. |
+| `RadioCard` / `RadioCardGroup` | Flat single-choice cards for options that need a title plus description, icon or badge: `rounded-md`, `--c-border` and `--c-surface`, selected with the accent border, a soft accent fill and a radio indicator dot. The group adds arrow/Home/End navigation and roving tab focus, and stays neutral under `.ds-focus`. |
 | `UnderlineTabs` | Page/filter/view tab rows with an accent underline on the active tab. |
 | `ToggleChip` | Pill toggle for tag/multi-select rows (language chips, quick templates, shortcuts), with `accent` (default) and `amber` (favorite) tones. |
 | `Checkbox` | Shared checkbox. |
 | `Card`, `Badge`, `ProgressBar`, `StatusDot`, `EmptyState` | Surfaces and status primitives. |
+| `ListSection` / `ListSectionRow` | The one grouped list surface (Models local engines, API providers and spaCy languages): a single `Card` supplies the `lg` corner level and clipping, optional header kicker/description, and flat rows separated by hairline dividers. Never nest another bordered, rounded container inside a list; rows stay flat so the outer radius is the only radius. |
 | `Modal` | Pop-ups/dialogs with shared header/body/footer, Escape handling, a Tab focus trap, initial focus and focus return to the opener (nested modals close one layer at a time). Two body layouts: `bodyLayout="scroll"` (default) makes the body the scroll container with `p-5` padding and scrollbar compensation; `bodyLayout="fill"` makes a fixed app shell - the body never scrolls or pads, the panel takes the `height` class (mirroring `maxWidth`), and the content fills the body height with its own internal scroll regions. Use fill for workspace pop-ups (the Kokoro Voice Mixer); never fake flush edges inside a scrolling body with negative margins or scrollbar-width variables. Entrance/exit are the shared `animate-modal-*` / `animate-backdrop-*` keyframe animations driven by `usePresence`, so they play on every open - including first mount and quick reopen - and respect reduced-motion. |
 | `ModalFooter` | The shared footer layout for every pop-up and dialog: optional info on the left, actions (Cancel/Save) right-aligned. |
 | `Dialog` / `useDialog` | The shared in-app confirm/alert/prompt system replacing operating-system dialogs. Promise API (`confirm`/`alert`/`prompt`), destructive styling, busy state, and initial focus on the safe action for destructive dialogs. Native file open/save dialogs stay native. |
@@ -107,6 +111,26 @@ or SVG.
 Feature dropdowns with icons (for example `LanguageSelect`) are built on
 `Dropdown` by passing an `icon` per option, so they inherit the same
 height, focus, keyboard and portal behaviour.
+
+## Voice studio components (`components/voices/`)
+
+The Voice Cloner and Voice Designer are their own job-fitted guided
+workspaces, not copies of the Kokoro Voice Mixer shell. Each opens in the
+shared `Modal` fill layout but walks through the steps for its own job
+(record or upload a reference clip, or describe and generate a designed
+voice), with its own saved-work list, editor pane and settings pop-up. The
+mixer's blend formula, preset catalog and mix rows stay in the mixer.
+
+Their shared pieces:
+
+- `TagPromptInput`: the editable design prompt with removable attribute tags,
+  a generated attribute menu, `/` as an insert trigger and soft warnings for
+  unknown tokens. The prompt is plain text; recognised tokens become tags.
+- `ReferenceAudio` (`AudioWaveform`, `clipLengthAdvice`): decode the local
+  reference clip, draw the peak overview with the trim range dimmed, and give
+  plain length advice before saving.
+- `duplicate*`, `export` and the unsaved-change guard are shared behaviour in
+  both studios; destructive actions use the shared dialog system.
 
 ## Shared settings system
 

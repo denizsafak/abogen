@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   ChevronDown,
   ChevronRight,
@@ -18,12 +19,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { ProviderDescriptor } from "../../api/types";
+import { api, type ProviderDescriptor } from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-import { Button, Dropdown, Input, ListRow, SegmentedControl, cn } from "../ui";
+import { Button, Dropdown, Input, ListRow, SegmentedControl, cn, useDialog } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import {
   ApiVoiceBadge,
@@ -35,8 +36,10 @@ import {
 import {
   extractAvailableLanguages,
   groupAndFilterVoices,
+  isApiProvider,
   isVoiceSelected,
   makeVoiceKey,
+  providerSupportsCapability,
   type EnrichedVoiceItem,
   type KokoroProfileEntry,
 } from "./voiceUtils";
@@ -64,10 +67,25 @@ export interface VoiceCatalogProps {
 }
 
 /**
+ * Plain-language copy for the live preview stage, shown subtly next to the
+ * active voice row while the engine loads and generates.
+ */
+function stageLabel(isLoading: boolean, stage: string | null): string {
+  if (stage === "loading_engine") return "Loading engine...";
+  if (stage === "loading_weights") return "Loading weights...";
+  if (stage === "generating") return "Generating...";
+  if (stage === "playing") return "Playing";
+  return isLoading ? "Loading engine..." : "Playing";
+}
+
+/**
  * Single shared Voice Catalog powering both the Voices page and the
  * "Choose Voice & Provider" modal with Settings-matched surface containers,
  * colored language/gender icons, filled preview buttons, and active-fill
  * selected rows (with the shared "Selected" label) in both modes.
+ *
+ * Local engines and API providers are one flat, ordered list (local first)
+ * without section titles: the row icon already says which kind a group is.
  */
 export function VoiceCatalog({
   providers,
@@ -89,6 +107,8 @@ export function VoiceCatalog({
   onConfigureProvider,
   className,
 }: VoiceCatalogProps) {
+  const navigate = useNavigate();
+  const { confirm } = useDialog();
   const { error: toastError } = useToast();
   const { values: settingValues } = useSettings();
   const appLanguage = String(settingValues.language || "en-US");
@@ -96,7 +116,10 @@ export function VoiceCatalog({
     playingKey,
     loadingKey,
     error: previewError,
+    stage,
+    structuredError,
     togglePreview,
+    retryWithCpuFallback,
     clearError,
   } = useVoicePreview();
   const [search, setSearch] = useState("");
@@ -153,14 +176,60 @@ export function VoiceCatalog({
   // dropdown in each group header, using the shared Dropdown component).
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
 
+  // Unstructured failures (transport, playback) fall back to one short toast.
+  // Structured engine failures are handled below with the action they carry.
   useEffect(() => {
-    if (previewError) {
+    if (previewError && !structuredError) {
       toastError(STRINGS.voices.previewError, { description: previewError });
       clearError();
     }
-  }, [previewError, toastError, clearError]);
+  }, [previewError, structuredError, toastError, clearError]);
+
+  // Structured engine failures carry the action the user can take: install
+  // the missing weights, confirm the slower CPU retry, or a plain message.
+  useEffect(() => {
+    if (!structuredError) return;
+    const failure = structuredError;
+    clearError();
+    if (failure.code === "variant_not_installed" || failure.code === "model_not_installed") {
+      toastError("This voice needs a model that is not installed", {
+        description: failure.message,
+        action: { label: "Open Models", onClick: () => navigate("/models") },
+      });
+      return;
+    }
+    if (failure.code === "gpu_fallback_required") {
+      const seconds = failure.estimatedCpuSeconds;
+      const estimate =
+        typeof seconds === "number" && seconds > 0
+          ? `Switching to CPU will take about ${Math.max(1, Math.round(seconds))}s.`
+          : "Switching to CPU may be slower.";
+      void (async () => {
+        const ok = await confirm({
+          title: "Run this preview on the CPU?",
+          description: `This GPU attempt failed. ${estimate} Run on CPU?`,
+          confirmLabel: "Run on CPU",
+          cancelLabel: "Not now",
+        });
+        if (ok) await retryWithCpuFallback();
+      })();
+      return;
+    }
+    const title =
+      failure.code === "out_of_memory"
+        ? "Not enough memory for this voice"
+        : failure.code === "gpu_busy"
+          ? "The GPU is busy with another job"
+          : failure.code === "kernel_missing"
+            ? "This engine is missing a required component"
+            : failure.code === "invalid_input"
+              ? "This voice request was rejected"
+              : "Could not play voice sample";
+    toastError(title, { description: failure.message });
+  }, [structuredError, clearError, toastError, navigate, confirm, retryWithCpuFallback]);
 
   const favoriteSet = useMemo(() => new Set(favoriteVoices), [favoriteVoices]);
+
   const languages = useMemo(() => extractAvailableLanguages(providers), [providers]);
 
   // Resolved model per provider: explicit user choice wins, then a model
@@ -210,6 +279,18 @@ export function VoiceCatalog({
     [providers, search, languageFilter, genderFilter, favoritesOnly, favoriteSet, profiles, resolvedModelByProvider]
   );
 
+  // Local engines first, then API providers, so each kind keeps a stable
+  // position in the one flat list.
+  const orderedGroups = useMemo(
+    () =>
+      [...groups].sort((a, b) => {
+        const aApi = a.kind === "openai-compatible" ? 1 : 0;
+        const bApi = b.kind === "openai-compatible" ? 1 : 0;
+        return aApi - bApi;
+      }),
+    [groups],
+  );
+
   const isFiltering =
     search.trim().length > 0 ||
     languageFilter !== "all" ||
@@ -225,6 +306,28 @@ export function VoiceCatalog({
       return appLanguage;
     }
     return voice.language || appLanguage;
+  };
+
+  // Expanding a local engine preloads its weights in the background so the
+  // first preview starts generating instead of loading. Failures stay silent:
+  // warm-up is an optimization, never a visible error.
+  const warmUpProvider = (provider: ProviderDescriptor) => {
+    if (isApiProvider(provider)) return;
+    const variants = provider.variants ?? [];
+    const target =
+      variants.find((variant) => variant.id === provider.active_variant && variant.ready) ??
+      variants.find((variant) => variant.ready) ??
+      variants.find((variant) => variant.installed);
+    if (!target) return;
+    void api
+      .warmupVoiceEngine({ engine_id: provider.id, variant_id: target.id })
+      .catch(() => undefined);
+  };
+
+  const handleToggleGroup = (provider: ProviderDescriptor, isExpanded: boolean) => {
+    const next = !isExpanded;
+    setExpandedMap((prev) => ({ ...prev, [provider.id]: next }));
+    if (next) warmUpProvider(provider);
   };
 
   return (
@@ -336,13 +439,29 @@ export function VoiceCatalog({
         </div>
       ) : (
         <div className="corner-outer-lg overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] divide-y divide-[var(--c-border)]">
-          {groups.map((group) => {
+          {orderedGroups.map((group) => {
             const pid = group.provider.id;
             const isExpanded = isFiltering ? true : Boolean(expandedMap[pid]);
             const isApi = group.kind === "openai-compatible";
             const isKokoro = pid === "kokoro";
-            const supportsCloning = Boolean(group.provider.capabilities?.includes("voice_clone"));
-            const supportsDesign = Boolean(group.provider.capabilities?.includes("voice_design"));
+            const supportsCloning = providerSupportsCapability(
+              group.provider,
+              "voice_cloning",
+            );
+            const supportsDesign = providerSupportsCapability(
+              group.provider,
+              "voice_design",
+            );
+            // Engines that only clone from a reference recording advertise a
+            // placeholder "voice"; it is a notice, never a selectable voice.
+            const referenceOnlyVoice = group.voices.find(
+              (voice) =>
+                (voice.display_name || voice.id || "").trim() ===
+                "Reference Voice Required",
+            );
+            const visibleVoices = referenceOnlyVoice
+              ? group.voices.filter((voice) => voice !== referenceOnlyVoice)
+              : group.voices;
 
             return (
               <section key={pid} className="px-4 py-1 sm:px-5">
@@ -350,9 +469,7 @@ export function VoiceCatalog({
                 <div className="flex items-center justify-between gap-2 py-2.5">
                   <button
                     type="button"
-                    onClick={() =>
-                      setExpandedMap((prev) => ({ ...prev, [pid]: !prev[pid] }))
-                    }
+                    onClick={() => handleToggleGroup(group.provider, isExpanded)}
                     aria-expanded={isExpanded}
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                   >
@@ -361,11 +478,11 @@ export function VoiceCatalog({
                     ) : (
                       <ChevronRight className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
                     )}
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center text-[var(--c-ink-2)]">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center">
                       {isApi ? (
-                        <Cloud className="h-3.5 w-3.5 text-emerald-500" />
+                        <Cloud className="h-3.5 w-3.5 text-[var(--c-api)]" />
                       ) : (
-                        <Cpu className="h-3.5 w-3.5 text-emerald-400" />
+                        <Cpu className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
                       )}
                     </span>
                     <div className="flex min-w-0 items-baseline gap-2">
@@ -459,9 +576,27 @@ export function VoiceCatalog({
                 </div>
 
                 {/* Hairline Voice Rows (selected uses the sidebar nav active fill) */}
-                {isExpanded && group.voices.length > 0 && (
+                {isExpanded && referenceOnlyVoice && supportsCloning && (
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--c-border)] px-3 py-2 sm:ml-7">
+                    <p className="min-w-0 text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
+                      This model clones a voice from your own reference recording.
+                      Add one to use it.
+                    </p>
+                    {onOpenVoiceCloner && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => onOpenVoiceCloner(group.provider)}
+                      >
+                        Add reference voice
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {isExpanded && visibleVoices.length > 0 && (
                   <div className="space-y-1 pb-3 pl-5 sm:pl-7">
-                    {group.voices.map((v) => {
+                    {visibleVoices.map((v) => {
                       const voiceKey = makeVoiceKey(v.providerId, v.id);
                       const isSelected = isVoiceSelected(
                         v,
@@ -470,6 +605,10 @@ export function VoiceCatalog({
                       );
                       const isPlaying = playingKey === voiceKey;
                       const isLoading = loadingKey === voiceKey;
+                      const activeStage =
+                        isPlaying || isLoading
+                          ? stageLabel(isLoading, stage)
+                          : null;
                       const previewVoice = v.isProfile && v.formula ? v.formula : v.id;
                       const toggleVoicePreview = () => {
                         void togglePreview(voiceKey, {
@@ -479,6 +618,7 @@ export function VoiceCatalog({
                           speed: speechSpeed,
                           tts_provider: v.providerId,
                           tts_model: v.modelId,
+                          variant_id: v.variantId,
                           supertonic_total_steps: supertonicSteps,
                         });
                       };
@@ -500,7 +640,7 @@ export function VoiceCatalog({
                           }}
                           className="group"
                         >
-                          {/* Emerald Preview Button */}
+                          {/* Preview Button */}
                           <button
                             type="button"
                             onClick={(e) => {
@@ -573,6 +713,14 @@ export function VoiceCatalog({
                                 <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
                                   <GenderIcon gender={v.gender} className="h-3 w-3" />
                                   <span>{v.gender}</span>
+                                </span>
+                              )}
+                              {activeStage && (
+                                <span
+                                  aria-live="polite"
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10.5px] text-[var(--c-ink-3)]"
+                                >
+                                  {activeStage}
                                 </span>
                               )}
                               {v.isProfile && v.formula && (

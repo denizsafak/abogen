@@ -29,15 +29,71 @@ KITTEN_SAMPLE_RATE = 24000
 
 
 def is_available() -> bool:
-    """Return True when the optional ``kittentts`` package is installed."""
-    return is_package_installed("kittentts")
+    """Return True when the vendor package is installed.
+
+    ``kittenml`` is the current package and understands local model
+    directories directly. ``kittentts`` is the older 0.8 wheel kept as a
+    fallback for existing in-process installs.
+    """
+    return is_package_installed("kittenml") or is_package_installed("kittentts")
 
 
-def _default_runtime_factory(model_id: str, cache_dir: Path) -> Any:
+def _load_local_model(model_path: Path) -> Any:
+    """Load a verified local KittenTTS snapshot without touching the network."""
+    import json
+
+    config_path = model_path / "config.json"
+    if not config_path.is_file():
+        raise ModelNotFoundError(
+            f"KittenTTS config.json is missing from {model_path}. Reinstall the model from Models."
+        )
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ModelLoadError(f"Unreadable KittenTTS config.json: {exc}") from exc
+    model_file = model_path / str(config.get("model_file") or "")
+    voices_file = model_path / str(config.get("voices") or "")
+    if not model_file.is_file():
+        raise ModelNotFoundError(
+            f"KittenTTS weights are missing from {model_path}. Reinstall the model from Models."
+        )
+    if not voices_file.is_file():
+        raise ModelNotFoundError(
+            f"KittenTTS voice data is missing from {model_path}. Reinstall the model from Models."
+        )
+    try:
+        from kittentts.onnx_model import KittenTTS_1_Onnx  # type: ignore[import-not-found]
+
+        return KittenTTS_1_Onnx(
+            model_path=str(model_file),
+            voices_path=str(voices_file),
+            speed_priors=config.get("speed_priors", {}),
+            voice_aliases=config.get("voice_aliases", {}),
+        )
+    except Exception as exc:
+        raise ModelLoadError(f"Failed to load KittenTTS from {model_path}: {exc}") from exc
+
+
+def _default_runtime_factory(
+    model_id: str,
+    cache_dir: Path,
+    model_path: Optional[Path] = None,
+) -> Any:
     if not is_available():
         raise ModelNotFoundError(
             "KittenTTS runtime is not installed. Install it from Settings > Providers & Models."
         )
+    if is_package_installed("kittenml"):
+        try:
+            from kittenml import KittenTTS  # type: ignore[import-not-found]
+
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            target = str(model_path) if model_path is not None else model_id
+            return KittenTTS(target, cache_dir=str(cache_dir))
+        except Exception as exc:
+            raise ModelLoadError(f"Failed to load KittenTTS '{model_id}': {exc}") from exc
+    if model_path is not None:
+        return _load_local_model(model_path)
     if is_offline_mode() and not any(cache_dir.glob("**/*")):
         raise ModelNotFoundError(
             "KittenTTS model is not cached and Strict Offline Mode is enabled."
@@ -64,13 +120,16 @@ class KittenTTSEngine(OptionalLocalEngine):
         *,
         model_id: str = KITTEN_DEFAULT_MODEL,
         cache_dir: Optional[Path] = None,
+        model_path: Optional[Path] = None,
         runtime_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.model_id = model_id
         self.cache_dir = cache_dir or (resolve_hf_home() / "kitten_tts")
+        self.model_path = model_path
         super().__init__(
             voices=KITTEN_VOICES,
-            runtime_factory=runtime_factory or (lambda: _default_runtime_factory(self.model_id, self.cache_dir)),
+            runtime_factory=runtime_factory
+            or (lambda: _default_runtime_factory(self.model_id, self.cache_dir, self.model_path)),
         )
 
     def synthesize_with_runtime(

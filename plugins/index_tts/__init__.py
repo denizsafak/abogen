@@ -26,7 +26,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="Bilibili IndexTTS 2.5 (Apache-2.0, multilingual voice cloning & emotion strength)",
     author="IndexTTS Team",
-    capabilities=("voice_list", "voice_clone"),
+    capabilities=("voice_list", "voice_cloning"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(

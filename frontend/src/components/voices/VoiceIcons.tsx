@@ -18,14 +18,15 @@ export function formatLanguageBadgeLabel(code?: string, fallback?: string): stri
 }
 
 /**
- * Green "API" marker shown next to voices that belong to an API
- * provider (as opposed to a built-in local engine).
+ * Blue "API" marker shown next to voices that belong to an API
+ * provider (as opposed to a built-in local engine). It uses the
+ * semantic `--c-api` token so every cloud/API surface shares one hue.
  */
 export function ApiVoiceBadge({ className }: { className?: string }) {
   return (
     <span
       className={cn(
-        "shrink-0 whitespace-nowrap text-[11px] font-medium text-emerald-500",
+        "shrink-0 whitespace-nowrap text-[11px] font-medium text-[var(--c-api)]",
         className,
       )}
     >

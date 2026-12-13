@@ -1,0 +1,1373 @@
+"""Engine, variant, capability and runtime manifests.
+
+This module is the single source of truth for what a TTS engine is, which
+weights (variants) exist, what each variant can do, and which isolated runtime
+it needs. It is pure data with no imports of engine packages, so the main app
+can describe every engine without installing or importing anything.
+
+``capability`` values are deliberately plain strings so the API and the
+frontend share exactly one vocabulary:
+
+- ``preset_voices``: built-in speakers.
+- ``voice_cloning``: clone from a reference sample.
+- ``voice_design``: create a voice from a text description.
+- ``voice_blend``: mix multiple Kokoro voices.
+
+A capability belongs to a variant. The UI must not infer a capability from the
+engine family; see :func:`variant_supports`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, Optional, Tuple
+
+CAPABILITY_PRESET_VOICES = "preset_voices"
+CAPABILITY_VOICE_CLONING = "voice_cloning"
+CAPABILITY_VOICE_DESIGN = "voice_design"
+CAPABILITY_VOICE_BLEND = "voice_blend"
+
+#: One canonical capability order for every label list in the app, so the
+#: same features always read Voice cloning, Voice design, Preset voices (and
+#: voice mixing last). UI and catalogue code must not reorder these.
+CAPABILITY_ORDER: Tuple[str, ...] = (
+    CAPABILITY_VOICE_CLONING,
+    CAPABILITY_VOICE_DESIGN,
+    CAPABILITY_PRESET_VOICES,
+    CAPABILITY_VOICE_BLEND,
+)
+
+CAPABILITIES: Tuple[str, ...] = CAPABILITY_ORDER
+
+CAPABILITY_LABELS = {
+    CAPABILITY_VOICE_CLONING: "Voice cloning",
+    CAPABILITY_VOICE_DESIGN: "Voice design",
+    CAPABILITY_PRESET_VOICES: "Preset voices",
+    CAPABILITY_VOICE_BLEND: "Voice mixing",
+}
+
+CAPABILITY_DESCRIPTIONS = {
+    CAPABILITY_VOICE_CLONING: "Clone a voice from a short reference recording.",
+    CAPABILITY_VOICE_DESIGN: "Create a voice from a written description.",
+    CAPABILITY_PRESET_VOICES: "Use the speakers that ship with these weights.",
+    CAPABILITY_VOICE_BLEND: "Mix the built-in voices into a custom voice.",
+}
+
+
+def order_capabilities(capabilities: Iterable[str]) -> Tuple[str, ...]:
+    """Return capabilities de-duplicated in the one canonical display order."""
+    unique = list(dict.fromkeys(str(item) for item in capabilities if item))
+    ranked = {capability: index for index, capability in enumerate(CAPABILITY_ORDER)}
+    unique.sort(key=lambda item: (ranked.get(item, len(ranked)), item))
+    return tuple(unique)
+
+
+@dataclass(frozen=True)
+class RuntimeManifest:
+    """Isolated Python runtime required by an engine.
+
+    Attributes:
+        python: Exact Python version requested from ``uv``. Empty keeps the
+            interpreter that runs the runtime manager.
+        packages: Pinned PyPI requirements installed into the isolated venv.
+        torch: Exact torch/torchaudio version pair, or empty when the engine
+            needs no PyTorch. Both packages always install together.
+        git_url: Official repository cloned into the runtime when the engine
+            ships inference code instead of a Python package.
+        requirements_files: Requirement files inside the checkout.
+        modules: Modules imported by the post-install self-test.
+        platforms: Supported ``sys.platform`` values. Empty means any.
+        requires_gpu: True when the engine cannot run on CPU.
+        min_vram_gb: Recommended GPU memory.
+        min_ram_gb: Recommended system memory.
+        optional_packages: Optional accelerators. Failure never fails install.
+        notes: Plain-language compatibility note shown on the card.
+    """
+
+    python: str = "3.12"
+    packages: Tuple[str, ...] = ()
+    torch: str = ""
+    git_url: str = ""
+    requirements_files: Tuple[str, ...] = ()
+    modules: Tuple[str, ...] = ()
+    platforms: Tuple[str, ...] = ()
+    requires_gpu: bool = False
+    min_vram_gb: float = 0.0
+    min_ram_gb: float = 0.0
+    optional_packages: Tuple[str, ...] = ()
+    notes: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "python": self.python,
+            "packages": list(self.packages),
+            "torch": self.torch,
+            "git_url": self.git_url,
+            "requirements_files": list(self.requirements_files),
+            "modules": list(self.modules),
+            "platforms": list(self.platforms),
+            "requires_gpu": self.requires_gpu,
+            "min_vram_gb": self.min_vram_gb,
+            "min_ram_gb": self.min_ram_gb,
+            "optional_packages": list(self.optional_packages),
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class VoiceDesignSpec:
+    """How an engine turns a written voice description into weights input.
+
+    Engines differ in what the user may write. OmniVoice accepts a fixed set
+    of attribute tokens in a fixed order, while Qwen3-TTS and Breeze-TTS take
+    free-form prose. The UI renders the same designer for every engine and
+    reads this spec to decide between token pickers and a free-text prompt.
+
+    Attributes:
+        mode: ``attributes_only`` for token lists, ``free_text`` for prose.
+        attribute_groups: Language code -> group name -> allowed tokens.
+        group_labels: Group name -> human-readable label.
+        separators: Language code -> token separator used when joining.
+        mutually_exclusive_groups: True when at most one token per group may
+            be selected (OmniVoice attribute prompting).
+        presets: Ready-made prompts, each a dict with ``id``, ``label`` and
+            ``prompt``.
+    """
+
+    mode: str = "free_text"
+    attribute_groups: Dict[str, Dict[str, Tuple[str, ...]]] = field(default_factory=dict)
+    group_labels: Dict[str, str] = field(default_factory=dict)
+    separators: Dict[str, str] = field(
+        default_factory=lambda: {"en": ", ", "zh": "\uff0c"}
+    )
+    mutually_exclusive_groups: bool = False
+    presets: Tuple[Dict[str, str], ...] = ()
+
+    def to_dict(self) -> dict:
+        return {
+            "mode": self.mode,
+            "attribute_groups": {
+                language: {
+                    group: list(tokens) for group, tokens in groups.items()
+                }
+                for language, groups in self.attribute_groups.items()
+            },
+            "group_labels": dict(self.group_labels),
+            "separators": dict(self.separators),
+            "mutually_exclusive_groups": self.mutually_exclusive_groups,
+            "presets": [dict(preset) for preset in self.presets],
+        }
+
+
+@dataclass(frozen=True)
+class VariantManifest:
+    """One installable set of weights.
+
+    Attributes:
+        id: Stable variant id (catalogue id).
+        name: Plain-language name shown in the variant list.
+        description: What the weights are for, in plain words.
+        capabilities: Capabilities these specific weights provide.
+        size_bytes: Approximate download size.
+        repo_id: Hugging Face repository, when hosted there.
+        revision: Optional pinned revision.
+        download_patterns: Optional allow-list of repository paths.
+        license_name: Human-readable license name.
+        license_url: Where the license can be read.
+        license_commercial: Whether these weights allow commercial output.
+        requires_license_acceptance: Must the user accept terms before install.
+        acceptance_key: Settings key recording acceptance.
+        languages: Supported language labels.
+        voice_ids: Built-in speaker ids for preset-voice variants.
+        min_vram_gb: Recommended GPU memory for these weights.
+        min_ram_gb: Recommended system memory.
+        requires_gpu: Whether these weights require a GPU.
+        is_default: Preferred variant for the engine.
+        source: ``huggingface``, ``local``, ``custom`` or ``supertonic``.
+        quality_notes: Extra guidance shown on the card.
+        storage: ``folder`` for a full snapshot, ``file`` for one file.
+        estimated_vram_bytes: Measured or estimated GPU memory at runtime.
+        estimated_ram_bytes: Measured or estimated system memory at runtime.
+        extra_repos: Additional Hugging Face repositories these weights need.
+        supports_seed: Whether generation accepts a reproducible seed.
+        supports_reference_anchor: Whether a reference sample is used to anchor
+            the voice.
+        anchor_variant_id: Variant that provides the anchor reference sample.
+        recommended_anchor_seconds: Preferred anchor sample length.
+        recommended_clone_seconds: Minimum and maximum clone sample length.
+        clone_requires_transcript: Whether cloning needs the reference text.
+        watermark_note: Plain note when output carries a neural watermark.
+    """
+
+    id: str
+    name: str
+    description: str
+    capabilities: Tuple[str, ...]
+    size_bytes: int
+    repo_id: str = ""
+    revision: Optional[str] = None
+    download_patterns: Tuple[str, ...] = ()
+    license_name: str = ""
+    license_url: str = ""
+    license_commercial: bool = False
+    requires_license_acceptance: bool = False
+    acceptance_key: str = ""
+    languages: Tuple[str, ...] = ()
+    voice_ids: Tuple[str, ...] = ()
+    min_vram_gb: float = 0.0
+    min_ram_gb: float = 0.0
+    requires_gpu: bool = False
+    is_default: bool = False
+    source: str = "huggingface"
+    quality_notes: str = ""
+    storage: str = "folder"
+    estimated_vram_bytes: int = 0
+    estimated_ram_bytes: int = 0
+    extra_repos: Tuple[str, ...] = ()
+    supports_seed: bool = False
+    supports_reference_anchor: bool = False
+    anchor_variant_id: str = ""
+    recommended_anchor_seconds: float = 15.0
+    recommended_clone_seconds: Tuple[float, float] = (6.0, 15.0)
+    clone_requires_transcript: bool = False
+    watermark_note: str = ""
+
+    def __post_init__(self) -> None:
+        # Store capabilities in the one display order, so every consumer
+        # (catalogue, selection, labels, plugins) reads the same sequence.
+        object.__setattr__(self, "capabilities", order_capabilities(self.capabilities))
+
+    def required_memory_bytes(self, device: str = "cpu") -> int:
+        """Return the expected memory for these weights on ``device``.
+
+        Explicit measured estimates win. Otherwise the manifest memory hint
+        is used, with a size-based estimate as the last resort.
+        """
+        target = (device or "cpu").strip().lower()
+        gpu = target.startswith(("cuda", "gpu", "mps", "xpu"))
+        if gpu:
+            if self.estimated_vram_bytes > 0:
+                return int(self.estimated_vram_bytes)
+            if self.min_vram_gb > 0:
+                return int(self.min_vram_gb * (1024**3))
+            return int(self.size_bytes * 1.4)
+        if self.estimated_ram_bytes > 0:
+            return int(self.estimated_ram_bytes)
+        if self.min_ram_gb > 0:
+            return int(self.min_ram_gb * (1024**3))
+        return int(self.size_bytes * 1.6)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "capabilities": list(self.capabilities),
+            "size_bytes": self.size_bytes,
+            "license_name": self.license_name,
+            "license_url": self.license_url,
+            "license_commercial": self.license_commercial,
+            "requires_license_acceptance": self.requires_license_acceptance,
+            "acceptance_key": self.acceptance_key,
+            "languages": list(self.languages),
+            "voice_ids": list(self.voice_ids),
+            "voice_count": len(self.voice_ids),
+            "min_vram_gb": self.min_vram_gb,
+            "min_ram_gb": self.min_ram_gb,
+            "requires_gpu": self.requires_gpu,
+            "is_default": self.is_default,
+            "source": self.source,
+            "quality_notes": self.quality_notes,
+            "repo_id": self.repo_id,
+            "storage": self.storage,
+            "estimated_vram_bytes": self.estimated_vram_bytes,
+            "estimated_ram_bytes": self.estimated_ram_bytes,
+            "extra_repos": list(self.extra_repos),
+            "supports_seed": self.supports_seed,
+            "supports_reference_anchor": self.supports_reference_anchor,
+            "anchor_variant_id": self.anchor_variant_id,
+            "recommended_anchor_seconds": self.recommended_anchor_seconds,
+            "recommended_clone_seconds": list(self.recommended_clone_seconds),
+            "clone_requires_transcript": self.clone_requires_transcript,
+            "watermark_note": self.watermark_note,
+        }
+
+
+@dataclass(frozen=True)
+class EngineManifest:
+    """A TTS engine family with its variants and isolated runtime."""
+
+    id: str
+    name: str
+    version: str
+    description: str
+    license_name: str
+    license_url: str
+    languages: Tuple[str, ...]
+    runtime: RuntimeManifest
+    variants: Tuple[VariantManifest, ...]
+    help_text: str = ""
+    author: str = ""
+    uses_global_speed: bool = True
+    uses_global_language: bool = True
+    uses_global_gpu: bool = True
+    plugin_id: str = ""
+    voice_blend: bool = False
+    enabled: bool = True
+    unavailable_reason: str = ""
+    design_spec: Optional[VoiceDesignSpec] = None
+
+    def variant(self, variant_id: str) -> Optional[VariantManifest]:
+        for item in self.variants:
+            if item.id == variant_id:
+                return item
+        return None
+
+    @property
+    def capabilities(self) -> Tuple[str, ...]:
+        found: list[str] = []
+        for variant in self.variants:
+            found.extend(variant.capabilities)
+        return order_capabilities(found)
+
+    @property
+    def voice_count(self) -> int:
+        seen: set[str] = set()
+        for variant in self.variants:
+            seen.update(variant.voice_ids)
+        return len(seen)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "plugin_id": self.plugin_id or self.id,
+            "name": self.name,
+            "version": self.version,
+            "description": self.description,
+            "author": self.author,
+            "license_name": self.license_name,
+            "license_url": self.license_url,
+            "languages": list(self.languages),
+            "runtime": self.runtime.to_dict(),
+            "variants": [variant.to_dict() for variant in self.variants],
+            "capabilities": list(self.capabilities),
+            "help_text": self.help_text,
+            "voice_count": self.voice_count,
+            "uses_global_speed": self.uses_global_speed,
+            "uses_global_language": self.uses_global_language,
+            "uses_global_gpu": self.uses_global_gpu,
+            "voice_blend": self.voice_blend,
+            "enabled": self.enabled,
+            "unavailable_reason": self.unavailable_reason,
+            "design_spec": self.design_spec.to_dict() if self.design_spec else None,
+        }
+
+
+QWEN_VOICES: Tuple[str, ...] = (
+    "Vivian",
+    "Serena",
+    "Uncle_Fu",
+    "Dylan",
+    "Eric",
+    "Ryan",
+    "Aiden",
+    "Ono_Anna",
+    "Sohee",
+)
+
+OMNIVOICE_VOICES: Tuple[str, ...] = (
+    "default",
+    "female_young",
+    "male_calm",
+    "female_british",
+    "male_british",
+    "female_whisper",
+)
+
+KOKORO_LANGUAGES: Tuple[str, ...] = (
+    "en-US",
+    "en-GB",
+    "es",
+    "fr",
+    "hi",
+    "it",
+    "ja",
+    "pt-BR",
+    "zh",
+)
+
+QWEN_LANGUAGES: Tuple[str, ...] = (
+    "zh",
+    "en",
+    "ja",
+    "ko",
+    "de",
+    "fr",
+    "ru",
+    "pt",
+    "es",
+    "it",
+)
+
+#: OmniVoice voice design accepts only its published attribute tokens, and at
+#: most one token per group. The token lists mirror
+#: ``omnivoice.utils.voice_design`` so the UI never offers an invalid value.
+OMNIVOICE_DESIGN_SPEC = VoiceDesignSpec(
+    mode="attributes_only",
+    attribute_groups={
+        "en": {
+            "gender": ("female", "male"),
+            "age": ("child", "teenager", "young adult", "middle-aged", "elderly"),
+            "pitch": (
+                "very low pitch",
+                "low pitch",
+                "moderate pitch",
+                "high pitch",
+                "very high pitch",
+            ),
+            "accent": (
+                "american accent",
+                "australian accent",
+                "british accent",
+                "canadian accent",
+                "chinese accent",
+                "indian accent",
+                "japanese accent",
+                "korean accent",
+                "portuguese accent",
+                "russian accent",
+            ),
+            "style": ("whisper",),
+        },
+        "zh": {
+            "gender": ("女", "男"),
+            "age": ("儿童", "少年", "青年", "中年", "老年"),
+            "pitch": ("极低音调", "低音调", "中音调", "高音调", "极高音调"),
+            "dialect": (
+                "东北话",
+                "云南话",
+                "四川话",
+                "宁夏话",
+                "桂林话",
+                "河南话",
+                "济南话",
+                "甘肃话",
+                "石家庄话",
+                "贵州话",
+                "陕西话",
+                "青岛话",
+            ),
+            "style": ("耳语",),
+        },
+    },
+    group_labels={
+        "gender": "Gender",
+        "age": "Age",
+        "pitch": "Pitch",
+        "accent": "Accent",
+        "dialect": "Dialect",
+        "style": "Delivery style",
+    },
+    separators={"en": ", ", "zh": "\uff0c"},
+    mutually_exclusive_groups=True,
+)
+
+#: Qwen3-TTS VoiceDesign takes free-form prose. The groups are suggestion
+#: vocabularies for the prompt builder, not a closed token list.
+QWEN3_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    attribute_groups={
+        "en": {
+            "timbre": ("warm", "crisp", "raspy", "velvety", "bright", "deep"),
+            "pacing": (
+                "measured pace",
+                "steady narration",
+                "gentle cadence",
+                "lively pacing",
+            ),
+            "tone": ("calm", "authoritative", "intimate", "expressive", "soothing"),
+        },
+    },
+    group_labels={
+        "timbre": "Timbre",
+        "pacing": "Pacing",
+        "tone": "Tone",
+    },
+    separators={"en": ", ", "zh": "\uff0c"},
+    mutually_exclusive_groups=False,
+    presets=(
+        {
+            "id": "warm_narrator",
+            "label": "Warm Audiobook Narrator",
+            "prompt": (
+                "Warm, steady, intimate studio storytelling voice with crisp "
+                "diction and gentle pacing."
+            ),
+        },
+        {
+            "id": "documentary_clear",
+            "label": "Documentary & Non-Fiction",
+            "prompt": (
+                "Clear, authoritative, measured documentary narrator with calm "
+                "academic resonance."
+            ),
+        },
+        {
+            "id": "dramatic_fiction",
+            "label": "Dramatic Fiction",
+            "prompt": (
+                "Expressive theatrical storyteller with dynamic cadence and rich "
+                "emotional depth."
+            ),
+        },
+        {
+            "id": "bedtime_calm",
+            "label": "Calm Evening Read",
+            "prompt": (
+                "Soft, soothing, relaxed late-night voice with gentle pauses and "
+                "low vocal tension."
+            ),
+        },
+    ),
+)
+
+#: Breeze-TTS-2 voice design is also free-form prose.
+BREEZE_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    attribute_groups={
+        "en": {
+            "timbre": ("warm", "crisp", "bright", "deep"),
+            "pacing": ("measured pace", "steady narration", "lively pacing"),
+            "tone": ("calm", "authoritative", "intimate", "expressive"),
+        },
+    },
+    group_labels={
+        "timbre": "Timbre",
+        "pacing": "Pacing",
+        "tone": "Tone",
+    },
+    separators={"en": ", ", "zh": "\uff0c"},
+    mutually_exclusive_groups=False,
+)
+
+_QWEN_RUNTIME = RuntimeManifest(
+    python="3.12",
+    torch="2.9.1",
+    packages=(
+        "qwen-tts==0.1.1",
+        "transformers==4.57.3",
+        "accelerate==1.12.0",
+        "soundfile>=0.13.1",
+    ),
+    modules=("qwen_tts", "torch", "transformers"),
+    optional_packages=("flash-attn",),
+    notes=(
+        "Pinned to the versions published with qwen-tts 0.1.1. flash-attn is an "
+        "optional speed-up; SoX is only used by the 25 Hz tokenizer and is not "
+        "needed by the 12 Hz models."
+    ),
+)
+
+
+ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
+    EngineManifest(
+        id="kokoro",
+        name="Kokoro 82M",
+        version="1.0.0",
+        description="Fast, natural 82M narration on CPU or GPU with 54 built-in voices.",
+        author="hexgrad",
+        license_name="Apache-2.0",
+        license_url="https://huggingface.co/hexgrad/Kokoro-82M",
+        languages=KOKORO_LANGUAGES,
+        plugin_id="kokoro",
+        voice_blend=True,
+        help_text=(
+            "Kokoro is the smallest and fastest engine. It has 54 preset voices, "
+            "supports voice mixing, and runs well on a CPU. There is only one "
+            "weight set, so nothing to choose."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.8.0",
+            packages=("kokoro==0.9.4", "misaki[zh]==0.9.4"),
+            modules=("kokoro", "misaki", "torch"),
+            notes="Runs on CPU, NVIDIA CUDA and Apple Silicon.",
+        ),
+        variants=(
+            VariantManifest(
+                id="kokoro-82m",
+                name="Kokoro 82M + voice pack",
+                description="Preset voices and the voice mixer.",
+                capabilities=(
+                    CAPABILITY_PRESET_VOICES,
+                    CAPABILITY_VOICE_BLEND,
+                ),
+                size_bytes=420_000_000,
+                repo_id="hexgrad/Kokoro-82M",
+                revision="f3ff3571791e39611d31c381e3a41a3af07b4987",
+                license_name="Apache-2.0",
+                license_url="https://huggingface.co/hexgrad/Kokoro-82M",
+                license_commercial=True,
+                languages=KOKORO_LANGUAGES,
+                voice_ids=tuple(f"kokoro:{index}" for index in range(54)),
+                min_ram_gb=1.0,
+                is_default=True,
+                quality_notes="Fast, clear narration. Best first engine on a laptop.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="supertonic",
+        name="Supertonic 3",
+        version="3.0.0",
+        description="44.1 kHz multilingual ONNX engine; crisp on CPU and GPU.",
+        author="Supertone",
+        license_name="BigScience OpenRAIL-M / MIT (SDK)",
+        license_url="https://huggingface.co/supertone-oss-archive/supertonic-3/raw/main/LICENSE",
+        languages=("31 languages (auto)",),
+        plugin_id="supertonic",
+        help_text=(
+            "Supertonic is a compact ONNX engine with 31-language support and "
+            "high output quality. It has one weight set."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            packages=("supertonic==1.3.1",),
+            modules=("supertonic", "onnxruntime"),
+            notes="ONNX runtime; CPU or GPU via ONNX providers.",
+        ),
+        variants=(
+            VariantManifest(
+                id="supertonic-3",
+                name="Supertonic 3 ONNX",
+                description="Preset multilingual voices.",
+                capabilities=(CAPABILITY_PRESET_VOICES,),
+                size_bytes=280_000_000,
+                repo_id="supertone-oss-archive/supertonic-3",
+                license_name="BigScience OpenRAIL-M / MIT (SDK)",
+                license_url="https://huggingface.co/supertone-oss-archive/supertonic-3/raw/main/LICENSE",
+                license_commercial=False,
+                requires_license_acceptance=True,
+                acceptance_key="supertonic:openrail-m-2022-08-18",
+                languages=("31 languages (auto)",),
+                voice_ids=tuple(f"supertonic:{index}" for index in range(10)),
+                min_ram_gb=1.0,
+                is_default=True,
+                source="supertonic",
+                quality_notes="High-quality 44.1 kHz output. Check the OpenRAIL-M terms.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="pocket_tts",
+        name="Pocket TTS",
+        version="4.0.1",
+        description="Kyutai 100M English engine with built-in voices and zero-shot cloning.",
+        author="Kyutai",
+        license_name="MIT (code) / CC-BY-4.0 (weights) + AUP",
+        license_url="https://huggingface.co/kyutai/pocket-tts",
+        languages=("en",),
+        plugin_id="pocket_tts",
+        help_text=(
+            "Pocket TTS is small and fast on CPU. It has built-in voices and can "
+            "clone a reference voice. The cloning weights are gated on Hugging Face."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.8.0",
+            packages=("pocket-tts==4.0.1",),
+            modules=("pocket_tts", "torch"),
+            notes="CPU-first; CUDA optional.",
+        ),
+        variants=(
+            VariantManifest(
+                id="pocket-tts-b6369a24",
+                name="Pocket TTS 100M",
+                description="Preset voices plus zero-shot cloning.",
+                capabilities=(
+                    CAPABILITY_PRESET_VOICES,
+                    CAPABILITY_VOICE_CLONING,
+                ),
+                size_bytes=250_000_000,
+                repo_id="kyutai/pocket-tts",
+                license_name="MIT (code) / CC-BY-4.0 (weights) + AUP",
+                license_url="https://huggingface.co/kyutai/pocket-tts",
+                license_commercial=True,
+                requires_license_acceptance=True,
+                acceptance_key="pocket_tts:cc-by-4.0-aup-2026",
+                languages=("en",),
+                voice_ids=("alba", "bart", "cora", "dora", "emma"),
+                min_ram_gb=2.0,
+                is_default=True,
+                estimated_vram_bytes=1_500_000_000,
+                estimated_ram_bytes=2_500_000_000,
+                recommended_clone_seconds=(5.0, 15.0),
+                quality_notes="6x+ real-time on CPU. Cloning weights may require a Hugging Face login.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="kitten_tts",
+        name="KittenTTS",
+        version="0.8.0",
+        description="Ultra-compact CPU-first ONNX engine with eight built-in voices.",
+        author="KittenML",
+        license_name="Apache-2.0",
+        license_url="https://github.com/KittenML/KittenTTS",
+        languages=("en",),
+        plugin_id="kitten_tts",
+        help_text=(
+            "KittenTTS is the smallest option. It has eight preset voices and no "
+            "cloning or voice design. Pick Micro or Nano when memory is tight."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.8.0",
+            packages=("kittenml==0.9.9",),
+            modules=("kittenml", "onnxruntime"),
+            notes=(
+                "CPU ONNX models. The vendor package also carries the newer "
+                "KittenTTS 2 backend and its PyTorch pair."
+            ),
+        ),
+        variants=(
+            VariantManifest(
+                id="kitten-tts-mini-0.8",
+                name="Mini 0.8",
+                description="Eight preset voices, best quality in the family.",
+                capabilities=(CAPABILITY_PRESET_VOICES,),
+                size_bytes=85_000_000,
+                repo_id="KittenML/kitten-tts-mini-0.8",
+                license_name="Apache-2.0",
+                license_url="https://github.com/KittenML/KittenTTS",
+                license_commercial=True,
+                languages=("en",),
+                voice_ids=("Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"),
+                min_ram_gb=1.0,
+                is_default=True,
+            ),
+            VariantManifest(
+                id="kitten-tts-micro-0.8",
+                name="Micro 0.8 (40 MB)",
+                description="Eight preset voices with lower CPU load.",
+                capabilities=(CAPABILITY_PRESET_VOICES,),
+                size_bytes=42_000_000,
+                repo_id="KittenML/kitten-tts-micro-0.8",
+                license_name="Apache-2.0",
+                license_url="https://github.com/KittenML/KittenTTS",
+                license_commercial=True,
+                languages=("en",),
+                voice_ids=("Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"),
+                min_ram_gb=0.5,
+            ),
+            VariantManifest(
+                id="kitten-tts-nano-0.8",
+                name="Nano 0.8 (16 MB)",
+                description="Smallest weights for very low memory devices.",
+                capabilities=(CAPABILITY_PRESET_VOICES,),
+                size_bytes=16_000_000,
+                repo_id="KittenML/kitten-tts-nano-0.8",
+                license_name="Apache-2.0",
+                license_url="https://github.com/KittenML/KittenTTS",
+                license_commercial=True,
+                languages=("en",),
+                voice_ids=("Bella", "Jasper", "Luna", "Bruno", "Rosie", "Hugo", "Kiki", "Leo"),
+                min_ram_gb=0.3,
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="chatterbox",
+        name="Chatterbox",
+        version="0.1.7",
+        description="Resemble AI narration with paralinguistic tags and zero-shot cloning.",
+        author="Resemble AI",
+        license_name="MIT (PerTh watermarked)",
+        license_url="https://github.com/resemble-ai/chatterbox",
+        languages=("en", "23 languages"),
+        plugin_id="chatterbox",
+        help_text=(
+            "Chatterbox adds expressive tags and cloning. The Turbo variant is the "
+            "fast English choice; Multilingual covers 23 languages. Output is "
+            "watermarked with PerTh."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.6.0",
+            packages=(
+                "chatterbox-tts==0.1.7",
+                "librosa==0.11.0",
+            ),
+            modules=("chatterbox", "torch"),
+            notes="Chatterbox pins torch 2.6.0 and transformers 5.2.0.",
+        ),
+        variants=(
+            VariantManifest(
+                id="chatterbox-turbo",
+                name="Turbo 350M",
+                description="Fast English narration with cloning and emotion tags.",
+                capabilities=(
+                    CAPABILITY_PRESET_VOICES,
+                    CAPABILITY_VOICE_CLONING,
+                ),
+                size_bytes=1_550_000_000,
+                repo_id="ResembleAI/chatterbox-turbo",
+                license_name="MIT (PerTh watermarked)",
+                license_url="https://github.com/resemble-ai/chatterbox",
+                license_commercial=True,
+                requires_license_acceptance=True,
+                acceptance_key="chatterbox:mit-perth-2026",
+                languages=("en",),
+                voice_ids=("default",),
+                min_vram_gb=4.0,
+                min_ram_gb=6.0,
+                is_default=True,
+                supports_seed=True,
+                recommended_clone_seconds=(5.0, 15.0),
+                watermark_note="Embeds an inaudible PerTh neural watermark in generated audio.",
+                quality_notes="Embeds the PerTh watermark in every output.",
+            ),
+            VariantManifest(
+                id="chatterbox-multilingual",
+                name="Multilingual (23 languages)",
+                description="23-language narration with cloning.",
+                capabilities=(
+                    CAPABILITY_PRESET_VOICES,
+                    CAPABILITY_VOICE_CLONING,
+                ),
+                size_bytes=2_100_000_000,
+                repo_id="ResembleAI/chatterbox",
+                license_name="MIT (PerTh watermarked)",
+                license_url="https://github.com/resemble-ai/chatterbox",
+                license_commercial=True,
+                requires_license_acceptance=True,
+                acceptance_key="chatterbox:mit-perth-2026",
+                languages=("23 languages",),
+                voice_ids=("default",),
+                min_vram_gb=6.0,
+                min_ram_gb=8.0,
+                supports_seed=True,
+                recommended_clone_seconds=(5.0, 15.0),
+                watermark_note="Embeds an inaudible PerTh neural watermark in generated audio.",
+                quality_notes="Embeds the PerTh watermark in every output.",
+            ),
+            VariantManifest(
+                id="chatterbox-original",
+                name="Original 500M",
+                description="Full English checkpoint with CFG and exaggeration controls.",
+                capabilities=(
+                    CAPABILITY_PRESET_VOICES,
+                    CAPABILITY_VOICE_CLONING,
+                ),
+                size_bytes=2_100_000_000,
+                repo_id="ResembleAI/chatterbox",
+                license_name="MIT (PerTh watermarked)",
+                license_url="https://github.com/resemble-ai/chatterbox",
+                license_commercial=True,
+                requires_license_acceptance=True,
+                acceptance_key="chatterbox:mit-perth-2026",
+                languages=("en",),
+                voice_ids=("default",),
+                min_vram_gb=6.0,
+                min_ram_gb=8.0,
+                supports_seed=True,
+                recommended_clone_seconds=(5.0, 15.0),
+                watermark_note="Embeds an inaudible PerTh neural watermark in generated audio.",
+                quality_notes="Embeds the PerTh watermark in every output.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="qwen3_tts",
+        name="Qwen3-TTS",
+        version="0.1.1",
+        description="10-language expressive TTS with separate preset, design and cloning weights.",
+        author="Qwen Team",
+        license_name="Apache-2.0",
+        license_url="https://github.com/QwenLM/Qwen3-TTS",
+        languages=QWEN_LANGUAGES,
+        plugin_id="qwen3_tts",
+        help_text=(
+            "Qwen3-TTS ships three kinds of weights and they are not interchangeable. "
+            "CustomVoice gives the nine preset speakers and style instructions. "
+            "VoiceDesign creates a voice from a written description. Base clones a "
+            "voice from a reference recording and its transcript. Install each one "
+            "you need; Abogen picks the right one for each feature."
+        ),
+        runtime=_QWEN_RUNTIME,
+        design_spec=QWEN3_DESIGN_SPEC,
+        variants=(
+            VariantManifest(
+                id="qwen3-tts-1.7b-customvoice",
+                name="1.7B CustomVoice",
+                description="Nine preset speakers with style instructions.",
+                capabilities=(CAPABILITY_PRESET_VOICES,),
+                size_bytes=4_600_000_000,
+                repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+                license_name="Apache-2.0",
+                license_url="https://github.com/QwenLM/Qwen3-TTS",
+                license_commercial=True,
+                languages=QWEN_LANGUAGES,
+                voice_ids=QWEN_VOICES,
+                min_vram_gb=8.0,
+                min_ram_gb=12.0,
+                is_default=True,
+                estimated_vram_bytes=4_800_000_000,
+                estimated_ram_bytes=8_000_000_000,
+                supports_seed=True,
+                quality_notes="Use for normal narration with a preset speaker. No cloning.",
+            ),
+            VariantManifest(
+                id="qwen3-tts-0.6b-customvoice",
+                name="0.6B CustomVoice",
+                description="Compact preset speakers for smaller GPUs.",
+                capabilities=(CAPABILITY_PRESET_VOICES,),
+                size_bytes=1_900_000_000,
+                repo_id="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+                license_name="Apache-2.0",
+                license_url="https://github.com/QwenLM/Qwen3-TTS",
+                license_commercial=True,
+                languages=QWEN_LANGUAGES,
+                voice_ids=QWEN_VOICES,
+                min_vram_gb=4.0,
+                min_ram_gb=8.0,
+                estimated_vram_bytes=2_400_000_000,
+                estimated_ram_bytes=4_500_000_000,
+                supports_seed=True,
+                quality_notes="Lower memory than 1.7B. No cloning.",
+            ),
+            VariantManifest(
+                id="qwen3-tts-1.7b-voicedesign",
+                name="1.7B VoiceDesign",
+                description="Create a voice from a written description.",
+                capabilities=(CAPABILITY_VOICE_DESIGN,),
+                size_bytes=4_600_000_000,
+                repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+                license_name="Apache-2.0",
+                license_url="https://github.com/QwenLM/Qwen3-TTS",
+                license_commercial=True,
+                languages=QWEN_LANGUAGES,
+                min_vram_gb=8.0,
+                min_ram_gb=12.0,
+                estimated_vram_bytes=4_800_000_000,
+                estimated_ram_bytes=8_000_000_000,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="qwen3-tts-1.7b-base",
+                recommended_anchor_seconds=18.0,
+                quality_notes="Used only by the Voice Designer. No preset speakers, no cloning.",
+            ),
+            VariantManifest(
+                id="qwen3-tts-1.7b-base",
+                name="1.7B Base",
+                description="Clone a voice from a reference sample and transcript.",
+                capabilities=(CAPABILITY_VOICE_CLONING,),
+                size_bytes=4_600_000_000,
+                repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+                license_name="Apache-2.0",
+                license_url="https://github.com/QwenLM/Qwen3-TTS",
+                license_commercial=True,
+                languages=QWEN_LANGUAGES,
+                min_vram_gb=8.0,
+                min_ram_gb=12.0,
+                estimated_vram_bytes=4_800_000_000,
+                estimated_ram_bytes=8_000_000_000,
+                supports_seed=True,
+                recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=True,
+                quality_notes="Used only by the Voice Cloner. Requires an exact transcript.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="voxcpm",
+        name="VoxCPM 1.5",
+        version="1.5.0",
+        description="Bilingual English/Chinese zero-shot cloning.",
+        author="OpenBMB",
+        license_name="Apache-2.0",
+        license_url="https://github.com/OpenBMB/VoxCPM",
+        languages=("en", "zh"),
+        plugin_id="voxcpm",
+        help_text="VoxCPM is a cloning engine for English and Chinese. A reference voice is required.",
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.8.0",
+            packages=("voxcpm==1.5.0",),
+            modules=("voxcpm", "torch"),
+            notes="About 6 GB CUDA VRAM recommended.",
+        ),
+        variants=(
+            VariantManifest(
+                id="voxcpm-1.5",
+                name="VoxCPM 1.5",
+                description="Clone a reference voice for English and Chinese.",
+                capabilities=(CAPABILITY_VOICE_CLONING,),
+                size_bytes=1_850_000_000,
+                repo_id="openbmb/VoxCPM1.5",
+                license_name="Apache-2.0",
+                license_url="https://github.com/OpenBMB/VoxCPM",
+                license_commercial=True,
+                languages=("en", "zh"),
+                min_vram_gb=6.0,
+                min_ram_gb=8.0,
+                is_default=True,
+                estimated_vram_bytes=6_500_000_000,
+                estimated_ram_bytes=9_000_000_000,
+                recommended_clone_seconds=(5.0, 15.0),
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="audio8_tts",
+        name="Audio8 TTS",
+        version="0.6.0",
+        description="44.1 kHz multilingual cloning that needs an exact reference transcript.",
+        author="Edge0",
+        license_name="Apache-2.0",
+        license_url="https://github.com/Edge0-AI/Audio8_TTS",
+        languages=("en", "zh", "ja", "ko", "fr", "de", "es", "it", "nl", "pl"),
+        plugin_id="audio8_tts",
+        help_text=(
+            "Audio8 uses the model repository's Transformers code. It clones a "
+            "voice and requires the exact transcript of the reference audio."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.8.0",
+            packages=("transformers>=4.57.0,<5", "safetensors>=0.4"),
+            modules=("transformers", "torch"),
+            notes="The weights use remote model code from the official repository.",
+        ),
+        variants=(
+            VariantManifest(
+                id="audio8-tts-0.6b",
+                name="Audio8 TTS 0.6B",
+                description="Zero-shot cloning with an exact reference transcript.",
+                capabilities=(CAPABILITY_VOICE_CLONING,),
+                size_bytes=1_450_000_000,
+                repo_id="Edge0/Audio8-TTS-Preview-0.6b",
+                license_name="Apache-2.0",
+                license_url="https://github.com/Edge0-AI/Audio8_TTS",
+                license_commercial=True,
+                languages=("en", "zh", "ja", "ko", "fr", "de", "es", "it", "nl", "pl"),
+                min_vram_gb=4.0,
+                min_ram_gb=8.0,
+                is_default=True,
+                supports_seed=True,
+                recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=True,
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="dots_tts",
+        name="Dot.TTS",
+        version="0.3.1",
+        description="2B 48 kHz voice cloning engine.",
+        author="Studio Dots",
+        license_name="Apache-2.0",
+        license_url="https://github.com/studio-dots-ai/dots.tts",
+        languages=("multilingual",),
+        plugin_id="dots_tts",
+        help_text=(
+            "Dot.TTS produces 48 kHz audio by cloning a reference voice. It needs "
+            "a reference recording and substantial GPU memory."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.8.0",
+            packages=("dots-tts==0.3.1",),
+            modules=("dots_tts", "torch", "torchaudio"),
+            notes="torch and torchaudio are installed as one matching pair.",
+        ),
+        variants=(
+            VariantManifest(
+                id="dots-tts-soar",
+                name="Dot.TTS Soar",
+                description="48 kHz cloning from a reference recording.",
+                capabilities=(CAPABILITY_VOICE_CLONING,),
+                size_bytes=4_200_000_000,
+                repo_id="rednote-hilab/dots.tts-soar",
+                license_name="Apache-2.0",
+                license_url="https://github.com/studio-dots-ai/dots.tts",
+                license_commercial=True,
+                languages=("multilingual",),
+                min_vram_gb=10.0,
+                min_ram_gb=16.0,
+                is_default=True,
+                estimated_vram_bytes=11_000_000_000,
+                estimated_ram_bytes=18_000_000_000,
+                recommended_clone_seconds=(5.0, 15.0),
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="index_tts",
+        name="IndexTTS",
+        version="2.5.0",
+        description="Multilingual zero-shot cloning with emotion guidance.",
+        author="bilibili IndexTTS Team",
+        license_name="bilibili Model Use License",
+        license_url="https://github.com/index-tts/index-tts/blob/main/LICENSE",
+        languages=("en", "zh", "ja", "es", "ar"),
+        plugin_id="index_tts",
+        help_text=(
+            "IndexTTS is a cloning engine with emotion control. It needs Python "
+            "3.11, so Abogen installs a separate interpreter for it."
+        ),
+        runtime=RuntimeManifest(
+            python="3.11",
+            torch="2.8.0",
+            packages=(),
+            git_url="https://github.com/index-tts/index-tts.git",
+            requirements_files=(),
+            modules=("indextts", "torch"),
+            notes=(
+                "The official project requires Python 3.10 or 3.11. Abogen uses "
+                "uv to provide Python 3.11 inside this runtime only."
+            ),
+        ),
+        variants=(
+            VariantManifest(
+                id="indextts-2.5",
+                name="IndexTTS 2.5",
+                description="Clone a reference voice with emotion guidance.",
+                capabilities=(CAPABILITY_VOICE_CLONING,),
+                size_bytes=3_500_000_000,
+                repo_id="IndexTeam/IndexTTS-2.5",
+                license_name="bilibili Model Use License",
+                license_url="https://github.com/index-tts/index-tts/blob/main/LICENSE",
+                license_commercial=False,
+                languages=("en", "zh", "ja", "es", "ar"),
+                min_vram_gb=8.0,
+                min_ram_gb=16.0,
+                is_default=True,
+                estimated_vram_bytes=9_000_000_000,
+                estimated_ram_bytes=18_000_000_000,
+                recommended_clone_seconds=(5.0, 15.0),
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="breeze_tts_2",
+        name="Breeze-TTS-2",
+        version="2.0.0",
+        description="Real-time English/Chinese cloning and voice design (non-commercial weights).",
+        author="BreezeBlue",
+        license_name="Research & Non-Commercial License v1.1",
+        license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
+        languages=("en", "zh"),
+        plugin_id="breeze_tts_2",
+        design_spec=BREEZE_DESIGN_SPEC,
+        help_text=(
+            "Breeze-TTS-2 provides cloning, voice design and voice direction. The "
+            "open weights are for personal and research use only; commercial "
+            "outputs require BreezeBlue's paid API. It needs Linux and a CUDA GPU."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.9.1",
+            packages=(),
+            git_url="https://github.com/breezeblue-ai/breeze-tts.git",
+            requirements_files=("requirements.txt",),
+            modules=("breeze_infer", "torch"),
+            platforms=("linux",),
+            requires_gpu=True,
+            min_vram_gb=12.0,
+            min_ram_gb=24.0,
+            notes=(
+                "The official repository is inference code with a requirements "
+                "file, not a Python package. It is cloned into the isolated "
+                "runtime and requires Linux plus an NVIDIA GPU."
+            ),
+        ),
+        variants=(
+            VariantManifest(
+                id="breeze-tts-2",
+                name="Breeze-TTS-2 (full precision)",
+                description="Preset narration, cloning and voice design at full precision.",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                ),
+                size_bytes=9_500_000_000,
+                repo_id="BreezeBlue/breeze-tts-2",
+                license_name="Research & Non-Commercial License v1.1",
+                license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
+                license_commercial=False,
+                requires_license_acceptance=True,
+                acceptance_key="breeze_tts_2:non-commercial-v1.1",
+                languages=("en", "zh"),
+                min_vram_gb=12.0,
+                min_ram_gb=24.0,
+                is_default=True,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="breeze-tts-2",
+                recommended_anchor_seconds=15.0,
+                recommended_clone_seconds=(5.0, 15.0),
+                quality_notes="Non-commercial weights. Requires Linux and a CUDA GPU.",
+            ),
+            VariantManifest(
+                id="breeze-tts-2-q8",
+                name="Breeze-TTS-2 Q8 (community GGUF)",
+                description="Community 8-bit conversion. Not the official runtime.",
+                capabilities=(CAPABILITY_VOICE_CLONING,),
+                size_bytes=3_550_000_000,
+                repo_id="HoppouAI/Breeze-TTS-2.cpp",
+                license_name="Research & Non-Commercial License v1.1",
+                license_url="https://huggingface.co/BreezeBlue/Breeze-TTS-2",
+                license_commercial=False,
+                requires_license_acceptance=True,
+                acceptance_key="breeze_tts_2:non-commercial-v1.1",
+                languages=("en", "zh"),
+                min_vram_gb=6.0,
+                min_ram_gb=12.0,
+                is_default=False,
+                quality_notes="Community conversion; the official runtime is preferred.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="omnivoice",
+        name="OmniVoice",
+        version="0.2.1",
+        description="600+ language zero-shot cloning and attribute-based voice design.",
+        author="k2-fsa / Next-gen Kaldi",
+        license_name="Apache-2.0 (code) / CC-BY-NC-4.0 (weights)",
+        license_url="https://huggingface.co/k2-fsa/OmniVoice",
+        languages=("600+ languages",),
+        plugin_id="omnivoice",
+        design_spec=OMNIVOICE_DESIGN_SPEC,
+        help_text=(
+            "OmniVoice clones a voice from a sample or designs one from comma "
+            "separated attributes such as gender, age, pitch, accent and whisper. "
+            "The weights are non-commercial."
+        ),
+        runtime=RuntimeManifest(
+            python="3.12",
+            torch="2.8.0",
+            packages=("omnivoice==0.2.1",),
+            modules=("omnivoice", "torch"),
+            notes="About 6 GB CUDA VRAM recommended. Non-commercial weights.",
+        ),
+        variants=(
+            VariantManifest(
+                id="omnivoice-0.6b",
+                name="OmniVoice 0.6B",
+                description="Clone a reference voice, design one from attributes, or use a built-in voice.",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                    CAPABILITY_PRESET_VOICES,
+                ),
+                size_bytes=3_510_000_000,
+                repo_id="k2-fsa/OmniVoice",
+                license_name="Apache-2.0 (code) / CC-BY-NC-4.0 (weights)",
+                license_url="https://huggingface.co/k2-fsa/OmniVoice",
+                license_commercial=False,
+                requires_license_acceptance=True,
+                acceptance_key="omnivoice:cc-by-nc-4.0-2026",
+                languages=("600+ languages",),
+                voice_ids=OMNIVOICE_VOICES,
+                min_vram_gb=6.0,
+                min_ram_gb=12.0,
+                is_default=True,
+                estimated_vram_bytes=3_200_000_000,
+                estimated_ram_bytes=5_500_000_000,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="omnivoice-0.6b",
+                recommended_anchor_seconds=15.0,
+                recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=False,
+                quality_notes="Non-commercial weights. Design is most stable in English and Chinese.",
+            ),
+        ),
+    ),
+)
+
+ENGINE_BY_ID = {engine.id: engine for engine in ENGINE_MANIFESTS}
+
+#: Catalogue ids for engines that were previously shipped as core dependencies.
+LEGACY_CORE_ENGINES = ("kokoro", "supertonic")
+
+
+def get_engine(engine_id: str) -> Optional[EngineManifest]:
+    """Return an engine manifest by id (case-insensitive)."""
+    return ENGINE_BY_ID.get((engine_id or "").strip().lower())
+
+
+def iter_variants() -> Iterable[Tuple[EngineManifest, VariantManifest]]:
+    """Yield every ``(engine, variant)`` pair in manifest order."""
+    for engine in ENGINE_MANIFESTS:
+        for variant in engine.variants:
+            yield engine, variant
+
+
+def get_variant(variant_id: str) -> Optional[Tuple[EngineManifest, VariantManifest]]:
+    """Return ``(engine, variant)`` for a catalogue id."""
+    target = (variant_id or "").strip()
+    for engine, variant in iter_variants():
+        if variant.id == target:
+            return engine, variant
+    return None
+
+
+def variant_supports(variant: VariantManifest, capability: str) -> bool:
+    """Return True only when these exact weights provide ``capability``."""
+    return (capability or "").strip() in variant.capabilities
+
+
+def variants_for_capability(
+    engine_id: str,
+    capability: str,
+) -> Tuple[VariantManifest, ...]:
+    """Return every variant of ``engine_id`` that provides ``capability``."""
+    engine = get_engine(engine_id)
+    if engine is None:
+        return ()
+    return tuple(
+        variant
+        for variant in engine.variants
+        if variant_supports(variant, capability)
+    )
+
+
+def default_variant(engine_id: str) -> Optional[VariantManifest]:
+    """Return the default variant of an engine, or its first variant."""
+    engine = get_engine(engine_id)
+    if engine is None or not engine.variants:
+        return None
+    for variant in engine.variants:
+        if variant.is_default:
+            return variant
+    return engine.variants[0]
+
+
+__all__ = [
+    "CAPABILITIES",
+    "CAPABILITY_DESCRIPTIONS",
+    "CAPABILITY_LABELS",
+    "CAPABILITY_PRESET_VOICES",
+    "CAPABILITY_VOICE_BLEND",
+    "CAPABILITY_VOICE_CLONING",
+    "CAPABILITY_VOICE_DESIGN",
+    "ENGINE_BY_ID",
+    "ENGINE_MANIFESTS",
+    "EngineManifest",
+    "LEGACY_CORE_ENGINES",
+    "OMNIVOICE_DESIGN_SPEC",
+    "QWEN3_DESIGN_SPEC",
+    "BREEZE_DESIGN_SPEC",
+    "RuntimeManifest",
+    "VariantManifest",
+    "VoiceDesignSpec",
+    "default_variant",
+    "get_engine",
+    "get_variant",
+    "iter_variants",
+    "variant_supports",
+    "variants_for_capability",
+]

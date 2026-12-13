@@ -1,9 +1,18 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { Mic, Plus, Trash2 } from "lucide-react";
 import { api, type ProviderDescriptor } from "../api/client";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { Badge, Button, Input, PageHeader, UnderlineTabs, useDialog } from "../components/ui";
+import {
+  Badge,
+  Button,
+  Input,
+  PageHeader,
+  Textarea,
+  UnderlineTabs,
+  useDialog,
+} from "../components/ui";
 import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
@@ -13,6 +22,7 @@ import { VoiceClonerModal } from "../components/voices/VoiceClonerModal";
 import { VoiceDesignerModal } from "../components/voices/VoiceDesignerModal";
 import {
   makeVoiceKey,
+  providerSupportsCapability,
   type EnrichedVoiceItem,
   type KokoroProfileEntry,
 } from "../components/voices/voiceUtils";
@@ -27,19 +37,27 @@ import { useToast } from "../lib/toast";
 
 type VoicesTab = "catalog" | "cast" | "clones";
 
+const DEFAULT_PREVIEW_TEXT =
+  "Hello! This is a preview of my audiobook narrator voice.";
+
+const PREVIEW_SAMPLES = [
+  "The library was quiet, save for the turning of pages.",
+  "Chapter one: a cold wind crossed the harbor before dawn.",
+  "She spoke softly, as if the room might be listening.",
+];
+
 /**
  * Voices workspace powered by the unified flat VoiceCatalog component,
  * Kokoro Voice Mixer modal, provider gear settings, and speaker cast presets.
  */
 export function VoicesPage() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const { success, error: toastError } = useToast();
   const { confirm } = useDialog();
 
   const [tab, setTab] = useState<VoicesTab>("catalog");
-  const [sampleText, setSampleText] = useState(
-    "Hello! This is a preview of my audiobook narrator voice."
-  );
+  const [sampleText, setSampleText] = useState(DEFAULT_PREVIEW_TEXT);
 
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
@@ -88,6 +106,24 @@ export function VoicesPage() {
   });
 
   const providers = providersData?.providers ?? [];
+
+  // Voices belong to installed variants: hide the voices of engines that have
+  // no installed variant, and offer the install action instead of an empty list.
+  const localEnginesAwaitingInstall = providers.filter(
+    (provider) =>
+      provider.source !== "api" &&
+      provider.kind !== "openai-compatible" &&
+      (provider.variants ?? []).length > 0 &&
+      !(provider.variants ?? []).some((variant) => variant.installed),
+  );
+  const visibleProviders = providers.filter((provider) => {
+    if (provider.source === "api" || provider.kind === "openai-compatible") {
+      return true;
+    }
+    const variants = provider.variants ?? [];
+    if (variants.length === 0) return true;
+    return variants.some((variant) => variant.installed);
+  });
   // The selected narrator lives in exactly one place: the settings store.
   const defaultProviderId = String(settingValues.tts_provider || "kokoro");
   const defaultVoiceId = String(settingValues.voice || "af_heart");
@@ -180,42 +216,52 @@ export function VoicesPage() {
       <PageHeader
         title={STRINGS.voices.title}
         subtitle={STRINGS.voices.subtitle}
-        actions={
-          <>
-            <Input
-              value={sampleText}
-              onChange={(e) => setSampleText(e.target.value)}
-              placeholder={STRINGS.voices.samplePlaceholder}
-              aria-label="Preview sample sentence"
-              className="h-9 w-64 max-w-full"
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setClonerProvider(
-                  providers.find((p) => p.capabilities?.includes("voice_clone")) ?? null,
-                );
-                setCloneModalOpen(true);
-              }}
-            >
-              <Mic className="h-3.5 w-3.5" />
-              {STRINGS.voices.voiceCloner}
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setEditingProvider(null);
-                setApiModalOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {STRINGS.voices.addApiProvider}
-            </Button>
-          </>
-        }
       />
+
+      {/* Preview sentence editor: shared Textarea, character count, samples. */}
+      <div className="space-y-2">
+        <div className="flex items-baseline justify-between gap-2">
+          <label
+            htmlFor="voices-preview-text"
+            className="text-[11px] font-medium uppercase tracking-wider text-[var(--c-ink-3)]"
+          >
+            Preview sentence
+          </label>
+          <span className="text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+            {sampleText.length}/500
+          </span>
+        </div>
+        <Textarea
+          id="voices-preview-text"
+          value={sampleText}
+          onChange={(e) => setSampleText(e.target.value.slice(0, 500))}
+          rows={3}
+          maxLength={500}
+          placeholder={STRINGS.voices.samplePlaceholder}
+          aria-label="Preview sample sentence"
+        />
+        <div className="flex flex-wrap items-center gap-1.5">
+          {PREVIEW_SAMPLES.map((sentence) => (
+            <Button
+              key={sentence}
+              size="sm"
+              variant="ghost"
+              onClick={() => setSampleText(sentence)}
+              className="h-7 text-[11px]"
+            >
+              {sentence.length > 34 ? `${sentence.slice(0, 34)}...` : sentence}
+            </Button>
+          ))}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 text-[11px]"
+            onClick={() => setSampleText(DEFAULT_PREVIEW_TEXT)}
+          >
+            Reset
+          </Button>
+        </div>
+      </div>
 
       {/* Subtle Underline Tabs */}
       <UnderlineTabs
@@ -229,9 +275,28 @@ export function VoicesPage() {
         ]}
       />
 
+      {tab === "catalog" && localEnginesAwaitingInstall.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--c-border)] px-4 py-3">
+          <p className="min-w-0 text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
+            {localEnginesAwaitingInstall.length}{" "}
+            {localEnginesAwaitingInstall.length === 1
+              ? "local engine is"
+              : "local engines are"}{" "}
+            not installed. Install a model to see its voices here.
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => navigate("/models")}
+          >
+            Manage models
+          </Button>
+        </div>
+      )}
+
       {tab === "catalog" && (
         <VoiceCatalog
-          providers={providers}
+          providers={visibleProviders}
           profiles={profiles}
           selectedProviderId={providersData ? defaultProviderId : undefined}
           selectedVoiceId={providersData ? defaultVoiceId : undefined}
@@ -339,7 +404,7 @@ export function VoicesPage() {
               variant="primary"
               onClick={() => {
                 setClonerProvider(
-                  providers.find((p) => p.capabilities?.includes("voice_clone")) ?? null,
+                  providers.find((p) => providerSupportsCapability(p, "voice_cloning")) ?? null,
                 );
                 setCloneModalOpen(true);
               }}
@@ -412,7 +477,7 @@ export function VoicesPage() {
                   variant="secondary"
                   onClick={() => {
                     setClonerProvider(
-                      providers.find((p) => p.capabilities?.includes("voice_clone")) ?? null,
+                      providers.find((p) => providerSupportsCapability(p, "voice_cloning")) ?? null,
                     );
                     setCloneModalOpen(true);
                   }}
@@ -475,11 +540,13 @@ export function VoicesPage() {
       <VoiceClonerModal
         open={cloneModalOpen}
         provider={clonerProvider}
+        providers={providers}
+        previewText={sampleText}
         onClose={() => setCloneModalOpen(false)}
         onUseVoice={(voiceId, displayName) => {
           const prov =
             clonerProvider ??
-            providers.find((p) => p.capabilities?.includes("voice_clone"));
+            providers.find((p) => providerSupportsCapability(p, "voice_cloning"));
           if (!prov) return;
           void handleUseAsCurrent({
             id: voiceId,
@@ -501,6 +568,8 @@ export function VoicesPage() {
       <VoiceDesignerModal
         open={designerProvider !== null}
         provider={designerProvider}
+        providers={providers}
+        previewText={sampleText}
         onClose={() => setDesignerProvider(null)}
         onUseVoice={(voiceId, displayName) => {
           if (!designerProvider) return;

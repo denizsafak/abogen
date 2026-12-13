@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import logging
 import threading
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -30,6 +30,128 @@ _preview_pipelines: Dict[Tuple[Language, str], Any] = {}
 _other_preview_pipelines: "OrderedDict[Tuple[str, str, str], Any]" = OrderedDict()
 _preview_pipeline_lock = threading.Lock()
 _MAX_CACHED_OTHER_PIPELINES = 2
+
+_PREVIEW_CACHE_MAX_ENTRIES = 32
+_PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024
+
+#: Errors that mean "the requested capability cannot run at all". Previews
+#: must surface them instead of quietly trying another variant or the CPU.
+_NO_FALLBACK_ERRORS: Tuple[type, ...] = ()
+
+
+def _no_fallback_errors() -> Tuple[type, ...]:
+    global _NO_FALLBACK_ERRORS
+    if _NO_FALLBACK_ERRORS:
+        return _NO_FALLBACK_ERRORS
+    from abogen.tts_plugin.errors import (
+        InvalidInputError,
+        KernelMissingError,
+        ModelNotFoundError,
+    )
+
+    try:
+        from abogen.application.engines.selection import CapabilityUnavailableError
+
+        capability_error: Tuple[type, ...] = (CapabilityUnavailableError,)
+    except Exception:  # pragma: no cover - selection is always importable
+        capability_error = ()
+    _NO_FALLBACK_ERRORS = (
+        capability_error
+        + (ModelNotFoundError, InvalidInputError, KernelMissingError)
+    )
+    return _NO_FALLBACK_ERRORS
+
+
+class _PreviewMemoryCache:
+    """Small in-memory LRU of finished preview WAV bytes.
+
+    Nothing is ever written to disk: the cache exists so replaying the same
+    preview text with the same voice and settings is instant. Entries are
+    bounded by count and by total bytes.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_entries: int = _PREVIEW_CACHE_MAX_ENTRIES,
+        max_bytes: int = _PREVIEW_CACHE_MAX_BYTES,
+    ) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._max_bytes = max(1, int(max_bytes))
+        self._items: "OrderedDict[Tuple[Any, ...], bytes]" = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    def get(self, key: Tuple[Any, ...]) -> Optional[bytes]:
+        with self._lock:
+            value = self._items.get(key)
+            if value is None:
+                return None
+            self._items.move_to_end(key)
+            return value
+
+    def set(self, key: Tuple[Any, ...], value: bytes) -> None:
+        if not value:
+            return
+        with self._lock:
+            previous = self._items.pop(key, None)
+            if previous is not None:
+                self._bytes -= len(previous)
+            self._items[key] = value
+            self._bytes += len(value)
+            while len(self._items) > self._max_entries or self._bytes > self._max_bytes:
+                if len(self._items) <= 1:
+                    break
+                _, evicted = self._items.popitem(last=False)
+                self._bytes -= len(evicted)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self._bytes = 0
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+_preview_cache = _PreviewMemoryCache()
+
+_preview_state_lock = threading.Lock()
+_preview_generation = 0
+_preview_cancel_event = threading.Event()
+_preview_active_id = ""
+
+
+def clear_preview_cache() -> None:
+    """Drop every cached preview WAV kept in memory."""
+    _preview_cache.clear()
+
+
+def cancel_preview(preview_id: str = "") -> bool:
+    """Abort the running preview so a newer request wins immediately."""
+    with _preview_state_lock:
+        _preview_cancel_event.set()
+    return True
+
+
+def _begin_preview(preview_id: str) -> Tuple[int, threading.Event]:
+    global _preview_generation, _preview_cancel_event, _preview_active_id
+    with _preview_state_lock:
+        _preview_generation += 1
+        # Any preview that is still running is now superseded.
+        _preview_cancel_event.set()
+        event = threading.Event()
+        _preview_cancel_event = event
+        _preview_active_id = str(preview_id or "")
+        return _preview_generation, event
+
+
+def _ensure_preview_active(event: threading.Event) -> None:
+    if event.is_set():
+        from abogen.tts_plugin.errors import CancelledError
+
+        raise CancelledError("The preview was superseded by a newer request.")
 
 
 def clear_preview_pipelines() -> None:
@@ -121,6 +243,245 @@ def _resolve_pipeline(language: Language, use_gpu: bool) -> Tuple[Any, bool]:
     raise RuntimeError("Preview pipeline is unavailable") from last_error
 
 
+def _manifest_engine(provider: str) -> Any:
+    try:
+        from abogen.domain.engine_manifest import get_engine
+
+        return get_engine(provider)
+    except Exception:
+        return None
+
+
+def _runtime_installed(provider: str) -> bool:
+    try:
+        from abogen.application.engines.runtime_manager import get_runtime_manager
+
+        return bool(get_runtime_manager().status(provider).installed)
+    except Exception:
+        return False
+
+
+def _emit_stage(
+    stage_callback: Optional[Callable[[str, Optional[float], str], None]],
+    event_bus: Any,
+    preview_id: str,
+    provider: str,
+    stage: str,
+    progress: Optional[float] = None,
+    message: str = "",
+) -> None:
+    if stage_callback is not None:
+        try:
+            stage_callback(stage, progress, message)
+        except Exception:
+            pass
+    if event_bus is not None:
+        try:
+            from abogen.application.events import PreviewStageEvent
+
+            event_bus.publish(
+                PreviewStageEvent(
+                    preview_id=str(preview_id or ""),
+                    provider_id=str(provider or ""),
+                    stage=stage,
+                    progress=progress,
+                    message=message,
+                )
+            )
+        except Exception:
+            pass
+
+
+def _gpu_fallback_policy() -> str:
+    try:
+        from abogen.domain.settings_core import load_settings
+
+        raw = str((load_settings() or {}).get("gpu_fallback_policy") or "ask").strip().lower()
+    except Exception:
+        raw = "ask"
+    return raw if raw in {"ask", "notify", "never"} else "ask"
+
+
+def _is_gpu_failure(exc: BaseException) -> bool:
+    """True when the failure is a GPU/CUDA/load problem a CPU can survive."""
+    from abogen.tts_plugin.errors import (
+        GpuBusyError,
+        ModelLoadError,
+    )
+    from abogen.tts_plugin.seeding import is_oom_error
+
+    if isinstance(exc, _no_fallback_errors()):
+        return False
+    if is_oom_error(exc) or isinstance(exc, (GpuBusyError, ModelLoadError)):
+        return True
+    text = f"{type(exc).__name__}: {exc}".lower()
+    markers = (
+        "cuda",
+        "gpu",
+        "cudnn",
+        "out of memory",
+        "device",
+        "driver",
+        "nvidia",
+        "mps",
+        "xpu",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _estimate_cpu_seconds(text: str) -> float:
+    """Rough CPU synthesis estimate so the fallback prompt is honest."""
+    words = max(1, len((text or "").split()))
+    return round(max(6.0, words * 0.35), 1)
+
+
+def _preview_activity_kind(voice_spec: str, params: Mapping[str, Any]) -> str:
+    raw = str(voice_spec or "").strip().lower()
+    if raw.startswith("clone:") or str(params.get("clone_audio_path") or "").strip():
+        return "voice_clone"
+    if raw.startswith("design:") or str(params.get("design") or "").strip():
+        return "voice_design"
+    return "voice_preview"
+
+
+def _start_preview_activity(
+    registry: Any,
+    *,
+    provider: str,
+    voice_spec: str,
+    params: Mapping[str, Any],
+    variant_id: str,
+) -> Optional[str]:
+    if registry is None:
+        return None
+    start = getattr(registry, "start", None)
+    if not callable(start):
+        return None
+    try:
+        record = start(
+            kind=_preview_activity_kind(voice_spec, params),
+            title="Voice preview",
+            subtitle="Generating a short sample",
+            route="/voices",
+            actions=["cancel"],
+            metadata={
+                "engine_id": str(provider or ""),
+                "variant_id": str(variant_id or ""),
+                "voice_id": str(voice_spec or ""),
+                "provider_id": str(provider or ""),
+            },
+        )
+    except Exception:
+        return None
+    if isinstance(record, str):
+        return record
+    activity_id = getattr(record, "id", None)
+    if activity_id is None and isinstance(record, Mapping):
+        activity_id = record.get("id")
+    return str(activity_id) if activity_id else None
+
+
+def _finish_preview_activity(
+    registry: Any, activity_id: Optional[str], *, failed: bool, error: str = ""
+) -> None:
+    if registry is None or not activity_id:
+        return
+    try:
+        if failed:
+            fail = getattr(registry, "fail", None)
+            if callable(fail):
+                fail(activity_id, message="Preview failed", error=error[:400])
+        else:
+            complete = getattr(registry, "complete", None)
+            if callable(complete):
+                complete(
+                    activity_id,
+                    message="Preview ready",
+                    result_summary="Sample generated",
+                )
+    except Exception:
+        pass
+
+
+def warmup_voice_engine(
+    provider_id: str,
+    *,
+    variant_id: str = "",
+    use_gpu: bool = True,
+    language: Language = Language.EN_US,
+) -> Dict[str, Any]:
+    """Preload a provider's weights in the background without ever failing.
+
+    A tight GPU or an uninstalled runtime simply reports ``warmed: False``;
+    the caller can start the real preview later.
+    """
+    provider = str(provider_id or "").strip().lower()
+    result: Dict[str, Any] = {
+        "warmed": False,
+        "engine_id": provider,
+        "variant_id": str(variant_id or ""),
+        "device": "cpu",
+        "reason": "",
+    }
+    engine = _manifest_engine(provider)
+    if engine is None:
+        result["reason"] = "This provider does not use downloadable weights."
+        return result
+    try:
+        from abogen.application.engines.selection import (
+            resolve_variant_for_capability,
+            resolve_variant_for_voice,
+        )
+
+        try:
+            selection = resolve_variant_for_voice(provider, "", variant_id)
+        except Exception:
+            capabilities = list(getattr(engine, "capabilities", ()) or ())
+            if not capabilities:
+                result["reason"] = "No installed weights to warm up."
+                return result
+            selection = resolve_variant_for_capability(provider, capabilities[0])
+        result["variant_id"] = selection.variant.id
+    except Exception as exc:
+        result["reason"] = str(exc)
+        return result
+
+    device = "cpu"
+    if use_gpu:
+        try:
+            device = _select_device()
+        except Exception:
+            device = "cpu"
+    result["device"] = device
+
+    try:
+        from abogen.application.engines.residency import get_residency_manager
+
+        language_value = (
+            language.value if hasattr(language, "value") else str(language)
+        )
+        with get_residency_manager().acquire(
+            provider,
+            selection.variant.id,
+            selection.path,
+            selection.capability,
+            device,
+            priority="warmup",
+            language=language_value,
+            timeout=1.0,
+        ) as loaded:
+            if loaded is None:
+                result["reason"] = (
+                    "Not enough free memory to keep this model loaded right now."
+                )
+                return result
+        result["warmed"] = True
+        return result
+    except Exception as exc:
+        result["reason"] = str(exc)
+        return result
+
+
 def generate_preview_wav(
     text: str,
     voice_spec: str,
@@ -136,11 +497,18 @@ def generate_preview_wav(
     manual_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
     speakers: Optional[Mapping[str, Any]] = None,
     provider_params: Optional[Mapping[str, Any]] = None,
+    seed: Optional[int] = None,
+    allow_cpu_fallback: bool = False,
+    preview_id: str = "",
+    stage_callback: Optional[Callable[[str, Optional[float], str], None]] = None,
+    activity_registry: Any = None,
+    event_bus: Any = None,
 ) -> bytes:
     """Synthesize a short WAV preview clip and return its raw WAV bytes."""
     if not text or not text.strip():
         raise ValueError("Preview text is required")
 
+    _generation, cancel_event = _begin_preview(preview_id)
     provider = (tts_provider or "kokoro").strip().lower()
     profile_name, _ = split_speaker_reference(voice_spec)
     if profile_name:
@@ -218,108 +586,280 @@ def generate_preview_wav(
                 normalized_text = source_text
 
     preview_split = get_split_pattern(language, "Disabled")
+    language_value = language.value if hasattr(language, "value") else str(language)
 
-    if provider == "supertonic":
-        from abogen.tts_plugin.utils import create_pipeline
+    extra_params = dict(provider_params or {})
+    extra_params["language"] = language_value
+    if seed is not None:
+        extra_params["seed"] = seed
 
-        pipeline = create_pipeline("supertonic", language=language)
-        segments = pipeline(
-            normalized_text,
-            voice=voice_spec,
-            speed=speed,
-            split_pattern=preview_split,
-            total_steps=supertonic_total_steps,
+    _ensure_preview_active(cancel_event)
+
+    # Resolve the exact weights this voice needs BEFORE anything loads. A
+    # preset speaker must never pick up the VoiceDesign checkpoint, and a
+    # locked design voice must use its anchor's cloning weights.
+    manifest_engine = _manifest_engine(provider)
+    selection: Any = None
+    if manifest_engine is not None:
+        from abogen.application.engines.selection import resolve_variant_for_voice
+
+        selection = resolve_variant_for_voice(
+            provider,
+            voice_spec,
+            tts_model,
+            clone_audio_path=str(extra_params.get("clone_audio_path") or ""),
+            design_prompt=str(extra_params.get("design") or ""),
         )
-    elif provider == "kokoro":
-        pipeline, pipeline_uses_gpu = _resolve_pipeline(language, use_gpu)
-        if pipeline is None:
-            raise RuntimeError("Preview pipeline is unavailable")
 
-        voice_choice: Any = voice_spec
-        if voice_spec and "*" in voice_spec:
-            from abogen.domain.voice_loader import resolve_voice
+    variant_id = (
+        selection.variant.id
+        if selection is not None
+        else str(tts_model or "")
+    )
+    cache_key = (
+        provider,
+        variant_id,
+        str(voice_spec or ""),
+        str(text or ""),
+        round(float(speed), 3),
+        language_value,
+        seed,
+        str(extra_params.get("instruct") or ""),
+    )
+    cached = _preview_cache.get(cache_key)
+    if cached is not None:
+        _emit_stage(stage_callback, event_bus, preview_id, provider, "playing", 1.0, "")
+        return cached
 
-            voice_choice = resolve_voice(voice_spec, pipeline, pipeline_uses_gpu)
+    activity_id = _start_preview_activity(
+        activity_registry,
+        provider=provider,
+        voice_spec=voice_spec,
+        params=extra_params,
+        variant_id=variant_id,
+    )
 
-        segments = pipeline(
-            normalized_text,
-            voice=voice_choice,
-            speed=speed,
-            split_pattern=preview_split,
+    primary_device = "cpu"
+    if use_gpu:
+        try:
+            primary_device = _select_device()
+        except Exception:
+            primary_device = "cpu"
+
+    def _worker_progress(stage: str, progress: Optional[float]) -> None:
+        _ensure_preview_active(cancel_event)
+        _emit_stage(
+            stage_callback,
+            event_bus,
+            preview_id,
+            provider,
+            str(stage or "loading_weights"),
+            progress,
+            "",
         )
-    else:
-        devices: List[str] = ["cpu"]
-        if use_gpu:
-            preferred = _select_device()
-            if preferred != "cpu":
-                devices.insert(0, preferred)
-        last_exc: Optional[Exception] = None
-        segments = None
-        extra_params = dict(provider_params or {})
-        extra_params["language"] = language.value if hasattr(language, "value") else str(language)
-        for dev in devices:
-            try:
+
+    try:
+        segments: Iterable[Any]
+
+        if provider == "supertonic":
+            from abogen.tts_plugin.utils import create_pipeline
+
+            pipeline = create_pipeline("supertonic", language=language)
+            supertonic_kwargs: Dict[str, Any] = {
+                "voice": voice_spec,
+                "speed": speed,
+                "split_pattern": preview_split,
+                "total_steps": supertonic_total_steps,
+            }
+            if seed is not None:
+                supertonic_kwargs["seed"] = seed
+            segments = pipeline(normalized_text, **supertonic_kwargs)
+        elif provider == "kokoro":
+            pipeline, pipeline_uses_gpu = _resolve_pipeline(language, use_gpu)
+            if pipeline is None:
+                raise RuntimeError("Preview pipeline is unavailable")
+
+            voice_choice: Any = voice_spec
+            if voice_spec and "*" in voice_spec:
+                from abogen.domain.voice_loader import resolve_voice
+
+                voice_choice = resolve_voice(voice_spec, pipeline, pipeline_uses_gpu)
+
+            segments = pipeline(
+                normalized_text,
+                voice=voice_choice,
+                speed=speed,
+                split_pattern=preview_split,
+            )
+        else:
+            # Manifest engines with an isolated runtime keep their worker warm
+            # through the residency manager, so a second preview is instant.
+            resident = selection is not None and _runtime_installed(provider)
+            extra = dict(extra_params)
+
+            def _run_generic(device: str) -> List[Any]:
                 pipeline = _get_or_create_other_pipeline(
                     provider,
                     language=language,
-                    device=dev,
+                    device=device,
                     tts_model=tts_model.strip(),
                 )
-                segments = list(
-                    pipeline(
-                        normalized_text,
-                        voice=voice_spec,
-                        speed=speed,
-                        split_pattern=preview_split,
-                        **extra_params,
+                try:
+                    return list(
+                        pipeline(
+                            normalized_text,
+                            voice=voice_spec,
+                            speed=speed,
+                            split_pattern=preview_split,
+                            **extra,
+                        )
                     )
-                )
-                break
-            except Exception as exc:
-                last_exc = exc
-                with _preview_pipeline_lock:
-                    _other_preview_pipelines.pop((provider, dev, tts_model.strip()), None)
-                if dev == devices[-1]:
+                except Exception:
+                    with _preview_pipeline_lock:
+                        _other_preview_pipelines.pop(
+                            (provider, device, tts_model.strip()), None
+                        )
                     raise
-                _logger.warning("Preview device %s failed for %s: %s", dev, provider, exc)
-        if segments is None and last_exc is not None:
-            raise last_exc
 
-    audio_chunks: List[np.ndarray] = []
-    accumulated = 0
-    output_rate = 44100 if provider == "supertonic" else SAMPLE_RATE
-    max_samples = int(max(1.0, max_seconds) * output_rate)
+            def _run_resident(device: str) -> List[Any]:
+                from abogen.application.engines.residency import (
+                    get_residency_manager,
+                )
+                from abogen.tts_plugin.utils import Pipeline
 
-    for segment in segments:
-        graphemes = getattr(segment, "graphemes", "").strip()
-        if not graphemes:
-            continue
-        seg_rate = int(getattr(segment, "sample_rate", 0) or output_rate)
-        if not audio_chunks and seg_rate > 0:
-            output_rate = seg_rate
-            max_samples = int(max(1.0, max_seconds) * output_rate)
-        audio = to_float32(getattr(segment, "audio", None))
-        if audio.size == 0:
-            continue
-        remaining = max_samples - accumulated
-        if remaining <= 0:
-            break
-        if audio.shape[0] > remaining:
-            audio = audio[:remaining]
-        audio_chunks.append(audio)
-        accumulated += audio.shape[0]
-        if accumulated >= max_samples:
-            break
+                manager = get_residency_manager()
+                with manager.acquire(
+                    provider,
+                    selection.variant.id,
+                    selection.path,
+                    selection.capability,
+                    device,
+                    priority="preview",
+                    language=language_value,
+                    progress_cb=_worker_progress,
+                    cancel_event=cancel_event,
+                ) as engine:
+                    _ensure_preview_active(cancel_event)
+                    if engine is None:
+                        raise RuntimeError(
+                            "The preview model could not be loaded right now."
+                        )
+                    pipeline = Pipeline(engine)
+                    return list(
+                        pipeline(
+                            normalized_text,
+                            voice=voice_spec,
+                            speed=speed,
+                            split_pattern=preview_split,
+                            **extra,
+                        )
+                    )
 
-    if not audio_chunks:
-        raise RuntimeError("Preview could not be generated")
+            runner = _run_resident if resident else _run_generic
+            if primary_device == "cpu":
+                segments = runner("cpu")
+            else:
+                _emit_stage(
+                    stage_callback,
+                    event_bus,
+                    preview_id,
+                    provider,
+                    "loading_weights",
+                    None,
+                    "",
+                )
+                try:
+                    segments = runner(primary_device)
+                except Exception as exc:
+                    # Capability and input errors must never silently switch
+                    # variant or device; only a GPU/CUDA/load failure may.
+                    if isinstance(exc, _no_fallback_errors()) or not _is_gpu_failure(exc):
+                        raise
+                    policy = _gpu_fallback_policy()
+                    if policy == "never":
+                        raise
+                    if policy == "ask" and not allow_cpu_fallback:
+                        from abogen.tts_plugin.errors import GpuFallbackRequiredError
 
-    audio_data = np.concatenate(audio_chunks)
-    return encode_pcm_to_wav_bytes(audio_data, output_rate)
+                        raise GpuFallbackRequiredError(
+                            f"{provider} could not start on the GPU.",
+                            engine_id=provider,
+                            variant_id=variant_id,
+                            gpu_error=str(exc),
+                            estimated_cpu_seconds=_estimate_cpu_seconds(text),
+                        ) from exc
+                    _emit_stage(
+                        stage_callback,
+                        event_bus,
+                        preview_id,
+                        provider,
+                        "loading_weights",
+                        None,
+                        "GPU unavailable; switching to CPU",
+                    )
+                    _logger.warning(
+                        "Preview device %s failed for %s: %s",
+                        primary_device,
+                        provider,
+                        exc,
+                    )
+                    segments = runner("cpu")
+
+        _ensure_preview_active(cancel_event)
+        _emit_stage(
+            stage_callback, event_bus, preview_id, provider, "generating", None, ""
+        )
+
+        audio_chunks: List[np.ndarray] = []
+        accumulated = 0
+        output_rate = 44100 if provider == "supertonic" else SAMPLE_RATE
+        max_samples = int(max(1.0, max_seconds) * output_rate)
+
+        for segment in segments:
+            _ensure_preview_active(cancel_event)
+            graphemes = getattr(segment, "graphemes", "").strip()
+            if not graphemes:
+                continue
+            seg_rate = int(getattr(segment, "sample_rate", 0) or output_rate)
+            if not audio_chunks and seg_rate > 0:
+                output_rate = seg_rate
+                max_samples = int(max(1.0, max_seconds) * output_rate)
+            audio = to_float32(getattr(segment, "audio", None))
+            if audio.size == 0:
+                continue
+            remaining = max_samples - accumulated
+            if remaining <= 0:
+                break
+            if audio.shape[0] > remaining:
+                audio = audio[:remaining]
+            audio_chunks.append(audio)
+            accumulated += audio.shape[0]
+            if accumulated >= max_samples:
+                break
+
+        if not audio_chunks:
+            raise RuntimeError("Preview could not be generated")
+
+        audio_data = np.concatenate(audio_chunks)
+        wav_bytes = encode_pcm_to_wav_bytes(audio_data, output_rate)
+        _preview_cache.set(cache_key, wav_bytes)
+        _finish_preview_activity(activity_registry, activity_id, failed=False)
+        _emit_stage(
+            stage_callback, event_bus, preview_id, provider, "playing", 1.0, ""
+        )
+        return wav_bytes
+    except Exception as exc:
+        _finish_preview_activity(
+            activity_registry, activity_id, failed=True, error=str(exc)
+        )
+        raise
 
 
 __all__ = [
     "SAMPLE_RATE",
+    "cancel_preview",
+    "clear_preview_cache",
     "clear_preview_pipelines",
     "generate_preview_wav",
+    "warmup_voice_engine",
 ]

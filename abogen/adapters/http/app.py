@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from abogen.adapters.http.routers import (
+    activity,
     drafts,
     integrations,
     jobs,
@@ -193,6 +194,7 @@ def create_api_app(
     )
 
     app.include_router(system.router)
+    app.include_router(activity.router)
     app.include_router(library.router)
     app.include_router(jobs.router)
     app.include_router(drafts.router)

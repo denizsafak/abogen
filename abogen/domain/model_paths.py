@@ -43,6 +43,52 @@ def _dedupe_paths(paths: Iterable[Path]) -> List[Path]:
     return result
 
 
+def resolve_settings_dir() -> Path:
+    """Return Abogen's settings directory without importing app dependencies.
+
+    Engine workers run in isolated virtual environments that do not install
+    the app's own dependencies. ``abogen.utils`` imports ``python-dotenv`` at
+    module import, so workers silently fell back to ``~/.abogen`` and could
+    not see designed or cloned voices. This resolver depends only on the
+    standard library and ``platformdirs`` when it happens to be installed.
+    """
+    override = os.environ.get("ABOGEN_SETTINGS_DIR", "").strip()
+    if override:
+        path = Path(override).expanduser()
+    else:
+        data_root = os.environ.get("ABOGEN_DATA") or os.environ.get("ABOGEN_DATA_DIR")
+        if data_root:
+            path = Path(data_root).expanduser() / "settings"
+        elif os.path.isdir("/data"):
+            path = Path("/data/settings")
+        else:
+            legacy = Path.home() / ".config" / "abogen"
+            if os.name != "nt" and legacy.exists():
+                path = legacy
+            else:
+                try:
+                    from platformdirs import user_config_dir
+
+                    path = Path(
+                        user_config_dir(
+                            "abogen", appauthor=False, roaming=True, ensure_exists=True
+                        )
+                    )
+                except Exception:
+                    if os.name == "nt":
+                        path = Path(
+                            os.environ.get("APPDATA")
+                            or (Path.home() / "AppData" / "Roaming")
+                        ) / "abogen"
+                    else:
+                        path = legacy
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return path.resolve()
+
+
 def resolve_hf_home(settings_dir: Optional[Path] = None) -> Path:
     """Return the canonical Hugging Face home directory for Abogen."""
     explicit_app = os.environ.get("ABOGEN_HF_HOME", "").strip()

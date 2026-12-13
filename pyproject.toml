@@ -28,9 +28,6 @@ keywords = [
 ]
 dependencies = [
   "pip",
-  "kokoro>=0.9.4",
-  "misaki[zh]>=0.9.4",
-  "supertonic>=1.3.1",
   "ebooklib>=0.19",
   "beautifulsoup4>=4.13.4",
   "spacy>=3.8.7,<4.0",
@@ -134,16 +131,22 @@ rocm = ["torch", "pytorch-triton-rocm"]
 # Optional legacy PyQt6 desktop UI       # uv tool install abogen[pyqt]
 pyqt = ["PyQt6>=6.5.0", "pygame>=2.6.1"]
 # Optional local TTS engines (installed on demand; never part of default install)
-kitten = ["kittentts>=0.8.0"]
-pocket = ["pocket-tts>=1.0.3", "torch>=2.5.0"]
-chatterbox = ["chatterbox-tts>=0.1.6", "torch>=2.5.0", "librosa>=0.11.0"]
-qwen3 = ["qwen-tts>=0.1.1", "torch>=2.5.0", "transformers>=4.51.0"]
-voxcpm = ["voxcpm", "torch>=2.5.0"]
-audio8 = ["torch>=2.5.0", "transformers>=4.57.0"]
-dots = ["torch>=2.5.0"]
-indextts = ["torch>=2.5.0"]
-breeze = ["torch>=2.5.0", "transformers>=4.51.0"]
-omnivoice = ["torch>=2.5.0"]
+# Kokoro and Supertonic are normal Models entries now. The extras keep the CLI
+# and legacy PyQt usable when someone prefers an in-process install.
+kokoro = ["kokoro==0.9.4", "misaki[zh]==0.9.4", "torch==2.8.0"]
+supertonic = ["supertonic==1.3.1"]
+kitten = ["kittenml==0.9.9", "torch==2.8.0", "torchaudio==2.8.0"]
+pocket = ["pocket-tts==4.0.1", "torch==2.8.0"]
+chatterbox = ["chatterbox-tts==0.1.7", "librosa==0.11.0", "torch==2.6.0"]
+qwen3 = ["qwen-tts==0.1.1", "transformers==4.57.3", "accelerate==1.12.0", "torch==2.9.1"]
+voxcpm = ["voxcpm==1.5.0", "torch==2.8.0"]
+audio8 = ["torch==2.8.0", "transformers>=4.57.0,<5", "safetensors>=0.4"]
+dots = ["dots-tts==0.3.1", "torch==2.8.0"]
+# IndexTTS and Breeze-TTS-2 ship inference code from Git, which Models clones
+# into their isolated runtimes. The extras only pin their matching torch pair.
+indextts = ["torch==2.8.0"]
+breeze = ["torch==2.9.1", "transformers>=4.51.0"]
+omnivoice = ["omnivoice==0.2.1", "torch==2.8.0"]
 # Development dependencies               # uv tool install abogen[dev]
 dev = ["build", "pytest"]
 

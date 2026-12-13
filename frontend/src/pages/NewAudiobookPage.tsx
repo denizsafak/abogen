@@ -387,6 +387,15 @@ export function NewAudiobookPage() {
   }, [draftId]);
 
   const providers = providersData?.providers ?? [];
+  const localProviders = providers.filter(
+    (provider) =>
+      provider.source !== "api" && provider.kind !== "openai-compatible",
+  );
+  const hasReadyLocalEngine = localProviders.some((provider) =>
+    (provider.variants ?? []).some((variant) => variant.ready),
+  );
+  const showFirstRunEngineNotice =
+    providersData !== undefined && localProviders.length > 0 && !hasReadyLocalEngine;
   const favoriteVoices = providersData?.favorite_voices ?? [];
 
   const activeProviderMeta = providers.find((p) => p.id === options.tts_provider);
@@ -614,6 +623,27 @@ export function NewAudiobookPage() {
         </h1>
         <p className="text-sm text-[var(--c-ink-2)]">{STRINGS.studio.subtitle}</p>
       </div>
+
+      {showFirstRunEngineNotice && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--c-border)] px-4 py-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[12.5px] font-medium text-[var(--c-ink)]">
+              No voice engine is installed yet
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
+              Start with Kokoro 82M (about 420 MB). It runs on a CPU, includes 54
+              voices, and takes a minute to set up.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => navigate("/models")}
+          >
+            Choose an engine
+          </Button>
+        </div>
+      )}
 
       {/* Focused Single-Column Workspace */}
       <div className="space-y-6">

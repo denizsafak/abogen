@@ -22,11 +22,11 @@ from .engine import POCKET_VOICES, PocketTTSEngine, is_available
 PLUGIN_MANIFEST = PluginManifest(
     id="pocket_tts",
     name="Pocket TTS",
-    version="1.0.3",
+    version="4.0.1",
     api_version="1.0",
     description="Kyutai 100M CPU-first TTS with 6x+ realtime synthesis and zero-shot voice cloning",
     author="Kyutai",
-    capabilities=("voice_list", "voice_clone"),
+    capabilities=("voice_list", "voice_cloning"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -82,10 +82,10 @@ def create_engine(
 ) -> Engine:
     """Create a PocketTTSEngine instance with lazy runtime loading."""
     del context
-    target = str(model_path or config.model or "").strip()
-    if target:
-        return PocketTTSEngine(variant=target)
-    return PocketTTSEngine()
+    target = str(config.variant_id or "").strip()
+    if not target and model_path is None:
+        target = str(config.model or "").strip()
+    return PocketTTSEngine(variant=target or "b6369a24", model_path=model_path)
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

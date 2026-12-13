@@ -1,6 +1,7 @@
 """Integration tests for Plugin Manager and direct utility functions."""
 
 import pytest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from abogen.domain.enums import Language
@@ -163,13 +164,19 @@ class TestPipeline:
 class TestCreatePipelineCompat:
     """Test create_pipeline utility function."""
     
-    def test_create_pipeline_returns_callable(self):
+    def test_create_pipeline_returns_callable(self, tmp_path):
         """create_pipeline returns a callable backend."""
         from abogen.tts_plugin.host_context import HostContext
         from abogen.tts_plugin.types import EngineConfig
 
-        # Mock the plugin manager
-        with patch("abogen.tts_plugin.utils.get_plugin_manager") as mock_get_manager:
+        local_weights = tmp_path / "kokoro"
+        local_weights.mkdir()
+
+        # Mock the plugin manager and the verified install lookup.
+        with patch("abogen.tts_plugin.utils.get_plugin_manager") as mock_get_manager, patch(
+            "abogen.application.engines.selection.ensure_local_weights",
+            return_value=str(local_weights),
+        ):
             mock_manager = MagicMock()
             mock_get_manager.return_value = mock_manager
             
@@ -183,7 +190,10 @@ class TestCreatePipelineCompat:
             call_args = mock_manager.create_engine.call_args
             assert call_args.args[0] == "kokoro"
             assert isinstance(call_args.kwargs["context"], HostContext)
-            assert call_args.kwargs["model_path"] is None
+            model_path = call_args.kwargs["model_path"]
+            # Manifest engines may resolve an installed local snapshot; they
+            # must never be handed a bare repository id to download later.
+            assert model_path is None or Path(model_path).exists()
             assert isinstance(call_args.kwargs["config"], EngineConfig)
             assert call_args.kwargs["config"].device == "cpu"
             assert call_args.kwargs["config"].language == Language.EN_US

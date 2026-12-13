@@ -215,6 +215,7 @@ export function VoicePickerModal({
       <VoiceClonerModal
         open={clonerProvider !== null}
         provider={clonerProvider}
+        providers={providers}
         onClose={() => setClonerProvider(null)}
         onUseVoice={(voiceId, displayName) => {
           if (!clonerProvider) return;
@@ -239,6 +240,7 @@ export function VoicePickerModal({
       <VoiceDesignerModal
         open={designerProvider !== null}
         provider={designerProvider}
+        providers={providers}
         onClose={() => setDesignerProvider(null)}
         onUseVoice={(voiceId, displayName) => {
           if (!designerProvider) return;

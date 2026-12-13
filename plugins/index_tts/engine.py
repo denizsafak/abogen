@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional, Tuple
 
 import numpy as np
 
+from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
@@ -26,6 +27,15 @@ def _default_runtime_factory(model_dir: Optional[Path], device: str) -> Any:
     if not is_available():
         raise ModelNotFoundError(
             "IndexTTS runtime is not installed. Install it from Settings > Providers & Models."
+        )
+    if model_dir is None and is_offline_mode():
+        raise ModelNotFoundError(
+            "IndexTTS weights are not installed. Install them from Models; "
+            "Strict Offline Mode stops model downloads."
+        )
+    if model_dir is not None and not (model_dir / "config.yaml").is_file():
+        raise ModelNotFoundError(
+            f"IndexTTS config.yaml is missing from {model_dir}. Reinstall the model from Models."
         )
     try:
         from indextts.infer_v2 import IndexTTS2  # type: ignore[import-not-found]

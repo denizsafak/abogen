@@ -6,6 +6,7 @@ import { FolderPicker } from "../FolderPicker";
 import {
   Alert,
   Button,
+  Checkbox,
   Dropdown,
   Input,
   Modal,
@@ -13,10 +14,22 @@ import {
   SegmentedControl,
 } from "../ui";
 
+const CAPABILITY_LABELS: Record<string, string> = {
+  voice_cloning: "Voice cloning",
+  voice_design: "Voice design",
+  preset_voices: "Preset voices",
+  voice_blend: "Voice mixing",
+};
+
 export interface CustomWeightsModalProps {
   open: boolean;
   onClose: () => void;
-  engines: { id: string; label: string }[];
+  engines: {
+    id: string;
+    label: string;
+    capabilities?: string[];
+    defaultCapabilities?: string[];
+  }[];
   initialEngineId?: string;
   onAdded?: (info: { modelId: string; engineId: string; installAfter: boolean }) => void;
 }
@@ -44,6 +57,7 @@ export function CustomWeightsModal({
   const [revision, setRevision] = useState("");
   const [localPath, setLocalPath] = useState("");
   const [notes, setNotes] = useState("");
+  const [capabilities, setCapabilities] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -62,6 +76,29 @@ export function CustomWeightsModal({
     setNotes("");
     setFormError(null);
   }, [open, initialEngineId, engines]);
+
+  const selectedEngine = engines.find((item) => item.id === engineId);
+  const engineCapabilities = (selectedEngine?.capabilities ?? []).slice().sort(
+    (a, b) =>
+      Object.keys(CAPABILITY_LABELS).indexOf(a) -
+      Object.keys(CAPABILITY_LABELS).indexOf(b),
+  );
+  const defaultCapabilities =
+    selectedEngine?.defaultCapabilities?.length
+      ? selectedEngine.defaultCapabilities
+      : engineCapabilities;
+
+  useEffect(() => {
+    setCapabilities(defaultCapabilities);
+  }, [engineId, open, defaultCapabilities.join("|")]);
+
+  const toggleCapability = (capability: string) => {
+    setCapabilities((current) =>
+      current.includes(capability)
+        ? current.filter((item) => item !== capability)
+        : [...current, capability],
+    );
+  };
 
   const submit = async (installAfter: boolean) => {
     setFormError(null);
@@ -94,6 +131,7 @@ export function CustomWeightsModal({
         local_path: localPath.trim(),
         quality_notes: notes.trim(),
         install_now: false,
+        capabilities,
       });
       await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
       await queryClient.invalidateQueries({ queryKey: ["providers"] });
@@ -171,6 +209,32 @@ export function CustomWeightsModal({
             ]}
           />
         </div>
+
+        {engineCapabilities.length > 1 && (
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-[var(--c-ink)]">
+              Capabilities of these weights
+            </span>
+            <div className="flex flex-wrap gap-x-4 gap-y-2">
+              {engineCapabilities.map((capability) => (
+                <label
+                  key={capability}
+                  className="flex cursor-pointer items-center gap-2 text-xs text-[var(--c-ink-2)]"
+                >
+                  <Checkbox
+                    checked={capabilities.includes(capability)}
+                    onChange={() => toggleCapability(capability)}
+                  />
+                  {CAPABILITY_LABELS[capability] ?? capability.replace(/_/g, " ")}
+                </label>
+              ))}
+            </div>
+            <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+              Choose what these weights can do. Cloning and voice design need
+              weights trained for that task; preset voices cannot clone.
+            </p>
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <label htmlFor="custom-weight-name" className="block text-xs font-medium text-[var(--c-ink)]">

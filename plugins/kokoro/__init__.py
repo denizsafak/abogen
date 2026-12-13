@@ -166,11 +166,15 @@ def create_engine(
 
         # Determine repo_id from model_path or use default
         repo_id = "hexgrad/Kokoro-82M"
+        local_dir: Path | None = None
         if model_path is not None:
-            # If a specific model path is provided, use it as repo_id
-            repo_id = str(model_path)
+            candidate = Path(model_path).expanduser()
+            if candidate.is_dir() and (candidate / "config.json").is_file():
+                local_dir = candidate
+            else:
+                repo_id = str(model_path)
 
-        if repo_id == "hexgrad/Kokoro-82M":
+        if local_dir is None and repo_id == "hexgrad/Kokoro-82M":
             # Upstream KPipeline (kokoro 0.9.4) has no revision
             # parameter and resolves the mutable main branch. Fetch
             # the pinned revision first so the cache-first HF tracker
@@ -190,11 +194,37 @@ def create_engine(
                 pass  # KPipeline below surfaces the real load error
 
         kokoro_code = engine_language(config.language)
-        pipeline = KPipeline(
-            lang_code=kokoro_code,
-            repo_id=repo_id,
-            device=config.device,
-        )
+        if local_dir is not None:
+            from kokoro import KModel  # type: ignore[import-not-found]
+
+            voices_dir = local_dir / "voices"
+
+            class _LocalVoicePipeline(KPipeline):
+                """KPipeline that reads weights and voices from the install path."""
+
+                def load_single_voice(self, voice: str):
+                    if not str(voice).endswith(".pt"):
+                        candidate = voices_dir / f"{voice}.pt"
+                        if candidate.is_file():
+                            voice = str(candidate)
+                    return super().load_single_voice(voice)
+
+            model = KModel(
+                config=str(local_dir / "config.json"),
+                model=str(local_dir / "kokoro-v1_0.pth"),
+            )
+            pipeline = _LocalVoicePipeline(
+                lang_code=kokoro_code,
+                repo_id="hexgrad/Kokoro-82M",
+                model=model,
+                device=config.device,
+            )
+        else:
+            pipeline = KPipeline(
+                lang_code=kokoro_code,
+                repo_id=repo_id,
+                device=config.device,
+            )
 
         engine = KokoroEngine(pipeline)
         return engine

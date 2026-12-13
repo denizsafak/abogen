@@ -79,12 +79,23 @@ class OptionalLocalSession(EngineSession):
         if not text:
             raise EngineError("Synthesis text must not be empty")
 
-        runtime = self._engine.ensure_runtime()
         raw_voice = str(request.voice.key or self._engine.default_voice)
+        req_params_early = (
+            request.parameters.values
+            if hasattr(request.parameters, "values")
+            else (request.parameters or {})
+        )
+        explicit_clone = str(req_params_early.get("clone_audio_path") or "").strip()
         clone_wav: Optional[Path] = None
         clone_transcript: str = ""
         design_instruct: str = ""
-        if raw_voice.lower().startswith("clone:"):
+        if explicit_clone:
+            candidate = Path(explicit_clone).expanduser()
+            if not candidate.is_file():
+                raise ModelNotFoundError(f"Reference audio was not found: {candidate.name}")
+            clone_wav = candidate
+            clone_transcript = str(req_params_early.get("clone_transcript") or "")
+        elif raw_voice.lower().startswith("clone:"):
             resolved = get_cloned_voice(raw_voice)
             if resolved is None:
                 raise ModelNotFoundError(f"Cloned reference voice not found: {raw_voice}")
@@ -95,6 +106,13 @@ class OptionalLocalSession(EngineSession):
             if designed is None:
                 raise ModelNotFoundError(f"Designed voice not found: {raw_voice}")
             design_instruct = designed.instruct
+
+        # An explicit reference clip is a cloning request even when the voice
+        # key itself is neutral, so select cloning weights before loading.
+        selection_key = raw_voice
+        if clone_wav is not None and not raw_voice.lower().startswith("clone:"):
+            selection_key = "clone:__explicit__"
+        runtime = self._engine.ensure_runtime_for_voice(selection_key)
 
         merged_params: dict[str, Any] = {}
         try:
@@ -159,13 +177,16 @@ class OptionalLocalEngine(Engine, VoiceLister):
         self,
         *,
         voices: Iterable[VoiceManifest],
-        runtime_factory: Callable[[], Any],
+        runtime_factory: Optional[Callable[[], Any]] = None,
+        runtime_selector: Optional[Callable[[str], Any]] = None,
         dispose_runtime: Optional[Callable[[Any], None]] = None,
     ) -> None:
         self._voices = tuple(voices)
         self._runtime_factory = runtime_factory
+        self._runtime_selector = runtime_selector
         self._dispose_runtime = dispose_runtime
         self._runtime: Any = None
+        self._runtime_key: str = ""
         self._lock = threading.RLock()
         self._disposed = False
 
@@ -178,7 +199,42 @@ class OptionalLocalEngine(Engine, VoiceLister):
             if self._disposed:
                 raise EngineError(f"{self.plugin_id} engine has been disposed")
             if self._runtime is None:
+                if self._runtime_factory is None:
+                    raise EngineError(
+                        f"{self.plugin_id} has no runtime factory configured"
+                    )
                 self._runtime = self._runtime_factory()
+                self._runtime_key = ""
+            return self._runtime
+
+    def ensure_runtime_for_voice(self, voice_key: str) -> Any:
+        """Load the runtime matching a voice, switching variants when needed.
+
+        Engines with several weight sets (Qwen3-TTS) override the selector so
+        a cloned voice always loads the cloning weights and a designed voice
+        always loads the design weights. Only one heavy runtime is kept loaded
+        by default.
+        """
+        selector = self._runtime_selector
+        if selector is None:
+            return self.ensure_runtime()
+        with self._lock:
+            if self._disposed:
+                raise EngineError(f"{self.plugin_id} engine has been disposed")
+            runtime, key = selector(voice_key)
+        with self._lock:
+            if self._runtime is not None and key and key != self._runtime_key:
+                previous = self._runtime
+                self._runtime = None
+                self._runtime_key = ""
+                dispose = self._dispose_runtime
+                if dispose is not None:
+                    try:
+                        dispose(previous)
+                    except Exception:
+                        pass
+            self._runtime = runtime
+            self._runtime_key = key
             return self._runtime
 
     def synthesize_with_runtime(

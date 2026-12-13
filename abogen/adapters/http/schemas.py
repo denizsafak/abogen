@@ -291,6 +291,13 @@ class VoicePreviewRequest(BaseModel):
     supertonic_total_steps: int = 8
     max_seconds: float = 8.0
     instruct: Optional[str] = None
+    # Studio round-trips: a fixed seed makes a take reproducible, the preview
+    # id lets the UI discard a stale response, and the variant id pins the
+    # weights the take was generated with.
+    seed: Optional[int] = None
+    allow_cpu_fallback: bool = False
+    preview_id: str = ""
+    variant_id: str = ""
 
 
 class SpeakerConfigSaveRequest(BaseModel):
@@ -363,6 +370,7 @@ class CustomModelCreateRequest(BaseModel):
     quality_notes: str = ""
     license_name: str = ""
     install_now: bool = False
+    capabilities: List[str] = Field(default_factory=list)
 
 
 class SetActiveEngineModelRequest(BaseModel):

@@ -216,14 +216,25 @@ test("api providers render in ModelsPage; the modal configures one provider", ()
   const modelsPage = readSrc("../pages/ModelsPage.tsx");
   assert.ok(modelsPage.includes("providerListItems"), "ModelsPage builds provider list rows from presets + configured providers");
   assert.ok(!modelsPage.includes("Not configured"), "unconfigured rows show no status badge");
-  assert.ok(!modelsPage.includes("<Badge>Configured</Badge>"), "configured is plain green text, not a badge container");
-  assert.ok(modelsPage.includes("text-emerald-500"), "configured providers show a green icon (no Configured text)");
+  assert.ok(!modelsPage.includes("<Badge>Configured</Badge>"), "configured is plain icon color, not a badge container");
+  assert.ok(
+    modelsPage.includes('configured ? "text-[var(--c-api)]" : "text-[var(--c-ink-3)]"'),
+    "configured API providers show the blue API icon from the shared --c-api token (no Configured text)",
+  );
+  assert.ok(!modelsPage.includes("text-emerald-500"), "API providers are never marked with green styling");
   assert.ok(!modelsPage.includes("Set Default"), "no Set Default action in the API providers list");
   assert.ok(modelsPage.includes("min-w-0 flex-1"), "description section extends to full width");
   assert.ok(!modelsPage.includes("api_key_masked"), "no API key preview in the providers list");
   assert.ok(modelsPage.includes("Configure"), "unconfigured rows offer Configure");
-  assert.ok(modelsPage.includes("divide-y divide-[var(--c-border)]"), "rows use hairline dividers");
-  assert.ok(modelsPage.includes("API Providers ({apiProviders.length})"), "heading count counts configured providers only");
+  assert.ok(
+    modelsPage.includes("<ListSection") && modelsPage.includes("<ListSectionRow"),
+    "local engines, API providers and spaCy languages share the one ListSection list system",
+  );
+  assert.ok(!modelsPage.includes("<Card"), "no per-tab card wrapper duplicates the list surface");
+  assert.ok(
+    modelsPage.includes("API Providers (${apiProviders.length})"),
+    "heading count counts configured providers only",
+  );
   assert.ok(modelsPage.includes("configurePreset={configurePreset}"), "row Configure opens the shared modal prefilled");
   assert.ok(modelsPage.includes("isRowActive"), "Cancel button only renders on the active downloading/installing row");
   assert.ok(modelsPage.includes("engineGroups"), "ModelsPage groups curated & custom variants under one row per engine");
@@ -452,7 +463,10 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
 
   const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
   assert.ok(catalog.includes("<ListRow"), "Voices catalog rows use the same shared ListRow");
-  assert.ok(catalog.includes("text-emerald-500"), "API provider icons in Voices use the same green as configured providers");
+  assert.ok(
+    catalog.includes("text-[var(--c-api)]"),
+    "API provider icons in Voices use the same blue API token as configured providers",
+  );
   assert.ok(catalog.includes("modelChoices"), "multi-model providers get a Models chooser in Voices");
   assert.ok(catalog.includes("<Dropdown"), "model choice uses the shared Dropdown component");
   assert.ok(!catalog.includes("createPortal"), "no hand-rolled portal menu in the catalog");
@@ -507,15 +521,51 @@ test("VoiceCatalog defaults all providers collapsed and wires Cloner & Designer 
   assert.ok(catalog.includes("onOpenVoiceDesigner"), "provider header wires Voice Designer studio");
 
   const cloner = readSrc("../components/voices/VoiceClonerModal.tsx");
-  assert.ok(cloner.includes('bodyLayout="fill"'), "VoiceClonerModal uses Kokoro Mixer two-pane modal layout");
+  assert.ok(
+    cloner.includes('height="h-[90dvh] md:h-[min(44rem,90dvh)]"'),
+    "VoiceClonerModal is a standalone workspace with its own height, not the mixer shell",
+  );
+  assert.ok(cloner.includes("mx-auto w-full max-w-2xl"), "the cloner workspace is one centred guide column");
+  for (const step of [
+    "1. Add a reference clip",
+    "2. Trim the clip",
+    "3. Check the quality",
+    "4. Name it and add the transcript",
+  ]) {
+    assert.ok(cloner.includes(step), `cloner walks the job in order: ${step}`);
+  }
+  assert.ok(cloner.includes("AudioWaveform") && cloner.includes("onTrimChange"), "the cloner trims on the reference waveform handles");
+  assert.ok(cloner.includes("Trim start (sec)") && cloner.includes("Trim end (sec)"), "trim handles have exact numeric fields");
+  assert.ok(cloner.includes("clipLengthAdvice"), "the cloner gives plain length advice");
+  assert.ok(
+    cloner.includes("qualityIssues") && cloner.includes("Trim silence") && cloner.includes("Normalize loudness"),
+    "the quality check reports issues and offers fixes",
+  );
+  assert.ok(cloner.includes("watermarkNote"), "the cloner surfaces the engine watermark note");
+  assert.ok(
+    cloner.includes("I confirm I have the right and permission to use this voice."),
+    "the cloner asks for consent before saving",
+  );
+  assert.ok(cloner.includes("Reference clips stay on this device"), "the cloner states where clips are stored");
   assert.ok(cloner.includes("Cloner settings"), "VoiceClonerModal has gear Settings popup");
 
   const designer = readSrc("../components/voices/VoiceDesignerModal.tsx");
-  assert.ok(designer.includes('bodyLayout="fill"'), "VoiceDesignerModal uses Kokoro Mixer two-pane modal layout");
+  assert.ok(
+    designer.includes('height="h-[90dvh] md:h-[min(42rem,90dvh)]"'),
+    "VoiceDesignerModal is a standalone workspace with its own height, not the mixer shell",
+  );
+  assert.ok(designer.includes("mx-auto w-full max-w-2xl"), "the designer workspace is one centred text column");
+  assert.ok(designer.includes("Describe the voice"), "the designer starts from the voice description");
+  assert.ok(designer.includes("<TagPromptInput"), "the designer uses the shared tag prompt input");
+  assert.ok(
+    designer.includes("Generate takes") && designer.includes("handleGenerateTakes"),
+    "the designer generates comparable takes",
+  );
+  assert.ok(designer.includes("Lock & Save"), "the chosen take is locked and saved");
   assert.ok(designer.includes("Voice Designer settings"), "VoiceDesignerModal has gear Settings popup");
 });
 
-test("API voices carry the green API badge in picker and selected-voice labels", () => {
+test("API voices carry the blue API badge in picker and selected-voice labels", () => {
   const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
   assert.ok(catalog.includes("ApiVoiceBadge"), "catalog renders the shared API badge");
   assert.ok(
@@ -537,6 +587,11 @@ test("API voices carry the green API badge in picker and selected-voice labels",
 
   const icons = readSrc("../components/voices/VoiceIcons.tsx");
   assert.ok(icons.includes("export function ApiVoiceBadge"), "shared badge component exists");
+  assert.ok(
+    icons.includes("text-[11px] font-medium text-[var(--c-api)]"),
+    "the shared API badge uses the blue --c-api token",
+  );
+  assert.ok(!catalog.includes("text-emerald-500"), "no green API badge styling remains in the catalog");
 });
 
 test("studio options persist across page refresh; narrator panel mirrors catalog fields", () => {

@@ -96,6 +96,22 @@
   --c-warning-soft: rgba(180, 83, 9, 0.11);
   --c-danger: #b91c1c;
   --c-danger-soft: rgba(185, 28, 28, 0.1);
+  /* API provider accent: one semantic blue for cloud/API surfaces (API
+     voices, provider badges, downloads). Meets WCAG AA contrast on the
+     light surfaces below. */
+  --c-api: #1d4ed8;
+  --c-api-strong: #1e40af;
+  --c-api-soft: rgba(29, 78, 216, 0.11);
+  /* Capability accents (voice features) - one hue per capability, used by
+     the Models list, the setup dialog and the Voices surfaces. */
+  --c-cap-preset: #2563eb;
+  --c-cap-preset-soft: rgba(37, 99, 235, 0.11);
+  --c-cap-clone: #7c3aed;
+  --c-cap-clone-soft: rgba(124, 58, 237, 0.11);
+  --c-cap-design: #db2777;
+  --c-cap-design-soft: rgba(219, 39, 119, 0.11);
+  --c-cap-blend: #0e7490;
+  --c-cap-blend-soft: rgba(14, 116, 144, 0.11);
   --c-primary: #171717;
   --c-primary-hover: #2d2d2d;
   --c-primary-ink: #ffffff;
@@ -142,6 +158,17 @@ html.dark {
   --c-warning-soft: rgba(251, 191, 36, 0.14);
   --c-danger: #f87171;
   --c-danger-soft: rgba(248, 113, 113, 0.14);
+  --c-api: #60a5fa;
+  --c-api-strong: #93c5fd;
+  --c-api-soft: rgba(96, 165, 250, 0.15);
+  --c-cap-preset: #60a5fa;
+  --c-cap-preset-soft: rgba(96, 165, 250, 0.15);
+  --c-cap-clone: #a78bfa;
+  --c-cap-clone-soft: rgba(167, 139, 250, 0.15);
+  --c-cap-design: #f472b6;
+  --c-cap-design-soft: rgba(244, 114, 182, 0.15);
+  --c-cap-blend: #22d3ee;
+  --c-cap-blend-soft: rgba(34, 211, 238, 0.15);
   --c-primary: #f3f4f6;
   --c-primary-hover: #e2e4e9;
   --c-primary-ink: #14161a;
@@ -859,6 +886,9 @@ html.dark .abogen-shimmer-sweep {
   .animate-nav-pill-above-out,
   .animate-nav-pill-below-in,
   .animate-nav-pill-below-out,
+  .animate-activity-card-in,
+  .animate-activity-card-out,
+  .animate-popover-out,
   .abogen-shimmer-sweep,
   .abogen-sentence-loading,
   .animate-dropdown-in,
@@ -891,5 +921,60 @@ html.dark .abogen-shimmer-sweep {
 
 .animate-popover-in {
   animation: popover-in var(--duration-fast) var(--ease-out) both;
+}
+
+@keyframes popover-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+
+.animate-popover-out {
+  animation: popover-out var(--duration-fast) var(--ease-in-out) both;
+}
+
+/*
+ * Activity notification cards: a small entrance and a dismiss exit that
+ * fades and collapses the row. The collapsed height is measured by the
+ * Activity page and passed in `--activity-card-height`, so the exit starts
+ * at the card's real height (no jump) and the rows below slide up while
+ * the row disappears. Reduced motion removes both animations.
+ */
+@keyframes activity-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes activity-card-out {
+  from {
+    opacity: 1;
+    max-height: var(--activity-card-height, 480px);
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    max-height: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.animate-activity-card-in {
+  animation: activity-card-in var(--duration-normal) var(--ease-out) both;
+}
+
+.animate-activity-card-out {
+  overflow: hidden;
+  animation: activity-card-out var(--duration-normal) var(--ease-in-out) both;
 }
 

@@ -136,6 +136,9 @@ export interface SettingsFieldProps {
   highlight?: string;
   /** Optional provider-filtered language options when rendering a language field. */
   languageOptions?: { code: string; label: string }[];
+  /** Optional per-option disabling/hint for dependent choices. */
+  optionDisabled?: (value: string) => boolean;
+  optionTitle?: (value: string) => string | undefined;
 }
 
 /**
@@ -164,6 +167,8 @@ export function SettingsField({
   forceVisible = false,
   highlight,
   languageOptions,
+  optionDisabled,
+  optionTitle,
 }: SettingsFieldProps) {
   const { values, setValue } = useSettings();
   const [sliderPreview, setSliderPreview] = useState<number | null>(null);
@@ -315,6 +320,8 @@ export function SettingsField({
           options={settingOptions.map((opt) => ({
             value: opt.value,
             label: opt.label.split("(")[0]?.trim() ?? opt.value,
+            disabled: optionDisabled?.(opt.value) ?? false,
+            title: optionTitle?.(opt.value),
           }))}
         />
       );
@@ -329,7 +336,12 @@ export function SettingsField({
           aria-label={title}
         >
           {settingOptions.map((opt) => (
-            <option key={opt.value} value={opt.value}>
+            <option
+              key={opt.value}
+              value={opt.value}
+              disabled={optionDisabled?.(opt.value) ?? false}
+              title={optionTitle?.(opt.value)}
+            >
               {opt.label}
             </option>
           ))}

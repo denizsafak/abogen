@@ -239,6 +239,26 @@ export function useAbogenEvents(queryClient: QueryClient) {
       }
     };
 
+    const handleActivityChanged = () => {
+      queryClient.invalidateQueries({ queryKey: ["activity"] });
+      queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+      queryClient.invalidateQueries({ queryKey: ["models-status"] });
+      queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+      queryClient.invalidateQueries({ queryKey: ["providers"] });
+    };
+
+    const handlePreviewStage = (raw: MessageEvent) => {
+      try {
+        const env = JSON.parse(raw.data) as SseEnvelope;
+        window.dispatchEvent(
+          new CustomEvent("abogen:preview-stage", { detail: env.data })
+        );
+      } catch {
+        // ignore
+      }
+    };
+
     es.addEventListener("job.progress", handleProgress);
     es.addEventListener("job.status", handleStatus);
     es.addEventListener("job.log", handleLog);
@@ -247,6 +267,8 @@ export function useAbogenEvents(queryClient: QueryClient) {
     es.addEventListener("model.progress", handleModelProgress);
     es.addEventListener("library.changed", handleLibraryChanged);
     es.addEventListener("ephemeral.sentence_state", handleEphemeralSentence);
+    es.addEventListener("activity.changed", handleActivityChanged);
+    es.addEventListener("preview.stage", handlePreviewStage);
 
     return () => {
       es.close();

@@ -237,6 +237,9 @@ export interface VoiceCatalogItem {
   gender_code?: string;
   display_name: string;
   tags?: string[];
+  /** Owning variant/model id for capability-safe loading. */
+  variant_id?: string;
+  model_id?: string;
   /** Model IDs that can speak this voice (API providers with several models). */
   models?: string[];
 }
@@ -283,6 +286,17 @@ export interface ApiProviderPreset {
   common_errors?: { status: string; fix: string }[];
 }
 
+export interface ProviderVariantItem {
+  id: string;
+  name: string;
+  capabilities: string[];
+  installed: boolean;
+  ready: boolean;
+  state: InstallState;
+  size_label: string;
+  is_default: boolean;
+}
+
 export interface ProviderDescriptor {
   id: string;
   name: string;
@@ -293,6 +307,14 @@ export interface ProviderDescriptor {
   kind?: "local" | "openai-compatible" | string;
   path?: string | null;
   capabilities: string[];
+  all_capabilities?: string[];
+  active_capabilities?: string[];
+  active_variant?: string;
+  variants?: ProviderVariantItem[];
+  runtime?: EngineRuntimeStatus | null;
+  runtime_required?: boolean;
+  compatibility?: EngineCompatibility | null;
+  unavailable_reason?: string;
   requires?: {
     gpu?: { required?: boolean; type?: string | null; memory?: number | null } | null;
     memory?: number | null;
@@ -493,6 +515,38 @@ export interface SpeakerConfigEntry {
   [key: string]: unknown;
 }
 
+export type InstallState =
+  | "not_installed"
+  | "downloading"
+  | "installed"
+  | "update_available"
+  | "broken";
+
+export interface EngineVariantEntry extends ModelCatalogEntry {
+  description?: string;
+  capabilities: string[];
+  capability_labels?: string[];
+  state: InstallState;
+  ready: boolean;
+  broken_reason?: string;
+  size_on_disk: number;
+  size_on_disk_label?: string;
+  runtime_required: boolean;
+  runtime_installed: boolean;
+  runtime_state: string;
+  dependency_required?: boolean;
+  compatible: boolean;
+  compatibility_reasons?: string[];
+  compatibility_warnings?: string[];
+  active?: boolean;
+  voice_ids?: string[];
+  voice_count?: number;
+  license_commercial?: boolean;
+  min_vram_gb?: number;
+  min_ram_gb?: number;
+  requires_gpu?: boolean;
+}
+
 export interface ModelCatalogEntry {
   id: string;
   engine_id: string;
@@ -508,6 +562,7 @@ export interface ModelCatalogEntry {
   quality_notes: string;
   supports_cloning: boolean;
   installed: boolean;
+  ready?: boolean;
   dependency_installed: boolean;
   install_extra: string;
   pip_packages: string[];
@@ -518,6 +573,150 @@ export interface ModelCatalogEntry {
   source?: "huggingface" | "local" | string;
   local_path?: string;
   files?: string[];
+  capabilities?: string[];
+  capability_labels?: string[];
+  state?: InstallState;
+  broken_reason?: string;
+  size_on_disk?: number;
+  size_on_disk_label?: string;
+  runtime_required?: boolean;
+  runtime_installed?: boolean;
+  runtime_state?: string;
+  compatible?: boolean;
+  compatibility_reasons?: string[];
+  compatibility_warnings?: string[];
+  active?: boolean;
+  voice_count?: number;
+  active_models?: Record<string, string>;
+}
+
+export interface EngineRuntimeStatus {
+  engine_id: string;
+  state: "not_installed" | "installing" | "installed" | "broken";
+  installed: boolean;
+  python_path: string;
+  source_dir: string;
+  version: string;
+  python_version: string;
+  log_path: string;
+  self_test: Record<string, unknown>;
+  reason: string;
+}
+
+export interface EngineCompatibility {
+  engine_id: string;
+  compatible: boolean;
+  reasons: string[];
+  warnings: string[];
+  hardware: Record<string, unknown>;
+  preferred_torch_index: string;
+}
+
+export interface EngineCatalogEntry {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  help_text: string;
+  author: string;
+  license_name: string;
+  license_url: string;
+  languages: string[];
+  capabilities: string[];
+  capability_labels: string[];
+  variants: EngineVariantEntry[];
+  active_variant: string;
+  installed_count: number;
+  ready_count: number;
+  runtime: EngineRuntimeStatus;
+  runtime_required: boolean;
+  compatibility: EngineCompatibility;
+  installed_size_bytes: number;
+  installed_size_label: string;
+  total_size_bytes: number;
+  total_size_label: string;
+  enabled: boolean;
+  unavailable_reason: string;
+  busy?: boolean;
+  busy_variant?: string;
+}
+
+export interface HfTokenStatus {
+  configured: boolean;
+  source: string;
+  masked: string;
+  path: string;
+  username?: string;
+}
+
+export interface LoadedModelStatus {
+  engine_id: string;
+  variant_id: string;
+  variant_name: string;
+  device: string;
+  estimated_bytes: number;
+  measured_bytes: number;
+  memory_bytes: number;
+  loaded_at: number;
+  last_used_at: number;
+  active_leases: number;
+  priority: string;
+  worker_pid: number | null;
+  state: string;
+}
+
+export interface MemoryStatusResponse {
+  gpu_available: boolean;
+  gpu_name: string;
+  gpu_total_bytes: number;
+  gpu_used_bytes: number;
+  gpu_used_by_abogen_bytes: number;
+  gpu_free_bytes: number;
+  ram_total_bytes: number;
+  ram_used_bytes: number;
+  ram_free_bytes: number;
+  loaded_models: LoadedModelStatus[];
+  unloaded?: number;
+}
+
+export interface ActivityItem {
+  id: string;
+  kind: string;
+  title: string;
+  state:
+    | "queued"
+    | "running"
+    | "paused"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "needs_attention";
+  subtitle: string;
+  progress: number | null;
+  speed_bps: number | null;
+  eta_seconds: number | null;
+  started_at: number;
+  finished_at: number | null;
+  updated_at: number;
+  result_summary: string;
+  error: string;
+  log_path: string;
+  route: string;
+  actions: string[];
+  metadata: Record<string, string | number | boolean | null>;
+  active: boolean;
+  needs_attention: boolean;
+  finished: boolean;
+}
+
+export interface ActivityResponse {
+  items: ActivityItem[];
+  summary: {
+    running: number;
+    needs_attention: number;
+    total: number;
+    badge: number;
+  };
 }
 
 export interface SpacyModelCatalogEntry {
@@ -539,6 +738,21 @@ export interface ModelsCatalogResponse {
   installing_engine_id?: string | null;
   active_models?: Record<string, string>;
   models: ModelCatalogEntry[];
+  engines?: EngineCatalogEntry[];
+  runtimes_dir?: string;
+  hardware?: {
+    system: string;
+    machine: string;
+    cuda_available: boolean;
+    cuda_device_name: string;
+    cuda_vram_gb: number;
+    ram_gb: number;
+    uv_available: boolean;
+    disk_free_bytes: number;
+  };
+  hf_token?: HfTokenStatus;
+  memory?: MemoryStatusResponse;
+  preferences?: Record<string, Record<string, string>>;
   spacy_models?: SpacyModelCatalogEntry[];
 }
 
@@ -554,6 +768,25 @@ export interface ClonedVoiceRecord {
   rms_db: number;
   peak_db: number;
   audio_filename: string;
+  engine_id?: string;
+  variant_id?: string;
+}
+
+export interface ClonedVoiceAnalysis {
+  duration_seconds: number;
+  sample_rate: number;
+  rms_db: number;
+  peak_db: number;
+  noise_warning: string;
+  silence_leading_sec: number;
+  silence_trailing_sec: number;
+  issues: string[];
+}
+
+export interface ClonedVoiceProcessResponse {
+  media_type: string;
+  audio_base64: string;
+  analysis: ClonedVoiceAnalysis;
 }
 
 export interface ClonedVoicesResponse {
@@ -569,6 +802,56 @@ export interface DesignedVoiceRecord {
   language_mode: string;
   attributes: Record<string, string>;
   created_at: string;
+  variant_id?: string;
+  seed?: number | null;
+  locked?: boolean;
+  consistency_method?: "anchor" | "seed" | string;
+  anchor_audio_filename?: string;
+  anchor_transcript?: string;
+  anchor_variant_id?: string;
+  anchor_duration_seconds?: number;
+  anchor_quality_warning?: string;
+  takes_history?: Record<string, unknown>[];
+  validation_status?: "valid" | "needs_repair" | string;
+  validation_issues?: string[];
+  suggested_repair_instruct?: string;
+  has_anchor?: boolean;
+}
+
+export interface DesignedTakeItem {
+  take_id: string;
+  seed: number;
+  duration_seconds: number;
+  variant_id: string;
+  audio_url?: string;
+}
+
+export interface EngineDesignVariantSpec {
+  id: string;
+  name: string;
+  installed: boolean;
+  ready: boolean;
+  supports_seed: boolean;
+  supports_reference_anchor: boolean;
+  anchor_variant_id: string;
+  anchor_variant_installed?: boolean;
+  recommended_anchor_seconds: number;
+}
+
+export interface EngineDesignSpec {
+  engine_id: string;
+  engine_name: string;
+  mode: "attributes_only" | "free_text" | string;
+  attribute_groups: Record<string, Record<string, string[]>>;
+  group_labels: Record<string, string>;
+  separators: Record<string, string>;
+  mutually_exclusive_groups: boolean;
+  presets: { id: string; label: string; prompt: string }[];
+  supports_seed: boolean;
+  supports_reference_anchor: boolean;
+  anchor_variant_id: string;
+  anchor_variant_installed: boolean;
+  variants: EngineDesignVariantSpec[];
 }
 
 export interface DesignSchemaResponse {
@@ -577,4 +860,5 @@ export interface DesignSchemaResponse {
     zh: Record<string, string[]>;
   };
   presets: { id: string; label: string; prompt: string }[];
+  engines?: Record<string, EngineDesignSpec>;
 }

@@ -32,9 +32,12 @@ from abogen.tts_plugin.types import EngineConfig
 from .engine import SuperTonicEngine
 
 
-def _load_supertonic_pipeline(language: Any = None) -> Any:
-    """Lazy-load Supertonic 3 dependencies and create native 44.1 kHz pipeline."""
-    from abogen.offline_mode import is_offline_mode
+def _load_supertonic_pipeline(language: Any = None, cache_dir: Path | None = None) -> Any:
+    """Load Supertonic from installed local weights only.
+
+    Downloads belong to the model manager. Loading always runs offline, so a
+    missing install fails with an install action instead of downloading.
+    """
     from plugins.supertonic.pipeline import (
         SUPERTONIC_DEFAULT_STEPS,
         SUPERTONIC_NATIVE_SAMPLE_RATE,
@@ -44,8 +47,9 @@ def _load_supertonic_pipeline(language: Any = None) -> Any:
     return SupertonicPipeline(
         language=language,
         sample_rate=SUPERTONIC_NATIVE_SAMPLE_RATE,
-        auto_download=not is_offline_mode(),
+        auto_download=False,
         total_steps=SUPERTONIC_DEFAULT_STEPS,
+        cache_dir=str(cache_dir) if cache_dir is not None else None,
     )
 
 
@@ -124,7 +128,7 @@ def create_engine(
         EngineError: On failure. Cleans up partially created resources.
     """
     try:
-        pipeline = _load_supertonic_pipeline(language=config.language)
+        pipeline = _load_supertonic_pipeline(language=config.language, cache_dir=model_path)
         engine = SuperTonicEngine(pipeline)
         return engine
     except Exception as e:

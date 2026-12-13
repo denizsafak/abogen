@@ -55,7 +55,12 @@ def run_conversion(
         Exception: On TTS or I/O errors
     """
     from abogen.domain.pipeline_factory import PipelinePool
+    from abogen.domain.settings_core import llm_preflight, load_settings
     from abogen.domain.voice_loader import VoiceCache
+
+    # Fail before any audio work when AI cleanup is selected but the endpoint
+    # is missing, incomplete or known to be failing.
+    llm_preflight(load_settings() or {})
 
     pool = PipelinePool()
     voice_cache = VoiceCache()

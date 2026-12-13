@@ -12,8 +12,10 @@ from typing import Any, Callable, Dict, List, Optional, Set
 from abogen.application.conversion_ports import ConversionEvents
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_result import ConversionResult
+from abogen.application.activity import ActivityRegistry
 from abogen.application.conversion_service import run_conversion
 from abogen.application.draft_service import DraftService
+from abogen.application.engines.service import EngineService
 from abogen.application.ephemeral_reader import EphemeralReaderManager
 from abogen.application.events import EventBus
 from abogen.application.job_manager import JobManager
@@ -82,6 +84,10 @@ class AppRuntime:
     settings_service: SettingsService
     uploads_dir: Path
     outputs_dir: Path
+    activity: ActivityRegistry = field(
+        default_factory=lambda: ActivityRegistry(persist=False)
+    )
+    engine_service: EngineService = field(default_factory=EngineService)
     progress_store: PlaybackProgressStore = field(default_factory=PlaybackProgressStore)
     fs_roots: List[Path] = field(default_factory=list)
     local_machine: bool = True
@@ -97,10 +103,42 @@ class AppRuntime:
     # Keyed by loop because the desktop host runs the server on its own loop.
     sse_shutdown_events: Dict[Any, asyncio.Event] = field(default_factory=dict, repr=False, compare=False)
 
+    def __post_init__(self) -> None:
+        # Resolve settings and activity through this container on every call so
+        # replacing services (tests, desktop re-init) never leaves stale hooks.
+        self.engine_service.set_activity(self.activity)
+        self.engine_service.set_settings_hooks(
+            provider=lambda: self.settings_service.get_all(),
+            updater=lambda patch: self.settings_service.update(patch),
+        )
+
     def close(self) -> None:
         try:
+            # Cancel anything still converting before taking its resources
+            # away, so a job never reports a fake failure during shutdown.
+            try:
+                for job in self.job_manager.list_jobs(limit=10000):
+                    status = str(getattr(job.state.status, "value", job.state.status))
+                    if status in {"pending", "running", "paused"}:
+                        self.job_manager.cancel(job.id)
+            except Exception:
+                pass
             if self.ephemeral_reader is not None:
                 self.ephemeral_reader.close_all()
+            try:
+                from abogen.application.engines.residency import (
+                    get_residency_manager,
+                )
+
+                get_residency_manager().unload_all()
+            except Exception:
+                pass
+            try:
+                from abogen.application.voice_preview import clear_preview_cache
+
+                clear_preview_cache()
+            except Exception:
+                pass
             self.job_manager.shutdown()
         finally:
             self.store.close()
@@ -161,6 +199,13 @@ def create_default_runtime(
         settings_provider=settings_service.get_all,
     )
     model_manager = ModelManager(event_bus)
+    activity = ActivityRegistry(event_bus=event_bus)
+    activity.bind_job_events(event_bus)
+    engine_service = EngineService(activity=activity)
+    engine_service.set_settings_hooks(
+        provider=settings_service.get_all,
+        updater=settings_service.update,
+    )
     ephemeral_reader = EphemeralReaderManager(event_bus)
     progress_store = PlaybackProgressStore(resolved_db.parent / "playback_progress.json")
 
@@ -171,6 +216,8 @@ def create_default_runtime(
         draft_service=draft_service,
         model_manager=model_manager,
         settings_service=settings_service,
+        activity=activity,
+        engine_service=engine_service,
         uploads_dir=resolved_uploads,
         outputs_dir=resolved_outputs,
         progress_store=progress_store,

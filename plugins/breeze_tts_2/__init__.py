@@ -25,7 +25,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="Expressive EN/ZH speech & voice cloning (Research & Non-Commercial local weights)",
     author="BreezeBlue / Resonia",
-    capabilities=("voice_list", "voice_clone"),
+    capabilities=("voice_list", "voice_cloning"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(

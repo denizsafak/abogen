@@ -26,7 +26,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="OpenBMB VoxCPM 1.5 (Apache-2.0, EN/ZH cloning & voice design)",
     author="OpenBMB",
-    capabilities=("voice_list", "voice_clone", "voice_design"),
+    capabilities=("voice_list", "voice_cloning", "voice_design"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -89,10 +89,8 @@ def create_engine(
 ) -> Engine:
     """Create a VoxCPMEngine instance with lazy runtime loading."""
     del context
-    target = str(model_path or config.model or "").strip()
-    if target:
-        return VoxCPMEngine(model_id=target)
-    return VoxCPMEngine()
+    target = str(config.model or "").strip() if model_path is None else ""
+    return VoxCPMEngine(model_id=target or "openbmb/VoxCPM1.5", model_path=model_path)
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

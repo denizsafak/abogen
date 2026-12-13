@@ -100,6 +100,17 @@ class LibraryChangedEvent:
 
 
 @dataclass(frozen=True)
+class ActivityEvent:
+    activity_id: str
+    kind: str
+    state: str
+    title: str = ""
+    progress: Optional[float] = None
+
+    EVENT_TYPE = "activity.changed"
+
+
+@dataclass(frozen=True)
 class EphemeralSentenceEvent:
     session_id: str
     sentence_id: int
@@ -112,7 +123,21 @@ class EphemeralSentenceEvent:
     EVENT_TYPE = "ephemeral.sentence_state"
 
 
+@dataclass(frozen=True)
+class PreviewStageEvent:
+    """One voice-preview stage update streamed to the UI."""
+
+    preview_id: str
+    provider_id: str
+    stage: str
+    progress: Optional[float] = None
+    message: str = ""
+
+    EVENT_TYPE = "preview.stage"
+
+
 CoreEvent = Union[
+    ActivityEvent,
     LogEvent,
     ProgressEvent,
     ChapterEvent,
@@ -122,6 +147,7 @@ CoreEvent = Union[
     LiveChunkEvent,
     LibraryChangedEvent,
     EphemeralSentenceEvent,
+    PreviewStageEvent,
 ]
 
 
@@ -283,6 +309,7 @@ def _enqueue_dropping_oldest(q: asyncio.Queue[EventEnvelope], envelope: EventEnv
 
 
 __all__ = [
+    "ActivityEvent",
     "ArtifactEvent",
     "ChapterEvent",
     "CoreEvent",
@@ -291,6 +318,7 @@ __all__ = [
     "LiveChunkEvent",
     "LogEvent",
     "ModelDownloadEvent",
+    "PreviewStageEvent",
     "ProgressEvent",
     "StatusEvent",
 ]

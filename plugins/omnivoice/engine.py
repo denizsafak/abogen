@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
 from abogen.domain.designed_voices import validate_omnivoice_instruct
+from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.seeding import apply_seed
 
 OMNIVOICE_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="default", name="OmniVoice Balanced", tags=("multilingual", "neutral")),
@@ -48,17 +51,34 @@ def is_available() -> bool:
     return is_package_installed("omnivoice") and is_package_installed("torch")
 
 
-def _default_runtime_factory(model_id: str, device: str) -> Any:
+def _default_runtime_factory(
+    model_id: str,
+    device: str,
+    model_path: Optional[Path] = None,
+) -> Any:
     if not is_available():
         raise ModelNotFoundError(
             "OmniVoice runtime is not installed. Install it from Models in the sidebar "
             "and accept its Non-Commercial CC-BY-NC-4.0 license."
         )
+    if model_path is None and is_offline_mode():
+        raise ModelNotFoundError(
+            "OmniVoice weights are not installed. Install them from Models; "
+            "Strict Offline Mode stops model downloads."
+        )
+    target = str(model_path or model_id)
+    if is_offline_mode():
+        # Avoid the kernels-community rotary kernel fetch; the standard
+        # PyTorch rotary implementation loads fine without network access.
+        os.environ["USE_HUB_KERNELS"] = "OFF"
     try:
         from omnivoice import OmniVoice  # type: ignore[import-not-found]
 
         device_map = _resolve_device_map(device)
         kwargs: dict[str, Any] = {"device_map": device_map}
+        if model_path is not None:
+            # A recorded local snapshot must never trigger a Hub lookup.
+            kwargs["local_files_only"] = True
         try:
             import torch
 
@@ -66,9 +86,14 @@ def _default_runtime_factory(model_id: str, device: str) -> Any:
                 kwargs["dtype"] = torch.float16
         except Exception:
             pass
-        return OmniVoice.from_pretrained(model_id, **kwargs)
+        try:
+            return OmniVoice.from_pretrained(target, **kwargs)
+        except TypeError:
+            # Older runtime without the transformers local_files_only flag.
+            kwargs.pop("local_files_only", None)
+            return OmniVoice.from_pretrained(target, **kwargs)
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load OmniVoice '{model_id}': {exc}") from exc
+        raise ModelLoadError(f"Failed to load OmniVoice '{target}': {exc}") from exc
 
 
 class OmniVoiceEngine(OptionalLocalEngine):
@@ -84,14 +109,45 @@ class OmniVoiceEngine(OptionalLocalEngine):
         *,
         device: str = "cpu",
         model_id: str = OMNIVOICE_DEFAULT_MODEL,
+        model_path: Optional[Path] = None,
         runtime_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.device = _resolve_device_map(device)
         self.model_id = model_id
+        self.model_path = model_path
+        self._clone_prompt_cache: Dict[Tuple[str, str], Any] = {}
+        self._clone_prompt_runtime: Any = None
         super().__init__(
             voices=OMNIVOICE_VOICES,
-            runtime_factory=runtime_factory or (lambda: _default_runtime_factory(self.model_id, self.device)),
+            runtime_factory=runtime_factory
+            or (
+                lambda: _default_runtime_factory(
+                    self.model_id, self.device, self.model_path
+                )
+            ),
         )
+
+    def _voice_clone_prompt(
+        self,
+        runtime: Any,
+        clone_wav: Path,
+        clone_transcript: str,
+    ) -> Any:
+        """Return a cached clone prompt, or None when the runtime lacks it."""
+        create = getattr(runtime, "create_voice_clone_prompt", None)
+        if not callable(create):
+            return None
+        with self._lock:
+            if self._clone_prompt_runtime is not runtime:
+                self._clone_prompt_cache.clear()
+                self._clone_prompt_runtime = runtime
+            key = (str(clone_wav), clone_transcript or "")
+            if key in self._clone_prompt_cache:
+                return self._clone_prompt_cache[key]
+        prompt = create(ref_audio=str(clone_wav), ref_text=clone_transcript or None)
+        with self._lock:
+            self._clone_prompt_cache[key] = prompt
+        return prompt
 
     def synthesize_with_runtime(
         self,
@@ -121,10 +177,15 @@ class OmniVoiceEngine(OptionalLocalEngine):
             "language": (language or "en").split("-")[0].lower(),
             "speed": float(speed),
         }
+        apply_seed(parameters.get("seed"), self.device)
         if clone_wav is not None:
-            kwargs["ref_audio"] = str(clone_wav)
-            if clone_transcript:
-                kwargs["ref_text"] = clone_transcript
+            prompt = self._voice_clone_prompt(runtime, clone_wav, clone_transcript)
+            if prompt is not None:
+                kwargs["voice_clone_prompt"] = prompt
+            else:
+                kwargs["ref_audio"] = str(clone_wav)
+                if clone_transcript:
+                    kwargs["ref_text"] = clone_transcript
         elif validated_instruct:
             kwargs["instruct"] = validated_instruct
 

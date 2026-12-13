@@ -224,7 +224,7 @@ class TestAllPluginsCapabilities:
         known_capabilities = frozenset({
             "voice_list",
             "preview",
-            "voice_clone",
+            "voice_cloning",
             "voice_design",
             "voice_blend",
             "streaming",

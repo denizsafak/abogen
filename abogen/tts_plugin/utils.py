@@ -289,6 +289,33 @@ def create_pipeline(
 
     manager = get_plugin_manager()
 
+    # Prefer the isolated runtime whenever one is installed. The worker
+    # imports engine packages itself; this process stays free of them.
+    try:
+        from abogen.domain.engine_manifest import get_engine
+        from abogen.application.engines.runtime_manager import get_runtime_manager
+
+        if get_engine(plugin_id) is not None and get_runtime_manager().status(plugin_id).installed:
+            from abogen.tts_plugin.worker_client import WorkerEngine
+
+            return Pipeline(
+                WorkerEngine(
+                    plugin_id,
+                    device=device,
+                    default_language=language.value if hasattr(language, "value") else str(language),
+                )
+            )
+    except Exception as exc:
+        # A broken runtime should surface on first use with a repair action,
+        # not silently fall back to importing packages in the main process.
+        from abogen.tts_plugin.errors import ModelLoadError
+
+        if isinstance(exc, ModelLoadError):
+            raise
+        logging.getLogger("abogen.pipeline").debug(
+            "Isolated runtime unavailable for %s: %s", plugin_id, exc
+        )
+
     effective_model_id = (model or "").strip()
     if not effective_model_id:
         try:
@@ -303,6 +330,60 @@ def create_pipeline(
     from abogen.application.model_manager import resolve_model_target
 
     resolved_model, resolved_path = resolve_model_target(plugin_id, effective_model_id or None)
+    variant_id = ""
+    # Manifest engines must only receive a verified local path. This is the
+    # guard that stops from_pretrained() from downloading weights at load time.
+    try:
+        from abogen.application.engines.selection import (
+            ensure_local_weights,
+            preferred_variant_for_engine,
+        )
+        from abogen.domain.engine_manifest import (
+            CAPABILITY_PRESET_VOICES,
+            get_engine,
+            get_variant,
+        )
+
+        local = ensure_local_weights(plugin_id, effective_model_id or "")
+        if local:
+            resolved_model = local
+            resolved_path = Path(local)
+        engine = get_engine(plugin_id)
+        if engine is not None:
+            if resolved_path is None or not Path(resolved_path).expanduser().exists():
+                from abogen.tts_plugin.errors import ModelNotFoundError
+
+                raise ModelNotFoundError(
+                    f"{engine.name} weights are not installed. Install them from Models. "
+                    "Abogen never downloads weights while loading."
+                )
+            pair = get_variant(effective_model_id) if effective_model_id else None
+            if pair is not None and pair[0].id == plugin_id:
+                variant_id = pair[1].id
+            else:
+                from abogen.application.engines.model_store import get_model_store
+
+                record = (
+                    get_model_store().get_record(effective_model_id)
+                    if effective_model_id
+                    else None
+                )
+                if record is not None and record.engine_id == plugin_id:
+                    variant_id = record.variant_id
+                else:
+                    variant_id = (
+                        preferred_variant_for_engine(
+                            plugin_id, CAPABILITY_PRESET_VOICES
+                        )
+                        or ""
+                    )
+    except Exception:
+        # Engines with no manifest (API providers, user plugins) keep the old
+        # resolution. Manifest engines re-raise the structured install error.
+        from abogen.domain.engine_manifest import get_engine
+
+        if get_engine(plugin_id) is not None:
+            raise
 
     ctx = HostContext(
         config_dir=Path(tempfile.gettempdir()),
@@ -313,7 +394,12 @@ def create_pipeline(
         })(),
     )
 
-    config = EngineConfig(device=device, language=language, model=resolved_model)
+    config = EngineConfig(
+        device=device,
+        language=language,
+        model=resolved_model,
+        variant_id=variant_id,
+    )
 
     engine = manager.create_engine(plugin_id, context=ctx, model_path=resolved_path, config=config)
     return Pipeline(engine)

@@ -21,8 +21,8 @@ import { usePresence } from "../../hooks/usePresence";
 import { STRINGS } from "../../i18n/strings";
 import { useTheme } from "../../lib/theme";
 import { BookPlayerBar } from "../player/BookPlayerBar";
+import { useToast } from "../../lib/toast";
 import { Button, cn } from "../ui";
-import { ActivityDrawer } from "./ActivityDrawer";
 import { CommandPalette } from "./CommandPalette";
 
 /** Sidebar width limits (Task D3): sensible bounds so content never breaks. */
@@ -81,6 +81,12 @@ const NAV_ITEMS = [
     match: (path: string) => path.startsWith("/models"),
   },
   {
+    to: "/activity",
+    label: STRINGS.nav.activity,
+    icon: Activity,
+    match: (path: string) => path.startsWith("/activity"),
+  },
+  {
     to: "/settings",
     label: STRINGS.nav.settings,
     icon: Settings,
@@ -94,14 +100,15 @@ function getHeaderTitle(pathname: string): string {
   if (pathname.startsWith("/library")) return STRINGS.nav.library;
   if (pathname.startsWith("/voices")) return STRINGS.nav.voices;
   if (pathname.startsWith("/models")) return STRINGS.nav.models;
+  if (pathname.startsWith("/activity")) return STRINGS.nav.activity;
   if (pathname.startsWith("/settings")) return STRINGS.nav.settings;
   if (pathname.startsWith("/books/")) return "Audiobook";
   return STRINGS.appName;
 }
 
 /**
- * Calm global navigation shell: workflow-first 4-item sidebar, clean header
- * with no model selector, global Activity drawer, and persistent BookPlayerBar.
+ * Calm global navigation shell: workflow-first sidebar with the Activity page,
+ * a clean header with no model selector, and the persistent BookPlayerBar.
  */
 export function AppShell({
   sseConnected,
@@ -184,7 +191,6 @@ export function AppShell({
   };
   const { mounted: mobileDrawerMounted, closing: mobileDrawerClosing } = usePresence(mobileOpen, 120);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [activityOpen, setActivityOpen] = useState(false);
 
   const { data: caps } = useQuery({
     queryKey: ["capabilities"],
@@ -192,21 +198,48 @@ export function AppShell({
     staleTime: 60_000,
   });
 
-  const { data: jobsData } = useQuery({
-    queryKey: ["jobs"],
-    queryFn: () => api.listJobs(),
-    staleTime: 10_000,
+  const { data: activityData } = useQuery({
+    queryKey: ["activity", "badge"],
+    queryFn: () => api.getActivity({ limit: 150 }),
+    staleTime: 3_000,
   });
 
-  const jobs = jobsData?.jobs ?? [];
-  const activeJobs = jobs.filter((j) =>
-    ["pending", "running", "paused"].includes(j.state.status)
-  );
-  const actuallyRunning = activeJobs.some((j) => j.state.status === "running");
-  const runningJob = activeJobs.find((j) => j.state.status === "running") ?? activeJobs[0];
-  const failedCount = jobs.filter((j) => j.state.status === "failed").length;
-  const ringProgress = runningJob ? Math.max(0.05, Math.min(1, runningJob.state.progress)) : 0;
-  const ringCircumference = 2 * Math.PI * 6;
+  const activityItems = activityData?.items ?? [];
+  const activeCount = activityItems.filter((item) => item.active).length;
+  const failedCount = activityItems.filter((item) => item.needs_attention).length;
+  const activityBadge = activeCount + failedCount;
+
+  // Tell the user when something finishes or fails while they are elsewhere.
+  const { success: toastSuccess, error: toastError } = useToast();
+  const seenTerminalRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    // Wait for the first real snapshot so old history never toasts on load.
+    if (!activityData) return;
+    const terminal = activityItems.filter(
+      (item) => item.state === "completed" || item.state === "failed",
+    );
+    if (seenTerminalRef.current === null) {
+      seenTerminalRef.current = new Set(terminal.map((item) => item.id));
+      return;
+    }
+    const seen = seenTerminalRef.current;
+    const onActivityPage = location.pathname.startsWith("/activity");
+    for (const item of terminal) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      if (onActivityPage) continue;
+      if (item.state === "completed") {
+        toastSuccess(item.title, {
+          description: item.result_summary || "Finished.",
+        });
+      } else {
+        toastError(item.title, {
+          description:
+            item.error || "This task failed. Open Activity for details.",
+        });
+      }
+    }
+  }, [activityData, activityItems, location.pathname, toastError, toastSuccess]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -224,8 +257,20 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [navigate]);
 
+  // Escape closes the mobile drawer, matching its Close menu button.
   useEffect(() => {
-    const handler = () => setActivityOpen(true);
+    if (!mobileOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen]);
+
+  useEffect(() => {
+    const handler = () => navigate("/activity");
     window.addEventListener("abogen:open-activity", handler);
     return () => window.removeEventListener("abogen:open-activity", handler);
   }, []);
@@ -279,7 +324,11 @@ export function AppShell({
         <Button
           size="sm"
           variant="ghost"
-          onClick={() => setMobileOpen(false)}
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            setMobileOpen(false);
+          }}
           className="md:hidden rounded-sm px-2"
           aria-label="Close menu"
         >
@@ -311,7 +360,7 @@ export function AppShell({
               to={item.to}
               onClick={() => setMobileOpen(false)}
               className={cn(
-                "flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors",
+                "relative flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors",
                 isActive
                   ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                   : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
@@ -321,6 +370,20 @@ export function AppShell({
             >
               <Icon className="h-4 w-4 shrink-0" />
               {!collapsed && <span className="truncate">{item.label}</span>}
+              {item.to === "/activity" && activityBadge > 0 && (
+                <span
+                  className={cn(
+                    "ml-auto inline-flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums",
+                    failedCount > 0
+                      ? "bg-[var(--c-danger-soft)] text-[var(--c-danger)]"
+                      : "bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                    collapsed && "absolute right-1.5 top-1 h-1.5 min-w-0 p-0",
+                  )}
+                  aria-label={`${activityBadge} activity items`}
+                >
+                  {collapsed ? "" : activityBadge}
+                </span>
+              )}
             </NavLink>
           );
         })}
@@ -452,59 +515,6 @@ export function AppShell({
             </h1>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Minimal Borderless Activity Indicator */}
-            <button
-              type="button"
-              onClick={() => setActivityOpen(true)}
-              aria-label="Open activity queue"
-              className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
-                activeJobs.length > 0
-                  ? "text-[var(--c-accent)] hover:bg-[var(--c-hover)]"
-                  : failedCount > 0
-                    ? "text-red-500 hover:bg-[var(--c-hover)]"
-                    : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
-              )}
-            >
-              {activeJobs.length > 0 ? (
-                <svg className="h-3.5 w-3.5 -rotate-90" viewBox="0 0 16 16" aria-hidden="true">
-                  <circle
-                    cx="8"
-                    cy="8"
-                    r="6"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeOpacity="0.22"
-                    strokeWidth="2"
-                  />
-                  <circle
-                    cx="8"
-                    cy="8"
-                    r="6"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={ringCircumference * (1 - ringProgress)}
-                    strokeLinecap="round"
-                  />
-                </svg>
-              ) : (
-                <Activity className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {activeJobs.length > 0
-                  ? `${activeJobs.length} active`
-                  : failedCount > 0
-                    ? `${failedCount} failed`
-                    : STRINGS.nav.activity}
-              </span>
-              {actuallyRunning && (
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--c-accent)] live-pulse-dot" />
-              )}
-            </button>
-          </div>
         </header>
 
         <main
@@ -546,11 +556,10 @@ export function AppShell({
         </nav>
       </div>
 
-      <ActivityDrawer open={activityOpen} onClose={() => setActivityOpen(false)} />
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onOpenActivity={() => setActivityOpen(true)}
+        onOpenActivity={() => navigate("/activity")}
       />
     </div>
   );

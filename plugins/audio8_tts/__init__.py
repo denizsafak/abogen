@@ -25,7 +25,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="Audio8 0.6B 44.1 kHz multilingual zero-shot voice cloning (Apache-2.0)",
     author="Edge0 AI",
-    capabilities=("voice_list", "voice_clone"),
+    capabilities=("voice_list", "voice_cloning"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -54,10 +54,12 @@ def create_engine(
 ) -> Engine:
     """Create an Audio8TTSEngine instance with lazy runtime loading."""
     del context
-    target = str(model_path or config.model or "").strip()
-    if target:
-        return Audio8TTSEngine(device=config.device, model_id=target)
-    return Audio8TTSEngine(device=config.device)
+    target = str(config.model or "").strip() if model_path is None else ""
+    return Audio8TTSEngine(
+        device=config.device,
+        model_id=target or "Edge0/Audio8-TTS-Preview-0.6b",
+        model_path=model_path,
+    )
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

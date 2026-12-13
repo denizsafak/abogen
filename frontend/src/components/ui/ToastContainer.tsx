@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { AlertCircle, Check, Copy, Info, X } from "lucide-react";
 import { useToast, type ToastRecord, type ToastTone } from "../../lib/toast";
+import { copyToClipboard } from "../../lib/clipboard";
 import { cn } from "./primitives";
 
 /**
@@ -63,25 +64,8 @@ function ToastItem({
   const handleCopy = async () => {
     const text = [item.title, item.description].filter(Boolean).join("\n");
     if (!text) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        throw new Error("Clipboard API unavailable");
-      }
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand("copy");
-      } finally {
-        document.body.removeChild(ta);
-      }
-    }
+    const copied = await copyToClipboard(text);
+    if (!copied) return;
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };

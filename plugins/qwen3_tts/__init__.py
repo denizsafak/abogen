@@ -17,7 +17,7 @@ from abogen.tts_plugin.manifest import (
 )
 from abogen.tts_plugin.types import EngineConfig
 
-from .engine import QWEN3_VOICES, Qwen3TTSEngine, is_available
+from .engine import QWEN3_CUSTOM_MODEL, QWEN3_VOICES, Qwen3TTSEngine, is_available
 
 PLUGIN_MANIFEST = PluginManifest(
     id="qwen3_tts",
@@ -26,7 +26,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="Qwen3-TTS 12Hz 1.7B (Apache-2.0, 10 languages, cloning & voice design)",
     author="Qwen Team",
-    capabilities=("voice_list", "voice_clone", "voice_design"),
+    capabilities=("voice_list", "voice_cloning", "voice_design"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -83,9 +83,12 @@ def create_engine(
     """Create a Qwen3TTSEngine instance with lazy runtime loading."""
     del context
     target = str(model_path or config.model or "").strip()
-    if target:
-        return Qwen3TTSEngine(device=config.device, model_id=target)
-    return Qwen3TTSEngine(device=config.device)
+    return Qwen3TTSEngine(
+        device=config.device,
+        model_id=target or QWEN3_CUSTOM_MODEL,
+        variant_id=config.variant_id,
+        capability=config.capability,
+    )
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

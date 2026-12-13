@@ -643,7 +643,7 @@ def create_engine(context: HostContext, model_path: Path | None, config: EngineC
 PLUGIN_MANIFEST = PluginManifest(
   id="xtts",
   api_version="1.0",
-  capabilities=["voice_list", "preview", "voice_clone", "streaming", "cancel"],
+  capabilities=["voice_list", "preview", "voice_cloning", "streaming", "cancel"],
   requires=RequirementManifest(gpu=GpuRequirement(required=True, type="cuda")),
   engine=EngineManifest(
     voiceSources=[

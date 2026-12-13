@@ -54,13 +54,16 @@ export async function apiBlob(path: string, init: RequestInit = {}): Promise<Blo
   const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
+    let detail: unknown = null;
     try {
       const err = await res.json();
+      detail = err?.error ?? err?.detail ?? err;
       if (typeof err?.detail === "string") msg = err.detail;
+      else if (typeof err?.error?.message === "string") msg = err.error.message;
     } catch {
       // ignore
     }
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, detail);
   }
   return await res.blob();
 }

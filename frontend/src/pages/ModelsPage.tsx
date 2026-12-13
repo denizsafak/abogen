@@ -1,38 +1,55 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import {
+  AudioLines,
   CheckCircle2,
   CircleDashed,
   Cloud,
-  Cpu,
   Download,
+  Folder,
+  FolderOpen,
+  Info,
   Languages,
+  Loader2,
+  MemoryStick,
   PlugZap,
   Plus,
   RefreshCw,
   Settings as SettingsIcon,
+  SlidersHorizontal,
   Square,
   Trash2,
 } from "lucide-react";
 import {
   api,
   type ApiProviderPreset,
+  type EngineCatalogEntry,
+  type EngineVariantEntry,
   type ModelCatalogEntry,
   type ProviderDescriptor,
   type SpacyModelCatalogEntry,
 } from "../api/client";
 import type { ModelDownloadNotice } from "../api/sse";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
+import { CapabilityList } from "../components/models/CapabilityList";
 import { CustomWeightsModal } from "../components/models/CustomWeightsModal";
+import { EngineDialog, type EngineDialogMode } from "../components/models/EngineDialog";
 import {
   Alert,
   Badge,
   Button,
-  Card,
+  CopyButton,
   Dropdown,
+  IconButton,
+  Input,
+  ListSection,
+  ListSectionRow,
   PageHeader,
+  Popover,
   ProgressBar,
   SearchInput,
+  SegmentedControl,
   UnderlineTabs,
   cn,
   useDialog,
@@ -49,11 +66,35 @@ import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
 type ModelsTab = "local" | "cloud" | "spacy";
+type InstallFilter = "all" | "installed" | "available";
+
+/** Shared human size label for storage and GPU readouts. */
+function formatBytes(bytes: number): string {
+  if (!bytes) return "0 MB";
+  if (bytes >= 1024 ** 3) {
+    const value = bytes / 1024 ** 3;
+    return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/** Quiet pill used for the header's storage and Hugging Face controls. */
+const chipTriggerClass =
+  "ds-focus inline-flex h-[var(--control-height-icon)] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]";
+
+/** Small uppercase section label shared by the popover sections. */
+const kickerClass =
+  "text-[10.5px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]";
+
+/** Low-key inline text action (Unload, and similar row actions). */
+const inlineActionClass =
+  "cursor-pointer rounded-xs px-1 text-[10.5px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45";
 
 /**
  * Unified top-level Models workspace (moved from Settings > Providers & Models).
  * One clean list per category with zero duplicate engine blocks:
- * - Local Models: single-click Install (runtime + weights + voices) + Settings + Delete
+ * - Local Models: one minimal row per engine (capability chips, Info, Set up),
+ *   with model choice, details and the unified install action in the dialog
  * - Cloud APIs: external & self-hosted server connections
  * - Text Segmentation (spaCy): built-in spaCy runtime with manual per-language model management
  */
@@ -62,6 +103,7 @@ export function ModelsPage({
 }: {
   modelNotice?: ModelDownloadNotice | null;
 }) {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
@@ -69,18 +111,25 @@ export function ModelsPage({
 
   const [tab, setTab] = useState<ModelsTab>("local");
   const [search, setSearch] = useState("");
+  const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
+  const [capabilityFilter, setCapabilityFilter] = useState("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
 
   // License gate modal before installing restricted models
   const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
   const [pendingInstallModel, setPendingInstallModel] = useState<ModelCatalogEntry | null>(null);
+  const [pendingInstallBatch, setPendingInstallBatch] = useState<string[] | null>(null);
 
   // Provider configuration modals
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [customInitialEngine, setCustomInitialEngine] = useState<string | undefined>(undefined);
-  const [selectedVariantByEngine, setSelectedVariantByEngine] = useState<Record<string, string>>({});
+  const [runtimeBusy, setRuntimeBusy] = useState<string | null>(null);
+  const [engineDialog, setEngineDialog] = useState<{
+    engineId: string;
+    mode: EngineDialogMode;
+  } | null>(null);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
   const [configurePreset, setConfigurePreset] = useState<ApiProviderPreset | null>(null);
@@ -88,6 +137,12 @@ export function ModelsPage({
   const [providerTestResults, setProviderTestResults] = useState<
     Record<string, { ok: boolean; message: string }>
   >({});
+
+  // Header popovers (storage + Hugging Face token)
+  const [hfOpen, setHfOpen] = useState(false);
+  const [hfTokenDraft, setHfTokenDraft] = useState("");
+  const [hfBusy, setHfBusy] = useState(false);
+  const [unloading, setUnloading] = useState<string | null>(null);
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -97,6 +152,19 @@ export function ModelsPage({
   const { data: catalogData } = useQuery({
     queryKey: ["models-catalog"],
     queryFn: api.getModelsCatalog,
+  });
+
+  const { data: memoryData } = useQuery({
+    queryKey: ["models-memory"],
+    queryFn: api.getMemoryStatus,
+    staleTime: 5_000,
+    refetchInterval: 15_000,
+  });
+
+  const { data: activityData } = useQuery({
+    queryKey: ["activity", "models"],
+    queryFn: () => api.getActivity({ limit: 60 }),
+    staleTime: 2_000,
   });
 
   const providers = providersData?.providers ?? [];
@@ -116,7 +184,8 @@ export function ModelsPage({
   );
 
   // Combined list matching Settings' unified API provider pattern:
-  // preset rows get Configure; configured providers get green status + Test/Edit/Remove.
+  // preset rows get Configure; configured providers get the API blue
+  // status plus Test/Edit/Remove.
   const providerListItems = useMemo(() => {
     const byPreset = new Map<string, ProviderDescriptor>();
     const customOnly: ProviderDescriptor[] = [];
@@ -140,65 +209,147 @@ export function ModelsPage({
   }, [apiProviders, presets]);
 
   const q = search.trim().toLowerCase();
-  const filteredModels = useMemo(() => {
-    const items = catalogData?.models ?? [];
-    if (!q) return items;
-    return items.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        m.engine_id.toLowerCase().includes(q) ||
-        m.repo_id.toLowerCase().includes(q) ||
-        m.quality_notes.toLowerCase().includes(q) ||
-        m.languages.some((l) => l.toLowerCase().includes(q)) ||
-        m.license_name.toLowerCase().includes(q),
-    );
-  }, [catalogData?.models, q]);
-
-  const activeModels = catalogData?.active_models ?? {};
-
-  const engineGroups = useMemo(() => {
-    const order: string[] = [];
-    const byEngine = new Map<string, ModelCatalogEntry[]>();
-    for (const item of filteredModels) {
-      if (!byEngine.has(item.engine_id)) {
-        order.push(item.engine_id);
-        byEngine.set(item.engine_id, []);
-      }
-      byEngine.get(item.engine_id)!.push(item);
+  const engineGroups = useMemo<EngineCatalogEntry[]>(() => {
+    let engines = catalogData?.engines ?? [];
+    if (installFilter === "installed") {
+      engines = engines.filter((engine) => engine.installed_count > 0);
+    } else if (installFilter === "available") {
+      engines = engines.filter((engine) => engine.ready_count === 0);
     }
-    return order.map((engineId) => {
-      const variants = byEngine.get(engineId)!;
-      const defaultEntry = variants.find((v) => v.is_default) ?? variants[0];
-      const activeId = activeModels[engineId];
-      const activeEntry =
-        (activeId ? variants.find((v) => v.id === activeId) : undefined) ?? defaultEntry;
-      const chosenId = selectedVariantByEngine[engineId];
-      const selectedEntry =
-        (chosenId ? variants.find((v) => v.id === chosenId) : undefined) ?? activeEntry;
-      return {
-        engineId,
-        variants,
-        defaultEntry,
-        activeEntry,
-        selectedEntry,
+    if (capabilityFilter !== "all") {
+      engines = engines.filter((engine) =>
+        engine.capabilities.includes(capabilityFilter),
+      );
+    }
+    if (!q) return engines;
+    const variantMatches = (variant: EngineVariantEntry) =>
+      variant.name.toLowerCase().includes(q) ||
+      (variant.description ?? "").toLowerCase().includes(q) ||
+      (variant.quality_notes ?? "").toLowerCase().includes(q) ||
+      variant.languages.some((language) => language.toLowerCase().includes(q)) ||
+      (variant.capability_labels ?? []).some((label) =>
+        label.toLowerCase().includes(q),
+      ) ||
+      variant.license_name.toLowerCase().includes(q);
+    return engines
+      .map((engine) => {
+        if (
+          engine.name.toLowerCase().includes(q) ||
+          engine.description.toLowerCase().includes(q) ||
+          engine.id.toLowerCase().includes(q)
+        ) {
+          return engine;
+        }
+        const variants = engine.variants.filter(variantMatches);
+        return variants.length > 0 ? { ...engine, variants } : null;
+      })
+      .filter((engine): engine is EngineCatalogEntry => engine !== null);
+  }, [catalogData?.engines, q, installFilter, capabilityFilter]);
+
+  const dialogEngine = useMemo(
+    () =>
+      engineDialog
+        ? (catalogData?.engines ?? []).find(
+            (engine) => engine.id === engineDialog.engineId,
+          ) ?? null
+        : null,
+    [catalogData?.engines, engineDialog],
+  );
+
+  const openEngineDialog = (engine: EngineCatalogEntry, mode: EngineDialogMode) => {
+    setEngineDialog({ engineId: engine.id, mode });
+  };
+
+  const refreshModels = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+    await queryClient.invalidateQueries({ queryKey: ["models-status"] });
+    await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await queryClient.invalidateQueries({ queryKey: ["activity"] });
+  };
+
+  const runInstallBatch = async (variantIds: string[]) => {
+    if (variantIds.length === 0) return;
+    try {
+      for (const variantId of variantIds) {
+        const res = await api.installVariant(variantId);
+        if (!res.started && !res.already_installed) {
+          toastError(res.message || `Could not install ${variantId}.`);
+        }
+      }
+      success(
+        variantIds.length === 1
+          ? "Install started."
+          : `${variantIds.length} installs started.`,
+      );
+      await refreshModels();
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not start the install.");
+    }
+  };
+
+  const handleInstallMany = (variantIds: string[]) => {
+    if (variantIds.length === 0) return;
+    const accepted = acceptedLicenseKeys(settingValues.accepted_engine_licenses);
+    const models = catalogData?.models ?? [];
+    const blocked = variantIds
+      .map((variantId) => models.find((model) => model.id === variantId))
+      .find(
+        (model) =>
+          model &&
+          model.requires_license_acceptance &&
+          !accepted.includes(model.acceptance_key),
+      );
+    if (blocked) {
+      const info: EngineLicenseInfo = licenseInfoForEngine(blocked.engine_id) ?? {
+        engineId: blocked.engine_id,
+        engineName: blocked.name,
+        licenseName: blocked.license_name,
+        licenseUrl: blocked.license_url,
+        requiresAcceptance: true,
+        acceptanceKey: blocked.acceptance_key,
+        summary: blocked.quality_notes,
+        restrictions: [],
       };
-    });
-  }, [filteredModels, activeModels, selectedVariantByEngine]);
+      setPendingInstallBatch(variantIds);
+      setReviewLicense(info);
+      return;
+    }
+    void runInstallBatch(variantIds);
+  };
 
   const customEngineChoices = useMemo(() => {
     const seen = new Set<string>();
-    const list: { id: string; label: string }[] = [];
+    const enginesById = new Map(
+      (catalogData?.engines ?? []).map((engine) => [engine.id, engine]),
+    );
+    const defaultCapabilities = new Map<string, string[]>();
+    for (const model of catalogData?.models ?? []) {
+      if (model.is_default && model.capabilities?.length) {
+        defaultCapabilities.set(model.engine_id, model.capabilities);
+      }
+    }
+    const list: {
+      id: string;
+      label: string;
+      capabilities: string[];
+      defaultCapabilities: string[];
+    }[] = [];
     for (const m of catalogData?.models ?? []) {
       if (seen.has(m.engine_id)) continue;
       seen.add(m.engine_id);
       const prov = localProvidersById.get(m.engine_id);
+      const engine = enginesById.get(m.engine_id);
       list.push({
         id: m.engine_id,
-        label: prov ? formatProviderName(prov) : m.name,
+        label: prov ? formatProviderName(prov) : engine?.name ?? m.name,
+        capabilities: engine?.capabilities ?? m.capabilities ?? [],
+        defaultCapabilities:
+          defaultCapabilities.get(m.engine_id) ?? m.capabilities ?? [],
       });
     }
     return list;
-  }, [catalogData?.models, localProvidersById]);
+  }, [catalogData?.engines, catalogData?.models, localProvidersById]);
 
   const filteredCloud = useMemo(() => {
     if (!q) return providerListItems;
@@ -223,16 +374,63 @@ export function ModelsPage({
   const activeModelId = catalogData?.active_model_id || null;
 
   const executeUnifiedInstall = async (entry: ModelCatalogEntry) => {
+    setEngineDialog(null);
     setBusyId(entry.id);
     try {
-      const res = await api.installModelById(entry.id);
+      const res = await api.installVariant(entry.id);
       success(res.message || `Installing ${entry.name}...`);
-      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-      await queryClient.invalidateQueries({ queryKey: ["models-status"] });
+      await refreshModels();
     } catch (err) {
       toastError(err instanceof Error ? err.message : `Failed to install ${entry.name}`);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleRuntimeAction = async (
+    engine: EngineCatalogEntry,
+    action: "repair" | "probe" | "remove",
+  ) => {
+    setRuntimeBusy(engine.id);
+    try {
+      if (action === "repair") {
+        const res = await api.repairRuntime(engine.id);
+        success(res.message || `Repairing the ${engine.name} runtime.`);
+      } else if (action === "probe") {
+        const res = await api.probeRuntime(engine.id);
+        if (res.ok) success(res.message);
+        else toastError(res.message);
+      } else {
+        const ok = await confirm({
+          title: `Remove the ${engine.name} runtime?`,
+          description:
+            "This deletes only the isolated Python environment. Installed weights and saved voices stay untouched.",
+          confirmLabel: "Remove Runtime",
+          destructive: true,
+        });
+        if (!ok) return;
+        await api.removeRuntime(engine.id);
+        success(`Removed the ${engine.name} runtime.`);
+      }
+      await refreshModels();
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : `The ${engine.name} runtime action failed.`,
+      );
+    } finally {
+      setRuntimeBusy(null);
+    }
+  };
+
+  const handleCancelEngine = async (engine: EngineCatalogEntry) => {
+    try {
+      await api.cancelEngineOperation(engine.id);
+      await refreshModels();
+      success(`Cancelled the ${engine.name} install.`);
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : `Could not cancel ${engine.name}.`,
+      );
     }
   };
 
@@ -269,16 +467,13 @@ export function ModelsPage({
     if (!ok) return;
     setBusyId(entry.id);
     try {
-      await api.deleteModelById(entry.id);
+      if (entry.is_custom) {
+        await api.deleteCustomModel(entry.id);
+      } else {
+        await api.removeVariant(entry.id);
+      }
       success(isLocalCustom ? `Unregistered ${entry.name}.` : `Removed ${entry.name}.`);
-      setSelectedVariantByEngine((prev) => {
-        const next = { ...prev };
-        delete next[entry.engine_id];
-        return next;
-      });
-      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-      await queryClient.invalidateQueries({ queryKey: ["models-status"] });
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await refreshModels();
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (err) {
       toastError(err instanceof Error ? err.message : `Failed to remove ${entry.name}`);
@@ -288,19 +483,13 @@ export function ModelsPage({
   };
 
   const handleSelectEngineVariant = async (engineId: string, modelId: string) => {
-    setSelectedVariantByEngine((prev) => ({ ...prev, [engineId]: modelId }));
-    const target = (catalogData?.models ?? []).find((m) => m.id === modelId);
-    if (!target) return;
-    if (target.installed) {
-      try {
-        await api.setActiveEngineModel(engineId, modelId);
-        await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-        await queryClient.invalidateQueries({ queryKey: ["providers"] });
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
-        success(`Active weights switched to ${target.name}.`);
-      } catch (err) {
-        toastError(err instanceof Error ? err.message : "Failed to switch active weights");
-      }
+    try {
+      await api.setActiveEngineModel(engineId, modelId);
+      await refreshModels();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      success("Active weights updated.");
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Failed to switch active weights");
     }
   };
 
@@ -338,6 +527,86 @@ export function ModelsPage({
     }
   };
 
+  const refreshAll = async () => {
+    setProviderBusy(true);
+    try {
+      await api.reloadProviders();
+      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+      await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+      success("Reloaded models and providers.");
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : "Could not reload models and providers.",
+      );
+    } finally {
+      setProviderBusy(false);
+    }
+  };
+
+  const handleHfTest = async () => {
+    setHfBusy(true);
+    try {
+      const res = await api.testHfToken(hfTokenDraft.trim() || undefined);
+      if (res.ok) success(res.message);
+      else toastError(res.message);
+      await refreshModels();
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "The token test failed.");
+    } finally {
+      setHfBusy(false);
+    }
+  };
+
+  const handleHfSave = async () => {
+    setHfBusy(true);
+    try {
+      await api.saveHfToken(hfTokenDraft.trim());
+      setHfTokenDraft("");
+      await refreshModels();
+      setHfOpen(false);
+      success("Hugging Face token saved.");
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not save the token.");
+    } finally {
+      setHfBusy(false);
+    }
+  };
+
+  const handleHfRemove = async () => {
+    setHfBusy(true);
+    try {
+      await api.clearHfToken();
+      setHfTokenDraft("");
+      await refreshModels();
+      success("Removed the Hugging Face token.");
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not remove the token.");
+    } finally {
+      setHfBusy(false);
+    }
+  };
+
+  const handleUnload = async (payload?: {
+    engine_id?: string;
+    variant_id?: string;
+  }) => {
+    const key = payload?.engine_id
+      ? `${payload.engine_id}:${payload.variant_id ?? ""}`
+      : "all";
+    setUnloading(key);
+    try {
+      const next = await api.unloadModel(payload);
+      queryClient.setQueryData(["models-memory"], next);
+      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+      success(payload?.engine_id ? "Model unloaded." : "All loaded models unloaded.");
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not unload the model.");
+    } finally {
+      setUnloading(null);
+    }
+  };
+
   const totalEngineCount = useMemo(
     () => new Set((catalogData?.models ?? []).map((m) => m.engine_id)).size,
     [catalogData?.models],
@@ -353,63 +622,281 @@ export function ModelsPage({
   }, [catalogData?.models]);
   const spacyInstalledCount = (catalogData?.spacy_models ?? []).filter((s) => s.installed).length;
 
+  const memory = memoryData ?? catalogData?.memory ?? null;
+  const loadedModels = memory?.loaded_models ?? [];
+
+  const installedEngines = useMemo(
+    () =>
+      (catalogData?.engines ?? [])
+        .filter((engine) => engine.installed_size_bytes > 0)
+        .sort((a, b) => b.installed_size_bytes - a.installed_size_bytes),
+    [catalogData?.engines],
+  );
+
+  const hfConfigured = Boolean(catalogData?.hf_token?.configured);
+  const hfStatusLabel = hfConfigured
+    ? `Hugging Face: ${catalogData?.hf_token?.username || "connected"}`
+    : "Hugging Face: not connected";
+
   return (
     <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
       <PageHeader
         title="Models"
-        subtitle="Install local neural voice engines, switch model variants or custom weights, connect cloud APIs, or manage spaCy languages."
+        subtitle="Install voice engines, connect cloud APIs, and manage spaCy languages."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {catalogData && (
-              <div className="hidden sm:block text-right text-[11px] text-[var(--c-ink-3)] tabular-nums pr-2">
-                <div className="font-mono truncate max-w-56" title={catalogData.models_dir}>
-                  {catalogData.models_dir}
-                </div>
-                <div>{catalogData.disk_free_label} free</div>
+            <Popover
+              ariaLabel="Storage and GPU memory"
+              panelClassName="w-80 space-y-3"
+              trigger={(triggerProps) => (
+                <button {...triggerProps} type="button" className={chipTriggerClass}>
+                  <Folder className="h-3.5 w-3.5" aria-hidden="true" />
+                  {catalogData?.disk_free_label
+                    ? `${catalogData.disk_free_label} free`
+                    : "Storage"}
+                </button>
+              )}
+            >
+              {catalogData ? (
+                <>
+                  <div className="space-y-1.5">
+                    <div className={kickerClass}>Models folder</div>
+                    <div className="flex items-start gap-1">
+                      <span
+                        className="min-w-0 flex-1 break-all font-mono text-[11px] leading-relaxed text-[var(--c-ink-2)]"
+                        title={catalogData.models_dir}
+                      >
+                        {catalogData.models_dir}
+                      </span>
+                      <CopyButton
+                        text={catalogData.models_dir}
+                        label="Copy models folder path"
+                        title="Copy path"
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-8"
+                      onClick={() => void api.openPath(catalogData.models_dir)}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Open folder
+                    </Button>
+                  </div>
+
+                  {installedEngines.length > 0 && (
+                    <div className="space-y-1 border-t border-[var(--c-border)] pt-2.5">
+                      <div className={kickerClass}>Used by engine</div>
+                      {installedEngines.map((engine) => (
+                        <div
+                          key={engine.id}
+                          className="flex items-center justify-between gap-3 text-[11.5px]"
+                        >
+                          <span className="min-w-0 truncate text-[var(--c-ink-2)]">
+                            {engine.name}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-[var(--c-ink-3)]">
+                            {formatBytes(engine.installed_size_bytes)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5">
+                    <div className="min-w-0">
+                      <div className="text-[11.5px] font-medium text-[var(--c-ink)]">
+                        {catalogData.disk_free_label} free
+                      </div>
+                      <div className="text-[10.5px] text-[var(--c-ink-3)]">
+                        on the models disk
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-8 shrink-0"
+                      onClick={() => navigate("/settings/folders")}
+                    >
+                      Change folder
+                    </Button>
+                  </div>
+
+                  <div className="space-y-2 border-t border-[var(--c-border)] pt-2.5">
+                    <div className={kickerClass}>GPU memory</div>
+                    {!memory ? (
+                      <p className="text-[11px] text-[var(--c-ink-3)]">
+                        Memory status is unavailable right now.
+                      </p>
+                    ) : !memory.gpu_available ? (
+                      <p className="text-[11px] text-[var(--c-ink-3)]">
+                        No GPU detected. Engines run on the CPU.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="min-w-0 truncate text-[11.5px] font-medium text-[var(--c-ink)]">
+                            {memory.gpu_name || "GPU"}
+                          </span>
+                          <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                            {formatBytes(memory.gpu_total_bytes)} total
+                          </span>
+                        </div>
+                        <ProgressBar
+                          className="h-1"
+                          value={
+                            memory.gpu_total_bytes > 0
+                              ? memory.gpu_used_by_abogen_bytes /
+                                memory.gpu_total_bytes
+                              : 0
+                          }
+                        />
+                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                          <span>
+                            {formatBytes(memory.gpu_used_by_abogen_bytes)} used by Abogen
+                          </span>
+                          <span>{formatBytes(memory.gpu_free_bytes)} free</span>
+                        </div>
+                      </>
+                    )}
+
+                    {loadedModels.length > 0 && (
+                      <div className="space-y-1">
+                        {loadedModels.length > 1 && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              className={inlineActionClass}
+                              disabled={unloading === "all"}
+                              onClick={() => void handleUnload()}
+                            >
+                              Unload all
+                            </button>
+                          </div>
+                        )}
+                        {loadedModels.map((model) => {
+                          const key = `${model.engine_id}:${model.variant_id}`;
+                          return (
+                            <div
+                              key={key}
+                              className="flex items-center justify-between gap-2 text-[11.5px]"
+                            >
+                              <span className="min-w-0 truncate text-[var(--c-ink-2)]">
+                                {model.variant_name}
+                                <span className="ml-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                                  {formatBytes(model.memory_bytes || model.measured_bytes)}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                className={inlineActionClass}
+                                disabled={unloading === key}
+                                onClick={() =>
+                                  void handleUnload({
+                                    engine_id: model.engine_id,
+                                    variant_id: model.variant_id,
+                                  })
+                                }
+                              >
+                                Unload
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="text-[11px] text-[var(--c-ink-3)]">
+                  Storage information is loading.
+                </p>
+              )}
+            </Popover>
+
+            <Popover
+              ariaLabel="Hugging Face access"
+              open={hfOpen}
+              onOpenChange={(open) => {
+                setHfOpen(open);
+                if (!open) setHfTokenDraft("");
+              }}
+              panelClassName="w-72 space-y-2.5"
+              trigger={(triggerProps) => (
+                <button {...triggerProps} type="button" className={chipTriggerClass}>
+                  <span className="max-w-[85vw] truncate sm:max-w-none">
+                    {hfStatusLabel}
+                  </span>
+                </button>
+              )}
+            >
+              <div className="space-y-1">
+                <div className={kickerClass}>Hugging Face</div>
+                <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+                  Optional. Needed for gated models and higher download limits.
+                </p>
               </div>
-            )}
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={providerBusy}
-              onClick={async () => {
-                setProviderBusy(true);
-                try {
-                  await api.reloadProviders();
-                  await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                  await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-                  success("Reloaded models and providers.");
-                } finally {
-                  setProviderBusy(false);
+              <Input
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={hfTokenDraft}
+                onChange={(event) => setHfTokenDraft(event.target.value)}
+                placeholder={
+                  hfConfigured
+                    ? catalogData?.hf_token?.masked || "hf_..."
+                    : "hf_..."
                 }
-              }}
+                aria-label="Hugging Face read token"
+                className="font-mono text-xs"
+              />
+              {hfConfigured && (
+                <p className="text-[10.5px] text-[var(--c-ink-3)]">
+                  {catalogData?.hf_token?.source === "environment"
+                    ? "Using the HF_TOKEN environment variable."
+                    : "Saved on this computer."}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={hfBusy}
+                  onClick={() => void handleHfTest()}
+                >
+                  Test
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={hfBusy || !hfTokenDraft.trim()}
+                  onClick={() => void handleHfSave()}
+                >
+                  Save
+                </Button>
+                {hfConfigured && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="hover:text-[var(--c-danger)]"
+                    disabled={hfBusy}
+                    onClick={() => void handleHfRemove()}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </div>
+            </Popover>
+
+            <IconButton
+              title="Refresh"
+              aria-label="Refresh models and providers"
+              disabled={providerBusy}
+              onClick={() => void refreshAll()}
             >
-              <RefreshCw className={cn("h-3.5 w-3.5", providerBusy && "animate-spin")} />
-              Refresh
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                setCustomInitialEngine(undefined);
-                setCustomModalOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Custom Weights
-            </Button>
-            <Button
-              size="sm"
-              variant="accent"
-              onClick={() => {
-                setEditingProvider(null);
-                setConfigurePreset(null);
-                setApiModalOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Voice Server
-            </Button>
+              <RefreshCw className={cn("h-4 w-4", providerBusy && "animate-spin")} />
+            </IconButton>
           </div>
         }
       />
@@ -438,417 +925,566 @@ export function ModelsPage({
         </div>
       )}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <UnderlineTabs
-          ariaLabel="Models sections"
-          value={tab}
-          onChange={(v) => setTab(v as ModelsTab)}
-          options={[
-            {
-              value: "local",
-              label: `Local Voices (${localInstalledCount}/${totalEngineCount})`,
-            },
-            {
-              value: "cloud",
-              label: `API Providers (${apiProviders.length})`,
-            },
-            {
-              value: "spacy",
-              label: `spaCy Languages (${spacyInstalledCount}/${catalogData?.spacy_models?.length ?? 0})`,
-            },
-          ]}
-        />
-        <SearchInput
-          value={search}
-          onChange={setSearch}
-          placeholder="Search models, languages, or licenses..."
-          aria-label="Search models"
-          className="sm:w-64"
-        />
+      <div className="flex flex-col gap-3 border-b border-[var(--c-border)] lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0 overflow-x-auto">
+          <UnderlineTabs
+            ariaLabel="Models sections"
+            bordered={false}
+            className="min-w-max"
+            value={tab}
+            onChange={(v) => setTab(v as ModelsTab)}
+            options={[
+              {
+                value: "local",
+                label: `Local (${localInstalledCount}/${totalEngineCount})`,
+              },
+              {
+                value: "cloud",
+                label: `API Providers (${apiProviders.length})`,
+              },
+              {
+                value: "spacy",
+                label: `spaCy Languages (${spacyInstalledCount}/${catalogData?.spacy_models?.length ?? 0})`,
+              },
+            ]}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="Search models, languages, or licenses..."
+            aria-label="Search models"
+            className="w-full sm:w-56"
+          />
+
+          {tab === "local" && (
+            <>
+              <div className="hidden items-center gap-2 md:flex">
+                <SegmentedControl
+                  size="sm"
+                  className="w-auto shrink-0"
+                  ariaLabel="Filter engines by install state"
+                  value={installFilter}
+                  onChange={(value) => setInstallFilter(value as InstallFilter)}
+                  options={[
+                    { value: "all", label: "All" },
+                    { value: "installed", label: "Installed" },
+                    { value: "available", label: "Available" },
+                  ]}
+                />
+                <Dropdown
+                  ariaLabel="Filter engines by capability"
+                  value={capabilityFilter}
+                  onValueChange={setCapabilityFilter}
+                  className="w-48 shrink-0"
+                  triggerClassName="h-8"
+                  options={[
+                    { value: "all", label: "All capabilities" },
+                    { value: "preset_voices", label: "Preset voices" },
+                    { value: "voice_cloning", label: "Voice cloning" },
+                    { value: "voice_design", label: "Voice design" },
+                    { value: "voice_blend", label: "Voice mixing" },
+                  ]}
+                />
+              </div>
+              <div className="md:hidden">
+                <Popover
+                  ariaLabel="Model filters"
+                  panelClassName="w-64 space-y-2"
+                  trigger={(triggerProps) => (
+                    <button {...triggerProps} type="button" className={chipTriggerClass}>
+                      <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                      Filters
+                    </button>
+                  )}
+                >
+                  <SegmentedControl
+                    size="sm"
+                    ariaLabel="Filter engines by install state"
+                    value={installFilter}
+                    onChange={(value) => setInstallFilter(value as InstallFilter)}
+                    options={[
+                      { value: "all", label: "All" },
+                      { value: "installed", label: "Installed" },
+                      { value: "available", label: "Available" },
+                    ]}
+                  />
+                  <Dropdown
+                    ariaLabel="Filter engines by capability"
+                    value={capabilityFilter}
+                    onValueChange={setCapabilityFilter}
+                    options={[
+                      { value: "all", label: "All capabilities" },
+                      { value: "preset_voices", label: "Preset voices" },
+                      { value: "voice_cloning", label: "Voice cloning" },
+                      { value: "voice_design", label: "Voice design" },
+                      { value: "voice_blend", label: "Voice mixing" },
+                    ]}
+                  />
+                </Popover>
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setCustomInitialEngine(undefined);
+                  setCustomModalOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add weights
+              </Button>
+            </>
+          )}
+
+          {tab === "cloud" && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setEditingProvider(null);
+                setConfigurePreset(null);
+                setApiModalOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add provider
+            </Button>
+          )}
+        </div>
       </div>
 
-      {/* Tab 1: Unified One-Click Local Voice Engines + Variant Selector */}
-      {tab === "local" && (
-        <Card className="p-0 overflow-hidden">
-          <div className="border-b border-[var(--c-border)] px-4 py-3 sm:px-5 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-[var(--c-ink-2)]">
-              No models are bundled by default. Pick a variant or add custom weights for any engine, then install in one step.
-            </div>
-          </div>
-
-          <div className="divide-y divide-[var(--c-border)]">
-            {engineGroups.map((group) => {
-              const entry = group.selectedEntry;
-              const provider = localProvidersById.get(group.engineId);
-              const engineLabel = provider ? formatProviderName(provider) : group.defaultEntry.name;
-              const isRowActive = group.variants.some(
-                (v) =>
-                  activeModelId === v.id ||
-                  busyId === v.id ||
-                  (Boolean(catalogData?.installing) && catalogData?.installing_engine_id === group.engineId),
-              );
-              const hasParameters =
-                group.engineId !== "kokoro" &&
-                provider !== undefined &&
-                (group.engineId === "supertonic" ||
-                  (provider.parameters ?? []).filter((p) => p.id !== "speed").length > 0);
-              const readyToUse = entry.installed && entry.dependency_installed;
-              const isActiveWeight = group.activeEntry.id === entry.id && entry.installed;
-
+      {loadedModels.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-3 py-2 text-[11px]">
+          <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-[var(--c-ink-2)]">
+            <MemoryStick className="h-3.5 w-3.5 text-[var(--c-ink-3)]" aria-hidden="true" />
+            GPU memory
+          </span>
+          <span className="tabular-nums text-[var(--c-ink-3)]">
+            {formatBytes(memory?.gpu_used_by_abogen_bytes ?? 0)} used by Abogen
+            {memory?.gpu_available
+              ? ` of ${formatBytes(memory.gpu_total_bytes)}, ${formatBytes(memory.gpu_free_bytes)} free`
+              : ""}
+          </span>
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {loadedModels.map((model) => {
+              const key = `${model.engine_id}:${model.variant_id}`;
               return (
-                <div
-                  key={group.engineId}
-                  className="px-4 py-3.5 sm:px-5 space-y-2.5"
+                <span
+                  key={key}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--c-border)] py-0.5 pl-2 pr-1 text-[10.5px] text-[var(--c-ink-2)]"
                 >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Cpu
-                          className={cn(
-                            "h-4 w-4 shrink-0",
-                            readyToUse ? "text-[var(--c-success)]" : "text-[var(--c-ink-3)]",
-                          )}
-                        />
-                        <span className="text-sm font-medium text-[var(--c-ink)]">{engineLabel}</span>
-                        {entry.size_bytes > 0 && (
-                          <Badge className="tabular-nums">{entry.size_label}</Badge>
-                        )}
-                        {entry.is_custom && <Badge tone="accent">Custom</Badge>}
-                        {entry.supports_cloning && <Badge tone="accent">Voice cloning</Badge>}
-                        {entry.requires_license_acceptance && (
-                          <Badge tone="warning">Terms apply</Badge>
-                        )}
-                        {readyToUse ? (
-                          <Badge tone="success">
-                            <CheckCircle2 className="h-3 w-3" /> Installed
-                          </Badge>
-                        ) : entry.installed && !entry.dependency_installed ? (
-                          <Badge tone="warning">Runtime needed</Badge>
-                        ) : (
-                          <Badge>
-                            <CircleDashed className="h-3 w-3" /> Not installed
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="text-xs text-[var(--c-ink-2)]">{entry.quality_notes}</p>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--c-ink-3)]">
-                        <span>License: {entry.license_name}</span>
-                        <span>Languages: {entry.languages.join(", ")}</span>
-                        {entry.repo_id && <span className="font-mono">{entry.repo_id}</span>}
-                        {provider && provider.voices.length > 0 && (
-                          <span className="tabular-nums">{provider.voices.length} voices</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      {isRowActive ? (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => void api.cancelModelDownload()}
-                        >
-                          <Square className="h-3.5 w-3.5" />
-                          Cancel
-                        </Button>
-                      ) : !readyToUse ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={anyTaskRunning}
-                          onClick={() => handleRequestInstall(entry)}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          {entry.installed && !entry.dependency_installed
-                            ? "Install Runtime"
-                            : entry.size_bytes > 0
-                              ? `Install (${entry.size_label})`
-                              : "Install"}
-                        </Button>
-                      ) : !isActiveWeight ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => void handleSelectEngineVariant(group.engineId, entry.id)}
-                        >
-                          Set Active
-                        </Button>
-                      ) : null}
-
-                      {hasParameters && provider && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setSettingsProvider(provider)}
-                          aria-label={`${engineLabel} settings`}
-                        >
-                          <SettingsIcon className="h-3.5 w-3.5" />
-                          Settings
-                        </Button>
-                      )}
-
-                      {(entry.installed || (entry.is_custom && !entry.is_manifest)) && !isRowActive && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={anyTaskRunning}
-                          onClick={() => void handleDeleteModel(entry)}
-                          aria-label={`Delete ${entry.name}`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          {entry.is_custom && entry.source === "local" ? "Remove" : "Delete"}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  {group.variants.length > 1 && (
-                    <div className="flex flex-wrap items-center gap-2 pl-6 pt-0.5">
-                      <span className="text-[11px] font-medium text-[var(--c-ink-3)]">
-                        Weights:
-                      </span>
-                      <Dropdown
-                        value={entry.id}
-                        onValueChange={(nextId) => void handleSelectEngineVariant(group.engineId, nextId)}
-                        ariaLabel={`${engineLabel} model weights`}
-                        className="w-full sm:w-80"
-                        triggerClassName="h-8 text-xs"
-                        options={group.variants.map((v) => ({
-                          value: v.id,
-                          label: `${v.name}${v.installed ? " (Installed)" : v.size_bytes > 0 ? ` (${v.size_label})` : ""}`,
-                        }))}
-                      />
-                    </div>
-                  )}
-                </div>
+                  <span className="max-w-40 truncate">{model.variant_name}</span>
+                  <button
+                    type="button"
+                    className={inlineActionClass}
+                    disabled={unloading === key}
+                    onClick={() =>
+                      void handleUnload({
+                        engine_id: model.engine_id,
+                        variant_id: model.variant_id,
+                      })
+                    }
+                  >
+                    Unload
+                  </button>
+                </span>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 1: Local engines. One flat list row per engine; details and model
+          choice live in the engine dialog. */}
+      {tab === "local" && (
+        <div className="space-y-4">
+          {localInstalledCount === 0 && (catalogData?.engines?.length ?? 0) > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-[var(--c-border)] px-4 py-3">
+              <div className="text-[12.5px] font-medium text-[var(--c-ink)]">
+                Start with Kokoro 82M
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
+                About 420 MB, 54 preset voices, fast on a CPU. It is the smallest
+                engine and a good first install; you can add others later.
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const kokoro = (catalogData?.engines ?? []).find(
+                    (engine) => engine.id === "kokoro",
+                  );
+                  if (kokoro) openEngineDialog(kokoro, "setup");
+                }}
+              >
+                Set up Kokoro
+              </Button>
+            </div>
+          )}
+
+          <ListSection description="One row per engine. Open Details to compare features, or Set up to choose the models you want.">
+            {engineGroups.map((engine) => {
+            const provider = localProvidersById.get(engine.id);
+            const engineLabel = provider ? formatProviderName(provider) : engine.name;
+            const allReady =
+              engine.variants.length > 0 &&
+              engine.ready_count === engine.variants.length;
+            const setupLabel = engine.busy
+              ? "Installing"
+              : allReady
+                ? "Manage"
+                : engine.ready_count > 0 || engine.installed_count > 0
+                  ? "Finish setup"
+                  : "Set up";
+            const hasParameters =
+              engine.id !== "kokoro" &&
+              provider !== undefined &&
+              (engine.id === "supertonic" ||
+                (provider.parameters ?? []).filter((p) => p.id !== "speed").length >
+                  0);
+
+            return (
+              <ListSectionRow key={engine.id}>
+                <span
+                  className={cn(
+                    "mt-0.5 shrink-0",
+                    engine.ready_count > 0
+                      ? "text-[var(--c-success)]"
+                      : "text-[var(--c-ink-3)]",
+                  )}
+                >
+                  <AudioLines className="h-4 w-4" />
+                </span>
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-sm font-medium text-[var(--c-ink)]">
+                      {engineLabel}
+                    </span>
+                    {engine.busy ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--c-accent)]">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        Setting up
+                      </span>
+                    ) : engine.ready_count > 0 ? (
+                      <span className="text-[11px] tabular-nums text-[var(--c-ink-3)]">
+                        {engine.ready_count}/{engine.variants.length} ready
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-[var(--c-ink-3)]">
+                        Not installed
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[var(--c-ink-2)]">{engine.description}</p>
+                  <CapabilityList
+                    capabilities={engine.capabilities}
+                    labels={engine.capability_labels}
+                  />
+                  {!engine.compatibility.compatible && (
+                    <p className="text-[11px] text-[var(--c-warning)]">
+                      {engine.compatibility.reasons.join(" ")}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  {hasParameters && provider && engine.ready_count > 0 && (
+                    <IconButton
+                      title={`${engineLabel} settings`}
+                      aria-label={`${engineLabel} settings`}
+                      onClick={() => setSettingsProvider(provider)}
+                    >
+                      <SettingsIcon className="h-4 w-4" />
+                    </IconButton>
+                  )}
+                  <IconButton
+                    title={`About ${engineLabel}`}
+                    aria-label={`About ${engineLabel}`}
+                    onClick={() => openEngineDialog(engine, "info")}
+                  >
+                    <Info className="h-4 w-4" />
+                  </IconButton>
+                  <Button
+                    size="sm"
+                    variant={allReady ? "ghost" : "secondary"}
+                    onClick={() => openEngineDialog(engine, "setup")}
+                  >
+                    {setupLabel}
+                  </Button>
+                </div>
+              </ListSectionRow>
+            );
+          })}
             {engineGroups.length === 0 && (
               <div className="py-10 text-center text-xs text-[var(--c-ink-3)]">
-                No local models match &quot;{search}&quot;.
+                No local engines match the current search or filters.
               </div>
             )}
-          </div>
-        </Card>
+          </ListSection>
+        </div>
       )}
 
       {/* Tab 2: Cloud & Self-Hosted API Providers */}
       {tab === "cloud" && (
-        <Card className="p-0 overflow-hidden">
-          <div className="border-b border-[var(--c-border)] px-4 py-3 sm:px-5 space-y-1.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-              API Providers ({apiProviders.length})
-            </h3>
-            <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+        <ListSection
+          title={`API Providers (${apiProviders.length})`}
+          description={
+            <>
               Privacy notice: Cloud API providers receive your book&apos;s text (in
               chunks) and your API key every time you synthesize with them, and may
               log or retain that text under their own privacy policy. Local servers
               keep text inside your network.
-            </p>
-          </div>
-
-          <div className="divide-y divide-[var(--c-border)]">
-            {filteredCloud.map((item) => {
-              const configured = item.configured;
-              const preset = item.preset;
-              const title = configured?.name || preset?.name || "API Provider";
-              const description = configured?.description || preset?.description || "";
-              const testResult = configured ? providerTestResults[configured.id] : undefined;
-              return (
-                <div
-                  key={configured?.id || preset?.id || title}
-                  className="flex items-start justify-between gap-4 px-4 py-3 sm:px-5"
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Cloud
-                        className={cn(
-                          "h-4 w-4 shrink-0",
-                          configured ? "text-emerald-500" : "text-[var(--c-accent)]",
-                        )}
-                      />
-                      <span className="text-sm font-medium text-[var(--c-ink)]">{title}</span>
-                      {configured && (
-                        <span className="text-xs text-[var(--c-ink-3)] tabular-nums">
-                          {configured.voices.length} voices
-                        </span>
-                      )}
-                    </div>
-                    {description && (
-                      <p className="text-xs text-[var(--c-ink-2)]">{description}</p>
-                    )}
-                    {testResult && !testResult.ok && (
-                      <p className="text-xs text-[var(--c-danger)]">{testResult.message}</p>
+            </>
+          }
+        >
+          {filteredCloud.map((item) => {
+            const configured = item.configured;
+            const preset = item.preset;
+            const title = configured?.name || preset?.name || "API Provider";
+            const description = configured?.description || preset?.description || "";
+            const testResult = configured
+              ? providerTestResults[configured.id]
+              : undefined;
+            return (
+              <ListSectionRow key={configured?.id || preset?.id || title}>
+                <Cloud
+                  className={cn(
+                    "mt-0.5 h-4 w-4 shrink-0",
+                    configured ? "text-[var(--c-api)]" : "text-[var(--c-ink-3)]",
+                  )}
+                />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-sm font-medium text-[var(--c-ink)]">
+                      {title}
+                    </span>
+                    {configured && (
+                      <span className="text-[11px] tabular-nums text-[var(--c-ink-3)]">
+                        {configured.voices.length} voices
+                      </span>
                     )}
                   </div>
+                  {description && (
+                    <p className="text-xs text-[var(--c-ink-2)]">{description}</p>
+                  )}
+                  {testResult && !testResult.ok && (
+                    <p className="text-[11px] text-[var(--c-danger)]">
+                      {testResult.message}
+                    </p>
+                  )}
+                </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                    {!configured && preset && (
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                  {!configured && preset && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setEditingProvider(null);
+                        setConfigurePreset(preset);
+                        setApiModalOpen(true);
+                      }}
+                    >
+                      Configure
+                    </Button>
+                  )}
+                  {configured && (
+                    <>
                       <Button
                         size="sm"
                         variant="ghost"
+                        disabled={testingId === configured.id}
+                        onClick={async () => {
+                          setTestingId(configured.id);
+                          try {
+                            const res = await api.testApiProvider({
+                              provider_id: configured.id,
+                              base_url: configured.base_url || "",
+                              adapter: configured.adapter,
+                              preset: configured.preset,
+                              use_saved_key: true,
+                            });
+                            setProviderTestResults((prev) => ({
+                              ...prev,
+                              [configured.id]: { ok: res.ok, message: res.message },
+                            }));
+                            if (res.ok) success(`${configured.name}: ${res.message}`);
+                            else toastError(`${configured.name}: ${res.message}`);
+                          } finally {
+                            setTestingId(null);
+                          }
+                        }}
+                      >
+                        <PlugZap className="h-3.5 w-3.5 text-[var(--c-api)]" />
+                        {testingId === configured.id ? "Testing..." : "Test"}
+                      </Button>
+                      <IconButton
+                        title={`Edit ${configured.name}`}
+                        aria-label={`Edit ${configured.name}`}
                         onClick={() => {
-                          setEditingProvider(null);
-                          setConfigurePreset(preset);
+                          setConfigurePreset(null);
+                          setEditingProvider(configured);
                           setApiModalOpen(true);
                         }}
                       >
-                        <SettingsIcon className="h-3.5 w-3.5" />
-                        Configure
-                      </Button>
-                    )}
-                    {configured && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={testingId === configured.id}
-                          onClick={async () => {
-                            setTestingId(configured.id);
-                            try {
-                              const res = await api.testApiProvider({
-                                provider_id: configured.id,
-                                base_url: configured.base_url || "",
-                                adapter: configured.adapter,
-                                preset: configured.preset,
-                                use_saved_key: true,
+                        <SettingsIcon className="h-4 w-4" />
+                      </IconButton>
+                      <IconButton
+                        title={`Remove ${configured.name}`}
+                        aria-label={`Remove ${configured.name}`}
+                        className="hover:text-[var(--c-danger)]"
+                        onClick={async () => {
+                          await confirm({
+                            title: `Remove "${configured.name}"?`,
+                            description:
+                              "This API provider and its saved settings will be removed.",
+                            confirmLabel: "Remove Provider",
+                            destructive: true,
+                            onConfirm: async () => {
+                              await api.deleteApiProvider(configured.id);
+                              await queryClient.invalidateQueries({
+                                queryKey: ["providers"],
                               });
-                              setProviderTestResults((prev) => ({
-                                ...prev,
-                                [configured.id]: { ok: res.ok, message: res.message },
-                              }));
-                              if (res.ok) success(`${configured.name}: ${res.message}`);
-                              else toastError(`${configured.name}: ${res.message}`);
-                            } finally {
-                              setTestingId(null);
-                            }
-                          }}
-                        >
-                          <PlugZap className="h-3.5 w-3.5" />
-                          {testingId === configured.id ? "Testing..." : "Test"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setConfigurePreset(null);
-                            setEditingProvider(configured);
-                            setApiModalOpen(true);
-                          }}
-                        >
-                          <SettingsIcon className="h-3.5 w-3.5" />
-                          Edit
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Remove ${configured.name}`}
-                          onClick={async () => {
-                            await confirm({
-                              title: `Remove "${configured.name}"?`,
-                              description: "This API provider and its saved settings will be removed.",
-                              confirmLabel: "Remove Provider",
-                              destructive: true,
-                              onConfirm: async () => {
-                                await api.deleteApiProvider(configured.id);
-                                await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                                success(`Removed ${configured.name}.`);
-                              },
-                            });
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-[var(--c-danger)]" />
-                        </Button>
-                      </>
-                    )}
-                  </div>
+                              success(`Removed ${configured.name}.`);
+                            },
+                          });
+                        }}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </IconButton>
+                    </>
+                  )}
                 </div>
-              );
-            })}
-          </div>
-        </Card>
+              </ListSectionRow>
+            );
+          })}
+        </ListSection>
       )}
 
       {/* Tab 3: spaCy Sentence Segmentation Engine + Manual Language Models */}
       {tab === "spacy" && (
         <div className="space-y-4">
           <Alert tone="info" title="spaCy Text Segmentation (Runtime Built-in)">
-            The spaCy engine is included with Abogen to detect natural sentence boundaries
-            for subtitles and non-English speech. Download only the language models you read.
+            The spaCy engine is included with Abogen to detect natural sentence
+            boundaries for subtitles and non-English speech. Download only the
+            language models you read.
           </Alert>
 
-          <Card className="p-0 overflow-hidden">
-            <div className="divide-y divide-[var(--c-border)]">
-              {filteredSpacy.map((entry) => {
-                const taskId = `spacy:${entry.id}`;
-                const isRowActive = activeModelId === taskId || busyId === taskId;
-                return (
-                  <div
-                    key={entry.id}
-                    className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Languages className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
-                        <span className="text-sm font-medium text-[var(--c-ink)]">
-                          {entry.label}
-                        </span>
-                        <Badge className="font-mono">{entry.id}</Badge>
-                        <Badge className="tabular-nums">{entry.size_label}</Badge>
-                        {entry.installed ? (
-                          <Badge tone="success">
-                            <CheckCircle2 className="h-3 w-3" /> Installed
-                          </Badge>
-                        ) : (
-                          <Badge>
-                            <CircleDashed className="h-3 w-3" /> Not downloaded
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-[var(--c-ink-3)]">
-                        License: {entry.license_name}
-                      </p>
+          <ListSection>
+            {filteredSpacy.map((entry) => {
+              const taskId = `spacy:${entry.id}`;
+              const isRowActive = activeModelId === taskId || busyId === taskId;
+              return (
+                <ListSectionRow key={entry.id}>
+                  <Languages className="mt-0.5 h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="text-sm font-medium text-[var(--c-ink)]">
+                        {entry.label}
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[var(--c-ink-3)]">
+                        {entry.id}
+                      </span>
                     </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      {isRowActive ? (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => void api.cancelModelDownload()}
-                        >
-                          <Square className="h-3.5 w-3.5" />
-                          Cancel
-                        </Button>
-                      ) : entry.installed ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={anyTaskRunning}
-                          onClick={() => void handleDeleteSpacy(entry)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Delete
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={anyTaskRunning}
-                          onClick={() => void handleInstallSpacy(entry)}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Download ({entry.size_label})
-                        </Button>
-                      )}
+                    <div className="flex flex-wrap items-center gap-x-3 text-[11px] text-[var(--c-ink-3)]">
+                      <span className="tabular-nums">{entry.size_label}</span>
+                      <span>{entry.license_name}</span>
+                      <span className="inline-flex items-center gap-1">
+                        {entry.installed ? (
+                          <>
+                            <CheckCircle2 className="h-3 w-3 text-[var(--c-success)]" />
+                            Installed
+                          </>
+                        ) : (
+                          <>
+                            <CircleDashed className="h-3 w-3" />
+                            Not downloaded
+                          </>
+                        )}
+                      </span>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          </Card>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isRowActive ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => void api.cancelModelDownload()}
+                      >
+                        <Square className="h-3.5 w-3.5" />
+                        Cancel
+                      </Button>
+                    ) : entry.installed ? (
+                      <IconButton
+                        title={`Remove ${entry.label}`}
+                        aria-label={`Remove ${entry.label}`}
+                        className="hover:text-[var(--c-danger)]"
+                        disabled={anyTaskRunning}
+                        onClick={() => void handleDeleteSpacy(entry)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </IconButton>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={anyTaskRunning}
+                        onClick={() => void handleInstallSpacy(entry)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download
+                      </Button>
+                    )}
+                  </div>
+                </ListSectionRow>
+              );
+            })}
+          </ListSection>
         </div>
       )}
+
+      <EngineDialog
+        open={engineDialog !== null}
+        engine={dialogEngine}
+        mode={engineDialog?.mode ?? "info"}
+        runtimeBusy={runtimeBusy === dialogEngine?.id}
+        acceptedLicenses={acceptedLicenseKeys(settingValues.accepted_engine_licenses)}
+        activityItems={activityData?.items ?? []}
+        onClose={() => setEngineDialog(null)}
+        onModeChange={(mode) =>
+          setEngineDialog((current) => (current ? { ...current, mode } : current))
+        }
+        onInstall={(variantIds) => void handleInstallMany(variantIds)}
+        onInstallOne={(variantId) => void handleInstallMany([variantId])}
+        onAcceptLicense={(acceptanceKey) => {
+          const next = Array.from(
+            new Set([
+              ...acceptedLicenseKeys(settingValues.accepted_engine_licenses),
+              acceptanceKey,
+            ]),
+          );
+          void setSetting("accepted_engine_licenses", next, { notify: false });
+        }}
+        onUse={(variant) => {
+          setEngineDialog(null);
+          if (dialogEngine) {
+            void handleSelectEngineVariant(dialogEngine.id, variant.id);
+          }
+        }}
+        onRemove={handleDeleteModel}
+        onCancel={(engine) => void handleCancelEngine(engine)}
+        onAddWeights={(engine) => {
+          setEngineDialog(null);
+          setCustomInitialEngine(engine.id);
+          setCustomModalOpen(true);
+        }}
+        onRuntimeAction={handleRuntimeAction}
+      />
 
       <EngineLicenseAcceptanceModal
         info={reviewLicense}
@@ -857,6 +1493,7 @@ export function ModelsPage({
         onClose={() => {
           setReviewLicense(null);
           setPendingInstallModel(null);
+          setPendingInstallBatch(null);
         }}
         onAccept={() => {
           if (!reviewLicense) return;
@@ -868,9 +1505,13 @@ export function ModelsPage({
           );
           void setSetting("accepted_engine_licenses", next, { notify: false });
           const model = pendingInstallModel;
+          const batch = pendingInstallBatch;
           setReviewLicense(null);
           setPendingInstallModel(null);
-          if (model) {
+          setPendingInstallBatch(null);
+          if (batch) {
+            void runInstallBatch(batch);
+          } else if (model) {
             void executeUnifiedInstall(model);
           }
         }}
@@ -898,8 +1539,8 @@ export function ModelsPage({
         onClose={() => setCustomModalOpen(false)}
         engines={customEngineChoices}
         initialEngineId={customInitialEngine}
-        onAdded={({ modelId, engineId, installAfter }) => {
-          setSelectedVariantByEngine((prev) => ({ ...prev, [engineId]: modelId }));
+        onAdded={({ modelId, installAfter }) => {
+          void refreshModels();
           if (installAfter) {
             void api.getModelsCatalog().then((fresh) => {
               const target = fresh.models.find((m) => m.id === modelId);

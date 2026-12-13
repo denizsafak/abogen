@@ -25,6 +25,7 @@ from abogen.application.model_manager import (
     verify_file_sha256,
 )
 from abogen.application.settings_service import SettingsService
+from abogen.domain.engine_manifest import get_engine, get_variant
 from abogen.domain.model_paths import resolve_hf_hub_cache, resolve_models_dir
 
 
@@ -167,14 +168,21 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
                 blocked = client.post(f"/api/models/{gated_id}/download", headers=headers)
                 assert blocked.status_code == 409
 
-            # After recording acceptance, starting download checks disk and calls ModelManager
+            # After recording acceptance, the verified installer receives the variant id.
             backing["accepted_engine_licenses"] = ["pocket_tts:cc-by-4.0-aup-2026"]
-            monkeypatch.setattr(runtime.model_manager, "start_model_download", lambda mid: True)
+            called: dict = {}
+
+            def fake_start(variant_id):
+                called["variant_id"] = variant_id
+                return {"started": True, "variant_id": variant_id, "message": "Installing"}
+
+            monkeypatch.setattr(runtime.engine_service, "start_install", fake_start)
             allowed = client.post("/api/models/pocket-tts-b6369a24/download", headers=headers)
             assert allowed.status_code == 200
             assert allowed.json()["started"] is True
+            assert called["variant_id"] == "pocket-tts-b6369a24"
 
-            # Allowlist blocks unknown engine runtime install
+            # Unknown engines are rejected before any runtime work starts.
             bad_install = client.post("/api/models/engines/evil_pkg/install", headers=headers)
             assert bad_install.status_code == 400
 
@@ -191,49 +199,51 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
                 "torch>=2.5.0",
             )
 
-            # Git-based engines require git on PATH
-            orig_which = __import__("shutil").which
+            # Git-based engines require git on PATH, checked before spawning work.
+            import shutil as shutil_module
+
+            orig_which = shutil_module.which
             monkeypatch.setattr(
-                "abogen.application.model_manager.shutil.which",
+                shutil_module,
+                "which",
                 lambda name: None if name == "git" else orig_which(name),
             )
-            no_git = client.post("/api/models/engines/omnivoice/install", headers=headers)
+            no_git = client.post(
+                "/api/models/engines/breeze_tts_2/install", headers=headers
+            )
             assert no_git.status_code == 400
             assert "Git" in no_git.json()["detail"]
-            monkeypatch.setattr("abogen.application.model_manager.shutil.which", orig_which)
+            monkeypatch.setattr(shutil_module, "which", orig_which)
 
-            events: list[EventEnvelope] = []
-            runtime.event_bus.subscribe(
-                lambda ev: ev.type == "model.progress" and events.append(ev)
+            started_runtime: list[str] = []
+            monkeypatch.setattr(
+                runtime.engine_service,
+                "start_runtime_install",
+                lambda engine_id, repair=False: (
+                    started_runtime.append(engine_id)
+                    or {
+                        "started": True,
+                        "engine_id": engine_id,
+                        "activity_id": f"runtime_install:{engine_id}",
+                        "message": "Installing runtime",
+                    }
+                ),
             )
-
-            class _FakePopen:
-                def __init__(self, cmd, stdout=None, stderr=None, text=None):
-                    del cmd, stderr, text
-                    self.stdout = iter(["Collecting pocket-tts\n", "Successfully installed pocket-tts\n"])
-
-                def terminate(self):
-                    return None
-
-                def wait(self, timeout=None):
-                    del timeout
-                    return 0
-
-            monkeypatch.setattr("abogen.application.model_manager.subprocess.Popen", _FakePopen)
             good_install = client.post("/api/models/engines/pocket_tts/install", headers=headers)
             assert good_install.status_code == 200
             assert good_install.json()["ok"] is True
             assert good_install.json()["started"] is True
-            runtime.model_manager.wait(timeout=5.0)
-            assert any(
-                ev.data.get("category") == "pocket_tts" and ev.data.get("status") == "completed"
-                for ev in events
-            )
+            assert started_runtime == ["pocket_tts"]
 
-            # Delete cached HF repo inside shared PyQt/Web cache
+            # Delete cached HF repo inside shared PyQt/Web cache after the store
+            # has recorded the existing snapshot in place.
             repo_dir = hf_cache / "models--kyutai--pocket-tts" / "snapshots" / "rev1"
             repo_dir.mkdir(parents=True)
             (repo_dir / "model.safetensors").write_bytes(b"weights")
+            runtime.engine_service.store.state_for(
+                get_engine("pocket_tts"),  # type: ignore[arg-type]
+                get_variant("pocket-tts-b6369a24")[1],  # type: ignore[index]
+            )
             deleted = client.delete("/api/models/pocket-tts-b6369a24", headers=headers)
             assert deleted.status_code == 200
             assert deleted.json()["deleted"] is True
@@ -336,18 +346,16 @@ def test_unified_model_install_spacy_and_manual_core_engines(tmp_path, monkeypat
             blocked = client.post("/api/models/omnivoice-0.6b/install", headers=headers)
             assert blocked.status_code == 409
 
-            # Accepting license lets unified install start in ModelManager
+            # Accepting license starts the verified variant install (runtime + weights).
             backing["accepted_engine_licenses"] = ["omnivoice:cc-by-nc-4.0-2026"]
             called: dict = {}
             monkeypatch.setattr(
-                runtime.model_manager,
-                "start_model_install",
+                runtime.engine_service,
+                "start_install",
                 lambda mid: called.update({"model_id": mid}) or {
                     "started": True,
-                    "model_id": mid,
+                    "variant_id": mid,
                     "engine_id": "omnivoice",
-                    "installing": True,
-                    "downloading": True,
                     "message": "Installing omnivoice",
                 },
             )

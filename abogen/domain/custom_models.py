@@ -74,12 +74,9 @@ def resolve_custom_models_path(base_dir: Optional[Path] = None) -> Path:
     env_path = os.environ.get("ABOGEN_CUSTOM_MODELS_PATH", "").strip()
     if env_path:
         return Path(env_path).expanduser().resolve()
-    try:
-        from abogen.utils import get_user_settings_dir
+    from abogen.domain.model_paths import resolve_settings_dir
 
-        return (Path(get_user_settings_dir()) / "custom_models.json").resolve()
-    except Exception:
-        return (Path.home() / ".abogen" / "custom_models.json").resolve()
+    return (resolve_settings_dir() / "custom_models.json").resolve()
 
 
 def validate_hf_repo_id(repo_id: str) -> str:

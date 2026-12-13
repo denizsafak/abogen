@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from pydantic import BaseModel, Field
 
+from abogen.adapters.http.errors import map_tts_exception
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
     SpeakerConfigSaveRequest,
@@ -21,19 +23,34 @@ from abogen.adapters.http.schemas import (
     VoiceProfileSaveRequest,
 )
 from abogen.application.storage import _parse_language
+from abogen.application.voice_design_service import (
+    generate_takes,
+    get_take_audio,
+    lock_and_save_designed_voice,
+    upgrade_designed_voice_anchor,
+)
 from abogen.application.voice_preview import generate_preview_wav
 from abogen.domain.cloned_voices import (
+    analyze_audio_bytes,
     delete_cloned_voice,
+    duplicate_cloned_voice,
+    get_cloned_voice,
     list_cloned_voices,
+    process_audio_bytes,
+    replace_cloned_voice_audio,
     resolve_cloned_voices_dir,
     save_cloned_voice,
     update_cloned_voice,
 )
 from abogen.domain.designed_voices import (
     delete_designed_voice,
+    duplicate_designed_voice,
     get_design_schema,
+    get_designed_voice,
     list_designed_voices,
+    repair_designed_voice,
     save_designed_voice,
+    serialize_designed_voice,
 )
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.speaker_configs import delete_config, list_configs, load_configs, save_configs
@@ -53,9 +70,26 @@ from abogen.voice_profiles import (
 
 router = APIRouter(tags=["voices"])
 
+#: Reference recordings are capped so a huge upload cannot exhaust memory.
+MAX_REFERENCE_AUDIO_BYTES = 50 * 1024 * 1024
+
 
 def _get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
+
+
+def _error_response(exc: Exception) -> JSONResponse:
+    """Return a structured TTS error payload instead of a raw HTTP 500."""
+    try:
+        status_code, payload = map_tts_exception(exc)
+    except Exception:
+        status_code = 500
+        payload = {"detail": str(exc) or type(exc).__name__}
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+def _serialize_designed(rec: Any) -> Dict[str, Any]:
+    return serialize_designed_voice(rec)
 
 
 @router.get("/api/voices/catalog")
@@ -270,6 +304,16 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
     provider_id_clean = (payload.tts_provider or "kokoro").strip().lower()
     engine_models = settings.get("engine_models") if isinstance(settings.get("engine_models"), dict) else {}
     effective_model = (payload.tts_model or "").strip() or str(engine_models.get(provider_id_clean) or "").strip()
+    variant_id = (payload.variant_id or "").strip()
+    if variant_id and not effective_model:
+        try:
+            from abogen.application.engines.selection import resolve_variant_path
+
+            variant_path = resolve_variant_path(provider_id_clean, variant_id)
+        except Exception:
+            variant_path = None
+        if variant_path is not None:
+            effective_model = str(variant_path)
     provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
     merged_extra = dict(provider_extra or {})
     if payload.instruct and payload.instruct.strip():
@@ -286,16 +330,59 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
             supertonic_total_steps=payload.supertonic_total_steps,
             max_seconds=payload.max_seconds,
             provider_params=merged_extra or None,
+            seed=payload.seed,
+            allow_cpu_fallback=payload.allow_cpu_fallback,
+            preview_id=payload.preview_id,
+            activity_registry=runtime.activity,
+            event_bus=runtime.event_bus,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return _error_response(exc)
     return Response(
         content=wav_bytes,
         media_type="audio/wav",
         headers={"Cache-Control": "no-store"},
     )
+
+
+class VoiceWarmupRequest(BaseModel):
+    engine_id: str = ""
+    provider_id: str = ""
+    variant_id: str = ""
+    language: Optional[str] = None
+    use_gpu: Optional[bool] = None
+
+
+@router.post("/api/voices/warmup")
+def warmup_voice(request: Request, payload: VoiceWarmupRequest | None = None) -> Any:
+    """Load an engine ahead of the first preview so the UI stays responsive."""
+    runtime = _get_runtime(request)
+    body = payload or VoiceWarmupRequest()
+    settings = runtime.settings_service.get_all()
+    use_gpu = bool(settings.get("use_gpu", True)) if body.use_gpu is None else body.use_gpu
+    effective_lang = resolve_web_effective_language(body.language, settings.get("language"))
+    language = _parse_language(effective_lang)
+    engine_id = (body.engine_id or body.provider_id or "kokoro").strip().lower()
+
+    try:
+        from abogen.application.voice_preview import warmup_voice_engine
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Voice warmup is unavailable.") from None
+
+    try:
+        result = warmup_voice_engine(
+            engine_id,
+            variant_id=(body.variant_id or "").strip(),
+            use_gpu=use_gpu,
+            language=language,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+    return {
+        "ok": True,
+        "engine_id": engine_id,
+        **(result if isinstance(result, dict) else {}),
+    }
 
 
 @router.get("/api/speakers/configs")
@@ -328,6 +415,64 @@ def get_cloned_voices() -> dict:
     }
 
 
+@router.post("/api/voices/clones/analyze")
+async def analyze_cloned_voice_audio(file: UploadFile = File(...)) -> Any:
+    """Report length, level, silence and issues for a candidate recording."""
+    audio_bytes = await file.read()
+    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    try:
+        return analyze_audio_bytes(audio_bytes, filename=file.filename or "")
+    except Exception as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/voices/clones/process")
+async def process_cloned_voice_audio(
+    file: UploadFile = File(...),
+    trim_start: float = Form(default=0.0),
+    trim_end: float = Form(default=0.0),
+    trim_silence: bool = Form(default=False),
+    normalize: bool = Form(default=False),
+    response_format: str = Query(default="json", alias="format"),
+) -> Any:
+    """Trim and clean a candidate recording without saving it.
+
+    The default JSON body carries the processed WAV as base64 plus the updated
+    analysis. ``?format=wav`` returns the WAV directly with the analysis in an
+    ``X-Voice-Analysis`` header.
+    """
+    audio_bytes = await file.read()
+    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    try:
+        wav_bytes, analysis = process_audio_bytes(
+            audio_bytes,
+            filename=file.filename or "",
+            trim_start=trim_start,
+            trim_end=trim_end if trim_end > 0 else None,
+            trim_silence=trim_silence,
+            normalize=normalize,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+
+    if (response_format or "").strip().lower() == "wav":
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Voice-Analysis": json.dumps(analysis, ensure_ascii=False),
+            },
+        )
+    return {
+        "media_type": "audio/wav",
+        "audio_base64": base64.b64encode(wav_bytes).decode("ascii"),
+        "analysis": analysis,
+    }
+
+
 @router.post("/api/voices/clones", status_code=201)
 async def create_cloned_voice(
     file: UploadFile = File(...),
@@ -336,9 +481,11 @@ async def create_cloned_voice(
     trim_start: float = Form(default=0.0),
     trim_end: float = Form(default=0.0),
     consent_confirmed: bool = Form(default=False),
+    engine_id: str = Form(default=""),
+    variant_id: str = Form(default=""),
 ) -> dict:
     audio_bytes = await file.read()
-    if len(audio_bytes) > 50 * 1024 * 1024:
+    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
     try:
         record = save_cloned_voice(
@@ -349,6 +496,8 @@ async def create_cloned_voice(
             trim_start=trim_start,
             trim_end=trim_end if trim_end > 0 else None,
             consent_confirmed=consent_confirmed,
+            engine_id=engine_id,
+            variant_id=variant_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -361,6 +510,8 @@ async def create_cloned_voice(
 class ClonedVoiceUpdateRequest(BaseModel):
     name: str | None = None
     transcript: str | None = None
+    engine_id: str | None = None
+    variant_id: str | None = None
 
 
 @router.put("/api/voices/clones/{voice_id}")
@@ -370,6 +521,8 @@ def edit_cloned_voice(voice_id: str, payload: ClonedVoiceUpdateRequest) -> dict:
             voice_id,
             name=payload.name,
             transcript=payload.transcript,
+            engine_id=payload.engine_id,
+            variant_id=payload.variant_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -379,6 +532,62 @@ def edit_cloned_voice(voice_id: str, payload: ClonedVoiceUpdateRequest) -> dict:
         "voice": updated.to_dict(),
         "voices": [rec.to_dict() for rec in list_cloned_voices()],
     }
+
+
+@router.put("/api/voices/clones/{voice_id}/audio")
+async def replace_cloned_voice_audio_endpoint(
+    voice_id: str,
+    file: UploadFile = File(...),
+    trim_start: float = Form(default=0.0),
+    trim_end: float = Form(default=0.0),
+) -> Any:
+    """Replace a saved clone's recording without changing its identity."""
+    audio_bytes = await file.read()
+    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    try:
+        updated = replace_cloned_voice_audio(
+            voice_id,
+            audio_bytes,
+            filename=file.filename or "",
+            trim_start=trim_start,
+            trim_end=trim_end if trim_end > 0 else None,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Cloned voice '{voice_id}' not found.")
+    return {
+        "voice": updated.to_dict(),
+        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+    }
+
+
+@router.post("/api/voices/clones/{voice_id}/duplicate", status_code=201)
+def duplicate_cloned_voice_endpoint(voice_id: str, name: str | None = None) -> dict:
+    try:
+        duplicated = duplicate_cloned_voice(voice_id, name=name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if duplicated is None:
+        raise HTTPException(status_code=404, detail=f"Cloned voice '{voice_id}' not found.")
+    return {
+        "voice": duplicated.to_dict(),
+        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+    }
+
+
+@router.get("/api/voices/clones/{voice_id}/audio")
+def cloned_voice_audio(voice_id: str) -> FileResponse:
+    resolved = get_cloned_voice(voice_id)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail=f"Cloned voice '{voice_id}' not found.")
+    record, wav_path = resolved
+    return FileResponse(
+        wav_path,
+        media_type="audio/wav",
+        filename=f"{record.id}{wav_path.suffix or '.wav'}",
+    )
 
 
 @router.delete("/api/voices/clones/{voice_id}")
@@ -402,6 +611,49 @@ class DesignedVoiceSaveRequest(BaseModel):
     language_mode: str = "en"
     attributes: Dict[str, str] = Field(default_factory=dict)
     voice_id: str | None = None
+    # Studio fields; omitted values keep an existing voice's stored settings.
+    seed: Optional[int] = None
+    locked: Optional[bool] = None
+    variant_id: str = ""
+    takes_history: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class DesignedTakesRequest(BaseModel):
+    text: str
+    instruct: str = ""
+    engine_id: str = ""
+    provider_id: str = ""
+    variant_id: str = ""
+    language: str = "en-US"
+    speed: float = 1.0
+    count: int = 3
+    seeds: Optional[List[int]] = None
+    use_gpu: Optional[bool] = None
+
+
+class DesignedVoiceLockRequest(BaseModel):
+    name: str
+    instruct: str
+    engine_id: str = ""
+    provider_id: str = ""
+    seed: Optional[int] = None
+    language_mode: str = "en"
+    attributes: Dict[str, str] = Field(default_factory=dict)
+    voice_id: str | None = None
+    variant_id: str = ""
+    language: str = "en-US"
+    speed: Optional[float] = None
+    use_gpu: Optional[bool] = None
+    takes_history: List[Dict[str, Any]] = Field(default_factory=list)
+    generate_anchor: bool = True
+
+
+class DesignedVoiceAnchorRequest(BaseModel):
+    seed: Optional[int] = None
+    language_mode: str = ""
+    language: str = ""
+    speed: Optional[float] = None
+    use_gpu: Optional[bool] = None
 
 
 @router.get("/api/voices/designed/schema")
@@ -412,8 +664,79 @@ def designed_voice_schema() -> dict:
 @router.get("/api/voices/designed")
 def get_designed_voices(provider_id: str | None = Query(default=None)) -> dict:
     return {
-        "voices": [rec.to_dict() for rec in list_designed_voices(provider_id=provider_id)],
+        "voices": [
+            _serialize_designed(rec)
+            for rec in list_designed_voices(provider_id=provider_id)
+        ],
     }
+
+
+@router.post("/api/voices/designed/takes")
+def designed_voice_takes(payload: DesignedTakesRequest, request: Request) -> Any:
+    """Generate candidate takes without saving anything to disk."""
+    runtime = _get_runtime(request)
+    settings = runtime.settings_service.get_all()
+    use_gpu = bool(settings.get("use_gpu", True)) if payload.use_gpu is None else payload.use_gpu
+    speed = float(settings.get("speed", 1.0)) if payload.speed is None else payload.speed
+    engine_id = (payload.engine_id or payload.provider_id or "omnivoice").strip().lower()
+    try:
+        takes = generate_takes(
+            engine_id,
+            payload.instruct,
+            payload.text,
+            language=payload.language,
+            speed=speed,
+            count=payload.count,
+            seeds=payload.seeds,
+            variant_id=payload.variant_id,
+            use_gpu=use_gpu,
+            activity_registry=runtime.activity,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+    return {"takes": takes}
+
+
+@router.get("/api/voices/designed/takes/{take_id}/audio")
+def designed_take_audio(take_id: str) -> Response:
+    wav_bytes = get_take_audio(take_id)
+    if not wav_bytes:
+        raise HTTPException(status_code=404, detail="This take has expired; generate a new one.")
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/api/voices/designed/lock")
+def lock_designed_voice(payload: DesignedVoiceLockRequest, request: Request) -> Any:
+    """Lock a designed voice, keeping its seed and saving an anchor if possible."""
+    runtime = _get_runtime(request)
+    settings = runtime.settings_service.get_all()
+    use_gpu = bool(settings.get("use_gpu", True)) if payload.use_gpu is None else payload.use_gpu
+    speed = float(settings.get("speed", 1.0)) if payload.speed is None else payload.speed
+    engine_id = (payload.engine_id or payload.provider_id or "omnivoice").strip().lower()
+    try:
+        result = lock_and_save_designed_voice(
+            engine_id=engine_id,
+            name=payload.name,
+            instruct=payload.instruct,
+            seed=payload.seed,
+            language_mode=payload.language_mode,
+            attributes=payload.attributes,
+            voice_id=payload.voice_id,
+            variant_id=payload.variant_id,
+            language=payload.language,
+            speed=speed,
+            use_gpu=use_gpu,
+            takes_history=payload.takes_history,
+            generate_anchor=payload.generate_anchor,
+            activity_registry=runtime.activity,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+    return result
 
 
 @router.post("/api/voices/designed", status_code=201)
@@ -426,12 +749,96 @@ def create_or_update_designed_voice(payload: DesignedVoiceSaveRequest) -> dict:
             language_mode=payload.language_mode,
             attributes=payload.attributes,
             voice_id=payload.voice_id,
+            seed=payload.seed,
+            locked=payload.locked,
+            variant_id=payload.variant_id or None,
+            takes_history=payload.takes_history or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
-        "voice": rec.to_dict(),
-        "voices": [item.to_dict() for item in list_designed_voices(provider_id=payload.provider_id)],
+        "voice": _serialize_designed(rec),
+        "voices": [
+            _serialize_designed(item)
+            for item in list_designed_voices(provider_id=payload.provider_id)
+        ],
+    }
+
+
+@router.post("/api/voices/designed/{voice_id}/upgrade-anchor")
+def upgrade_designed_voice_anchor_endpoint(
+    voice_id: str,
+    request: Request,
+    payload: DesignedVoiceAnchorRequest | None = None,
+) -> Any:
+    """Generate an anchor recording for an already saved designed voice."""
+    if get_designed_voice(voice_id) is None:
+        raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
+    runtime = _get_runtime(request)
+    settings = runtime.settings_service.get_all()
+    body = payload or DesignedVoiceAnchorRequest()
+    use_gpu = bool(settings.get("use_gpu", True)) if body.use_gpu is None else body.use_gpu
+    speed = float(settings.get("speed", 1.0)) if body.speed is None else body.speed
+    try:
+        return upgrade_designed_voice_anchor(
+            voice_id,
+            seed=body.seed,
+            language_mode=body.language_mode,
+            language=body.language,
+            speed=speed,
+            use_gpu=use_gpu,
+            activity_registry=runtime.activity,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+
+
+@router.post("/api/voices/designed/{voice_id}/repair")
+def repair_designed_voice_endpoint(voice_id: str) -> dict:
+    """Apply the audited repair to a legacy designed voice without deleting it."""
+    previous = get_designed_voice(voice_id)
+    if previous is None:
+        raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
+    repaired = repair_designed_voice(voice_id)
+    if repaired is None:
+        raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
+    changed = (
+        previous.instruct != repaired.instruct
+        or previous.attributes != repaired.attributes
+    )
+    return {
+        "changed": changed,
+        "voice": _serialize_designed(repaired),
+        "voices": [
+            _serialize_designed(item)
+            for item in list_designed_voices(provider_id=repaired.provider_id)
+        ],
+    }
+
+
+class DesignedVoiceDuplicateRequest(BaseModel):
+    name: str | None = None
+
+
+@router.post("/api/voices/designed/{voice_id}/duplicate", status_code=201)
+def duplicate_designed_voice_endpoint(
+    voice_id: str, payload: DesignedVoiceDuplicateRequest | None = None
+) -> dict:
+    try:
+        duplicated = duplicate_designed_voice(
+            voice_id, name=payload.name if payload is not None else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if duplicated is None:
+        raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
+    provider_id = duplicated.provider_id
+    return {
+        "voice": _serialize_designed(duplicated),
+        "voices": [
+            _serialize_designed(rec)
+            for rec in list_designed_voices(provider_id=provider_id)
+        ],
     }
 
 
@@ -442,5 +849,5 @@ def remove_designed_voice(voice_id: str) -> dict:
         raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
     return {
         "deleted": True,
-        "voices": [item.to_dict() for item in list_designed_voices()],
+        "voices": [_serialize_designed(item) for item in list_designed_voices()],
     }

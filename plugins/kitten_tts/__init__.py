@@ -55,6 +55,8 @@ def create_engine(
     """Create a KittenTTSEngine instance with lazy runtime loading."""
     del context
     target = str(model_path or config.model or "").strip()
+    if model_path is not None:
+        return KittenTTSEngine(model_path=model_path)
     if target:
         return KittenTTSEngine(model_id=target)
     return KittenTTSEngine()

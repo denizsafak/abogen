@@ -16,8 +16,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from abogen.application.engines.selection import resolve_variant_for_voice
 from abogen.application.events import EphemeralSentenceEvent, EventBus
 from abogen.application.live_stream import _extract_words
+from abogen.domain.engine_manifest import get_engine
 from abogen.application.memory_audio import encode_pcm_to_wav_bytes
 from abogen.domain.audio_helpers import to_float32
 from abogen.domain.device import select_device as _select_device
@@ -124,6 +126,7 @@ class EphemeralSession:
     paused: bool = False
     generation_epoch: int = 1
     closed: bool = False
+    use_gpu: bool = True
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
@@ -228,20 +231,76 @@ def _synthesize_sentence_default(
             total_steps=steps,
         )
     else:
-        from abogen.tts_plugin.utils import create_pipeline
+        device = "cpu"
+        if session.use_gpu:
+            try:
+                device = _select_device()
+            except Exception:
+                device = "cpu"
 
-        pipeline = create_pipeline(
-            provider,
-            language=lang,
-            device="cpu",
-            model=tts_model or None,
-        )
-        segments = pipeline(
-            source_text,
-            voice=voice_spec,
-            speed=speed,
-            split_pattern=split_pattern,
-        )
+        # Manifest engines share the residency-managed warm worker with jobs
+        # and previews. The reader holds it at reader priority.
+        selection = None
+        resident = False
+        if get_engine(provider) is not None:
+            try:
+                selection = resolve_variant_for_voice(
+                    provider, voice_spec, tts_model
+                )
+                from abogen.application.engines.runtime_manager import (
+                    get_runtime_manager,
+                )
+
+                resident = bool(get_runtime_manager().status(provider).installed)
+            except Exception:
+                selection = None
+                resident = False
+
+        if resident and selection is not None:
+            from abogen.application.engines.residency import get_residency_manager
+            from abogen.tts_plugin.utils import Pipeline
+
+            with get_residency_manager().acquire(
+                provider,
+                selection.variant.id,
+                selection.path,
+                selection.capability,
+                device,
+                priority="reader",
+                language=lang.value if hasattr(lang, "value") else str(lang),
+                timeout=30.0,
+                cancel_event=cancel_event,
+            ) as engine:
+                if cancel_event.is_set():
+                    raise InterruptedError("Synthesis cancelled")
+                if engine is None:
+                    raise RuntimeError(
+                        f"{provider} could not be loaded for the reader right now."
+                    )
+                pipeline = Pipeline(engine)
+                segments = list(
+                    pipeline(
+                        source_text,
+                        voice=voice_spec,
+                        speed=speed,
+                        split_pattern=split_pattern,
+                    )
+                )
+        else:
+            from abogen.tts_plugin.utils import create_pipeline
+
+            pipeline = create_pipeline(
+                provider,
+                language=lang,
+                device=device,
+                model=tts_model or None,
+            )
+            segments = pipeline(
+                source_text,
+                voice=voice_spec,
+                speed=speed,
+                split_pattern=split_pattern,
+            )
 
     audio_parts: List[np.ndarray] = []
     words_out: List[Dict[str, Any]] = []
@@ -333,6 +392,7 @@ class EphemeralReaderManager:
         speed: float = 1.0,
         supertonic_total_steps: int = 8,
         auto_start: bool = True,
+        use_gpu: bool = True,
     ) -> EphemeralSession:
         session_id = uuid.uuid4().hex
         norm_chapters: List[Dict[str, Any]] = []
@@ -376,6 +436,7 @@ class EphemeralReaderManager:
             sentences=sentences,
             cursor_index=0,
             paused=not auto_start,
+            use_gpu=bool(use_gpu),
         )
         with self._lock:
             self._sessions[session_id] = session

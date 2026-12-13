@@ -252,12 +252,15 @@ class SupertonicPipeline:
         *,
         language: Any = None,
         sample_rate: int = SUPERTONIC_NATIVE_SAMPLE_RATE,
-        auto_download: bool = True,
+        auto_download: bool = False,
         total_steps: int = SUPERTONIC_DEFAULT_STEPS,
         max_chunk_length: Optional[int] = None,
+        cache_dir: Optional[str] = None,
     ) -> None:
         self.sample_rate = int(sample_rate)
         self.total_steps = int(total_steps)
+        if cache_dir:
+            os.environ["SUPERTONIC_CACHE_DIR"] = str(cache_dir)
 
         # Resolve language to ISO 639-1 code for Supertonic 3 (31 languages + "na")
         if language is not None:

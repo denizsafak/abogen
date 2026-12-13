@@ -12,12 +12,66 @@ export interface EnrichedVoiceItem extends VoiceCatalogItem {
   providerName: string;
   providerKind: "local" | "openai-compatible";
   modelId: string;
+  /** Installed weights variant that can speak this voice (local engines). */
+  variantId?: string;
+  /** Owning model id reported by the provider for this voice. */
+  voiceModelId?: string;
   accentLabel: string;
   isFavorite: boolean;
   isProfile?: boolean;
   profileName?: string;
   formula?: string;
   voiceCount?: number;
+}
+
+/** Clone guidance carried by an installable weights variant. */
+export interface CloneVariantMeta {
+  /** Recommended reference clip length in seconds, when known. */
+  recommendedSeconds: [number, number] | null;
+  /** True when the engine needs the exact transcript of the reference clip. */
+  requiresTranscript: boolean;
+  /** Plain note when generated audio carries a watermark. */
+  watermarkNote: string;
+}
+
+const DEFAULT_CLONE_RANGE: [number, number] = [6, 15];
+
+/**
+ * Read the clone guidance out of a variant entry. The Models catalog carries
+ * these fields on every variant; provider descriptors do not, so both shapes
+ * are accepted and missing values fall back to the general guidance.
+ */
+export function readCloneVariantMeta(variant: unknown): CloneVariantMeta {
+  const record =
+    variant && typeof variant === "object"
+      ? (variant as Record<string, unknown>)
+      : {};
+  const rawRange = record.recommended_clone_seconds;
+  let recommendedSeconds: [number, number] | null = DEFAULT_CLONE_RANGE;
+  if (
+    Array.isArray(rawRange) &&
+    rawRange.length === 2 &&
+    typeof rawRange[0] === "number" &&
+    typeof rawRange[1] === "number" &&
+    rawRange[1] > rawRange[0]
+  ) {
+    recommendedSeconds = [rawRange[0], rawRange[1]];
+  } else if (rawRange === null) {
+    recommendedSeconds = null;
+  }
+  return {
+    recommendedSeconds,
+    requiresTranscript: Boolean(record.clone_requires_transcript),
+    watermarkNote:
+      typeof record.watermark_note === "string" ? record.watermark_note : "",
+  };
+}
+
+/** Plain "5-15s recommended" label for a clone variant's clip length. */
+export function formatCloneLengthAdvice(meta: CloneVariantMeta): string {
+  if (!meta.recommendedSeconds) return "10-20s recommended";
+  const [min, max] = meta.recommendedSeconds;
+  return `${Math.round(min)}-${Math.round(max)}s recommended`;
 }
 
 export interface VoiceProviderGroup {
@@ -43,6 +97,26 @@ export interface VoiceFilterOptions {
  */
 export function isApiProvider(provider?: ProviderDescriptor | null): boolean {
   return Boolean(provider && (provider.source === "api" || provider.kind === "openai-compatible"));
+}
+
+/**
+ * Capability is a property of the selected weights. For local engines a
+ * capability is only offered when the active variant is installed and ready;
+ * API providers keep their advertised capabilities.
+ */
+export function providerSupportsCapability(
+  provider: ProviderDescriptor | null | undefined,
+  capability: string,
+): boolean {
+  if (!provider) return false;
+  if (isApiProvider(provider) || !provider.variants?.length) {
+    return Boolean(provider.capabilities?.includes(capability));
+  }
+  const active =
+    provider.variants.find((variant) => variant.id === provider.active_variant) ??
+    provider.variants.find((variant) => variant.ready);
+  if (!active) return false;
+  return active.ready && active.capabilities.includes(capability);
 }
 
 /**
@@ -206,6 +280,8 @@ export function groupAndFilterVoices(
         providerName: displayName,
         providerKind: isApi ? "openai-compatible" : "local",
         modelId: effectiveModelId,
+        variantId: v.variant_id || undefined,
+        voiceModelId: v.model_id || undefined,
         accentLabel: deriveAccentLabel(v),
         isFavorite: favoriteKeys.has(key),
       };

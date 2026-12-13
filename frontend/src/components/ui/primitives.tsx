@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { AlertTriangle, CheckCircle2, Info, Loader2, RotateCcw, Search, X } from "lucide-react";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { clampToStep } from "../../lib/sliderMath";
+import { usePresence } from "../../hooks/usePresence";
 
 /**
  * Shared UI primitives (the design system core).
@@ -540,6 +542,207 @@ export function SegmentedControl({
   );
 }
 
+export interface RadioCardProps {
+  checked: boolean;
+  /** Called when the card is clicked. The group supplies its select handler. */
+  onSelect?: () => void;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  icon?: React.ReactNode;
+  /** Small trailing slot for a badge or state label. */
+  badge?: React.ReactNode;
+  disabled?: boolean;
+  size?: "sm" | "md";
+  className?: string;
+  id?: string;
+  tabIndex?: number;
+  onKeyDown?: React.KeyboardEventHandler<HTMLButtonElement>;
+  "aria-label"?: string;
+  "data-radio-index"?: number;
+}
+
+/**
+ * One flat selectable card for a single-choice group: `rounded-md`,
+ * hairline `--c-border`, `--c-surface` fill, and a radio indicator dot.
+ * The selected card uses the accent border and a soft accent fill.
+ *
+ * Use it directly for a one-off card, or inside {@link RadioCardGroup} to
+ * get the radio-group keyboard pattern (arrow keys move and select).
+ */
+export function RadioCard({
+  checked,
+  onSelect,
+  title,
+  description,
+  icon,
+  badge,
+  disabled = false,
+  size = "md",
+  className,
+  id,
+  tabIndex,
+  onKeyDown,
+  "aria-label": ariaLabel,
+  "data-radio-index": radioIndex,
+}: RadioCardProps) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      aria-disabled={disabled || undefined}
+      disabled={disabled}
+      id={id}
+      tabIndex={tabIndex}
+      onClick={onSelect}
+      onKeyDown={onKeyDown}
+      data-radio-index={radioIndex}
+      className={cn(
+        "ds-focus flex w-full cursor-pointer items-start gap-3 rounded-md border text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        size === "sm" ? "p-2.5" : "p-3",
+        checked
+          ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/50"
+          : "border-[var(--c-border)] bg-[var(--c-surface)] hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)]",
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors",
+          checked ? "border-[var(--c-accent)]" : "border-[var(--c-border-strong)]",
+        )}
+      >
+        {checked && <span className="h-2 w-2 rounded-full bg-[var(--c-accent)]" />}
+      </span>
+      {icon && <span className="mt-0.5 shrink-0 text-[var(--c-ink-2)]">{icon}</span>}
+      <span className="min-w-0 flex-1 space-y-0.5">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-[13px] font-medium text-[var(--c-ink)]">{title}</span>
+          {badge && <span className="shrink-0">{badge}</span>}
+        </span>
+        {description && (
+          <span className="block text-[11.5px] leading-relaxed text-[var(--c-ink-3)]">
+            {description}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
+/** One option for {@link RadioCardGroup}; `title` and `value` are required. */
+export interface RadioCardOption {
+  value: string;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  icon?: React.ReactNode;
+  badge?: React.ReactNode;
+  disabled?: boolean;
+}
+
+const RADIO_CARD_COLUMNS: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-1 sm:grid-cols-2",
+  3: "grid-cols-1 sm:grid-cols-3",
+};
+
+/**
+ * The one single-choice card group: flat {@link RadioCard} options in a
+ * responsive grid with the radio-group keyboard pattern. Arrow keys move
+ * selection between enabled cards, Home/End jump to the ends, and only the
+ * selected (or first enabled) card is in the Tab order.
+ */
+export function RadioCardGroup({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  columns = 1,
+  size = "md",
+  className,
+  cardClassName,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  options: RadioCardOption[];
+  ariaLabel?: string;
+  columns?: 1 | 2 | 3;
+  size?: "sm" | "md";
+  className?: string;
+  cardClassName?: string;
+}) {
+  const selectedIndex = options.findIndex((opt) => opt.value === value);
+  const selectedIsEnabled = selectedIndex >= 0 && !options[selectedIndex].disabled;
+  const focusableIndex = selectedIsEnabled
+    ? selectedIndex
+    : options.findIndex((opt) => !opt.disabled);
+
+  const stepIndex = (from: number, delta: 1 | -1) => {
+    if (options.length === 0) return -1;
+    let next = from;
+    for (let count = 0; count < options.length; count += 1) {
+      next = (next + delta + options.length) % options.length;
+      if (!options[next].disabled) return next;
+    }
+    return from;
+  };
+
+  const selectIndex = (index: number) => {
+    const opt = options[index];
+    if (!opt || opt.disabled) return;
+    onChange(opt.value);
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const current = Number(event.currentTarget.dataset.radioIndex ?? selectedIndex);
+    let next = -1;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      next = stepIndex(current, 1);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      next = stepIndex(current, -1);
+    } else if (event.key === "Home") {
+      next = options.findIndex((opt) => !opt.disabled);
+    } else if (event.key === "End") {
+      options.forEach((opt, index) => {
+        if (!opt.disabled) next = index;
+      });
+    }
+    if (next < 0) return;
+    event.preventDefault();
+    const group = event.currentTarget.parentElement;
+    selectIndex(next);
+    group?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+  };
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={cn("grid gap-2", RADIO_CARD_COLUMNS[columns] ?? RADIO_CARD_COLUMNS[1], className)}
+    >
+      {options.map((opt, index) => (
+        <RadioCard
+          key={opt.value}
+          checked={opt.value === value}
+          onSelect={() => selectIndex(index)}
+          title={opt.title}
+          description={opt.description}
+          icon={opt.icon}
+          badge={opt.badge}
+          disabled={opt.disabled}
+          size={size}
+          tabIndex={index === focusableIndex ? 0 : -1}
+          onKeyDown={onKeyDown}
+          data-radio-index={index}
+          className={cardClassName}
+        />
+      ))}
+    </div>
+  );
+}
+
 export interface UnderlineTabOption {
   value: string;
   label: React.ReactNode;
@@ -674,6 +877,228 @@ export function ToggleChip({
       {icon}
       {children}
     </button>
+  );
+}
+
+const POPOVER_VIEWPORT_MARGIN = 8;
+const POPOVER_GAP = 6;
+
+interface PopoverPosition {
+  left: number;
+  top: number;
+  maxHeight: number;
+  placement: "above" | "below";
+}
+
+/**
+ * Place an anchored panel: aligned to the trigger's start or end edge,
+ * below it when it fits, above it otherwise (or on the roomier side with
+ * internal scrolling when neither fits), always inside the viewport.
+ * Mirrors the `Dropdown` placement rules so every pop-up behaves alike.
+ */
+function measurePopover(
+  trigger: HTMLElement,
+  panel: HTMLElement,
+  align: "start" | "end",
+): PopoverPosition {
+  const rect = trigger.getBoundingClientRect();
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+
+  const width = Math.min(panel.offsetWidth, viewportWidth - POPOVER_VIEWPORT_MARGIN * 2);
+  let left = align === "end" ? rect.right - width : rect.left;
+  left = Math.max(
+    POPOVER_VIEWPORT_MARGIN,
+    Math.min(left, viewportWidth - width - POPOVER_VIEWPORT_MARGIN),
+  );
+
+  const contentHeight = panel.scrollHeight;
+  const spaceBelow = viewportHeight - rect.bottom - POPOVER_VIEWPORT_MARGIN - POPOVER_GAP;
+  const spaceAbove = rect.top - POPOVER_VIEWPORT_MARGIN - POPOVER_GAP;
+
+  let placement: "above" | "below";
+  if (contentHeight <= spaceBelow) placement = "below";
+  else if (contentHeight <= spaceAbove) placement = "above";
+  else placement = spaceBelow >= spaceAbove ? "below" : "above";
+
+  const available = placement === "below" ? spaceBelow : spaceAbove;
+  const maxHeight = Math.max(80, Math.min(contentHeight, Math.max(available, 80)));
+  let top = placement === "below" ? rect.bottom + POPOVER_GAP : rect.top - POPOVER_GAP - maxHeight;
+  top = Math.max(
+    POPOVER_VIEWPORT_MARGIN,
+    Math.min(top, Math.max(POPOVER_VIEWPORT_MARGIN, viewportHeight - POPOVER_VIEWPORT_MARGIN - maxHeight)),
+  );
+
+  return { left, top, maxHeight, placement };
+}
+
+/** Props handed to the `Popover` trigger render prop; spread them onto a button. */
+export interface PopoverTriggerRenderProps {
+  ref: React.RefObject<HTMLButtonElement | null>;
+  onClick: () => void;
+  "aria-expanded": boolean;
+  "aria-haspopup": "dialog";
+  "aria-controls"?: string;
+}
+
+/**
+ * The shared anchored popover: a flat panel (`rounded-lg`,
+ * `--c-border-strong`, `--c-surface`, no shadow or blur) opened from any
+ * trigger button. It renders in a portal, closes on outside click and
+ * Escape without closing a hosting modal, keeps itself inside the
+ * viewport, and uses the shared popover motion tokens.
+ *
+ * ```tsx
+ * <Popover ariaLabel="Sort options" trigger={(triggerProps) => (
+ *   <IconButton {...triggerProps}><SlidersHorizontal /></IconButton>
+ * )}>
+ *   ...content...
+ * </Popover>
+ * ```
+ */
+export function Popover({
+  trigger,
+  ariaLabel,
+  children,
+  open: openProp,
+  onOpenChange,
+  align = "end",
+  disabled = false,
+  className,
+  panelClassName,
+}: {
+  trigger: (props: PopoverTriggerRenderProps) => React.ReactNode;
+  ariaLabel: string;
+  children: React.ReactNode;
+  /** Controlled open state; omit for internal state. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  align?: "start" | "end";
+  disabled?: boolean;
+  className?: string;
+  panelClassName?: string;
+}) {
+  const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const panelId = `popover-${reactId}`;
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = openProp ?? internalOpen;
+  const [position, setPosition] = useState<PopoverPosition | null>(null);
+  const { mounted, closing } = usePresence(open, 120);
+
+  const setOpen = React.useCallback(
+    (next: boolean) => {
+      if (next && disabled) return;
+      if (openProp === undefined) setInternalOpen(next);
+      onOpenChange?.(next);
+    },
+    [disabled, openProp, onOpenChange],
+  );
+
+  // Keep the panel anchored while open. The rAF loop covers transform
+  // entrance animations on hosting panels (modals/drawers), which fire no
+  // scroll or resize event; listeners handle the common cases immediately.
+  useLayoutEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    let lastKey = "";
+    const update = (force = false) => {
+      const triggerEl = triggerRef.current;
+      const panelEl = panelRef.current;
+      if (!triggerEl || !panelEl) return;
+      const rect = triggerEl.getBoundingClientRect();
+      const key = `${rect.top}:${rect.left}:${rect.width}:${rect.height}:${panelEl.offsetWidth}:${panelEl.scrollHeight}`;
+      if (force || key !== lastKey) {
+        lastKey = key;
+        setPosition(measurePopover(triggerEl, panelEl, align));
+      }
+    };
+    update(true);
+    const loop = () => {
+      update();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    const onScrollOrResize = () => update(true);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+    };
+  }, [open, align]);
+
+  // Outside click and Escape close the panel without closing hosting modals.
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("touchstart", onPointerDown);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("touchstart", onPointerDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, setOpen]);
+
+  useEffect(() => {
+    if (open && mounted) panelRef.current?.focus({ preventScroll: true });
+  }, [open, mounted]);
+
+  return (
+    <div ref={rootRef} className={cn("relative inline-flex shrink-0", className)}>
+      {trigger({
+        ref: triggerRef,
+        onClick: () => setOpen(!open),
+        "aria-expanded": open,
+        "aria-haspopup": "dialog",
+        "aria-controls": mounted ? panelId : undefined,
+      })}
+      {mounted &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={panelRef}
+            id={panelId}
+            role="dialog"
+            aria-label={ariaLabel}
+            tabIndex={-1}
+            className={cn(
+              "corner-outer-lg fixed z-[120] min-w-56 overflow-y-auto rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-3 outline-none focus:outline-none",
+              closing ? "animate-popover-out pointer-events-none" : "animate-popover-in",
+              panelClassName,
+            )}
+            style={{
+              left: position?.left ?? 0,
+              top: position?.top ?? 0,
+              maxWidth: `calc(100vw - ${POPOVER_VIEWPORT_MARGIN * 2}px)`,
+              maxHeight: position?.maxHeight,
+              visibility: position ? "visible" : "hidden",
+              transformOrigin: position?.placement === "above" ? "bottom center" : "top center",
+            }}
+          >
+            {children}
+          </div>,
+          document.body,
+        )}
+    </div>
   );
 }
 
@@ -843,6 +1268,69 @@ export function ListRow({
         active ? "bg-[var(--c-active)]" : onClick && "hover:bg-[var(--c-hover)]",
         dirty && (active ? "bg-amber-500/20" : "bg-amber-500/12 hover:bg-amber-500/20"),
         !dirty && invalid && "bg-red-500/12 hover:bg-red-500/20",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Flush grouped list surface shared by the API provider, local engine and
+ * spaCy language lists. One `Card` supplies the lg radius level and clipping;
+ * rows inside stay flat with the shared hairline dividers, so no nested
+ * bordered/rounded tables are needed.
+ */
+export function ListSection({
+  title,
+  description,
+  action,
+  children,
+  className,
+}: {
+  title?: React.ReactNode;
+  description?: React.ReactNode;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const hasHeader = Boolean(title || description || action);
+  return (
+    <Card className={cn("overflow-hidden p-0", className)}>
+      {hasHeader && (
+        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--c-border)] px-4 py-3 sm:px-5">
+          <div className="min-w-0 space-y-1">
+            {title && (
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                {title}
+              </h3>
+            )}
+            {description && (
+              <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+                {description}
+              </p>
+            )}
+          </div>
+          {action && <div className="shrink-0">{action}</div>}
+        </div>
+      )}
+      <div className="divide-y divide-[var(--c-border)]">{children}</div>
+    </Card>
+  );
+}
+
+/** One flat row inside a `ListSection`: identical padding and alignment everywhere. */
+export function ListSectionRow({
+  className,
+  children,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5",
         className,
       )}
       {...props}

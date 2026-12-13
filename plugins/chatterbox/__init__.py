@@ -26,7 +26,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="Resemble AI Chatterbox TTS (MIT, PerTh watermarked, cloning & paralinguistic tags)",
     author="Resemble AI",
-    capabilities=("voice_list", "voice_clone"),
+    capabilities=("voice_list", "voice_cloning"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -90,10 +90,18 @@ def create_engine(
     model_path: Path | None,
     config: EngineConfig,
 ) -> Engine:
-    """Create a ChatterboxEngine instance with lazy runtime loading."""
+    """Create a ChatterboxEngine with the selected variant and local weights."""
     del context
-    variant = str(config.model or "chatterbox-turbo")
-    return ChatterboxEngine(device=config.device, variant=variant, model_path=model_path)
+    variant = str(config.variant_id or "").strip()
+    if not variant and model_path is None:
+        # Older callers pass the repository id as the model when no variant is
+        # set. A local weights path always means the engine's default variant.
+        variant = str(config.model or "").strip()
+    return ChatterboxEngine(
+        device=config.device,
+        variant=variant or "chatterbox-turbo",
+        model_path=model_path,
+    )
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

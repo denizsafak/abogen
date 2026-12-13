@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,6 +21,9 @@ CLONE_SAMPLE_RATE = 24000
 CLONE_MIN_SECONDS = 3.0
 CLONE_MAX_SECONDS = 30.0
 _VALID_CLONE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,47}$")
+
+#: A frame at or below this level counts as silence for trimming and metrics.
+SILENCE_THRESHOLD_DB = -45.0
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,8 @@ class ClonedVoiceRecord:
     rms_db: float = -24.0
     peak_db: float = -3.0
     audio_filename: str = "reference.wav"
+    engine_id: str = ""
+    variant_id: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -56,6 +61,8 @@ class ClonedVoiceRecord:
             rms_db=float(raw.get("rms_db") or -24.0),
             peak_db=float(raw.get("peak_db") or -3.0),
             audio_filename=str(raw.get("audio_filename") or "reference.wav"),
+            engine_id=str(raw.get("engine_id") or "").strip().lower(),
+            variant_id=str(raw.get("variant_id") or "").strip(),
         )
 
 
@@ -66,12 +73,9 @@ def resolve_cloned_voices_dir(base_dir: Optional[Path] = None) -> Path:
     env_dir = os.environ.get("ABOGEN_CLONED_VOICES_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser().resolve()
-    try:
-        from abogen.utils import get_user_settings_dir
+    from abogen.domain.model_paths import resolve_settings_dir
 
-        return (Path(get_user_settings_dir()) / "cloned_voices").resolve()
-    except Exception:
-        return (Path.home() / ".abogen" / "cloned_voices").resolve()
+    return (resolve_settings_dir() / "cloned_voices").resolve()
 
 
 def _slugify_voice_name(name: str) -> str:
@@ -184,6 +188,173 @@ def analyze_reference_audio(samples: np.ndarray, sample_rate: int = CLONE_SAMPLE
     return rms_db, peak_db, " ".join(warnings)
 
 
+def _frame_levels_db(samples: np.ndarray, sr: int, frame_ms: int = 20) -> Tuple[np.ndarray, int]:
+    """Return per-frame RMS dBFS for the leading whole frames of ``samples``."""
+    frame = max(1, int(sr * frame_ms / 1000.0))
+    usable = (samples.size // frame) * frame
+    if usable <= 0:
+        return np.empty(0, dtype=np.float64), frame
+    blocks = samples[:usable].reshape(-1, frame)
+    rms = np.sqrt(np.mean(np.square(blocks, dtype=np.float64), axis=1))
+    return 20.0 * np.log10(np.maximum(rms, 1e-9)), frame
+
+
+def _silence_bounds(samples: np.ndarray, sr: int) -> Tuple[float, float]:
+    """Return the leading and trailing silence length in seconds."""
+    levels, frame = _frame_levels_db(samples, sr)
+    duration = samples.size / float(sr) if sr > 0 else 0.0
+    if levels.size == 0:
+        return 0.0, 0.0
+    active = np.nonzero(levels > SILENCE_THRESHOLD_DB)[0]
+    if active.size == 0:
+        return round(duration, 2), 0.0
+    leading = (int(active[0]) * frame) / float(sr)
+    trailing = ((levels.size - (int(active[-1]) + 1)) * frame) / float(sr)
+    return round(leading, 2), round(trailing, 2)
+
+
+def _analyze_samples(samples: np.ndarray, sr: int) -> Dict[str, Any]:
+    """Return the full reference-audio report for decoded mono PCM."""
+    duration = round(samples.size / float(sr), 2) if sr > 0 else 0.0
+    rms_db, peak_db, noise_warning = analyze_reference_audio(samples, sr)
+    peak_linear = float(np.max(np.abs(samples))) if samples.size else 0.0
+    leading, trailing = _silence_bounds(samples, sr)
+
+    issues: List[str] = []
+    if duration < CLONE_MIN_SECONDS:
+        issues.append(
+            f"Reference audio is shorter than {CLONE_MIN_SECONDS:.0f} seconds; "
+            "use a longer sample before saving."
+        )
+    if duration > CLONE_MAX_SECONDS:
+        issues.append(
+            f"Reference audio is longer than {CLONE_MAX_SECONDS:.0f} seconds; "
+            "trim it to the clearest speech."
+        )
+    if samples.size == 0 or rms_db <= -60.0:
+        issues.append("Recording appears silent; check the microphone and input level.")
+    elif rms_db < SILENCE_THRESHOLD_DB:
+        issues.append("Recording is very quiet; raise the input level before cloning.")
+    if peak_linear >= 0.995:
+        issues.append("Audio clips at full volume; lower the input gain to avoid distortion.")
+    if leading >= 0.5:
+        issues.append(f"Recording starts with {leading:.2f} seconds of silence; trim the start.")
+    if trailing >= 0.5:
+        issues.append(f"Recording ends with {trailing:.2f} seconds of silence; trim the end.")
+
+    return {
+        "duration_seconds": duration,
+        "sample_rate": int(sr),
+        "rms_db": rms_db,
+        "peak_db": peak_db,
+        "noise_warning": noise_warning,
+        "silence_leading_sec": leading,
+        "silence_trailing_sec": trailing,
+        "issues": issues,
+    }
+
+
+def analyze_audio_bytes(audio_bytes: bytes, filename: str = "") -> Dict[str, Any]:
+    """Decode reference audio and report length, level, silence and issues."""
+    samples, sr = _decode_audio_to_mono_24k(audio_bytes, filename=filename)
+    return _analyze_samples(samples, sr)
+
+
+def trim_silence_pcm(
+    samples: np.ndarray,
+    sr: int,
+    threshold_db: float = -40.0,
+    pad_sec: float = 0.15,
+) -> np.ndarray:
+    """Trim silent frames from both ends while keeping ``pad_sec`` of margin."""
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if audio.size == 0 or sr <= 0:
+        return audio.copy()
+
+    levels, frame = _frame_levels_db(audio, sr)
+    if levels.size == 0:
+        return audio.copy()
+    active = np.nonzero(levels > float(threshold_db))[0]
+    if active.size == 0:
+        # Never return an empty clip: an all-silent sample is left untouched so
+        # the caller can surface the issue instead of saving nothing.
+        return audio.copy()
+
+    pad = int(round(max(0.0, float(pad_sec)) * sr))
+    start = max(0, int(active[0]) * frame - pad)
+    end = min(audio.size, (int(active[-1]) + 1) * frame + pad)
+    if end <= start:
+        return audio.copy()
+    return np.ascontiguousarray(audio[start:end], dtype=np.float32)
+
+
+def normalize_loudness_pcm(
+    samples: np.ndarray,
+    target_rms_db: float = -20.0,
+    peak_limit: float = 0.92,
+) -> np.ndarray:
+    """Scale PCM toward ``target_rms_db`` without exceeding ``peak_limit``."""
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if audio.size == 0:
+        return audio.copy()
+
+    rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
+    if rms <= 1e-8:
+        return audio.copy()
+
+    target = 10.0 ** (float(target_rms_db) / 20.0)
+    gain = target / rms
+    peak = float(np.max(np.abs(audio)))
+    limit = min(max(0.01, float(peak_limit)), 0.999)
+    if peak > 0.0:
+        gain = min(gain, limit / peak)
+    return np.clip(audio * gain, -1.0, 1.0).astype(np.float32)
+
+
+def process_audio_bytes(
+    audio_bytes: bytes,
+    filename: str = "",
+    *,
+    trim_start: float = 0.0,
+    trim_end: Optional[float] = None,
+    trim_silence: bool = False,
+    normalize: bool = False,
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Trim, optionally clean, and re-encode reference audio as 24 kHz WAV.
+
+    Returns:
+        ``(wav_bytes, analysis)`` where ``analysis`` describes the processed
+        clip with the same keys as :func:`analyze_audio_bytes`.
+    """
+    samples, sr = _decode_audio_to_mono_24k(audio_bytes, filename=filename)
+    total_seconds = samples.size / float(sr)
+
+    start_sec = max(0.0, float(trim_start or 0.0))
+    end_sec = (
+        total_seconds
+        if trim_end is None or float(trim_end) <= 0
+        else min(total_seconds, float(trim_end))
+    )
+    if end_sec <= start_sec:
+        raise ValueError("Trim end time must be greater than trim start time.")
+
+    start_idx = int(round(start_sec * sr))
+    end_idx = int(round(end_sec * sr))
+    samples = samples[start_idx:end_idx]
+    if samples.size == 0:
+        raise ValueError("Trimmed audio contains no frames.")
+
+    if trim_silence:
+        samples = trim_silence_pcm(samples, sr)
+    if normalize:
+        samples = normalize_loudness_pcm(samples)
+
+    analysis = _analyze_samples(samples, sr)
+    buffer = io.BytesIO()
+    sf.write(buffer, samples, sr, format="WAV", subtype="PCM_16")
+    return buffer.getvalue(), analysis
+
+
 def save_cloned_voice(
     *,
     name: str,
@@ -194,6 +365,8 @@ def save_cloned_voice(
     trim_end: Optional[float] = None,
     consent_confirmed: bool = False,
     base_dir: Optional[Path] = None,
+    engine_id: str = "",
+    variant_id: str = "",
 ) -> ClonedVoiceRecord:
     """Validate, trim, analyze, and persist a local reference voice prompt."""
     if not consent_confirmed:
@@ -226,7 +399,10 @@ def save_cloned_voice(
             f"Reference audio must be at most {CLONE_MAX_SECONDS:.0f} seconds long (got {duration:.1f}s)."
         )
 
-    rms_db, peak_db, noise_warning = analyze_reference_audio(samples, sr)
+    metrics = _analyze_samples(samples, sr)
+    rms_db = metrics["rms_db"]
+    peak_db = metrics["peak_db"]
+    noise_warning = metrics["noise_warning"]
 
     root = resolve_cloned_voices_dir(base_dir)
     root.mkdir(parents=True, exist_ok=True)
@@ -262,6 +438,8 @@ def save_cloned_voice(
         rms_db=rms_db,
         peak_db=peak_db,
         audio_filename="reference.wav",
+        engine_id=(engine_id or "").strip().lower(),
+        variant_id=(variant_id or "").strip(),
     )
     meta_path = voice_dir / "meta.json"
     meta_path.write_text(json.dumps(record.to_dict(), indent=2), encoding="utf-8")
@@ -327,6 +505,8 @@ def update_cloned_voice(
     *,
     name: Optional[str] = None,
     transcript: Optional[str] = None,
+    engine_id: Optional[str] = None,
+    variant_id: Optional[str] = None,
     base_dir: Optional[Path] = None,
 ) -> Optional[ClonedVoiceRecord]:
     """Update display name and/or reference transcript for an existing cloned voice."""
@@ -351,8 +531,124 @@ def update_cloned_voice(
         rms_db=record.rms_db,
         peak_db=record.peak_db,
         audio_filename=record.audio_filename,
+        engine_id=(
+            record.engine_id if engine_id is None else (engine_id or "").strip().lower()
+        ),
+        variant_id=(
+            record.variant_id if variant_id is None else (variant_id or "").strip()
+        ),
     )
     meta_path = voice_dir / "meta.json"
+    meta_path.write_text(json.dumps(updated.to_dict(), indent=2), encoding="utf-8")
+    try:
+        os.chmod(meta_path, 0o600)
+    except OSError:
+        pass
+    return updated
+
+
+def duplicate_cloned_voice(
+    voice_id: str,
+    *,
+    name: Optional[str] = None,
+    base_dir: Optional[Path] = None,
+) -> Optional[ClonedVoiceRecord]:
+    """Copy a saved cloned voice (audio and metadata) under a new name."""
+    resolved = get_cloned_voice(voice_id, base_dir=base_dir)
+    if resolved is None:
+        return None
+    record, wav_path = resolved
+    root = resolve_cloned_voices_dir(base_dir)
+    target_name = (name or f"{record.name} copy").strip()
+    if not target_name:
+        raise ValueError("Voice name is required.")
+    slug = _slugify_voice_name(target_name)
+    target_id = slug
+    suffix = 2
+    while (root / target_id).exists():
+        target_id = f"{slug[:44]}_{suffix}"
+        suffix += 1
+    target_dir = root / target_id
+    target_dir.mkdir(parents=True, exist_ok=False)
+    audio_filename = f"reference{wav_path.suffix or '.wav'}"
+    shutil.copy2(wav_path, target_dir / audio_filename)
+    duplicated = ClonedVoiceRecord(
+        id=target_id,
+        name=target_name,
+        transcript=record.transcript,
+        duration_seconds=record.duration_seconds,
+        sample_rate=record.sample_rate,
+        consent_confirmed=record.consent_confirmed,
+        created_at=datetime.now(timezone.utc).isoformat(),
+        noise_warning=record.noise_warning,
+        rms_db=record.rms_db,
+        peak_db=record.peak_db,
+        audio_filename=audio_filename,
+        engine_id=record.engine_id,
+        variant_id=record.variant_id,
+    )
+    meta_path = target_dir / "meta.json"
+    meta_path.write_text(json.dumps(duplicated.to_dict(), indent=2), encoding="utf-8")
+    try:
+        os.chmod(meta_path, 0o600)
+    except OSError:
+        pass
+    return duplicated
+
+
+def replace_cloned_voice_audio(
+    voice_id: str,
+    audio_bytes: bytes,
+    filename: str = "",
+    *,
+    trim_start: float = 0.0,
+    trim_end: Optional[float] = None,
+    base_dir: Optional[Path] = None,
+) -> Optional[ClonedVoiceRecord]:
+    """Replace the recording of a saved clone and refresh its metrics.
+
+    The record keeps its id, name, transcript, consent flag and creation time.
+    Duration bounds match :func:`save_cloned_voice`, so a replacement can never
+    leave a saved clone in an unusable state.
+    """
+    resolved = get_cloned_voice(voice_id, base_dir=base_dir)
+    if resolved is None:
+        return None
+    record, wav_path = resolved
+
+    wav_bytes, metrics = process_audio_bytes(
+        audio_bytes,
+        filename=filename,
+        trim_start=trim_start,
+        trim_end=trim_end,
+    )
+    duration = float(metrics["duration_seconds"])
+    if duration < CLONE_MIN_SECONDS:
+        raise ValueError(
+            f"Reference audio must be at least {CLONE_MIN_SECONDS:.0f} seconds long "
+            f"(got {duration:.1f}s)."
+        )
+    if duration > CLONE_MAX_SECONDS:
+        raise ValueError(
+            f"Reference audio must be at most {CLONE_MAX_SECONDS:.0f} seconds long "
+            f"(got {duration:.1f}s)."
+        )
+
+    wav_path.write_bytes(wav_bytes)
+    try:
+        os.chmod(wav_path, 0o600)
+    except OSError:
+        pass
+
+    updated = replace(
+        record,
+        duration_seconds=duration,
+        sample_rate=int(metrics["sample_rate"]),
+        rms_db=float(metrics["rms_db"]),
+        peak_db=float(metrics["peak_db"]),
+        noise_warning=str(metrics["noise_warning"]),
+    )
+    meta_path = wav_path.parent / "meta.json"
     meta_path.write_text(json.dumps(updated.to_dict(), indent=2), encoding="utf-8")
     try:
         os.chmod(meta_path, 0o600)
@@ -376,12 +672,18 @@ __all__ = [
     "CLONE_MAX_SECONDS",
     "CLONE_MIN_SECONDS",
     "CLONE_SAMPLE_RATE",
+    "SILENCE_THRESHOLD_DB",
     "ClonedVoiceRecord",
+    "analyze_audio_bytes",
     "analyze_reference_audio",
     "delete_cloned_voice",
     "get_cloned_voice",
     "list_cloned_voices",
+    "normalize_loudness_pcm",
+    "process_audio_bytes",
+    "replace_cloned_voice_audio",
     "resolve_cloned_voices_dir",
     "save_cloned_voice",
+    "trim_silence_pcm",
     "update_cloned_voice",
 ]

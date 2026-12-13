@@ -7,9 +7,11 @@ from typing import Any, Callable, Optional, Tuple
 
 import numpy as np
 
+from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.seeding import apply_seed
 
 CHATTERBOX_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="default", name="Default Narrator", tags=("en", "multilingual")),
@@ -31,8 +33,20 @@ def _default_runtime_factory(
         raise ModelNotFoundError(
             "Chatterbox runtime is not installed. Install it from Models in the sidebar."
         )
+    offline = is_offline_mode()
+    if model_path is None and offline:
+        # Strict Offline Mode must never reach snapshot_download or
+        # from_pretrained, which both try the Hub.
+        raise ModelNotFoundError(
+            "Chatterbox weights are not installed. Install them from Models; "
+            "Strict Offline Mode stops model downloads."
+        )
     try:
         if model_path is not None and model_path.is_dir():
+            if "turbo" in variant:
+                from chatterbox.tts_turbo import ChatterboxTurboTTS  # type: ignore[import-not-found]
+
+                return ChatterboxTurboTTS.from_local(str(model_path), device=device)
             if "multilingual" in variant:
                 from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # type: ignore[import-not-found]
 
@@ -40,6 +54,11 @@ def _default_runtime_factory(
             from chatterbox.tts import ChatterboxTTS  # type: ignore[import-not-found]
 
             return ChatterboxTTS.from_local(str(model_path), device=device)
+        if offline:
+            raise ModelNotFoundError(
+                "Chatterbox weights are not installed. Install them from Models; "
+                "Strict Offline Mode stops model downloads."
+            )
         if variant == "chatterbox-multilingual":
             from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # type: ignore[import-not-found]
 
@@ -57,6 +76,8 @@ def _default_runtime_factory(
         from chatterbox.tts import ChatterboxTTS  # type: ignore[import-not-found]
 
         return ChatterboxTTS.from_pretrained(device=device)
+    except ModelNotFoundError:
+        raise
     except Exception as exc:
         raise ModelLoadError(f"Failed to load Chatterbox ({variant}): {exc}") from exc
 
@@ -98,6 +119,7 @@ class ChatterboxEngine(OptionalLocalEngine):
         parameters: Any,
     ) -> Tuple[np.ndarray, int]:
         del voice_key, speed, clone_transcript
+        apply_seed(parameters.get("seed"), self.device)
         kwargs: dict[str, Any] = {}
         if clone_wav is not None:
             kwargs["audio_prompt_path"] = str(clone_wav)

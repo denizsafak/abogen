@@ -147,7 +147,7 @@ Abogen enforces one shared lifecycle in `abogen/application/model_manager.py`, `
   - `GET /api/voices/clones`, `POST /api/voices/clones` (multipart), `DELETE /api/voices/clones/{voice_id}`.
   - Users can **upload an audio file** or **record via microphone (`MediaRecorder`)**, preview the clip, set trim bounds, add a reference transcript (for Qwen3-TTS / VoxCPM / IndexTTS), confirm cloning rights consent, and see the local-only storage & PerTh watermark notices.
 - **Engine Routing (`OptionalLocalSession` & `providers.py`):**
-  - Cloning-capable providers (`"voice_clone"` capability) automatically surface saved `clone:<id>` voices alongside built-in voices in Voices, the Voice Picker Modal, and Book Settings / Per-Chapter Voice Assignment. Speed and global app language apply uniformly.
+  - Cloning-capable providers (`"voice_cloning"` capability) automatically surface saved `clone:<id>` voices alongside built-in voices in Voices, the Voice Picker Modal, and Book Settings / Per-Chapter Voice Assignment. Speed and global app language apply uniformly.
 
 ### Privacy, Terms & Future Cloning Roadmap
 

@@ -1,0 +1,1012 @@
+"""Model residency management: one warm engine per weights + device.
+
+The residency manager is the single owner of loaded voice engines. Jobs,
+the Listen-Only reader, previews and warm-ups all ask it for a lease instead
+of creating and disposing an engine each time. It measures free memory before
+loading, evicts idle models in least-recently-used order (never a model that
+still has an active lease), and reuses a loaded model across requests so a
+second preview never pays the load cost again.
+
+The module is deliberately engine agnostic. The default engine factory builds
+a :class:`~abogen.tts_plugin.worker_client.WorkerEngine`, but tests (and any
+future in-process engine) can inject their own factory, clock and memory
+probe.
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from abogen.domain.engine_manifest import get_variant
+from abogen.tts_plugin.errors import (
+    EngineError,
+    GpuBusyError,
+    OutOfMemoryError,
+)
+from abogen.tts_plugin.seeding import is_oom_error
+
+_log = logging.getLogger("abogen.residency")
+
+#: Priority ranks. A higher rank may wait for lower ranks to finish, a lower
+#: rank never blocks a higher one.
+PRIORITY_RANKS: Dict[str, int] = {
+    "job": 30,
+    "reader": 20,
+    "preview": 10,
+    "warmup": 0,
+}
+
+#: Extra headroom kept free on the GPU so a load does not fill memory to the
+#: last byte (CUDA itself needs working memory for the load).
+GPU_SAFETY_MARGIN_BYTES = 512 * 1024 * 1024
+
+#: How long previews and the reader wait for a busy GPU before giving up.
+BUSY_WAIT_SECONDS = 2.0
+
+#: How long the idle reaper sleeps between checks.
+REAPER_INTERVAL_SECONDS = 30.0
+
+_MIB = 1024 * 1024
+
+
+@dataclass
+class MemorySnapshot:
+    """One reading of GPU and system memory."""
+
+    gpu_total_bytes: int = 0
+    gpu_free_bytes: int = 0
+    gpu_used_bytes: int = 0
+    gpu_available: bool = False
+    gpu_name: str = ""
+    ram_total_bytes: int = 0
+    ram_free_bytes: int = 0
+    ram_used_bytes: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "gpu_available": self.gpu_available,
+            "gpu_name": self.gpu_name,
+            "gpu_total_bytes": self.gpu_total_bytes,
+            "gpu_free_bytes": self.gpu_free_bytes,
+            "gpu_used_bytes": self.gpu_used_bytes,
+            "ram_total_bytes": self.ram_total_bytes,
+            "ram_free_bytes": self.ram_free_bytes,
+            "ram_used_bytes": self.ram_used_bytes,
+        }
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return (
+            "MemorySnapshot(gpu_available=%r, gpu_name=%r, gpu_free_bytes=%r, "
+            "ram_free_bytes=%r)"
+            % (
+                self.gpu_available,
+                self.gpu_name,
+                self.gpu_free_bytes,
+                self.ram_free_bytes,
+            )
+        )
+
+
+def _read_gpu() -> Tuple[bool, str, int, int, int]:
+    """Read the first NVIDIA GPU through ``nvidia-smi``.
+
+    Returns ``(available, name, total_bytes, free_bytes, used_bytes)``. Any
+    failure (no driver, no binary, unexpected output) reports unavailable.
+    """
+    cmd = [
+        "nvidia-smi",
+        "--query-gpu=name,memory.total,memory.free,memory.used",
+        "--format=csv,noheader,nounits",
+    ]
+    try:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return False, "", 0, 0, 0
+    if completed.returncode != 0:
+        return False, "", 0, 0, 0
+    first = (completed.stdout or "").strip().splitlines()
+    if not first:
+        return False, "", 0, 0, 0
+    parts = [part.strip() for part in first[0].split(",")]
+    if len(parts) < 4:
+        return False, "", 0, 0, 0
+    name = parts[0]
+    try:
+        total = int(float(parts[1]) * _MIB)
+        free = int(float(parts[2]) * _MIB)
+        used = int(float(parts[3]) * _MIB)
+    except (TypeError, ValueError):
+        return False, "", 0, 0, 0
+    return True, name, total, free, used
+
+
+def _read_ram() -> Tuple[int, int, int]:
+    """Return ``(total_bytes, free_bytes, used_bytes)`` for system memory."""
+    try:
+        import psutil  # type: ignore[import-not-found]
+
+        memory = psutil.virtual_memory()
+        total = int(memory.total)
+        available = int(getattr(memory, "available", memory.free))
+        used = max(0, total - available)
+        return total, available, used
+    except Exception:
+        pass
+
+    try:
+        values: Dict[str, int] = {}
+        with open("/proc/meminfo", "r", encoding="ascii") as handle:
+            for line in handle:
+                key, _, rest = line.partition(":")
+                field_name = key.strip()
+                value = rest.strip().split(" ")[0] if rest.strip() else "0"
+                try:
+                    values[field_name] = int(value)
+                except ValueError:
+                    continue
+        total = int(values.get("MemTotal", 0)) * 1024
+        # MemAvailable is the closest match to psutil's "available"; fall back
+        # to MemFree on very old kernels.
+        available = int(
+            values.get("MemAvailable", values.get("MemFree", 0))
+        ) * 1024
+        return total, available, max(0, total - available)
+    except Exception:
+        return 0, 0, 0
+
+
+def memory_probe() -> MemorySnapshot:
+    """Default memory probe: NVIDIA GPU through nvidia-smi, RAM through psutil."""
+    available, name, total, free, used = _read_gpu()
+    ram_total, ram_free, ram_used = _read_ram()
+    return MemorySnapshot(
+        gpu_total_bytes=total,
+        gpu_free_bytes=free,
+        gpu_used_bytes=used,
+        gpu_available=available,
+        gpu_name=name,
+        ram_total_bytes=ram_total,
+        ram_free_bytes=ram_free,
+        ram_used_bytes=ram_used,
+    )
+
+
+#: Bound at import time so a constructor parameter named ``memory_probe``
+#: cannot shadow the module-level probe.
+_DEFAULT_MEMORY_PROBE = memory_probe
+
+
+def _is_gpu_device(device: str) -> bool:
+    target = (device or "cpu").strip().lower()
+    return target.startswith(("cuda", "gpu", "mps", "xpu"))
+
+
+def _device_family(device: str) -> str:
+    target = (device or "cpu").strip().lower()
+    if target.startswith("cuda"):
+        return "cuda"
+    if target.startswith(("gpu", "xpu", "mps")):
+        return "gpu"
+    return "cpu"
+
+
+def _cancel_requested(cancel_event: Any) -> bool:
+    """Return True when an optional cancel event is set (never raises)."""
+    if cancel_event is None:
+        return False
+    is_set = getattr(cancel_event, "is_set", None)
+    if not callable(is_set):
+        return False
+    try:
+        return bool(is_set())
+    except Exception:
+        return False
+
+
+@dataclass
+class LoadedModelEntry:
+    """One loaded or loading model owned by the residency manager."""
+
+    key: Tuple[str, str, str]
+    engine_id: str
+    variant_id: str
+    variant_name: str = ""
+    device: str = "cpu"
+    estimated_bytes: int = 0
+    measured_bytes: int = 0
+    loaded_at: float = 0.0
+    last_used_at: float = 0.0
+    active_leases: int = 0
+    priority: int = 0
+    worker_pid: int = 0
+    engine: Any = None
+    state: str = "loading"
+
+    def memory_bytes(self) -> int:
+        """Best known footprint of this entry."""
+        return int(self.measured_bytes or self.estimated_bytes or 0)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "engine_id": self.engine_id,
+            "variant_id": self.variant_id,
+            "variant_name": self.variant_name,
+            "device": self.device,
+            "estimated_bytes": int(self.estimated_bytes),
+            "measured_bytes": int(self.measured_bytes),
+            "loaded_at": float(self.loaded_at),
+            "last_used_at": float(self.last_used_at),
+            "active_leases": int(self.active_leases),
+            "priority": int(self.priority),
+            "worker_pid": int(self.worker_pid),
+            "state": self.state,
+        }
+
+
+class ModelResidencyManager:
+    """Owns loaded models, admits new ones and evicts idle ones."""
+
+    def __init__(
+        self,
+        *,
+        engine_factory: Optional[Callable[..., Any]] = None,
+        memory_probe: Optional[Callable[[], MemorySnapshot]] = None,
+        clock: Callable[[], float] = time.monotonic,
+        settings_provider: Optional[Callable[[], Any]] = None,
+        start_reaper: bool = True,
+        reaper_interval: float = REAPER_INTERVAL_SECONDS,
+    ) -> None:
+        self._engine_factory = engine_factory or self._default_engine_factory
+        self._probe = memory_probe if memory_probe is not None else _DEFAULT_MEMORY_PROBE
+        self._clock = clock
+        self._settings_provider = settings_provider
+        self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
+        self._entries: Dict[Tuple[str, str, str], LoadedModelEntry] = {}
+        self._snapshot_cache: Optional[MemorySnapshot] = None
+        self._snapshot_at = 0.0
+        self._snapshot_ttl = 2.0
+        self._closed = False
+        self._reaper_interval = max(1.0, float(reaper_interval))
+        self._reaper_stop = threading.Event()
+        self._reaper: Optional[threading.Thread] = None
+        if start_reaper:
+            self._start_reaper()
+
+    # -- engine creation ------------------------------------------------
+
+    @staticmethod
+    def _default_engine_factory(
+        engine_id: str, *, device: str = "cpu", language: str = "en-US"
+    ) -> Any:
+        from abogen.tts_plugin.worker_client import WorkerEngine
+
+        return WorkerEngine(engine_id, device=device, default_language=language)
+
+    # -- settings -------------------------------------------------------
+
+    def _settings(self) -> Dict[str, Any]:
+        if self._settings_provider is not None:
+            try:
+                raw = self._settings_provider() or {}
+            except Exception:
+                raw = {}
+            return raw if isinstance(raw, dict) else {}
+        try:
+            from abogen.domain.settings_core import load_settings
+
+            raw = load_settings() or {}
+        except Exception:
+            raw = {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _max_loaded_models(self, device: str, estimated_bytes: int) -> Optional[int]:
+        raw = self._settings().get("max_loaded_models")
+        if raw is not None:
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                value = 0
+            if value > 0:
+                return value
+        # Heavy GPU models default to one at a time; light models may share
+        # the device while memory fits.
+        if _is_gpu_device(device) and estimated_bytes >= 1024**3:
+            return 1
+        return None
+
+    def _idle_minutes(self) -> float:
+        raw = self._settings().get("model_idle_unload_minutes", 10)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = 10.0
+        return max(0.0, value)
+
+    # -- memory ---------------------------------------------------------
+
+    def snapshot(self, *, fresh: bool = False) -> MemorySnapshot:
+        now = self._clock()
+        with self._lock:
+            cached = self._snapshot_cache
+            if (
+                not fresh
+                and cached is not None
+                and (now - self._snapshot_at) < self._snapshot_ttl
+            ):
+                return cached
+        reading = self._probe()
+        if not isinstance(reading, MemorySnapshot):
+            reading = MemorySnapshot()
+        with self._lock:
+            self._snapshot_cache = reading
+            self._snapshot_at = self._clock()
+        return reading
+
+    def _invalidate_snapshot(self) -> None:
+        with self._lock:
+            self._snapshot_cache = None
+
+    def _free_bytes(self, device: str, reading: MemorySnapshot) -> int:
+        if _is_gpu_device(device):
+            return int(reading.gpu_free_bytes) if reading.gpu_available else 0
+        return int(reading.ram_free_bytes)
+
+    def _reserved_bytes_locked(self, device: str) -> int:
+        family = _device_family(device)
+        total = 0
+        for entry in self._entries.values():
+            if _device_family(entry.device) == family and entry.state == "loading":
+                total += entry.memory_bytes()
+        return total
+
+    def _fits_locked(
+        self, device: str, needed: int, reading: MemorySnapshot
+    ) -> bool:
+        free = self._free_bytes(device, reading)
+        if _is_gpu_device(device) and not reading.gpu_available:
+            return False
+        margin = GPU_SAFETY_MARGIN_BYTES if _is_gpu_device(device) else 0
+        available = free - margin - self._reserved_bytes_locked(device)
+        return available >= max(0, int(needed))
+
+    def _device_entries_locked(self, device: str) -> List[LoadedModelEntry]:
+        family = _device_family(device)
+        return [
+            entry
+            for entry in self._entries.values()
+            if _device_family(entry.device) == family
+        ]
+
+    def _busy_entries_locked(self, device: str) -> List[LoadedModelEntry]:
+        return [
+            entry
+            for entry in self._device_entries_locked(device)
+            if entry.active_leases > 0
+        ]
+
+    def _idle_entries_locked(self, device: str) -> List[LoadedModelEntry]:
+        entries = [
+            entry
+            for entry in self._device_entries_locked(device)
+            if entry.active_leases <= 0
+        ]
+        entries.sort(key=lambda item: (item.last_used_at, item.loaded_at))
+        return entries
+
+    # -- entry lifecycle ------------------------------------------------
+
+    def _dispose_entry_locked(self, entry: LoadedModelEntry) -> None:
+        """Stop one engine and drop it from the registry (lock held)."""
+        self._entries.pop(entry.key, None)
+        engine = entry.engine
+        entry.engine = None
+        entry.state = "unloaded"
+        if engine is None:
+            return
+        unload = getattr(engine, "unload", None)
+        if callable(unload):
+            try:
+                unload()
+            except Exception:
+                pass
+        dispose = getattr(engine, "dispose", None)
+        if callable(dispose):
+            try:
+                dispose()
+            except Exception:
+                pass
+
+    def _evict_idle_locked(self, device: str) -> int:
+        removed = 0
+        for entry in self._idle_entries_locked(device):
+            _log.info(
+                "Evicting idle model %s/%s from %s",
+                entry.engine_id,
+                entry.variant_id,
+                entry.device,
+            )
+            self._dispose_entry_locked(entry)
+            removed += 1
+        if removed:
+            self._invalidate_snapshot()
+        return removed
+
+    def _evict_all_idle_except_locked(self, keep_key: Tuple[str, str, str]) -> int:
+        removed = 0
+        for key, entry in list(self._entries.items()):
+            if key == keep_key or entry.active_leases > 0:
+                continue
+            self._dispose_entry_locked(entry)
+            removed += 1
+        if removed:
+            self._invalidate_snapshot()
+        return removed
+
+    def _flush_cuda_locked(self) -> None:
+        """Ask every remaining worker to drop its CUDA cache."""
+        for entry in list(self._entries.values()):
+            engine = entry.engine
+            flusher = getattr(engine, "flush_cuda", None)
+            if callable(flusher):
+                try:
+                    flusher()
+                except Exception:
+                    pass
+
+    # -- admission ------------------------------------------------------
+
+    def _make_room_locked(
+        self,
+        *,
+        engine_id: str,
+        variant_id: str,
+        device: str,
+        needed: int,
+        priority: str,
+        timeout: float,
+        cancel_event: Any = None,
+    ) -> bool:
+        """Try to make space; returns False when warm-up should skip."""
+        rank = PRIORITY_RANKS.get(priority, PRIORITY_RANKS["preview"])
+        # These are wall-clock waits, so they must use time.monotonic() rather
+        # than self._clock(): the configured clock may be a deterministic test
+        # clock that only moves when it is advanced explicitly.
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        waited = False
+        while True:
+            if _cancel_requested(cancel_event):
+                return False
+            # A model limit applies even when memory would fit: heavy models
+            # are kept to one at a time by default so the GPU does not get
+            # fragmented by several partially free weight sets.
+            limit_blocked = False
+            max_loaded = self._max_loaded_models(device, needed)
+            if max_loaded is not None and len(self._device_entries_locked(device)) >= max_loaded:
+                if self._evict_idle_locked(device):
+                    continue
+                limit_blocked = True
+
+            reading = self.snapshot(fresh=True)
+            if not limit_blocked and self._fits_locked(device, needed, reading):
+                return True
+
+            if self._evict_idle_locked(device):
+                continue
+
+            # Everything left on this device is busy. Warm-ups never block or
+            # raise; they simply do not load.
+            if rank <= PRIORITY_RANKS["warmup"]:
+                return False
+
+            busy = self._busy_entries_locked(device)
+            if rank < PRIORITY_RANKS["job"]:
+                # Preview/reader: wait briefly, then report a busy GPU instead
+                # of queueing behind a long conversion.
+                busy_deadline = time.monotonic() + max(0.0, float(BUSY_WAIT_SECONDS))
+                while time.monotonic() < busy_deadline:
+                    if _cancel_requested(cancel_event):
+                        return False
+                    # The per-device model limit still holds while waiting: only
+                    # admit when both the limit and memory allow it. Idle models
+                    # are evicted first, busy ones are never touched.
+                    max_loaded = self._max_loaded_models(device, needed)
+                    limit_blocked = (
+                        max_loaded is not None
+                        and len(self._device_entries_locked(device)) >= max_loaded
+                    )
+                    if limit_blocked:
+                        if self._evict_idle_locked(device):
+                            continue
+                    else:
+                        reading = self.snapshot(fresh=True)
+                        if self._fits_locked(device, needed, reading):
+                            return True
+                    if not self._busy_entries_locked(device):
+                        break
+                    remaining = busy_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._condition.wait(timeout=max(0.01, remaining))
+                if busy:
+                    raise GpuBusyError(
+                        "GPU is busy generating an audiobook. Try again when the "
+                        "current chapter finishes.",
+                        engine_id=engine_id,
+                        variant_id=variant_id,
+                    )
+                raise GpuBusyError(
+                    "The GPU is busy with another model. Try again in a moment.",
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                )
+
+            # Job priority: wait for lower-priority leases to finish.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GpuBusyError(
+                    "The GPU stayed busy for too long. Try again in a moment.",
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                )
+            waited = True
+            self._condition.wait(timeout=min(remaining, 1.0))
+            if _cancel_requested(cancel_event):
+                return False
+            if time.monotonic() >= deadline:
+                raise GpuBusyError(
+                    "The GPU stayed busy for too long. Try again in a moment.",
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                )
+
+    # -- loading --------------------------------------------------------
+
+    def _load_engine(
+        self,
+        entry: LoadedModelEntry,
+        model_path: Path,
+        capability: str,
+        language: str,
+        progress_cb: Optional[Callable[..., Any]],
+        cancel_event: Any,
+    ) -> None:
+        engine = self._engine_factory(
+            entry.engine_id, device=entry.device, language=language
+        )
+        entry.engine = engine
+        if progress_cb is not None:
+            # Optional worker-level progress forwarding.
+            setter = getattr(engine, "set_progress_callback", None)
+            if callable(setter):
+                try:
+                    setter(progress_cb)
+                except Exception:
+                    pass
+        ensure_loaded = getattr(engine, "ensure_loaded", None)
+        if callable(ensure_loaded):
+            ensure_loaded(entry.variant_id, model_path, capability)
+        pid = getattr(engine, "pid", 0)
+        try:
+            entry.worker_pid = int(pid or 0)
+        except (TypeError, ValueError):
+            entry.worker_pid = 0
+
+    def _refine_measurement(
+        self,
+        entry: LoadedModelEntry,
+        before: MemorySnapshot,
+        after: MemorySnapshot,
+    ) -> None:
+        engine = entry.engine
+        stats = getattr(engine, "last_memory_stats", None)
+        measured = 0
+        if isinstance(stats, dict):
+            key = "vram_bytes" if _is_gpu_device(entry.device) else "rss_bytes"
+            try:
+                measured = int(stats.get(key) or 0)
+            except (TypeError, ValueError):
+                measured = 0
+        if measured <= 0 and _is_gpu_device(entry.device):
+            delta = int(after.gpu_used_bytes) - int(before.gpu_used_bytes)
+            if delta > 0:
+                measured = delta
+        if measured > 0:
+            entry.measured_bytes = measured
+
+    # -- public API -----------------------------------------------------
+
+    def acquire(
+        self,
+        engine_id: str,
+        variant_id: str,
+        model_path: Any,
+        capability: str,
+        device: str,
+        *,
+        priority: str = "preview",
+        language: str = "en-US",
+        timeout: float = 30.0,
+        progress_cb: Optional[Callable[..., Any]] = None,
+        cancel_event: Any = None,
+    ):
+        """Context manager yielding a loaded engine (or None for warm-up).
+
+        Raises:
+            GpuBusyError: a job holds the GPU and this lease may not wait.
+            OutOfMemoryError: the weights cannot fit even after eviction.
+        """
+        return _ResidencyLease(
+            self,
+            engine_id=engine_id,
+            variant_id=variant_id,
+            model_path=model_path,
+            capability=capability,
+            device=device,
+            priority=priority,
+            language=language,
+            timeout=timeout,
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+        )
+
+    def _acquire_engine(
+        self,
+        *,
+        engine_id: str,
+        variant_id: str,
+        model_path: Any,
+        capability: str,
+        device: str,
+        priority: str,
+        language: str,
+        timeout: float,
+        progress_cb: Optional[Callable[..., Any]],
+        cancel_event: Any,
+    ) -> Optional[LoadedModelEntry]:
+        device = (device or "cpu").strip() or "cpu"
+        rank = PRIORITY_RANKS.get(priority, PRIORITY_RANKS["preview"])
+        key = (engine_id, variant_id, device)
+
+        with self._condition:
+            if self._closed:
+                raise EngineError("The model residency manager is closed.")
+            existing = self._entries.get(key)
+            if existing is not None and existing.state == "loaded" and existing.engine is not None:
+                existing.active_leases += 1
+                existing.priority = max(existing.priority, rank)
+                existing.last_used_at = self._clock()
+                return existing
+
+        variant = get_variant(variant_id) if variant_id else None
+        variant_name = variant[1].name if variant is not None else variant_id
+        estimated = 0
+        if variant is not None:
+            estimated = int(variant[1].required_memory_bytes(device))
+        path = Path(str(model_path)) if model_path else Path("")
+
+        with self._condition:
+            if self._closed:
+                raise EngineError("The model residency manager is closed.")
+            existing = self._entries.get(key)
+            if existing is not None:
+                existing.active_leases += 1
+                existing.priority = max(existing.priority, rank)
+                existing.last_used_at = self._clock()
+                if existing.state == "loaded" and existing.engine is not None:
+                    return existing
+                # Someone else is already loading these weights: wait for it.
+                # Wall-clock wait, so time.monotonic() (not self._clock()).
+                deadline = time.monotonic() + max(0.0, float(timeout))
+                while existing.state == "loading" and time.monotonic() < deadline:
+                    if _cancel_requested(cancel_event):
+                        break
+                    self._condition.wait(timeout=0.05)
+                if existing.state == "loaded" and existing.engine is not None:
+                    return existing
+                existing.active_leases = max(0, existing.active_leases - 1)
+                raise EngineError(
+                    f"{variant_name or variant_id} did not finish loading. Try again."
+                )
+
+            ready = self._make_room_locked(
+                engine_id=engine_id,
+                variant_id=variant_id,
+                device=device,
+                needed=estimated,
+                priority=priority,
+                timeout=timeout,
+                cancel_event=cancel_event,
+            )
+            if not ready:
+                # Warm-up on a tight device: never wait, never raise.
+                return None
+            entry = LoadedModelEntry(
+                key=key,
+                engine_id=engine_id,
+                variant_id=variant_id,
+                variant_name=variant_name,
+                device=device,
+                estimated_bytes=estimated,
+                loaded_at=self._clock(),
+                last_used_at=self._clock(),
+                active_leases=1,
+                priority=rank,
+                state="loading",
+            )
+            self._entries[key] = entry
+            before = self.snapshot(fresh=True)
+
+        try:
+            self._load_engine(
+                entry, path, capability, language, progress_cb, cancel_event
+            )
+        except Exception as exc:
+            if is_oom_error(exc):
+                with self._condition:
+                    self._evict_all_idle_except_locked(key)
+                    self._flush_cuda_locked()
+                    self._invalidate_snapshot()
+                try:
+                    self._load_engine(
+                        entry, path, capability, language, progress_cb, cancel_event
+                    )
+                except Exception as retry_exc:
+                    with self._condition:
+                        self._dispose_entry_locked(entry)
+                        self._condition.notify_all()
+                    if is_oom_error(retry_exc):
+                        raise OutOfMemoryError(
+                            f"Not enough GPU memory for {variant_name or variant_id}. "
+                            "Unload other models or switch to a smaller variant / CPU.",
+                            engine_id=engine_id,
+                            variant_id=variant_id,
+                            gpu_error=str(retry_exc),
+                        ) from retry_exc
+                    raise
+            else:
+                with self._condition:
+                    self._dispose_entry_locked(entry)
+                    self._condition.notify_all()
+                raise
+
+        after = self.snapshot(fresh=True)
+        with self._condition:
+            self._refine_measurement(entry, before, after)
+            entry.state = "loaded"
+            entry.loaded_at = self._clock()
+            entry.last_used_at = self._clock()
+            self._condition.notify_all()
+        return entry
+
+    def _release(self, entry: LoadedModelEntry) -> None:
+        with self._condition:
+            current = self._entries.get(entry.key)
+            if current is entry:
+                current.active_leases = max(0, current.active_leases - 1)
+                current.last_used_at = self._clock()
+            else:
+                entry.active_leases = max(0, entry.active_leases - 1)
+            self._condition.notify_all()
+
+    def reap_idle(self) -> int:
+        """Unload models idle for longer than ``model_idle_unload_minutes``."""
+        minutes = self._idle_minutes()
+        if minutes <= 0:
+            return 0
+        cutoff = self._clock() - (minutes * 60.0)
+        removed = 0
+        with self._condition:
+            for entry in list(self._entries.values()):
+                if entry.active_leases > 0:
+                    continue
+                if entry.last_used_at > cutoff:
+                    continue
+                _log.info(
+                    "Unloading idle model %s/%s after %.0f minutes",
+                    entry.engine_id,
+                    entry.variant_id,
+                    minutes,
+                )
+                self._dispose_entry_locked(entry)
+                removed += 1
+            if removed:
+                self._invalidate_snapshot()
+                self._condition.notify_all()
+        return removed
+
+    def unload(self, engine_id: Optional[str] = None, variant_id: Optional[str] = None) -> int:
+        """Unload idle models matching the filters (never an active lease)."""
+        removed = 0
+        with self._condition:
+            for entry in list(self._entries.values()):
+                if entry.active_leases > 0:
+                    continue
+                if engine_id and entry.engine_id != engine_id:
+                    continue
+                if variant_id and entry.variant_id != variant_id:
+                    continue
+                self._dispose_entry_locked(entry)
+                removed += 1
+            if removed:
+                self._invalidate_snapshot()
+                self._condition.notify_all()
+        return removed
+
+    def unload_all(self) -> int:
+        """Unload every idle model. Models in use are left untouched."""
+        return self.unload()
+
+    def status(self) -> Dict[str, Any]:
+        """Return a memory and loaded-model snapshot for the Models page."""
+        reading = self.snapshot()
+        with self._lock:
+            entries = list(self._entries.values())
+            loaded = [entry.to_dict() for entry in entries]
+        used_by_abogen = sum(
+            entry.memory_bytes()
+            for entry in entries
+            if _is_gpu_device(entry.device)
+        )
+        return {
+            "gpu_available": bool(reading.gpu_available),
+            "gpu_name": reading.gpu_name,
+            "gpu_total_bytes": int(reading.gpu_total_bytes),
+            "gpu_used_bytes": int(reading.gpu_used_bytes),
+            "gpu_used_by_abogen_bytes": int(used_by_abogen),
+            "gpu_free_bytes": int(reading.gpu_free_bytes),
+            "ram_total_bytes": int(reading.ram_total_bytes),
+            "ram_used_bytes": int(reading.ram_used_bytes),
+            "ram_free_bytes": int(reading.ram_free_bytes),
+            "loaded_models": loaded,
+        }
+
+    # -- lifecycle ------------------------------------------------------
+
+    def _start_reaper(self) -> None:
+        thread = threading.Thread(
+            target=self._reaper_loop,
+            name="abogen-residency-reaper",
+            daemon=True,
+        )
+        self._reaper = thread
+        thread.start()
+
+    def _reaper_loop(self) -> None:
+        while not self._reaper_stop.wait(self._reaper_interval):
+            try:
+                self.reap_idle()
+            except Exception:
+                _log.debug("Idle model reaper failed", exc_info=True)
+
+    def close(self) -> None:
+        """Stop the reaper and unload every idle model."""
+        self._closed = True
+        self._reaper_stop.set()
+        self.unload_all()
+        with self._condition:
+            self._condition.notify_all()
+
+
+class _ResidencyLease:
+    """Context manager returned by :meth:`ModelResidencyManager.acquire`."""
+
+    def __init__(
+        self,
+        manager: ModelResidencyManager,
+        *,
+        engine_id: str,
+        variant_id: str,
+        model_path: Any,
+        capability: str,
+        device: str,
+        priority: str,
+        language: str,
+        timeout: float,
+        progress_cb: Optional[Callable[..., Any]],
+        cancel_event: Any,
+    ) -> None:
+        self._manager = manager
+        self._engine_id = engine_id
+        self._variant_id = variant_id
+        self._model_path = model_path
+        self._capability = capability
+        self._device = device
+        self._priority = priority
+        self._language = language
+        self._timeout = timeout
+        self._progress_cb = progress_cb
+        self._cancel_event = cancel_event
+        self._entry: Optional[LoadedModelEntry] = None
+        self._engine: Any = None
+
+    def __enter__(self) -> Any:
+        entry = self._manager._acquire_engine(
+            engine_id=self._engine_id,
+            variant_id=self._variant_id,
+            model_path=self._model_path,
+            capability=self._capability,
+            device=self._device,
+            priority=self._priority,
+            language=self._language,
+            timeout=self._timeout,
+            progress_cb=self._progress_cb,
+            cancel_event=self._cancel_event,
+        )
+        self._entry = entry
+        self._engine = entry.engine if entry is not None else None
+        return self._engine
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        entry = self._entry
+        self._entry = None
+        if entry is not None:
+            self._manager._release(entry)
+        if exc is not None and is_oom_error(exc):
+            variant_name = entry.variant_name if entry is not None else self._variant_id
+            try:
+                with self._manager._condition:
+                    self._manager._evict_all_idle_except_locked(
+                        entry.key if entry is not None else ("", "", "")
+                    )
+                    self._manager._flush_cuda_locked()
+                    self._manager._invalidate_snapshot()
+            except Exception:
+                pass
+            raise OutOfMemoryError(
+                f"Not enough GPU memory for {variant_name or self._variant_id}. "
+                "Unload other models or switch to a smaller variant / CPU.",
+                engine_id=self._engine_id,
+                variant_id=self._variant_id,
+                gpu_error=str(exc),
+            ) from exc
+        return False
+
+
+_default_manager: Optional[ModelResidencyManager] = None
+_default_lock = threading.Lock()
+
+
+def get_residency_manager() -> ModelResidencyManager:
+    """Return the process-wide residency manager, creating it on first use."""
+    global _default_manager
+    with _default_lock:
+        if _default_manager is None:
+            _default_manager = ModelResidencyManager()
+        return _default_manager
+
+
+def reset_residency_manager() -> None:
+    """Drop the process-wide manager (tests and full shutdown)."""
+    global _default_manager
+    with _default_lock:
+        manager = _default_manager
+        _default_manager = None
+    if manager is not None:
+        try:
+            manager.close()
+        except Exception:
+            pass
+
+
+__all__ = [
+    "GPU_SAFETY_MARGIN_BYTES",
+    "LoadedModelEntry",
+    "MemorySnapshot",
+    "ModelResidencyManager",
+    "PRIORITY_RANKS",
+    "get_residency_manager",
+    "memory_probe",
+    "reset_residency_manager",
+]

@@ -155,3 +155,5 @@ class EngineConfig:
     device: str = "cpu"
     language: Language = Language.EN_US
     model: str | None = None
+    variant_id: str = ""
+    capability: str = ""

@@ -152,9 +152,9 @@ export const STRINGS = {
   },
   activity: {
     title: "Activity",
-    subtitle: "Books currently generating, waiting in line, or needing attention.",
+    subtitle: "Book generation, model setup and other background work in one place.",
     emptyTitle: "Nothing running right now",
-    emptyDescription: "Books you start or queue will show live progress here.",
+    emptyDescription: "Books, model downloads and setup tasks will show their progress here.",
     activeSection: "Generating now",
     queuedSection: "Up next",
     failedSection: "Needs attention",

@@ -2,12 +2,14 @@ import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ModelDownloadNotice } from "./api/sse";
 import { AppShell } from "./components/layout/AppShell";
+import { ScrollManager } from "./components/layout/ScrollManager";
 import { ConnectionGate } from "./components/layout/ConnectionGate";
 import { DialogProvider, ToastContainer } from "./components/ui";
 import { BookPlayerProvider } from "./lib/bookPlayer";
 import { SettingsProvider } from "./lib/settings";
 import { ThemeProvider } from "./lib/theme";
 import { ToastProvider } from "./lib/toast";
+import { ActivityPage } from "./pages/ActivityPage";
 import { BookDetailPage } from "./pages/BookDetailPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ModelsPage } from "./pages/ModelsPage";
@@ -46,6 +48,7 @@ function AppRoutes({
 }) {
   return (
     <AppShell sseConnected={connected}>
+      <ScrollManager />
       <Routes>
         <Route path="/" element={<NewAudiobookPage />} />
         {/* Routes render only behind the connection gate (see App). */}
@@ -57,8 +60,10 @@ function AppRoutes({
         <Route path="/books/:jobId" element={<BookDetailPage />} />
         <Route path="/books/:jobId/reader" element={<ReaderPage />} />
         <Route path="/voices" element={<VoicesPage />} />
+        <Route path="/activity" element={<ActivityPage />} />
         <Route path="/models" element={<ModelsPage modelNotice={modelNotice} />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/settings/:section" element={<SettingsPage />} />
 
         {/* Backward-compatible legacy route redirects */}
         <Route path="/queue" element={<Navigate to="/library" replace />} />

@@ -481,7 +481,7 @@ export function ApiProviderModal({
                     {testing ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <PlugZap className="h-3.5 w-3.5" />
+                      <PlugZap className="h-3.5 w-3.5 text-[var(--c-api)]" />
                     )}
                     Test &amp; Fetch
                   </Button>
@@ -500,7 +500,7 @@ export function ApiProviderModal({
                 className={cn(
                   "flex items-start gap-2 rounded-md border p-3 text-xs",
                   testResult.ok
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    ? "border-[var(--c-success)]/30 bg-[var(--c-success-soft)] text-[var(--c-success)]"
                     : "border-red-500/30 bg-red-500/10 text-red-500"
                 )}
               >

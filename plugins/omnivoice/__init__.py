@@ -26,7 +26,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="k2-fsa 0.6B 600+ language zero-shot cloning & voice design (Non-Commercial CC-BY-NC weights)",
     author="k2-fsa / Next-gen Kaldi",
-    capabilities=("voice_list", "voice_clone", "voice_design"),
+    capabilities=("voice_list", "voice_cloning", "voice_design"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -99,10 +99,12 @@ def create_engine(
 ) -> Engine:
     """Create an OmniVoiceEngine instance pinned to ``config.device``."""
     del context
-    target = str(model_path or config.model or "").strip()
-    if target:
-        return OmniVoiceEngine(device=config.device, model_id=target)
-    return OmniVoiceEngine(device=config.device)
+    target = str(config.model or "").strip() if model_path is None else ""
+    return OmniVoiceEngine(
+        device=config.device,
+        model_id=target or "k2-fsa/OmniVoice",
+        model_path=model_path,
+    )
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

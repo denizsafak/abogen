@@ -7,9 +7,10 @@ import platform
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from abogen.adapters.http.runtime import AppRuntime
@@ -245,11 +246,44 @@ def create_shortcut(request: Request) -> dict:
     return {"path": str(desktop), "status": "noop"}
 
 
+class ShutdownRequest(BaseModel):
+    force: bool = False
+
+
 @router.post("/api/system/shutdown")
-def request_shutdown(request: Request) -> dict:
+def request_shutdown(
+    request: Request, payload: Optional[ShutdownRequest] = None
+):
     runtime = _get_runtime(request)
     if not runtime.local_machine:
         raise HTTPException(status_code=403, detail="Host-local action disabled in remote mode")
+    force = bool(payload.force) if payload is not None else False
+    active_jobs: List[Any] = []
+    try:
+        active_jobs = [
+            job
+            for job in runtime.job_manager.list_jobs(limit=10000)
+            if str(getattr(job.state.status, "value", job.state.status))
+            in {"pending", "running", "paused"}
+        ]
+    except Exception:
+        active_jobs = []
+    if active_jobs and not force:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "needs_confirmation": True,
+                "active_jobs": len(active_jobs),
+                "detail": "An audiobook conversion is running. Cancel it and exit?",
+            },
+        )
+    cancelled = 0
+    for job in active_jobs:
+        try:
+            if runtime.job_manager.cancel(job.id):
+                cancelled += 1
+        except Exception:
+            pass
     if runtime.shutdown_callback is not None:
         runtime.shutdown_callback()
-    return {"status": "shutting_down"}
+    return {"status": "shutting_down", "cancelled_jobs": cancelled}

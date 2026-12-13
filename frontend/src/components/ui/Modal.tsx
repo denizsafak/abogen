@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { usePresence } from "../../hooks/usePresence";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
+import { useScrollLock } from "../../hooks/useScrollLock";
 import { MODAL_EXIT_MS } from "../../lib/motion";
 import { IconButton, cn } from "./primitives";
 
@@ -109,6 +110,7 @@ export function Modal({
 }) {
   const { mounted, closing } = usePresence(open, MODAL_EXIT_MS);
   const { ref: bodyRef, update } = useScrollbarPadding<HTMLDivElement>(20, bodyLayout === "scroll");
+  useScrollLock(open || mounted);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);

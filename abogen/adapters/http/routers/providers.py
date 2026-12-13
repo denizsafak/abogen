@@ -12,7 +12,6 @@ from pydantic import BaseModel, Field
 
 from abogen.constants import LANGUAGE_LABELS
 from abogen.adapters.http.runtime import AppRuntime
-from abogen.application.model_manager import all_catalog_specs
 from abogen.domain.cloned_voices import list_cloned_voices
 from abogen.domain.designed_voices import list_designed_voices
 from abogen.domain.voice_catalog import build_voice_catalog
@@ -136,6 +135,83 @@ def _provider_supported_languages(
     return [{"code": "en-US", "label": "American English"}]
 
 
+def _variant_is_installed(variant_id: str) -> bool:
+    try:
+        from abogen.domain.engine_manifest import get_variant
+        from abogen.application.engines.model_store import get_model_store
+
+        pair = get_variant(variant_id)
+        if pair is None:
+            return False
+        return bool(get_model_store().state_for(pair[0], pair[1]).installed)
+    except Exception:
+        return False
+
+
+def _design_voice_variant_id(record: Any) -> str:
+    locked = bool(getattr(record, "locked", False))
+    method = str(getattr(record, "consistency_method", "") or "").strip().lower()
+    anchor_variant_id = str(getattr(record, "anchor_variant_id", "") or "").strip()
+    if locked and method == "anchor" and anchor_variant_id and _variant_is_installed(anchor_variant_id):
+        return anchor_variant_id
+    return str(getattr(record, "variant_id", "") or "").strip()
+
+
+def _voice_variant_id(
+    plugin_id: str, voice_id: str, *, cache: Optional[Dict[str, str]] = None
+) -> str:
+    """Return the exact variant that can synthesize one local voice.
+
+    ``cache`` memoises the per-capability preference lookup so a 54-voice
+    catalogue does not re-read settings for every speaker.
+    """
+    raw = str(voice_id or "").strip()
+    if not raw:
+        return ""
+    from abogen.domain.engine_manifest import (
+        CAPABILITY_PRESET_VOICES,
+        CAPABILITY_VOICE_CLONING,
+        CAPABILITY_VOICE_DESIGN,
+    )
+    from abogen.application.engines.selection import preferred_variant_for_engine
+
+    memo = cache if cache is not None else {}
+
+    def preferred(capability: str) -> str:
+        if capability not in memo:
+            memo[capability] = (
+                preferred_variant_for_engine(plugin_id, capability) or ""
+            )
+        return memo[capability]
+
+    lowered = raw.lower()
+    if lowered.startswith("clone:"):
+        return preferred(CAPABILITY_VOICE_CLONING)
+    if lowered.startswith("design:"):
+        try:
+            from abogen.domain.designed_voices import get_designed_voice
+
+            record = get_designed_voice(raw)
+        except Exception:
+            record = None
+        if record is not None:
+            variant_id = _design_voice_variant_id(record)
+            if variant_id:
+                return variant_id
+        return preferred(CAPABILITY_VOICE_DESIGN)
+    return preferred(CAPABILITY_PRESET_VOICES)
+
+
+def _annotate_local_voices(plugin_id: str, voices: List[Dict[str, Any]]) -> None:
+    """Attach ``variant_id`` and owning ``model_id`` to every local voice."""
+    cache: Dict[str, str] = {}
+    for voice in voices:
+        voice["variant_id"] = _voice_variant_id(
+            plugin_id, str(voice.get("id") or ""), cache=cache
+        )
+        voice["model_id"] = plugin_id
+
+
 def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: List[Dict[str, str]]) -> List[Dict[str, Any]]:
     if plugin_id == "kokoro":
         return [
@@ -202,7 +278,7 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
             return entry
 
         out_voices = [_serialize_generic(v) for v in raw_voices]
-        if "voice_clone" in (getattr(manifest, "capabilities", ()) or ()):
+        if "voice_cloning" in (getattr(manifest, "capabilities", ()) or ()):
             for rec in list_cloned_voices():
                 out_voices.append(
                     {
@@ -363,6 +439,18 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
     """Assemble full metadata, parameters, models, and voices for all discovered TTS providers."""
     manager = get_plugin_manager()
     settings = runtime.settings_service.get_all()
+    try:
+        engine_catalog = {
+            entry["id"]: entry for entry in runtime.engine_service.catalog()["engines"]
+        }
+        variant_catalog = {
+            variant["id"]: variant
+            for engine in engine_catalog.values()
+            for variant in engine.get("variants", [])
+        }
+    except Exception:
+        engine_catalog = {}
+        variant_catalog = {}
     default_provider = str(settings.get("tts_provider") or "kokoro")
     default_model = str(settings.get("tts_model") or "")
     try:
@@ -381,6 +469,10 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
         params = [asdict(p) for p in manifest.engine.parameters]
         requires = asdict(manifest.requires) if manifest.requires is not None else {}
         source = manager.get_plugin_source(manifest.id)
+        if source != "api" and manifest.id in engine_catalog:
+            # Local voices point at the exact weights that can speak them, so
+            # the UI never maps a preset speaker onto a cloning checkpoint.
+            _annotate_local_voices(manifest.id, voices)
         plugin_info = manager.get_plugin(manifest.id) or {}
         avail_fn = getattr(plugin_info.get("module"), "is_available", None)
         is_avail = bool(avail_fn()) if callable(avail_fn) else True
@@ -416,14 +508,20 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             )
             provider_default_voice = api_cfg.default_voice or (voices[0]["id"] if voices else "")
         else:
-            catalog_for_engine = [s for s in all_catalog_specs() if s.engine_id == manifest.id]
+            engine_entry = engine_catalog.get(manifest.id)
+            catalog_for_engine = (
+                list(engine_entry.get("variants") or []) if engine_entry else []
+            )
             if catalog_for_engine:
                 models = [
                     {
-                        "id": spec.id,
-                        "name": spec.name,
-                        "description": spec.quality_notes,
+                        "id": spec["id"],
+                        "name": spec["name"],
+                        "description": spec.get("quality_notes") or spec.get("description") or "",
                         "free": True,
+                        "installed": bool(spec.get("installed")),
+                        "ready": bool(spec.get("ready")),
+                        "capabilities": list(spec.get("capabilities") or []),
                     }
                     for spec in catalog_for_engine
                 ]
@@ -471,6 +569,42 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             "available": is_avail,
             "enabled": is_avail,
         }
+        engine_entry = engine_catalog.get(manifest.id)
+        if engine_entry is not None:
+            variants = list(engine_entry.get("variants") or [])
+            active_id = str(engine_entry.get("active_variant") or "")
+            active_variant = next(
+                (item for item in variants if item.get("id") == active_id),
+                None,
+            )
+            engine_capabilities = list(engine_entry.get("capabilities") or [])
+            entry["variants"] = [
+                {
+                    "id": item["id"],
+                    "name": item["name"],
+                    "capabilities": list(item.get("capabilities") or []),
+                    "installed": bool(item.get("installed")),
+                    "ready": bool(item.get("ready")),
+                    "state": item.get("state"),
+                    "size_label": item.get("size_label") or "",
+                    "is_default": bool(item.get("is_default")),
+                }
+                for item in variants
+            ]
+            entry["all_capabilities"] = engine_capabilities
+            entry["active_variant"] = active_id
+            entry["active_capabilities"] = list(
+                (active_variant or {}).get("capabilities") or []
+            )
+            # Capability is a property of the selected weights, not the engine
+            # family. A preset-only Qwen3 checkpoint must not offer design.
+            if active_variant is not None:
+                entry["capabilities"] = list(active_variant.get("capabilities") or [])
+            entry["runtime"] = engine_entry.get("runtime")
+            entry["runtime_required"] = bool(engine_entry.get("runtime_required"))
+            entry["compatibility"] = engine_entry.get("compatibility")
+            if not entry.get("available") and engine_entry.get("unavailable_reason"):
+                entry["unavailable_reason"] = engine_entry["unavailable_reason"]
         if api_cfg is not None:
             # Each voice carries the models that can speak it, so the
             # Voices catalog can list voice+model combinations directly
