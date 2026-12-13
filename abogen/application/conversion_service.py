@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from pathlib import Path
 from typing import Any, Dict
 
 from abogen.application.conversion_executor import execute_conversion
@@ -174,8 +175,6 @@ def _finalize(
     # EPUB3 generation
     if request.epub3_export and plan.extraction:
         audio_asset = result.audio_path
-        if not audio_asset and result.chapter_paths:
-            audio_asset = result.chapter_paths[0]
 
         if audio_asset:
             try:
@@ -183,9 +182,12 @@ def _finalize(
                 from abogen.epub3.exporter import build_epub3_package
 
                 epub_root = result.project_root or plan.output_layout.parent_dir
-                from abogen.domain.output_paths import build_output_path
+                from abogen.domain.output_paths import resolve_unique_path
 
-                epub_output_path = build_output_path(epub_root, request.original_filename, "epub")
+                base = resolve_unique_path(
+                    str(epub_root), audio_asset.stem, "epub", allowed_extensions={"epub"}
+                )
+                epub_output_path = Path(f"{base}.epub")
                 events.log("Generating EPUB 3 package...")
                 epub_path = build_epub3_package(
                     output_path=epub_output_path,
@@ -203,9 +205,9 @@ def _finalize(
                 result.artifacts["epub3"] = epub_path
                 events.log(f"EPUB 3 package created at {epub_path}")
             except Exception as exc:
-                events.log(f"Failed to generate EPUB 3: {exc}", level="error")
+                raise RuntimeError(f"Failed to generate EPUB 3: {exc}") from exc
         else:
-            events.log("Skipped EPUB 3 generation: audio output unavailable.", level="warning")
+            events.log("Skipped EPUB 3 generation: enable merged audio for synchronized narration.", level="warning")
 
     # Build metadata payload and write metadata.json
     if plan.output_layout and plan.output_layout.metadata_dir:

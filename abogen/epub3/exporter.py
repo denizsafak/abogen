@@ -11,8 +11,9 @@ from tempfile import TemporaryDirectory
 from typing import Any, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
 import zipfile
 
-from abogen.text_extractor import ExtractedChapter, ExtractionResult
+from abogen.domain.config_types import CoverConfig
 from abogen.domain.metadata_helpers import normalize_metadata_map
+from abogen.text_extractor import ExtractionResult
 
 
 @dataclass(slots=True)
@@ -75,7 +76,6 @@ class EPUB3PackageBuilder:
         self._language = self._determine_language()
         self._publisher = self._combined_metadata.get("publisher") or ""
         self._description = self._combined_metadata.get("comment")
-        self._duration = _calculate_total_duration(self.chunk_markers, self.chapter_markers)
         self._modified = _utc_now_iso()
 
     def build(self) -> Path:
@@ -101,25 +101,35 @@ class EPUB3PackageBuilder:
             _write_mimetype(root)
             _write_container_xml(root)
 
-            audio_filename = self.audio_path.name
+            # Keep URI delimiters and whitespace out of internal resource names.
+            audio_filename = re.sub(r"[^\w.-]", "_", self.audio_path.name)
+            if self.audio_path.suffix.lower() == ".opus":
+                audio_filename = "narration.ogg"
             embedded_audio = audio_dir / audio_filename
             shutil.copy2(self.audio_path, embedded_audio)
 
+            cover_name = None
             if self.cover_image_path:
-                shutil.copy2(self.cover_image_path, image_dir / self.cover_image_path.name)
+                cover_name = "cover" + self.cover_image_path.suffix.lower()
+                shutil.copy2(self.cover_image_path, image_dir / cover_name)
 
             stylesheet_path = stylesheet_dir / "style.css"
             stylesheet_path.write_text(_DEFAULT_STYLESHEET, encoding="utf-8")
 
+            durations = {}
             for chapter in chapter_documents:
                 chapter_path = text_dir / chapter.xhtml_name
                 chapter_path.write_text(
                     self._render_chapter_xhtml(chapter),
                     encoding="utf-8",
                 )
+                clips = _timed_clips(chapter)
+                if not clips:
+                    continue
+                durations[chapter.index] = sum(end - begin for _, begin, end in clips)
                 smil_path = smil_dir / chapter.smil_name
                 smil_path.write_text(
-                    self._render_chapter_smil(chapter, f"audio/{audio_filename}"),
+                    self._render_chapter_smil(chapter, f"../audio/{audio_filename}", clips),
                     encoding="utf-8",
                 )
 
@@ -131,14 +141,15 @@ class EPUB3PackageBuilder:
                 self._render_opf(
                     chapter_documents,
                     audio_filename,
-                    has_cover=self.cover_image_path is not None,
+                    cover_name=cover_name,
+                    durations=durations,
                     stylesheet_path=stylesheet_path.relative_to(oebps),
                 ),
                 encoding="utf-8",
             )
 
             self.output_path.parent.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(self.output_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            with zipfile.ZipFile(self.output_path, "x", compression=zipfile.ZIP_DEFLATED) as archive:
                 # Ensure mimetype is the first entry and stored without compression
                 mimetype_path = root / "mimetype"
                 info = zipfile.ZipInfo("mimetype")
@@ -221,7 +232,7 @@ class EPUB3PackageBuilder:
         chunk_lookup: "ChunkLookup",
     ) -> List[ChunkOverlay]:
         overlays: List[ChunkOverlay] = []
-        used_ids: set[str] = set()
+        used_ids = {"heading", f"chapter-{chapter_index + 1:04d}"}
 
         chapter_chunks = list(chunk_lookup.by_chapter.get(chapter_index, []))
         chapter_chunks.sort(key=lambda entry: _safe_int(entry.get("chunk_index")))
@@ -243,7 +254,6 @@ class EPUB3PackageBuilder:
                 speaker_id = str(marker.get("speaker_id") or "narrator")
                 voice = marker.get("voice")
             else:
-                display_text = chunk_entry.get("display_text")
                 text = str(chunk_entry.get("text") or "")
                 speaker_id = str(chunk_entry.get("speaker_id") or marker.get("speaker_id") or "narrator")
                 voice = chunk_entry.get("voice") or chunk_entry.get("resolved_voice") or marker.get("voice")
@@ -315,11 +325,11 @@ class EPUB3PackageBuilder:
             "  <head>\n"
             "    <title>{title}</title>\n"
             "    <meta charset=\"utf-8\"/>\n"
-            "    <link rel=\"stylesheet\" type=\"text/css\" href=\"styles/style.css\"/>\n"
+            "    <link rel=\"stylesheet\" type=\"text/css\" href=\"../styles/style.css\"/>\n"
             "  </head>\n"
             "  <body>\n"
             "    <section epub:type=\"chapter\" id=\"chapter-{index:04d}\">\n"
-            "      <h1>{title}</h1>\n"
+            "      <h1 id=\"heading\">{title}</h1>\n"
             "      {chunks}\n"
             "{original_block}"
             "    </section>\n"
@@ -333,42 +343,37 @@ class EPUB3PackageBuilder:
             original_block=("" if not original_block else f"{original_block}\n"),
         )
 
-    def _render_chapter_smil(self, chapter: ChapterDocument, audio_href: str) -> str:
+    def _render_chapter_smil(
+        self, chapter: ChapterDocument, audio_href: str, clips: list[tuple[str, int, int]]
+    ) -> str:
         par_lines = []
-        for chunk in chapter.chunks:
+        for anchor, begin, end in clips:
             par_lines.append(
                 "      <par id=\"par-{chunk_id}\">\n"
-                "        <text src=\"text/{xhtml}#{chunk_id}\"/>\n"
+                "        <text src=\"../text/{xhtml}#{chunk_id}\"/>\n"
                 "        <audio src=\"{audio}\" clipBegin=\"{start}\" clipEnd=\"{end}\"/>\n"
                 "      </par>".format(
-                    chunk_id=html.escape(chunk.id),
+                    chunk_id=html.escape(anchor),
                     xhtml=html.escape(chapter.xhtml_name),
                     audio=html.escape(audio_href),
-                    start=_format_smil_time(chunk.start),
-                    end=_format_smil_time(chunk.end),
+                    start=_clock(begin),
+                    end=_clock(end),
                 )
             )
 
         return (
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-            "<smil xmlns=\"http://www.w3.org/2001/SMIL20/Language\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n"
-            "  <head>\n"
-            "    <meta name=\"dc:title\" content=\"{title}\"/>\n"
-            "    <meta name=\"dtb:uid\" content=\"{book_id}\"/>\n"
-            "    <meta name=\"dtb:generator\" content=\"Abogen\"/>\n"
-            "  </head>\n"
+            "<smil xmlns=\"http://www.w3.org/ns/SMIL\" version=\"3.0\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n"
             "  <body>\n"
-            "    <seq id=\"seq-{index:04d}\" epub:textref=\"text/{xhtml}\">\n"
+            "    <seq id=\"seq-{index:04d}\" epub:textref=\"../text/{xhtml}\">\n"
             "{pars}\n"
             "    </seq>\n"
             "  </body>\n"
             "</smil>\n"
         ).format(
-            title=html.escape(chapter.title),
-            book_id=html.escape(self.book_id),
             index=chapter.index + 1,
             xhtml=html.escape(chapter.xhtml_name),
-            pars="\n".join(par_lines) if par_lines else "      <par/>",
+            pars="\n".join(par_lines),
         )
 
     def _render_nav(self, chapters: Sequence[ChapterDocument]) -> str:
@@ -409,7 +414,8 @@ class EPUB3PackageBuilder:
         chapters: Sequence[ChapterDocument],
         audio_filename: str,
         *,
-        has_cover: bool,
+        cover_name: str | None,
+        durations: dict[int, int],
         stylesheet_path: Path,
     ) -> str:
         manifest_items = []
@@ -417,19 +423,16 @@ class EPUB3PackageBuilder:
         for chapter in chapters:
             item_id = f"chap{chapter.index + 1:04d}"
             overlay_id = f"mo-{chapter.index + 1:04d}"
+            overlay = f' media-overlay="{overlay_id}"' if chapter.index in durations else ""
             manifest_items.append(
-                "    <item id=\"{item_id}\" href=\"text/{href}\" media-type=\"application/xhtml+xml\" media-overlay=\"{overlay_id}\"/>".format(
-                    item_id=item_id,
-                    href=html.escape(chapter.xhtml_name),
-                    overlay_id=overlay_id,
-                )
+                f'    <item id="{item_id}" href="text/{chapter.xhtml_name}" '
+                f'media-type="application/xhtml+xml"{overlay}/>'
             )
-            manifest_items.append(
-                "    <item id=\"{overlay_id}\" href=\"smil/{smil}\" media-type=\"application/smil+xml\"/>".format(
-                    overlay_id=overlay_id,
-                    smil=html.escape(chapter.smil_name),
+            if overlay:
+                manifest_items.append(
+                    f'    <item id="{overlay_id}" href="smil/{chapter.smil_name}" '
+                    'media-type="application/smil+xml"/>'
                 )
-            )
             spine_refs.append(f"    <itemref idref=\"{item_id}\"/>")
 
         audio_item_id = "primary-audio"
@@ -437,7 +440,7 @@ class EPUB3PackageBuilder:
             "    <item id=\"{item_id}\" href=\"audio/{href}\" media-type=\"{mime}\"/>".format(
                 item_id=audio_item_id,
                 href=html.escape(audio_filename),
-                mime=_detect_audio_mime(audio_filename),
+                mime=_detect_audio_mime(self.audio_path.name),
             )
         )
 
@@ -451,12 +454,12 @@ class EPUB3PackageBuilder:
             )
         )
 
-        if has_cover and self.cover_image_path:
+        if cover_name and self.cover_image_path:
             cover_id = "cover-image"
             manifest_items.append(
                 "    <item id=\"{item_id}\" href=\"images/{href}\" media-type=\"{mime}\" properties=\"cover-image\"/>".format(
                     item_id=cover_id,
-                    href=html.escape(self.cover_image_path.name),
+                    href=html.escape(cover_name),
                     mime=self.cover_image_mime or _detect_image_mime(self.cover_image_path.suffix),
                 )
             )
@@ -466,7 +469,7 @@ class EPUB3PackageBuilder:
             self._authors,
             self._language,
             self.book_id,
-            duration=self._duration,
+            durations=durations,
             publisher=self._publisher,
             description=self._description,
             speaker_mode=self.speaker_mode,
@@ -475,7 +478,7 @@ class EPUB3PackageBuilder:
 
         return (
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-            "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\">\n"
+            "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\" prefix=\"abogen: https://abogen.app/ns#\">\n"
             "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\" xmlns:media=\"http://www.idpf.org/epub/vocab/mediaoverlays/#\" xmlns:abogen=\"https://abogen.app/ns#\" xmlns:dcterms=\"http://purl.org/dc/terms/\">\n"
             "{metadata}\n"
             "  </metadata>\n"
@@ -517,11 +520,10 @@ def build_epub3_package(
     chunks: Iterable[Dict[str, Any]],
     audio_path: Path,
     speaker_mode: str = "single",
-    cover: "CoverConfig | None" = None,
+    cover: CoverConfig | None = None,
     cover_image_path: Optional[Path] = None,
     cover_image_mime: Optional[str] = None,
 ) -> Path:
-    from abogen.domain.config_types import CoverConfig
     if isinstance(cover, CoverConfig):
         cover_image_path = cover.path
         cover_image_mime = cover.mime
@@ -570,22 +572,24 @@ def _split_authors(metadata: Dict[str, str]) -> List[str]:
     return [author for author in candidates if author]
 
 
-def _calculate_total_duration(
-    chunk_markers: Sequence[Dict[str, Any]],
-    chapter_markers: Sequence[Dict[str, Any]],
-) -> Optional[float]:
-    candidates: List[float] = []
-    for marker in chunk_markers or []:
-        end_value = _safe_float(marker.get("end"))
-        if end_value is not None:
-            candidates.append(end_value)
-    for marker in chapter_markers or []:
-        end_value = _safe_float(marker.get("end"))
-        if end_value is not None:
-            candidates.append(end_value)
-    if not candidates:
-        return None
-    return max(candidates)
+def _timed_clips(chapter: ChapterDocument) -> list[tuple[str, int, int]]:
+    """Use the same rounded boundaries for SMIL playback and OPF durations."""
+    clips = []
+    for chunk in chapter.chunks:
+        if chunk.start is None or chunk.end is None:
+            continue
+        begin, end = round(chunk.start * 1000), round(chunk.end * 1000)
+        if begin < 0 or end < begin:
+            raise ValueError(f"Invalid audio interval for {chunk.id}")
+        if end == begin:
+            continue
+        # The executor speaks the heading before recording body markers.
+        if not clips and chapter.start is not None:
+            start = round(chapter.start * 1000)
+            if 0 <= start < begin:
+                clips.append(("heading", start, begin))
+        clips.append((chunk.id, begin, end))
+    return clips
 
 
 def _write_mimetype(root: Path) -> None:
@@ -703,7 +707,7 @@ def _render_chunk_inline(chunk: ChunkOverlay) -> str:
     raw_text = chunk.text or ""
     escaped_text = html.escape(raw_text)
     if not escaped_text:
-        escaped_text = "&nbsp;"
+        escaped_text = "&#160;"
     return (
         f"<span class=\"chunk\" id=\"{escaped_id}\"{speaker_attr}{voice_attr}{level_attr}>"
         f"{escaped_text}"
@@ -717,14 +721,11 @@ def _render_chunk_group_html(group_id: Optional[str], chunks: Sequence[ChunkOver
     group_attr = f" data-group=\"{html.escape(group_id)}\"" if group_id else ""
     inline_html = "".join(_render_chunk_inline(chunk) for chunk in chunks)
     if not inline_html:
-        inline_html = "&nbsp;"
+        inline_html = "&#160;"
     return f"      <p class=\"chunk-group\"{group_attr}>{inline_html}</p>"
 
 
-def _format_smil_time(value: Optional[float]) -> str:
-    if value is None or value < 0:
-        value = 0.0
-    total_ms = int(round(value * 1000))
+def _clock(total_ms: int) -> str:
     hours, remainder = divmod(total_ms, 3600_000)
     minutes, remainder = divmod(remainder, 60_000)
     seconds, milliseconds = divmod(remainder, 1000)
@@ -812,7 +813,7 @@ def _render_metadata_xml(
     language: str,
     book_id: str,
     *,
-    duration: Optional[float],
+    durations: dict[int, int],
     publisher: Optional[str],
     description: Optional[str],
     speaker_mode: Optional[str],
@@ -833,8 +834,13 @@ def _render_metadata_xml(
     if description:
         elements.append(f"    <dc:description>{html.escape(description)}</dc:description>")
 
-    if duration is not None:
-        elements.append(f"    <meta property=\"media:duration\">{_format_iso_duration(duration)}</meta>")
+    if durations:
+        elements.append(f'    <meta property="media:duration">{_clock(sum(durations.values()))}</meta>')
+        for index, duration in durations.items():
+            elements.append(
+                f'    <meta property="media:duration" refines="#mo-{index + 1:04d}">'
+                f'{_clock(duration)}</meta>'
+            )
 
     if speaker_mode:
         elements.append(
@@ -848,19 +854,6 @@ def _render_metadata_xml(
     return elements
 
 
-def _format_iso_duration(value: float) -> str:
-    total_seconds = int(value)
-    remainder = value - total_seconds
-    hours, remainder_seconds = divmod(total_seconds, 3600)
-    minutes, seconds = divmod(remainder_seconds, 60)
-    seconds_with_fraction = seconds + remainder
-    if seconds_with_fraction.is_integer():
-        seconds_text = f"{int(seconds_with_fraction)}"
-    else:
-        seconds_text = f"{seconds_with_fraction:.3f}".rstrip("0").rstrip(".")
-    return f"PT{hours}H{minutes}M{seconds_text}S"
-
-
 def _detect_audio_mime(audio_filename: str) -> str:
     suffix = Path(audio_filename).suffix.lower()
     return {
@@ -871,7 +864,7 @@ def _detect_audio_mime(audio_filename: str) -> str:
         ".wav": "audio/wav",
         ".flac": "audio/flac",
         ".ogg": "audio/ogg",
-        ".opus": "audio/ogg",
+        ".opus": "audio/ogg; codecs=opus",
     }.get(suffix, "audio/mpeg")
 
 

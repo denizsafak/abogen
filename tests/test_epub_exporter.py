@@ -3,7 +3,21 @@ from __future__ import annotations
 import html
 import re
 import zipfile
+from pathlib import Path
+from unittest.mock import Mock
+from xml.etree import ElementTree as ET
 
+import pytest
+
+from abogen.application.conversion_config import (
+    ChapterChunkConfig,
+    CoverConfig,
+    Epub3ExportConfig,
+)
+from abogen.application.conversion_planner import build_conversion_plan
+from abogen.application.conversion_request import ConversionRequest
+from abogen.application.conversion_result import ConversionResult
+from abogen.application.conversion_service import _finalize
 from abogen.epub3.exporter import build_epub3_package
 from abogen.text_extractor import ExtractedChapter, ExtractionResult
 
@@ -93,6 +107,26 @@ def test_build_epub3_package_creates_expected_structure(tmp_path) -> None:
         assert "media-overlay" in opf_doc
         assert "media:duration" in opf_doc
         assert "abogen:speakerMode" in opf_doc
+        package = ET.fromstring(opf_doc)
+        assert "abogen:" in package.attrib["prefix"]
+        durations = package.findall('.//{*}meta[@property="media:duration"]')
+        assert {m.get("refines"): m.text for m in durations} == {
+            None: "00:00:02.400",
+            "#mo-0001": "00:00:01.200",
+            "#mo-0002": "00:00:01.200",
+        }
+        smil = ET.fromstring(smil_doc)
+        assert smil.tag == "{http://www.w3.org/ns/SMIL}smil"
+        assert smil.get("version") == "3.0"
+        assert smil.find(".//{*}audio").get("src") == "../audio/sample.mp3"
+        assert (
+            smil.find(".//{*}text").get("src")
+            == "../text/chapter_0001.xhtml#chap0000_p0000"
+        )
+        assert (
+            ET.fromstring(chapter_doc).find(".//{*}link").get("href")
+            == "../styles/style.css"
+        )
 
 
 def test_build_epub3_package_handles_missing_markers(tmp_path) -> None:
@@ -117,6 +151,8 @@ def test_build_epub3_package_handles_missing_markers(tmp_path) -> None:
     with zipfile.ZipFile(result_path) as archive:
         nav_doc = archive.read("OEBPS/nav.xhtml").decode("utf-8")
         assert "Chapter 1" in nav_doc
+        assert not any(name.endswith(".smil") for name in archive.namelist())
+        assert b"media-overlay=" not in archive.read("OEBPS/content.opf")
         chapter_doc = archive.read("OEBPS/text/chapter_0001.xhtml").decode("utf-8")
         assert "Hello world." in chapter_doc
 
@@ -278,3 +314,78 @@ def test_epub3_sentence_chunks_render_as_paragraphs(tmp_path) -> None:
     first_paragraph = chapter_doc[first_paragraph_start:first_paragraph_end]
     assert "First sentence." in first_paragraph
     assert "Second sentence in same paragraph." in first_paragraph
+
+
+def test_selected_epub_chapters_reach_finalizer_without_overwriting_source(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "Book.epub"
+    source.write_bytes(b"original upload")
+    audio = tmp_path / "Book.opus"
+    audio.write_bytes(b"complete recording")
+    cover = tmp_path / "Book cover #1.jpg"
+    cover.write_bytes(b"cover")
+    request = ConversionRequest(
+        source_path=source,
+        original_filename=source.name,
+        metadata_tags={"artist": "A Writer"},
+        output_format="opus",
+        cover=CoverConfig(path=cover, mime="image/jpeg"),
+        epub3_export=Epub3ExportConfig(book_id="sample"),
+        chapter_chunk=ChapterChunkConfig(
+            chapter_overrides=[
+                {"title": "Skip", "text": "Skipped.", "enabled": False},
+                {"title": "Keep", "text": "Edited."},
+            ],
+            chunks=[{"id": "body", "text": "Edited.", "chapter_index": 0}],
+        ),
+    )
+    plan = build_conversion_plan(request)
+    result = ConversionResult(
+        audio_path=audio,
+        metadata=plan.metadata,
+        chapter_markers=[{"index": 1, "start": 0, "end": 4}],
+        chunk_markers=[{"id": "body", "chapter_index": 0, "start": 1.25, "end": 3.5}],
+    )
+    _finalize(request, result, plan, Mock())
+    assert result.epub_path == tmp_path / "Book_2.epub"
+    assert result.artifacts["epub3"] == result.epub_path
+    assert source.read_bytes() == b"original upload"
+    with zipfile.ZipFile(result.epub_path) as archive:
+        assert archive.read("OEBPS/images/cover.jpg") == cover.read_bytes()
+        assert archive.read("OEBPS/audio/narration.ogg") == audio.read_bytes()
+        assert b"Skipped." not in archive.read("OEBPS/text/chapter_0001.xhtml")
+        assert b"Edited." in archive.read("OEBPS/text/chapter_0001.xhtml")
+        assert "OEBPS/text/chapter_0002.xhtml" not in archive.namelist()
+        smil = ET.fromstring(archive.read("OEBPS/smil/chapter_0001.smil"))
+        assert smil.find(".//{*}text").get("src").endswith("#heading")
+        clips = smil.findall(".//{*}audio")
+        assert [(c.get("clipBegin"), c.get("clipEnd")) for c in clips] == [
+            ("00:00:00.000", "00:00:01.250"),
+            ("00:00:01.250", "00:00:03.500"),
+        ]
+        opf = ET.fromstring(archive.read("OEBPS/content.opf"))
+        assert (
+            opf.find('.//{*}item[@id="primary-audio"]').get("media-type")
+            == "audio/ogg; codecs=opus"
+        )
+        assert opf.find('.//{*}meta[@property="media:duration"]').text == "00:00:03.500"
+
+
+def test_exporter_refuses_existing_output(tmp_path: Path) -> None:
+    output = tmp_path / "Book.epub"
+    output.write_bytes(b"existing book")
+    audio = tmp_path / "Book.mp3"
+    audio.write_bytes(b"recording")
+    with pytest.raises(FileExistsError):
+        build_epub3_package(
+            output_path=output,
+            book_id="sample",
+            extraction=_make_sample_extraction(),
+            metadata_tags={},
+            chapter_markers=[],
+            chunk_markers=[],
+            chunks=[],
+            audio_path=audio,
+        )
+    assert output.read_bytes() == b"existing book"
