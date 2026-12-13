@@ -147,7 +147,12 @@ class Setting:
         if self.type_ is list:
             if isinstance(value, (list, tuple, set)):
                 return list(value)
-            return fb
+            return list(fb() if callable(fb) else (fb or []))
+        if self.type_ is dict:
+            if isinstance(value, Mapping):
+                return dict(value)
+            default_obj = fb() if callable(fb) else fb
+            return dict(default_obj) if isinstance(default_obj, Mapping) else {}
         return value
 
 
@@ -416,6 +421,20 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Engine license terms accepted on first use",
             help_text="Recorded when you accept an engine's license terms (for example Supertonic's OpenRAIL-M terms) the first time you select one of its voices. Review or change this in Settings > System & Performance > Licenses.",
             keywords=("license", "terms", "acceptance", "openrail", "supertonic")),
+    Setting("provider_params", dict, dict,
+            category="voice",
+            hidden_in_settings=True,
+            label="Provider Parameters",
+            description="Per-provider synthesis parameters saved for optional local engines",
+            help_text="Stores engine-specific parameters such as diffusion steps or guidance scale per local provider.",
+            keywords=("provider", "engine", "parameters", "omnivoice", "chatterbox")),
+    Setting("engine_models", dict, dict,
+            category="voice",
+            hidden_in_settings=True,
+            label="Active Engine Weights",
+            description="Selected model variant or custom weights per local TTS engine",
+            help_text="Maps each engine ID to the chosen curated variant ID, Hugging Face repo, or local checkpoint.",
+            keywords=("model", "weights", "variant", "quantization", "huggingface")),
     Setting("supertonic_total_steps", int, 8, min_value=2, max_value=15,
             category="voice",
             ui_widget="slider",
@@ -1049,9 +1068,6 @@ SETTINGS_SECTIONS: list[dict[str, Any]] = [
     {"id": "pronunciations", "label": "Pronunciations",
      "description": "Teach Abogen how to speak tricky names, acronyms, and word substitutions.",
      "categories": ["substitutions"]},
-    {"id": "providers", "label": "Providers & Models",
-     "description": "Local voice engines, connected OpenAI-compatible APIs, and offline model caches.",
-     "categories": []},
     {"id": "folders", "label": "Library & Integrations",
      "description": "Link Main Book Folders for your Library and connect Audiobookshelf or Calibre.",
      "categories": ["integrations"]},
@@ -1219,6 +1235,10 @@ def validate_setting(key: str, value: Any) -> tuple[bool, str]:
     if setting.type_ is list:
         if not isinstance(value, (list, tuple)):
             return False, f"{key} must be a list"
+        return True, ""
+    if setting.type_ is dict:
+        if not isinstance(value, Mapping):
+            return False, f"{key} must be an object"
         return True, ""
     if setting.type_ is str:
         if value is not None and not isinstance(value, str):

@@ -9,7 +9,6 @@ import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { SettingsField, SettingsGroupHeading } from "../settings/SettingsField";
 import { RestoreDefaultButton, Select, cn } from "../ui";
-import { LanguageSelect } from "../voices/LanguageSelect";
 import {
   ApiVoiceBadge,
   CustomMixLabel,
@@ -21,7 +20,6 @@ import {
   buildKokoroFormula,
   formatProviderName,
   isApiProvider,
-  resolveProfileLanguageInfo,
   type KokoroProfileEntry,
 } from "../voices/voiceUtils";
 import { isOptionCustomized } from "./chapterUtils";
@@ -166,20 +164,16 @@ export function BookSettingsPanel({
   const profileFormula = profileEntry?.voices
     ? buildKokoroFormula(profileEntry.voices)
     : "";
-  const profileLangInfo = profileEntry
-    ? resolveProfileLanguageInfo(profileEntry.language)
-    : null;
-  const activeVoiceLangCode = profileLangInfo
-    ? profileLangInfo.code
-    : activeVoice?.language || options.language || "en-US";
-  const activeVoiceLangLabel = profileLangInfo
-    ? `${profileLangInfo.label} · ${profileEntry?.voices?.length ?? 0} voices`
-    : isProfileVoice
-      ? "Custom Mix"
-      : formatLanguageBadgeLabel(
-          activeVoiceLangCode,
-          activeVoice?.language_label || formatLanguageOption(activeVoiceLangCode),
-        );
+  const profileVoiceCount = profileEntry?.voices?.length ?? 0;
+  const activeVoiceLangCode = activeVoice?.language || options.language || "en-US";
+  const activeVoiceLangLabel = isProfileVoice
+    ? profileEntry
+      ? `${profileVoiceCount} ${profileVoiceCount === 1 ? "voice" : "voices"}`
+      : "Custom Mix"
+    : formatLanguageBadgeLabel(
+        activeVoiceLangCode,
+        activeVoice?.language_label || formatLanguageOption(activeVoiceLangCode),
+      );
 
   const languageOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -362,10 +356,12 @@ export function BookSettingsPanel({
             <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
               <span>{providerLabel}</span>
               <span aria-hidden="true">·</span>
-              <LanguageFlagIcon
-                code={activeVoiceLangCode}
-                label={activeVoiceLangLabel}
-              />
+              {!isProfileVoice && (
+                <LanguageFlagIcon
+                  code={activeVoiceLangCode}
+                  label={activeVoiceLangLabel}
+                />
+              )}
               <span className="truncate">{activeVoiceLangLabel}</span>
               {!isProfileVoice && activeVoice?.gender && (
                 <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
@@ -388,24 +384,18 @@ export function BookSettingsPanel({
         </div>
       </div>
 
-      {/* Voice & speed: language/model are provider-driven; speed and
-          Supertonic steps come from the shared schema fields. */}
+      {/* Voice & speed: both language and speed render through the shared
+          SettingsField bound to the global store; languageOptions scopes the
+          choice list to the active provider when available. */}
       <div>
         <SettingsGroupHeading>{categoryTitle("voice", "Voice")}</SettingsGroupHeading>
         <div>
-          <div className="space-y-1.5 border-b border-[var(--c-border)] py-4 first:pt-0">
-            <FieldHeader
-              label={settingLabel("language", "Language")}
-              customized={isOptionCustomized(options.language, defaults.language)}
-              onReset={() => onResetField("language")}
+          {schemaByKey.get("language") && (
+            <SettingsField
+              item={schemaByKey.get("language")!}
+              languageOptions={languageOptions}
             />
-            <LanguageSelect
-              value={options.language}
-              onChange={(val) => onChange("language", val)}
-              options={languageOptions}
-              ariaLabel="Language"
-            />
-          </div>
+          )}
 
           {(activeProvider?.models?.length ?? 0) > 1 && (
             <div className="space-y-1.5 border-b border-[var(--c-border)] py-4">
@@ -427,7 +417,9 @@ export function BookSettingsPanel({
             </div>
           )}
 
-          {overrideField("speed", "speed")}
+          {schemaByKey.get("speed") && (
+            <SettingsField item={schemaByKey.get("speed")!} />
+          )}
           {options.tts_provider === "supertonic" &&
             overrideField("supertonic_total_steps", "supertonic_total_steps")}
         </div>

@@ -1,0 +1,463 @@
+"""Tests for Phase B1/B2 optional local TTS plugins and API provider presets."""
+
+from __future__ import annotations
+
+import io
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from abogen.domain import cloned_voices
+from abogen.tts_plugin.api_providers import (
+    API_PROVIDER_PRESETS,
+    ApiProviderConfig,
+    BreezeApiAdapter,
+    ReplicateAdapter,
+    get_adapter,
+)
+from abogen.tts_plugin.errors import ModelNotFoundError
+from abogen.tts_plugin.plugin_manager import PluginManager
+from abogen.tts_plugin.types import (
+    AudioFormat,
+    ParameterValues,
+    SynthesisRequest,
+    VoiceSelection,
+)
+from plugins.audio8_tts.engine import Audio8TTSEngine
+from plugins.breeze_tts_2.engine import BreezeTTS2Engine
+from plugins.chatterbox.engine import ChatterboxEngine
+from plugins.dots_tts.engine import DotsTTSEngine
+from plugins.index_tts.engine import IndexTTSEngine
+from plugins.kitten_tts.engine import KittenTTSEngine
+from plugins.omnivoice.engine import OmniVoiceEngine
+from plugins.pocket_tts.engine import PocketTTSEngine
+from plugins.qwen3_tts.engine import Qwen3TTSEngine
+from plugins.voxcpm.engine import VoxCPMEngine
+
+
+def _wav_bytes(duration_s: float = 4.0, sr: int = 24000) -> bytes:
+    samples = 0.2 * np.sin(2.0 * np.pi * 220.0 * np.arange(int(duration_s * sr)) / sr).astype(np.float32)
+    buf = io.BytesIO()
+    sf.write(buf, samples, sr, format="WAV", subtype="PCM_16")
+    return buf.getvalue()
+
+
+def _make_request(voice_key: str, *, speed: float = 1.0, language: str = "en-US", params: dict | None = None) -> SynthesisRequest:
+    values = {"speed": speed, "language": language}
+    if params:
+        values.update(params)
+    return SynthesisRequest(
+        text="Chapters begin quietly at dawn.",
+        voice=VoiceSelection(source="builtin", key=voice_key),
+        parameters=ParameterValues(values=values),
+        format=AudioFormat(mime="audio/wav", extension="wav"),
+    )
+
+
+def test_builtin_discovery_includes_all_optional_plugins() -> None:
+    mgr = PluginManager()
+    ids = {m.id for m in mgr.list_plugins()}
+    expected = {
+        "kokoro",
+        "supertonic",
+        "kitten_tts",
+        "pocket_tts",
+        "chatterbox",
+        "qwen3_tts",
+        "voxcpm",
+        "audio8_tts",
+        "dots_tts",
+        "index_tts",
+        "breeze_tts_2",
+        "omnivoice",
+    }
+    assert expected.issubset(ids)
+
+
+@pytest.mark.parametrize(
+    "engine_factory,voice_key",
+    [
+        (lambda: KittenTTSEngine(runtime_factory=lambda: SimpleNamespace(generate=lambda text, voice: np.ones(4800, dtype=np.float32))), "Jasper"),
+        (
+            lambda: PocketTTSEngine(
+                runtime_factory=lambda: SimpleNamespace(
+                    sample_rate=24000,
+                    get_state_for_audio_prompt=lambda prompt: {"prompt": prompt},
+                    generate_audio=lambda state, text: np.ones(4800, dtype=np.float32),
+                )
+            ),
+            "alba",
+        ),
+        (
+            lambda: ChatterboxEngine(
+                variant="chatterbox-multilingual",
+                runtime_factory=lambda: SimpleNamespace(
+                    sr=24000,
+                    generate=lambda text, **kw: np.ones(4800, dtype=np.float32),
+                ),
+            ),
+            "default",
+        ),
+        (
+            lambda: Qwen3TTSEngine(
+                runtime_factory=lambda: SimpleNamespace(
+                    generate_custom_voice=lambda **kw: ([np.ones(4800, dtype=np.float32)], 24000),
+                    generate_voice_clone=lambda **kw: ([np.ones(4800, dtype=np.float32)], 24000),
+                )
+            ),
+            "Vivian",
+        ),
+        (
+            lambda: BreezeTTS2Engine(
+                runtime_factory=lambda: SimpleNamespace(
+                    sample_rate=24000,
+                    generate=lambda **kw: np.ones(4800, dtype=np.float32),
+                )
+            ),
+            "default",
+        ),
+        (
+            lambda: OmniVoiceEngine(
+                runtime_factory=lambda: SimpleNamespace(
+                    sample_rate=24000,
+                    generate=lambda **kw: np.ones(4800, dtype=np.float32),
+                )
+            ),
+            "female_warm",
+        ),
+    ],
+)
+def test_optional_engines_synthesize_with_mocked_runtime(engine_factory, voice_key: str) -> None:
+    engine = engine_factory()
+    session = engine.createSession()
+    result = session.synthesize(_make_request(voice_key, speed=1.0, language="fr-FR"))
+    assert result.data.startswith(b"RIFF")
+    assert result.duration.seconds > 0.1
+    assert len(result.segments) == 1
+    assert result.segments[0].graphemes == "Chapters begin quietly at dawn."
+    session.dispose()
+    engine.dispose()
+
+
+def test_cloning_capable_engines_resolve_local_cloned_voice(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("ABOGEN_CLONED_VOICES_DIR", str(tmp_path))
+    record = cloned_voices.save_cloned_voice(
+        name="Studio Narrator",
+        audio_bytes=_wav_bytes(duration_s=5.0),
+        filename="narrator.wav",
+        transcript="Chapters begin quietly at dawn.",
+        consent_confirmed=True,
+        base_dir=tmp_path,
+    )
+    clone_key = f"clone:{record.id}"
+
+    pocket = PocketTTSEngine(
+        runtime_factory=lambda: SimpleNamespace(
+            sample_rate=24000,
+            get_state_for_audio_prompt=lambda prompt: {"prompt": prompt},
+            generate_audio=lambda state, text: np.ones(4800, dtype=np.float32),
+        )
+    )
+    qwen = Qwen3TTSEngine(
+        runtime_factory=lambda: SimpleNamespace(
+            generate_voice_clone=lambda **kw: ([np.ones(4800, dtype=np.float32)], 24000),
+        )
+    )
+    vox = VoxCPMEngine(
+        runtime_factory=lambda: SimpleNamespace(
+            tts_model=SimpleNamespace(sample_rate=24000),
+            generate=lambda **kw: np.ones(4800, dtype=np.float32),
+        )
+    )
+    audio8 = Audio8TTSEngine(
+        runtime_factory=lambda: SimpleNamespace(
+            generate=lambda **kw: np.ones(4800, dtype=np.float32),
+        )
+    )
+    dots = DotsTTSEngine(
+        runtime_factory=lambda: SimpleNamespace(
+            generate=lambda **kw: np.ones(4800, dtype=np.float32),
+        )
+    )
+    indextts = IndexTTSEngine(
+        runtime_factory=lambda: SimpleNamespace(
+            infer=lambda **kw: np.ones(4800, dtype=np.float32),
+        )
+    )
+    breeze = BreezeTTS2Engine(
+        runtime_factory=lambda: SimpleNamespace(
+            sample_rate=24000,
+            generate=lambda **kw: np.ones(4800, dtype=np.float32),
+        )
+    )
+    omni = OmniVoiceEngine(
+        runtime_factory=lambda: SimpleNamespace(
+            sample_rate=24000,
+            generate=lambda **kw: np.ones(4800, dtype=np.float32),
+        )
+    )
+
+    for eng in (qwen, vox, audio8, dots, indextts, breeze, omni):
+        sess = eng.createSession()
+        out = sess.synthesize(_make_request(clone_key))
+        assert out.data.startswith(b"RIFF")
+        sess.dispose()
+        eng.dispose()
+
+    # Unknown clone raises ModelNotFoundError cleanly before dispose
+    sess = pocket.createSession()
+    out = sess.synthesize(_make_request(clone_key))
+    assert out.data.startswith(b"RIFF")
+    with pytest.raises(ModelNotFoundError):
+        sess.synthesize(_make_request("clone:missing_voice"))
+    sess.dispose()
+    pocket.dispose()
+
+
+def test_new_api_presets_and_adapters(monkeypatch) -> None:
+    for preset_id in ("localai", "replicate_kokoro", "replicate_chatterbox", "breeze_api"):
+        assert preset_id in API_PROVIDER_PRESETS
+
+    rep_cfg = ApiProviderConfig(
+        id="rep1",
+        name="Replicate Kokoro",
+        base_url="https://api.replicate.com",
+        api_key="r8_test_secret",
+        preset="replicate_kokoro",
+        adapter="replicate",
+        default_model="jaaari/kokoro-82m:testver",
+        default_voice="af_bella",
+    )
+    assert isinstance(get_adapter(rep_cfg), ReplicateAdapter)
+
+    audio_payload = _wav_bytes(duration_s=1.0)
+
+    class _FakeClient:
+        def post(self, url, headers=None, json=None, timeout=None):
+            if "predictions" in url:
+                return SimpleNamespace(
+                    status_code=200,
+                    text="",
+                    json=lambda: {
+                        "status": "succeeded",
+                        "output": ["https://cdn.example.com/audio.wav"],
+                    },
+                )
+            return SimpleNamespace(status_code=200, text="", content=audio_payload, json=lambda: {})
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            if url.endswith("/v1/account"):
+                return SimpleNamespace(status_code=200, text="", json=lambda: {"username": "tester"})
+            if url.endswith("/v1/models"):
+                return SimpleNamespace(
+                    status_code=200,
+                    text="",
+                    json=lambda: {"models": [{"model_id": "breeze-tts-2", "name": "Breeze TTS 2"}]},
+                )
+            if url.endswith("/v1/voices"):
+                return SimpleNamespace(
+                    status_code=200,
+                    text="",
+                    json=lambda: {"voices": [{"voice_id": "warm_narrator"}]},
+                )
+            return SimpleNamespace(status_code=200, text="", content=audio_payload)
+
+    fake_client = _FakeClient()
+    monkeypatch.setattr("abogen.tts_plugin.api_providers.validate_base_url", lambda url: url)
+
+    rep_adapter = ReplicateAdapter()
+    models, voices = rep_adapter.discover(fake_client, rep_cfg, timeout=5.0)
+    assert models and voices
+    wav = rep_adapter.synthesize_chunk(
+        fake_client,
+        rep_cfg,
+        model_id="jaaari/kokoro-82m:testver",
+        voice_id="af_bella",
+        text="Hello world",
+        speed=1.1,
+    )
+    assert wav == audio_payload
+
+    breeze_cfg = ApiProviderConfig(
+        id="breeze1",
+        name="BreezeBlue API",
+        base_url="https://api.breezeblue.ai",
+        api_key="bb_test_secret",
+        preset="breeze_api",
+        adapter="breeze-api",
+        default_model="breeze-tts-2",
+        default_voice="default",
+    )
+    assert isinstance(get_adapter(breeze_cfg), BreezeApiAdapter)
+    breeze_adapter = BreezeApiAdapter()
+    b_models, b_voices = breeze_adapter.discover(fake_client, breeze_cfg, timeout=5.0)
+    assert json.loads(json.dumps(b_models))[0]["id"] == "breeze-tts-2"
+    assert b_voices == ["warm_narrator"]
+    b_wav = breeze_adapter.synthesize_chunk(
+        fake_client,
+        breeze_cfg,
+        model_id="breeze-tts-2",
+        voice_id="warm_narrator",
+        text="Testing BreezeBlue",
+        speed=1.0,
+    )
+    assert b_wav == audio_payload
+
+
+def test_omnivoice_presets_valid_device_map_and_preview_lru(tmp_path, monkeypatch) -> None:
+    from abogen.domain import designed_voices
+    from plugins.omnivoice.engine import _PRESET_INSTRUCTS, _resolve_device_map
+    from abogen.application import voice_preview
+    from abogen.constants import Language
+
+    # Every built-in OmniVoice preset instruct passes official token validation
+    for voice_id, instruct in _PRESET_INSTRUCTS.items():
+        if instruct:
+            assert designed_voices.validate_omnivoice_instruct(instruct) == instruct, voice_id
+
+    # Explicit device_map avoids "auto" accelerate traps
+    assert _resolve_device_map("auto") == "cpu"
+    assert _resolve_device_map("cuda") == "cuda:0"
+    assert _resolve_device_map("cuda:1") == "cuda:1"
+    assert _resolve_device_map("mps") == "mps"
+
+    # Non-Kokoro preview LRU cache keeps at most 2 instances and disposes evicted ones
+    voice_preview.clear_preview_pipelines()
+    disposed: list[str] = []
+
+    class _DummyPipeline:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def dispose(self) -> None:
+            disposed.append(self.tag)
+
+    monkeypatch.setattr(
+        "abogen.tts_plugin.utils.create_pipeline",
+        lambda provider, language=None, device="cpu", model=None: _DummyPipeline(f"{provider}:{device}"),
+    )
+    p1 = voice_preview._get_or_create_other_pipeline("omnivoice", language=Language.EN_US, device="cpu", tts_model="")
+    p2 = voice_preview._get_or_create_other_pipeline("chatterbox", language=Language.EN_US, device="cpu", tts_model="")
+    assert voice_preview._get_or_create_other_pipeline("omnivoice", language=Language.EN_US, device="cpu", tts_model="") is p1
+    p3 = voice_preview._get_or_create_other_pipeline("voxcpm", language=Language.EN_US, device="cpu", tts_model="")
+    assert p3 is not None and p2 is not None
+    # chatterbox was least recently used after p1 touch, so chatterbox was evicted
+    assert disposed == ["chatterbox:cpu"]
+    voice_preview.clear_preview_pipelines()
+
+
+def test_http_designed_voices_clone_update_provider_params_and_preview_instruct(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from abogen.adapters.http.app import create_api_app
+    from abogen.adapters.http.runtime import create_default_runtime
+    from abogen.application.settings_service import SettingsService
+
+    monkeypatch.setenv("ABOGEN_CLONED_VOICES_DIR", str(tmp_path / "clones"))
+    monkeypatch.setenv("ABOGEN_DESIGNED_VOICES_PATH", str(tmp_path / "designed_voices.json"))
+    uploads = tmp_path / "uploads"
+    outputs = tmp_path / "outputs"
+    uploads.mkdir()
+    outputs.mkdir()
+    backing: dict = {}
+    runtime = create_default_runtime(
+        db_path=tmp_path / "abogen.db",
+        uploads_dir=uploads,
+        outputs_dir=outputs,
+        fs_roots=[uploads, outputs],
+        local_machine=True,
+        host_mode="desktop",
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    runtime.settings_service = SettingsService(
+        load_fn=lambda: dict(backing),
+        save_fn=lambda cfg: backing.clear() or backing.update(cfg),
+    )
+    app = create_api_app(runtime, static_dir=tmp_path / "no_static")
+    try:
+        with TestClient(app) as client:
+            headers = {"X-Abogen-Client": "1"}
+
+            # Settings registry persists provider_params cleanly
+            patched = client.patch(
+                "/api/settings",
+                headers=headers,
+                json={"values": {"provider_params": {"omnivoice": {"num_step": 16, "guidance_scale": 2.5}}}},
+            )
+            assert patched.status_code == 200
+            assert patched.json()["settings"]["provider_params"]["omnivoice"]["num_step"] == 16
+
+            # Design schema & CRUD
+            schema = client.get("/api/voices/designed/schema")
+            assert schema.status_code == 200
+            assert "en" in schema.json()["omnivoice"]
+
+            bad = client.post(
+                "/api/voices/designed",
+                headers=headers,
+                json={"provider_id": "omnivoice", "name": "Bad", "instruct": "female, warm narrator"},
+            )
+            assert bad.status_code == 400
+
+            good = client.post(
+                "/api/voices/designed",
+                headers=headers,
+                json={
+                    "provider_id": "omnivoice",
+                    "name": "Deep British",
+                    "instruct": "male, british accent, low pitch",
+                    "language_mode": "en",
+                    "attributes": {"gender": "male", "accent": "british accent", "pitch": "low pitch"},
+                },
+            )
+            assert good.status_code == 201
+            vid = good.json()["voice"]["id"]
+
+            # Clone update endpoint
+            created = client.post(
+                "/api/voices/clones",
+                headers=headers,
+                data={"name": "Before", "transcript": "hi", "consent_confirmed": "true"},
+                files={"file": ("ref.wav", _wav_bytes(4.0), "audio/wav")},
+            )
+            assert created.status_code == 201
+            cid = created.json()["voice"]["id"]
+            upd = client.put(
+                f"/api/voices/clones/{cid}",
+                headers=headers,
+                json={"name": "After", "transcript": "updated words"},
+            )
+            assert upd.status_code == 200
+            assert upd.json()["voice"]["name"] == "After"
+            assert upd.json()["voice"]["transcript"] == "updated words"
+
+            # Preview forwards saved provider_params + request instruct override
+            captured: dict = {}
+
+            def _fake_preview(**kwargs):
+                captured.update(kwargs)
+                return _wav_bytes(1.0)
+
+            monkeypatch.setattr("abogen.adapters.http.routers.voices.generate_preview_wav", _fake_preview)
+            prev = client.post(
+                "/api/voices/preview",
+                headers=headers,
+                json={
+                    "text": "Preview sentence.",
+                    "voice": "default",
+                    "tts_provider": "omnivoice",
+                    "instruct": "female, whisper",
+                },
+            )
+            assert prev.status_code == 200
+            assert captured["provider_params"]["num_step"] == 16
+            assert captured["provider_params"]["instruct"] == "female, whisper"
+
+            # Delete designed voice & clone
+            assert client.delete(f"/api/voices/designed/{vid}", headers=headers).json()["deleted"] is True
+            assert client.delete(f"/api/voices/clones/{cid}", headers=headers).json()["deleted"] is True
+    finally:
+        runtime.close()

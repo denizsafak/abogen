@@ -1,48 +1,36 @@
 import { useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Archive,
   BookOpen,
-  CheckCircle2,
-  CircleDashed,
   Cpu,
   Download,
   FolderOpen,
   FolderPlus,
-  Cloud,
   Headphones,
   Mic2,
-  PlugZap,
   Plus,
-  RefreshCw,
   RotateCcw,
   Settings as SettingsIcon,
   ShieldCheck,
   Sparkles,
-  Square,
   Trash2,
   Upload,
   Volume2,
 } from "lucide-react";
 import {
   api,
-  type ApiProviderPreset,
-  type ProviderDescriptor,
   type SettingSchemaItem,
 } from "../api/client";
-import type { ModelDownloadNotice } from "../api/sse";
 import { FolderPicker } from "../components/FolderPicker";
-import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import { SettingsField, SettingsGroupHeading } from "../components/settings/SettingsField";
 import { DeferredValueInput } from "../components/settings/DeferredValueInput";
 import {
-  Badge,
   Button,
   Card,
   Input,
-  ProgressBar,
   RestoreDefaultButton,
   SearchInput,
   Switch,
@@ -52,8 +40,6 @@ import {
 } from "../components/ui";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
-import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
-import { formatProviderName } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
 import {
   acceptedLicenseKeys,
@@ -73,7 +59,6 @@ const SECTION_ICONS: Record<string, typeof BookOpen> = {
   general: BookOpen,
   audio: Mic2,
   pronunciations: Volume2,
-  providers: Cloud,
   folders: FolderOpen,
   reader: Headphones,
   backup: Archive,
@@ -97,22 +82,6 @@ const CUSTOM_SETTINGS_SEARCH_ITEMS: CustomSearchSetting[] = [
     title: "AI Cleanup Connection & Test",
     description: "Fetch available models from your OpenAI-compatible server and test cleanup output.",
     keywords: ["llm", "ai cleanup", "fetch models", "test"],
-  },
-  {
-    id: "custom:voice-engines-models",
-    sectionId: "providers",
-    sectionLabel: "Providers & Models",
-    title: "Local Voice Engines & spaCy Models",
-    description: "Check or download Kokoro, Supertonic, and spaCy language model caches.",
-    keywords: ["kokoro", "supertonic", "spacy", "models", "download", "cache", "offline", "voices"],
-  },
-  {
-    id: "custom:api-providers",
-    sectionId: "providers",
-    sectionLabel: "Providers & Models",
-    title: "Connected OpenAI-Compatible API Providers",
-    description: "Add, edit, or test external text-to-speech endpoints and API keys.",
-    keywords: ["api", "openai", "elevenlabs", "endpoint", "remote", "provider", "key"],
   },
   {
     id: "custom:book-folders",
@@ -162,11 +131,7 @@ const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
  * Flat, scannable Settings workspace with zero hidden "advanced options" toggles
  * and clean visual controls across all categories.
  */
-export function SettingsPage({
-  modelNotice = null,
-}: {
-  modelNotice?: ModelDownloadNotice | null;
-}) {
+export function SettingsPage() {
   const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   // Every control on this page reads and writes the one shared settings
@@ -175,6 +140,7 @@ export function SettingsPage({
   // There is deliberately no page-local draft copy and no Save button.
   const {
     values: settingValues,
+    setValue: setSetting,
     setIntegrationValue,
     resetAll,
     sections,
@@ -193,17 +159,6 @@ export function SettingsPage({
   // Folders & Integrations state
   const [newFolderPath, setNewFolderPath] = useState("");
   const [absFolders, setAbsFolders] = useState<{ id: string; name?: string; fullPath?: string }[]>([]);
-
-  // Providers & Cache state
-  const [apiModalOpen, setApiModalOpen] = useState(false);
-  const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
-  const [configurePreset, setConfigurePreset] = useState<ApiProviderPreset | null>(null);
-  const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
-  const [testingId, setTestingId] = useState<string | null>(null);
-  const [providerTestResults, setProviderTestResults] = useState<
-    Record<string, { ok: boolean; message: string }>
-  >({});
-  const [providerBusy, setProviderBusy] = useState(false);
 
   // Developer plugin scaffold state
   const [pluginId, setPluginId] = useState("");
@@ -260,11 +215,6 @@ export function SettingsPage({
   const { data: speakerConfigsData } = useQuery({
     queryKey: ["speaker-configs"],
     queryFn: api.getSpeakerConfigs,
-  });
-
-  const { data: cacheData, isLoading: cacheLoading } = useQuery({
-    queryKey: ["models-status"],
-    queryFn: api.getModelsStatus,
   });
 
   const { data: pronunciationsData } = useQuery({
@@ -390,38 +340,11 @@ export function SettingsPage({
     options?: { notifyTitle?: string; entryExtra?: Record<string, unknown> }
   ) => setIntegrationValue(name, key, val, options);
 
-  const providers = providersData?.providers ?? [];
-  const localProviders = providers.filter((p) => p.source !== "api");
-  const apiProviders = providers.filter((p) => p.source === "api");
-  const presets = providersData?.presets ?? [];
-  // Provider list rows: every preset gets a row (Configure when not set
-  // up, Configured + actions once configured); configured providers
-  // without a matching preset (custom endpoints) get their own row too.
-  // The heading count below counts configured providers only.
-  const providerListItems: { preset?: ApiProviderPreset; configured?: ProviderDescriptor }[] = [
-    ...presets
-      .filter((p) => p.id !== "custom_api")
-      .map((preset) => ({
-        preset,
-        configured: apiProviders.find((p) => p.preset === preset.id || p.id === preset.id),
-      })),
-    ...apiProviders
-      .filter(
-        (p) =>
-          !presets.some(
-            (preset) =>
-              preset.id !== "custom_api" && (p.preset === preset.id || p.id === preset.id),
-          ),
-      )
-      .map((configured) => ({ configured })),
-  ];
   const selectedProviderId = String(settingValues.tts_provider || "kokoro");
   const selectedVoiceId = String(settingValues.voice || "af_heart");
 
   const folders = foldersData?.folders ?? [];
   const speakerPresetNames = (speakerConfigsData?.configs ?? []).map((c) => c.name);
-  const voicesInstalled = (cacheData?.kokoro_voices ?? []).filter((v) => v.installed).length;
-  const voicesTotal = cacheData?.kokoro_voices.length ?? 0;
 
   const abs = ((settingValues.integrations as Record<string, Record<string, unknown>> | undefined)
     ?.audiobookshelf ?? {}) as Record<string, unknown>;
@@ -505,17 +428,6 @@ export function SettingsPage({
     } finally {
       setLlmFetching(false);
     }
-  };
-
-  /** Start or cancel the offline model/voice download (shared by the
-   *  Providers section and the search-result tool form). */
-  const toggleModelDownload = async () => {
-    if (cacheData?.downloading) {
-      await api.cancelModelDownload();
-    } else {
-      await api.startModelDownload();
-    }
-    await queryClient.invalidateQueries({ queryKey: ["models-status"] });
   };
 
   const linkBookFolder = async (path: string) => {
@@ -670,49 +582,6 @@ export function SettingsPage({
         </div>
       );
     }
-    if (entry.id === "custom:voice-engines-models") {
-      return (
-        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
-          {heading}
-          {cacheData && (
-            <p className="text-[11px] text-[var(--c-ink-3)]">
-              {voicesInstalled} of {voicesTotal} Kokoro voices installed
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            {localProviders
-              .filter((prov) => prov.id !== "kokoro")
-              .map((prov) => (
-                <Button key={prov.id} size="sm" variant="secondary" onClick={() => setSettingsProvider(prov)}>
-                  {formatProviderName(prov)} settings
-                </Button>
-              ))}
-            {cacheData?.downloading ? (
-              <Button size="sm" variant="danger" onClick={() => void toggleModelDownload()}>
-                <Square className="h-3.5 w-3.5" />
-                Cancel download
-              </Button>
-            ) : (
-              <Button size="sm" variant="secondary" onClick={() => void toggleModelDownload()}>
-                <Download className="h-3.5 w-3.5" />
-                Download all missing
-              </Button>
-            )}
-          </div>
-        </div>
-      );
-    }
-    if (entry.id === "custom:api-providers") {
-      return (
-        <div key={entry.id} className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
-          {heading}
-          <Button size="sm" variant="secondary" className="shrink-0" onClick={() => { setEditingProvider(null); setConfigurePreset(null); setApiModalOpen(true); }}>
-            <Plus className="h-3.5 w-3.5" />
-            Add API Provider
-          </Button>
-        </div>
-      );
-    }
     if (entry.id === "custom:book-folders") {
       return (
         <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
@@ -805,6 +674,10 @@ export function SettingsPage({
     caps !== undefined &&
     settingValues.disable_kokoro_internet !== undefined &&
     offlineDraft !== offlineActive;
+
+  if (searchParams.get("section") === "providers") {
+    return <Navigate to="/models" replace />;
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
@@ -1399,331 +1272,6 @@ export function SettingsPage({
                 </div>
               )}
 
-              {/* Providers & APIs */}
-              {activeSection === "providers" && (
-                <div className="space-y-6">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs text-[var(--c-ink-2)]">
-                      Connect OpenAI-compatible voice APIs or manage local offline voice models.
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={providerBusy}
-                        onClick={async () => {
-                          setProviderBusy(true);
-                          try {
-                            await api.reloadProviders();
-                            await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                            success("Reloaded providers.");
-                          } finally {
-                            setProviderBusy(false);
-                          }
-                        }}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Reload
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="accent"
-                        onClick={() => {
-                          setEditingProvider(null);
-                          setConfigurePreset(null);
-                          setApiModalOpen(true);
-                        }}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Add Custom Provider
-                      </Button>
-                    </div>
-                  </div>
-
-                  <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-                    Privacy notice: Cloud API providers receive your book&apos;s text (in
-                    chunks) and your API key every time you synthesize with them, and may
-                    log or retain that text under their own privacy policy. Local servers
-                    (for example a Kokoro-FastAPI or Speaches instance on your own machine
-                    or LAN) keep the text inside your network. Built-in offline engines
-                    never send book text anywhere; downloading their models or voices
-                    contacts Hugging Face with only the model names (no book text).
-                  </p>
-
-                  {/* API Providers: same single-column hairline list design
-                      as Local Voice Engines below. Every preset gets a row
-                      (Configure while unconfigured); configured ones show a
-                      green icon once configured. The count counts configured only. */}
-                  <div className="space-y-2.5">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-                      API Providers ({apiProviders.length})
-                    </h3>
-                    <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-                      {providerListItems.map((item) => {
-                        const configured = item.configured;
-                        const preset = item.preset;
-                        const title = configured?.name || preset?.name || "API Provider";
-                        const description = configured?.description || preset?.description || "";
-                        const testResult = configured
-                          ? providerTestResults[configured.id]
-                          : undefined;
-                        return (
-                          <div
-                            key={configured?.id || preset?.id || title}
-                            className="flex items-start justify-between gap-4 py-3"
-                          >
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Cloud
-                                  className={cn(
-                                    "h-4 w-4 shrink-0",
-                                    configured ? "text-emerald-500" : "text-[var(--c-accent)]",
-                                  )}
-                                />
-                                <span className="text-sm font-medium text-[var(--c-ink)]">
-                                  {title}
-                                </span>
-                                {configured && (
-                                  <span className="text-xs text-[var(--c-ink-3)]">
-                                    {configured.voices.length} voices
-                                  </span>
-                                )}
-                              </div>
-                              {description && (
-                                <p className="text-xs text-[var(--c-ink-2)]">{description}</p>
-                              )}
-                              {testResult && !testResult.ok && (
-                                <p className="text-xs text-red-500">{testResult.message}</p>
-                              )}
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                              {!configured && preset && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => {
-                                    setEditingProvider(null);
-                                    setConfigurePreset(preset);
-                                    setApiModalOpen(true);
-                                  }}
-                                >
-                                  <SettingsIcon className="h-3.5 w-3.5" />
-                                  Configure
-                                </Button>
-                              )}
-                              {configured && (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    disabled={testingId === configured.id}
-                                    onClick={async () => {
-                                      setTestingId(configured.id);
-                                      try {
-                                        const res = await api.testApiProvider({
-                                          provider_id: configured.id,
-                                          base_url: configured.base_url || "",
-                                          adapter: configured.adapter,
-                                          preset: configured.preset,
-                                          use_saved_key: true,
-                                        });
-                                        setProviderTestResults((prev) => ({
-                                          ...prev,
-                                          [configured.id]: { ok: res.ok, message: res.message },
-                                        }));
-                                        if (res.ok) success(`${configured.name}: ${res.message}`);
-                                        else toastError(`${configured.name}: ${res.message}`);
-                                      } finally {
-                                        setTestingId(null);
-                                      }
-                                    }}
-                                  >
-                                    <PlugZap className="h-3.5 w-3.5" />
-                                    {testingId === configured.id ? "Testing..." : "Test"}
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    aria-label={`Edit ${configured.name}`}
-                                    title="Edit provider"
-                                    onClick={() => {
-                                      setConfigurePreset(null);
-                                      setEditingProvider(configured);
-                                      setApiModalOpen(true);
-                                    }}
-                                  >
-                                    <SettingsIcon className="h-3.5 w-3.5" />
-                                    Edit
-                                  </Button>
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove ${configured.name}`}
-                                    title="Remove API provider"
-                                    onClick={async () => {
-                                      await confirm({
-                                        title: `Remove "${configured.name}"?`,
-                                        description:
-                                          "This API provider and its saved connection settings will be removed.",
-                                        confirmLabel: "Remove Provider",
-                                        destructive: true,
-                                        onConfirm: async () => {
-                                          await api.deleteApiProvider(configured.id);
-                                          await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                                          success(`Removed ${configured.name}.`);
-                                        },
-                                      });
-                                    }}
-                                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 ds-focus"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Local Voice Engines (Single-column hairline list) */}
-                  <div className="space-y-2.5">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-                      Local Voice Engines ({localProviders.length})
-                    </h3>
-                    <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-                      {localProviders.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-start justify-between gap-4 py-3"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <Cpu className="h-4 w-4 shrink-0 text-emerald-500" />
-                              <span className="text-sm font-medium text-[var(--c-ink)]">
-                                {formatProviderName(p)}
-                              </span>
-                              <span className="text-xs text-[var(--c-ink-3)]">
-                                {p.voices.length} voices
-                              </span>
-                            </div>
-                            <p className="text-xs text-[var(--c-ink-2)]">{p.description}</p>
-                          </div>
-                          {p.id !== "kokoro" && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setSettingsProvider(p)}
-                            aria-label={`${formatProviderName(p)} settings`}
-                            title={`${formatProviderName(p)} settings`}
-                          >
-                            <SettingsIcon className="h-3.5 w-3.5" />
-                            Settings
-                          </Button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Offline Model & Language Cache */}
-                  <div className="border-t border-[var(--c-border)] pt-5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold">Offline Model &amp; Voice Cache</h3>
-                        <p className="text-xs text-[var(--c-ink-2)]">
-                          Pre-download Kokoro weights, voices, and spaCy models for offline use.
-                        </p>
-                      </div>
-                      {cacheData?.downloading ? (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => void toggleModelDownload()}
-                        >
-                          <Square className="h-3.5 w-3.5" />
-                          Cancel
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => void toggleModelDownload()}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Download All Missing
-                        </Button>
-                      )}
-                    </div>
-
-                    {modelNotice && (
-                      <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 space-y-1.5">
-                        <div className="flex justify-between text-xs">
-                          <span>{modelNotice.message}</span>
-                          <Badge>{modelNotice.status}</Badge>
-                        </div>
-                        {modelNotice.progress !== null && (
-                          <ProgressBar value={modelNotice.progress} accent />
-                        )}
-                      </div>
-                    )}
-
-                    {!cacheLoading && cacheData && (
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
-                        <div className="space-y-2">
-                          <div className="font-medium">Kokoro Core Files</div>
-                          <div className="overflow-hidden divide-y divide-[var(--c-border)] rounded-md border border-[var(--c-border)]">
-                            {cacheData.kokoro_model.map((item) => (
-                              <div key={item.id} className="flex items-center justify-between px-3 py-2">
-                                <span className="font-mono">{item.label}</span>
-                                {item.installed ? (
-                                  <Badge tone="success">
-                                    <CheckCircle2 className="h-3 w-3" /> Cached
-                                  </Badge>
-                                ) : (
-                                  <Badge>
-                                    <CircleDashed className="h-3 w-3" /> Missing
-                                  </Badge>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                          <div className="space-y-1 pt-1">
-                            <div className="flex justify-between">
-                              <span>
-                                Voices ({voicesInstalled}/{voicesTotal})
-                              </span>
-                            </div>
-                            <ProgressBar
-                              value={voicesTotal > 0 ? voicesInstalled / voicesTotal : 0}
-                            />
-                          </div>
-                        </div>
-
-                        <div className="space-y-2">
-                          <div className="font-medium">spaCy Language Models</div>
-                          <div className="max-h-48 overflow-y-auto space-y-1">
-                            {cacheData.spacy_models.map((item) => (
-                              <div
-                                key={item.id}
-                                className="flex items-center justify-between rounded-md border border-[var(--c-border)] px-3 py-1.5"
-                              >
-                                <span className="font-mono">{item.label}</span>
-                                {item.installed ? (
-                                  <Badge tone="success">Installed</Badge>
-                                ) : (
-                                  <Badge>Missing</Badge>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
               {/* Pronunciations */}
               {activeSection === "pronunciations" && (
                 <div className="space-y-5">
@@ -2105,24 +1653,20 @@ export function SettingsPage({
             reviewLicense.acceptanceKey,
           )
         }
-        onClose={() => setReviewLicense(null)}
-      />
-
-      <ApiProviderModal
-        open={apiModalOpen}
-        onClose={() => setApiModalOpen(false)}
-        presets={presets}
-        editingProvider={editingProvider}
-        configurePreset={configurePreset}
-        onSaved={() => {
-          success("API provider configuration saved.");
+        onClose={() => {
+          setReviewLicense(null);
         }}
-      />
-
-      <ProviderSettingsModal
-        open={settingsProvider !== null}
-        provider={settingsProvider}
-        onClose={() => setSettingsProvider(null)}
+        onAccept={() => {
+          if (!reviewLicense) return;
+          const next = Array.from(
+            new Set([
+              ...acceptedLicenseKeys(settingValues.accepted_engine_licenses),
+              reviewLicense.acceptanceKey,
+            ]),
+          );
+          void setSetting("accepted_engine_licenses", next, { notify: false });
+          setReviewLicense(null);
+        }}
       />
     </div>
   );

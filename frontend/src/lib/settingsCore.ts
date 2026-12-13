@@ -107,6 +107,10 @@ export function validateSettingValue(
     }
     case "list":
       return Array.isArray(value) ? null : `${label} must be a list.`;
+    case "dict":
+      return typeof value === "object" && value !== null && !Array.isArray(value)
+        ? null
+        : `${label} must be an object.`;
     default:
       return null;
   }

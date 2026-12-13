@@ -112,7 +112,10 @@ test("voiceUtils groups voices under providers and filters by search, language, 
 
   const frenchOnly = groupAndFilterVoices(SAMPLE_PROVIDERS, { language: "fr" }, favs, profiles);
   assert.equal(frenchOnly.length, 1);
-  assert.equal(frenchOnly[0].voices[0].id, "ff_siwis");
+  assert.deepEqual(
+    frenchOnly[0].voices.map((v) => v.id),
+    ["profile:Warm Duo", "ff_siwis"]
+  );
 
   const langs = extractAvailableLanguages(SAMPLE_PROVIDERS);
   assert.ok(langs.some((l) => l.code.startsWith("en")));

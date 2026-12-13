@@ -3,6 +3,10 @@ import type {
   ApiProviderTestResponse,
   BookFolderInfo,
   Capabilities,
+  ClonedVoiceRecord,
+  ClonedVoicesResponse,
+  DesignedVoiceRecord,
+  DesignSchemaResponse,
   DraftDTO,
   EphemeralSessionManifest,
   FolderBookItem,
@@ -12,6 +16,7 @@ import type {
   JobDTO,
   JobEventDTO,
   LibraryBooksResponse,
+  ModelsCatalogResponse,
   ModelsStatusResponse,
   PlaybackProgressItem,
   PlaybackProgressResponse,
@@ -336,6 +341,7 @@ export const api = {
     tts_model?: string;
     supertonic_total_steps?: number;
     max_seconds?: number;
+    instruct?: string;
   }) =>
     apiBlob("/api/voices/preview", {
       method: "POST",
@@ -431,13 +437,142 @@ export const api = {
 
   // Models
   getModelsStatus: () => apiFetch<ModelsStatusResponse>("/api/models/status"),
+  getModelsCatalog: () => apiFetch<ModelsCatalogResponse>("/api/models/catalog"),
   startModelDownload: (categories?: string[]) =>
     apiFetch<{ started: boolean; downloading: boolean }>("/api/models/download", {
       method: "POST",
       body: JSON.stringify({ categories: categories ?? null }),
     }),
+  installModelById: (modelId: string) =>
+    apiFetch<{
+      ok: boolean;
+      started: boolean;
+      model_id: string;
+      downloading: boolean;
+      installing?: boolean;
+      active_model_id?: string | null;
+      message: string;
+    }>(
+      `/api/models/${encodeURIComponent(modelId)}/install`,
+      { method: "POST" }
+    ),
+  installSpacyModel: (modelName: string) =>
+    apiFetch<{
+      ok: boolean;
+      started: boolean;
+      model_id: string;
+      active_model_id?: string | null;
+      message: string;
+    }>(
+      `/api/models/spacy/${encodeURIComponent(modelName)}/install`,
+      { method: "POST" }
+    ),
+  deleteSpacyModel: (modelName: string) =>
+    apiFetch<{ deleted: boolean; model_id: string }>(
+      `/api/models/spacy/${encodeURIComponent(modelName)}`,
+      { method: "DELETE" }
+    ),
+  downloadModelById: (modelId: string) =>
+    apiFetch<{ started: boolean; model_id: string; downloading: boolean }>(
+      `/api/models/${encodeURIComponent(modelId)}/download`,
+      { method: "POST" }
+    ),
+  deleteModelById: (modelId: string) =>
+    apiFetch<{ deleted: boolean; model_id: string }>(
+      `/api/models/${encodeURIComponent(modelId)}`,
+      { method: "DELETE" }
+    ),
+  installEngineRuntime: (engineId: string) =>
+    apiFetch<{
+      ok: boolean;
+      started?: boolean;
+      installing?: boolean;
+      engine_id: string;
+      message: string;
+    }>(
+      `/api/models/engines/${encodeURIComponent(engineId)}/install`,
+      { method: "POST" }
+    ),
   cancelModelDownload: () =>
     apiFetch<{ cancelled: boolean }>("/api/models/download/cancel", { method: "POST" }),
+  addCustomModel: (payload: {
+    engine_id: string;
+    name: string;
+    source: "huggingface" | "local";
+    repo_id?: string;
+    filename?: string;
+    revision?: string;
+    local_path?: string;
+    quality_notes?: string;
+    license_name?: string;
+    install_now?: boolean;
+  }) =>
+    apiFetch<{
+      model: { id: string; engine_id: string; name: string; source: string };
+      started: boolean;
+    }>("/api/models/custom", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteCustomModel: (modelId: string) =>
+    apiFetch<{ deleted: boolean; model_id: string }>(
+      `/api/models/custom/${encodeURIComponent(modelId)}`,
+      { method: "DELETE" }
+    ),
+  setActiveEngineModel: (engineId: string, modelId: string) =>
+    apiFetch<{
+      ok: boolean;
+      engine_id: string;
+      model_id: string;
+      active_models: Record<string, string>;
+    }>(
+      `/api/models/engines/${encodeURIComponent(engineId)}/active`,
+      { method: "PUT", body: JSON.stringify({ model_id: modelId }) }
+    ),
+
+  // Cloned reference voices
+  getClonedVoices: () => apiFetch<ClonedVoicesResponse>("/api/voices/clones"),
+  createClonedVoice: (form: FormData) =>
+    apiFetch<{ voice: ClonedVoiceRecord; voices: ClonedVoiceRecord[] }>("/api/voices/clones", {
+      method: "POST",
+      body: form,
+    }),
+  updateClonedVoice: (voiceId: string, payload: { name?: string; transcript?: string }) =>
+    apiFetch<{ voice: ClonedVoiceRecord; voices: ClonedVoiceRecord[] }>(
+      `/api/voices/clones/${encodeURIComponent(voiceId)}`,
+      { method: "PUT", body: JSON.stringify(payload) }
+    ),
+  deleteClonedVoice: (voiceId: string) =>
+    apiFetch<{ deleted: boolean; voices: ClonedVoiceRecord[] }>(
+      `/api/voices/clones/${encodeURIComponent(voiceId)}`,
+      { method: "DELETE" }
+    ),
+
+  // Designed voices
+  getDesignSchema: () => apiFetch<DesignSchemaResponse>("/api/voices/designed/schema"),
+  getDesignedVoices: (providerId?: string) =>
+    apiFetch<{ voices: DesignedVoiceRecord[] }>(
+      providerId
+        ? `/api/voices/designed?provider_id=${encodeURIComponent(providerId)}`
+        : "/api/voices/designed"
+    ),
+  saveDesignedVoice: (payload: {
+    provider_id: string;
+    name: string;
+    instruct: string;
+    language_mode?: string;
+    attributes?: Record<string, string>;
+    voice_id?: string;
+  }) =>
+    apiFetch<{ voice: DesignedVoiceRecord; voices: DesignedVoiceRecord[] }>("/api/voices/designed", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteDesignedVoice: (voiceId: string) =>
+    apiFetch<{ deleted: boolean; voices: DesignedVoiceRecord[] }>(
+      `/api/voices/designed/${encodeURIComponent(voiceId)}`,
+      { method: "DELETE" }
+    ),
 
   // Settings
   getSettings: () => apiFetch<{ settings: Record<string, unknown> }>("/api/settings"),

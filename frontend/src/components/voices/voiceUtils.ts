@@ -37,18 +37,6 @@ export interface VoiceFilterOptions {
   modelByProvider?: Record<string, string>;
 }
 
-const KOKORO_CODE_TO_ISO: Record<string, { code: string; label: string }> = {
-  a: { code: "en-US", label: "American English" },
-  b: { code: "en-GB", label: "British English" },
-  e: { code: "es", label: "Spanish" },
-  f: { code: "fr", label: "French" },
-  h: { code: "hi", label: "Hindi" },
-  i: { code: "it", label: "Italian" },
-  j: { code: "ja", label: "Japanese" },
-  p: { code: "pt-BR", label: "Brazilian Portuguese" },
-  z: { code: "zh", label: "Mandarin Chinese" },
-};
-
 /**
  * True when a provider descriptor describes a user-configured API
  * provider rather than a built-in local engine.
@@ -90,16 +78,6 @@ export function deriveAccentLabel(voice: VoiceCatalogItem): string {
 }
 
 /**
- * Resolve a stored profile language (legacy Kokoro letter or ISO code) to ISO + label.
- */
-export function resolveProfileLanguageInfo(rawLang?: string): { code: string; label: string } {
-  const cleaned = (rawLang || "en-US").trim();
-  const mapped = KOKORO_CODE_TO_ISO[cleaned.toLowerCase()];
-  if (mapped) return mapped;
-  return { code: cleaned || "en-US", label: cleaned || "American English" };
-}
-
-/**
  * Build a Kokoro weighted formula string from `[voiceId, weight]` entries.
  */
 export function buildKokoroFormula(entries: [string, number][]): string {
@@ -136,19 +114,21 @@ export function voiceMatchesLanguage(voice: VoiceCatalogItem, langFilter: string
 
 /**
  * Build enriched custom Kokoro voice profile items from stored profiles.
+ * Custom mixes ignore any stored language in the web UI and inherit the
+ * provider's supported language set for filtering.
  */
 export function buildKokoroProfileItems(
   profiles: Record<string, KokoroProfileEntry>,
   favoriteKeys: ReadonlySet<string>,
   displayName: string,
-  modelId: string
+  modelId: string,
+  supportedLanguageCodes: string[] = []
 ): EnrichedVoiceItem[] {
   return Object.entries(profiles)
     .filter(([, entry]) => (entry.provider || "kokoro").toLowerCase() === "kokoro")
     .map(([name, entry]) => {
       const pairs = Array.isArray(entry.voices) ? entry.voices : [];
       const formula = buildKokoroFormula(pairs);
-      const langInfo = resolveProfileLanguageInfo(entry.language);
       const voiceId = `profile:${name}`;
       const key = makeVoiceKey("kokoro", voiceId);
       const summary = pairs
@@ -158,8 +138,9 @@ export function buildKokoroProfileItems(
       return {
         id: voiceId,
         display_name: name,
-        language: langInfo.code,
-        language_label: langInfo.label,
+        language: "",
+        language_label: "",
+        ...(supportedLanguageCodes.length > 0 ? { languages: supportedLanguageCodes } : {}),
         gender: "Mixed",
         tags: ["custom", "profile", "kokoro", summary],
         key,
@@ -167,7 +148,7 @@ export function buildKokoroProfileItems(
         providerName: displayName,
         providerKind: "local",
         modelId,
-        accentLabel: `${langInfo.label} · ${pairs.length} ${pairs.length === 1 ? "voice" : "voices"}`,
+        accentLabel: `${pairs.length} ${pairs.length === 1 ? "voice" : "voices"}`,
         isFavorite: favoriteKeys.has(key),
         isProfile: true,
         profileName: name,
@@ -230,9 +211,24 @@ export function groupAndFilterVoices(
       };
     });
 
+    const kokoroSupportedCodes =
+      provider.id === "kokoro"
+        ? Array.from(
+            new Set([
+              ...(provider.supported_languages ?? []).map((l) => l.code).filter(Boolean),
+              ...rawVoices.map((v) => v.language).filter(Boolean),
+            ])
+          )
+        : [];
     const profileItems =
       provider.id === "kokoro"
-        ? buildKokoroProfileItems(kokoroProfiles, favoriteKeys, displayName, modelId)
+        ? buildKokoroProfileItems(
+            kokoroProfiles,
+            favoriteKeys,
+            displayName,
+            modelId,
+            kokoroSupportedCodes
+          )
         : [];
 
     const combinedItems = [...profileItems, ...baseItems];

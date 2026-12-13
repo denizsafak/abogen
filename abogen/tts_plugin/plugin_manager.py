@@ -143,6 +143,7 @@ class PluginManager:
 
         if plugins_dir is None:
             self._discover_api_providers()
+            self._discover_manifest_models()
 
         self._loaded = True
 
@@ -171,6 +172,39 @@ class PluginManager:
                 }
         except Exception as exc:
             _log.warning("Failed to load API providers: %s", exc)
+
+    def _discover_manifest_models(self) -> None:
+        """Register validated drop-in manifest models from `<models_dir>/manifests`."""
+        try:
+            from abogen.tts_plugin.model_runtime import (
+                ManifestModelRegistry,
+                build_plugin_manifest,
+            )
+
+            registry = ManifestModelRegistry()
+            discovery = registry.discover()
+            for err in discovery.errors:
+                self._load_errors.append(
+                    {
+                        "dir": str(err.get("file", "")),
+                        "name": Path(str(err.get("file", ""))).name,
+                        "source": "manifest",
+                        "error": str(err.get("error", "Invalid manifest")),
+                    }
+                )
+            for item in discovery.manifests:
+                plugin_id = f"manifest:{item.id}"
+                if plugin_id in self._plugins:
+                    continue
+                self._plugins[plugin_id] = {
+                    "manifest": build_plugin_manifest(item),
+                    "create_engine": registry.create_engine_factory(item),
+                    "module": None,
+                    "source": "manifest",
+                    "path": str(registry.manifests_dir),
+                }
+        except Exception as exc:
+            _log.debug("Failed to discover manifest models: %s", exc)
 
     def reload(self, plugins_dir: Optional[str] = None) -> None:
         """Dispose cached engines and re-scan plugin directories."""

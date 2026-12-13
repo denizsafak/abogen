@@ -15,7 +15,13 @@ import { KokoroVoiceMixerModal } from "./KokoroVoiceMixerModal";
 import { ProviderSettingsModal } from "./ProviderSettingsModal";
 import { EngineLicenseAcceptanceModal } from "./EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "./VoiceCatalog";
-import type { EnrichedVoiceItem, KokoroProfileEntry } from "./voiceUtils";
+import { VoiceClonerModal } from "./VoiceClonerModal";
+import { VoiceDesignerModal } from "./VoiceDesignerModal";
+import {
+  makeVoiceKey,
+  type EnrichedVoiceItem,
+  type KokoroProfileEntry,
+} from "./voiceUtils";
 
 export interface VoicePickerModalProps {
   open: boolean;
@@ -55,6 +61,8 @@ export function VoicePickerModal({
   const queryClient = useQueryClient();
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixerProfileName, setMixerProfileName] = useState<string | null>(null);
+  const [clonerProvider, setClonerProvider] = useState<ProviderDescriptor | null>(null);
+  const [designerProvider, setDesignerProvider] = useState<ProviderDescriptor | null>(null);
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [apiModalProvider, setApiModalProvider] = useState<ProviderDescriptor | null>(null);
   const [apiModalOpen, setApiModalOpen] = useState(false);
@@ -154,6 +162,8 @@ export function VoicePickerModal({
             setMixerProfileName(name ?? null);
             setMixerOpen(true);
           }}
+          onOpenVoiceCloner={(prov) => setClonerProvider(prov)}
+          onOpenVoiceDesigner={(prov) => setDesignerProvider(prov)}
           onConfigureProvider={handleConfigureProvider}
         />
       </Modal>
@@ -200,6 +210,54 @@ export function VoicePickerModal({
         open={settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}
+      />
+
+      <VoiceClonerModal
+        open={clonerProvider !== null}
+        provider={clonerProvider}
+        onClose={() => setClonerProvider(null)}
+        onUseVoice={(voiceId, displayName) => {
+          if (!clonerProvider) return;
+          handleSelect({
+            id: voiceId,
+            key: makeVoiceKey(clonerProvider.id, voiceId),
+            display_name: displayName,
+            gender: "neutral",
+            language: "en-US",
+            language_label: "English (US)",
+            providerId: clonerProvider.id,
+            providerName: clonerProvider.name,
+            providerKind:
+              clonerProvider.kind === "openai-compatible" ? "openai-compatible" : "local",
+            modelId: clonerProvider.default_model || "",
+            accentLabel: "",
+            isFavorite: false,
+          });
+        }}
+      />
+
+      <VoiceDesignerModal
+        open={designerProvider !== null}
+        provider={designerProvider}
+        onClose={() => setDesignerProvider(null)}
+        onUseVoice={(voiceId, displayName) => {
+          if (!designerProvider) return;
+          handleSelect({
+            id: voiceId,
+            key: makeVoiceKey(designerProvider.id, voiceId),
+            display_name: displayName,
+            gender: "neutral",
+            language: "en-US",
+            language_label: "English (US)",
+            providerId: designerProvider.id,
+            providerName: designerProvider.name,
+            providerKind:
+              designerProvider.kind === "openai-compatible" ? "openai-compatible" : "local",
+            modelId: designerProvider.default_model || "",
+            accentLabel: "",
+            isFavorite: false,
+          });
+        }}
       />
 
       <ApiProviderModal

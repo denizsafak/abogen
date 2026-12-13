@@ -62,7 +62,7 @@ class TestRegistry:
         assert len(keys) == len(set(keys))
 
     def test_all_settings_have_valid_type(self):
-        valid_types = {bool, int, float, str, list}
+        valid_types = {bool, int, float, str, list, dict}
         for s in SETTINGS_REGISTRY:
             assert s.type_ in valid_types, f"{s.key} has invalid type {s.type_}"
 

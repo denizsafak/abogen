@@ -289,6 +289,21 @@ def create_pipeline(
 
     manager = get_plugin_manager()
 
+    effective_model_id = (model or "").strip()
+    if not effective_model_id:
+        try:
+            from abogen.domain.settings_core import load_settings
+
+            saved_models = load_settings().get("engine_models") or {}
+            if isinstance(saved_models, dict):
+                effective_model_id = str(saved_models.get(plugin_id) or "").strip()
+        except Exception:
+            effective_model_id = ""
+
+    from abogen.application.model_manager import resolve_model_target
+
+    resolved_model, resolved_path = resolve_model_target(plugin_id, effective_model_id or None)
+
     ctx = HostContext(
         config_dir=Path(tempfile.gettempdir()),
         logger=logging.getLogger(f"abogen.pipeline.{plugin_id}"),
@@ -298,7 +313,7 @@ def create_pipeline(
         })(),
     )
 
-    config = EngineConfig(device=device, language=language, model=model)
+    config = EngineConfig(device=device, language=language, model=resolved_model)
 
-    engine = manager.create_engine(plugin_id, context=ctx, model_path=None, config=config)
+    engine = manager.create_engine(plugin_id, context=ctx, model_path=resolved_path, config=config)
     return Pipeline(engine)

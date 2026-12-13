@@ -1,15 +1,21 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2 } from "lucide-react";
+import { Mic, Plus, Trash2 } from "lucide-react";
 import { api, type ProviderDescriptor } from "../api/client";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { Button, Input, UnderlineTabs, useDialog } from "../components/ui";
+import { Badge, Button, Input, PageHeader, UnderlineTabs, useDialog } from "../components/ui";
 import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "../components/voices/VoiceCatalog";
-import type { EnrichedVoiceItem, KokoroProfileEntry } from "../components/voices/voiceUtils";
+import { VoiceClonerModal } from "../components/voices/VoiceClonerModal";
+import { VoiceDesignerModal } from "../components/voices/VoiceDesignerModal";
+import {
+  makeVoiceKey,
+  type EnrichedVoiceItem,
+  type KokoroProfileEntry,
+} from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
 import {
   acceptedLicenseKeys,
@@ -19,7 +25,7 @@ import {
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
-type VoicesTab = "catalog" | "cast";
+type VoicesTab = "catalog" | "cast" | "clones";
 
 /**
  * Voices workspace powered by the unified flat VoiceCatalog component,
@@ -39,6 +45,9 @@ export function VoicesPage() {
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
   const [mixerOpen, setMixerOpen] = useState(false);
+  const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [clonerProvider, setClonerProvider] = useState<ProviderDescriptor | null>(null);
+  const [designerProvider, setDesignerProvider] = useState<ProviderDescriptor | null>(null);
   const [mixerProfileName, setMixerProfileName] = useState<string | null>(null);
   const [pendingLicense, setPendingLicense] = useState<EngineLicenseInfo | null>(null);
   const [pendingVoice, setPendingVoice] = useState<EnrichedVoiceItem | null>(null);
@@ -71,6 +80,11 @@ export function VoicesPage() {
   const { data: speakerConfigsData } = useQuery({
     queryKey: ["speaker-configs"],
     queryFn: api.getSpeakerConfigs,
+  });
+
+  const { data: clonesData } = useQuery({
+    queryKey: ["cloned-voices"],
+    queryFn: api.getClonedVoices,
   });
 
   const providers = providersData?.providers ?? [];
@@ -163,35 +177,45 @@ export function VoicesPage() {
   return (
     <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
       {/* Header + Add API Provider + Sample Sentence */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
-            {STRINGS.voices.title}
-          </h1>
-          <p className="text-sm text-[var(--c-ink-2)]">{STRINGS.voices.subtitle}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            value={sampleText}
-            onChange={(e) => setSampleText(e.target.value)}
-            placeholder={STRINGS.voices.samplePlaceholder}
-            aria-label="Preview sample sentence"
-            className="h-9 w-64 max-w-full"
-          />
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              setEditingProvider(null);
-              setApiModalOpen(true);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {STRINGS.voices.addApiProvider}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title={STRINGS.voices.title}
+        subtitle={STRINGS.voices.subtitle}
+        actions={
+          <>
+            <Input
+              value={sampleText}
+              onChange={(e) => setSampleText(e.target.value)}
+              placeholder={STRINGS.voices.samplePlaceholder}
+              aria-label="Preview sample sentence"
+              className="h-9 w-64 max-w-full"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setClonerProvider(
+                  providers.find((p) => p.capabilities?.includes("voice_clone")) ?? null,
+                );
+                setCloneModalOpen(true);
+              }}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              {STRINGS.voices.voiceCloner}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setEditingProvider(null);
+                setApiModalOpen(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {STRINGS.voices.addApiProvider}
+            </Button>
+          </>
+        }
+      />
 
       {/* Subtle Underline Tabs */}
       <UnderlineTabs
@@ -201,6 +225,7 @@ export function VoicesPage() {
         options={[
           { value: "catalog", label: STRINGS.voices.tabCatalog },
           { value: "cast", label: STRINGS.voices.tabCast },
+          { value: "clones", label: `Cloned Voices (${clonesData?.voices.length ?? 0})` },
         ]}
       />
 
@@ -221,6 +246,11 @@ export function VoicesPage() {
             setMixerProfileName(name ?? null);
             setMixerOpen(true);
           }}
+          onOpenVoiceCloner={(prov) => {
+            setClonerProvider(prov);
+            setCloneModalOpen(true);
+          }}
+          onOpenVoiceDesigner={(prov) => setDesignerProvider(prov)}
           onDeleteProfile={(name) => void handleDeleteProfile(name)}
           onConfigureProvider={handleConfigureProvider}
         />
@@ -293,6 +323,109 @@ export function VoicesPage() {
         </div>
       )}
 
+      {tab === "clones" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-3 text-xs text-[var(--c-ink-2)]">
+            <div className="space-y-0.5">
+              <div className="font-medium text-[var(--c-ink)]">Local Reference Voices</div>
+              <div>
+                Stored locally on this machine
+                {clonesData?.storage_dir ? ` (${clonesData.storage_dir})` : ""}. Available automatically
+                in cloning-capable engines such as Pocket TTS, Chatterbox, Qwen3-TTS, and VoxCPM.
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setClonerProvider(
+                  providers.find((p) => p.capabilities?.includes("voice_clone")) ?? null,
+                );
+                setCloneModalOpen(true);
+              }}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              New Reference Voice
+            </Button>
+          </div>
+
+          <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
+            {(clonesData?.voices ?? []).map((clone) => (
+              <div key={clone.id} className="flex items-start justify-between gap-3 py-3 text-sm">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-[var(--c-ink)]">{clone.name}</span>
+                    <Badge className="tabular-nums">{clone.duration_seconds.toFixed(1)}s</Badge>
+                    <Badge className="tabular-nums">{clone.sample_rate} Hz</Badge>
+                    {clone.noise_warning ? (
+                      <Badge tone="warning">Noisy / quiet warning</Badge>
+                    ) : (
+                      <Badge tone="success">Clean clip</Badge>
+                    )}
+                  </div>
+                  {clone.transcript && (
+                    <p className="text-xs text-[var(--c-ink-2)] line-clamp-2">
+                      Transcript: {clone.transcript}
+                    </p>
+                  )}
+                  {clone.noise_warning && (
+                    <p className="text-[11px] text-[var(--c-ink-3)]">{clone.noise_warning}</p>
+                  )}
+                  <div className="text-[11px] font-mono text-[var(--c-ink-3)]">
+                    Voice ID: clone:{clone.id}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`Delete cloned voice ${clone.name}`}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: `Delete cloned voice "${clone.name}"?`,
+                      description:
+                        "This removes the reference audio clip from local disk. Existing audiobooks are untouched.",
+                      confirmLabel: "Delete voice",
+                      destructive: true,
+                    });
+                    if (!ok) return;
+                    try {
+                      await api.deleteClonedVoice(clone.id);
+                      await queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
+                      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+                      success(`Removed cloned voice "${clone.name}".`);
+                    } catch (err) {
+                      toastError(err instanceof Error ? err.message : "Failed to delete cloned voice");
+                    }
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                </Button>
+              </div>
+            ))}
+            {(clonesData?.voices ?? []).length === 0 && (
+              <div className="py-10 text-center space-y-2">
+                <div className="text-xs text-[var(--c-ink-3)]">
+                  No local reference voices saved yet.
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setClonerProvider(
+                      providers.find((p) => p.capabilities?.includes("voice_clone")) ?? null,
+                    );
+                    setCloneModalOpen(true);
+                  }}
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                  Add your first cloned voice
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <KokoroVoiceMixerModal
         open={mixerOpen}
         onClose={() => setMixerOpen(false)}
@@ -337,6 +470,56 @@ export function VoicesPage() {
         open={settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}
+      />
+
+      <VoiceClonerModal
+        open={cloneModalOpen}
+        provider={clonerProvider}
+        onClose={() => setCloneModalOpen(false)}
+        onUseVoice={(voiceId, displayName) => {
+          const prov =
+            clonerProvider ??
+            providers.find((p) => p.capabilities?.includes("voice_clone"));
+          if (!prov) return;
+          void handleUseAsCurrent({
+            id: voiceId,
+            key: makeVoiceKey(prov.id, voiceId),
+            display_name: displayName,
+            gender: "neutral",
+            language: "en-US",
+            language_label: "English (US)",
+            providerId: prov.id,
+            providerName: prov.name,
+            providerKind: prov.kind === "openai-compatible" ? "openai-compatible" : "local",
+            modelId: prov.default_model || "",
+            accentLabel: "",
+            isFavorite: false,
+          });
+        }}
+      />
+
+      <VoiceDesignerModal
+        open={designerProvider !== null}
+        provider={designerProvider}
+        onClose={() => setDesignerProvider(null)}
+        onUseVoice={(voiceId, displayName) => {
+          if (!designerProvider) return;
+          void handleUseAsCurrent({
+            id: voiceId,
+            key: makeVoiceKey(designerProvider.id, voiceId),
+            display_name: displayName,
+            gender: "neutral",
+            language: "en-US",
+            language_label: "English (US)",
+            providerId: designerProvider.id,
+            providerName: designerProvider.name,
+            providerKind:
+              designerProvider.kind === "openai-compatible" ? "openai-compatible" : "local",
+            modelId: designerProvider.default_model || "",
+            accentLabel: "",
+            isFavorite: false,
+          });
+        }}
       />
 
       <ApiProviderModal

@@ -175,6 +175,7 @@ def _validate_capabilities(manifest: PluginManifest) -> list[str]:
         "voice_list",
         "preview",
         "voice_clone",
+        "voice_design",
         "voice_blend",
         "streaming",
         "cancel",

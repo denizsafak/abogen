@@ -161,6 +161,8 @@ share a GPU pass. It must never change segment boundaries, order or tokens.
 
 See [docs/project-structure.md](docs/project-structure.md) for the full layout of the single-core Python backend (`domain/`, `application/`, `infrastructure/`, `tts_plugin/`, `adapters/`) and the modular React frontend (`api/`, `hooks/`, `components/{ui,layout,models,reader,settings}/`, `pages/`).
 
+See [DESIGN.md](DESIGN.md) for Abogen's visual design system (color roles, typography scale, component styles, flat depth rules, and responsive principles) and [docs/design-system.md](docs/design-system.md) for frontend implementation wiring.
+
 
 ## Settings and Licensing Docs
 

@@ -6,11 +6,13 @@ import {
   Cloud,
   Layers,
   Loader2,
+  Mic,
   Pencil,
   Play,
   Search,
   Settings,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Star,
   Trash2,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
+import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { Button, Dropdown, Input, ListRow, SegmentedControl, cn } from "../ui";
@@ -53,6 +56,8 @@ export interface VoiceCatalogProps {
   onSelectVoice?: (voice: EnrichedVoiceItem) => void;
   onToggleFavorite?: (voiceKey: string) => void;
   onOpenVoiceMixer?: (profileName?: string) => void;
+  onOpenVoiceCloner?: (provider: ProviderDescriptor) => void;
+  onOpenVoiceDesigner?: (provider: ProviderDescriptor) => void;
   onDeleteProfile?: (profileName: string) => void;
   onConfigureProvider?: (provider: ProviderDescriptor) => void;
   className?: string;
@@ -78,11 +83,15 @@ export function VoiceCatalog({
   onSelectVoice,
   onToggleFavorite,
   onOpenVoiceMixer,
+  onOpenVoiceCloner,
+  onOpenVoiceDesigner,
   onDeleteProfile,
   onConfigureProvider,
   className,
 }: VoiceCatalogProps) {
   const { error: toastError } = useToast();
+  const { values: settingValues } = useSettings();
+  const appLanguage = String(settingValues.language || "en-US");
   const {
     playingKey,
     loadingKey,
@@ -137,7 +146,9 @@ export function VoiceCatalog({
   // Selected voice is shown by an inset accent outline on its row (see
   // the row classes below); the outline color transitions handle the
   // handover between rows, so no pill exit machinery is needed.
-  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+  // All provider groups start collapsed by default; users expand the ones they want,
+  // or filter/search to reveal matching voices automatically.
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   // Per-provider chosen model for multi-model API providers (the Models
   // dropdown in each group header, using the shared Dropdown component).
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
@@ -206,11 +217,14 @@ export function VoiceCatalog({
     favoritesOnly;
 
   const resolvePreviewLanguage = (voice: EnrichedVoiceItem): string => {
+    if (voice.isProfile) {
+      return appLanguage;
+    }
     if (voice.providerId === "supertonic") {
       if (languageFilter !== "all") return languageFilter;
-      return "en-US";
+      return appLanguage;
     }
-    return voice.language || "en-US";
+    return voice.language || appLanguage;
   };
 
   return (
@@ -324,9 +338,11 @@ export function VoiceCatalog({
         <div className="corner-outer-lg overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] divide-y divide-[var(--c-border)]">
           {groups.map((group) => {
             const pid = group.provider.id;
-            const isExpanded = isFiltering ? true : !collapsedMap[pid];
+            const isExpanded = isFiltering ? true : Boolean(expandedMap[pid]);
             const isApi = group.kind === "openai-compatible";
             const isKokoro = pid === "kokoro";
+            const supportsCloning = Boolean(group.provider.capabilities?.includes("voice_clone"));
+            const supportsDesign = Boolean(group.provider.capabilities?.includes("voice_design"));
 
             return (
               <section key={pid} className="px-4 py-1 sm:px-5">
@@ -335,7 +351,7 @@ export function VoiceCatalog({
                   <button
                     type="button"
                     onClick={() =>
-                      setCollapsedMap((prev) => ({ ...prev, [pid]: !prev[pid] }))
+                      setExpandedMap((prev) => ({ ...prev, [pid]: !prev[pid] }))
                     }
                     aria-expanded={isExpanded}
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
@@ -376,6 +392,34 @@ export function VoiceCatalog({
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
                         <span className="hidden sm:inline">{STRINGS.voices.voiceMixer}</span>
+                      </Button>
+                    )}
+
+                    {supportsDesign && onOpenVoiceDesigner && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onOpenVoiceDesigner(group.provider)}
+                        aria-label={`${group.displayName} ${STRINGS.voices.voiceDesigner}`}
+                        title={`${group.displayName} ${STRINGS.voices.voiceDesigner}`}
+                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                        <span className="hidden sm:inline">{STRINGS.voices.voiceDesigner}</span>
+                      </Button>
+                    )}
+
+                    {supportsCloning && onOpenVoiceCloner && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onOpenVoiceCloner(group.provider)}
+                        aria-label={`${group.displayName} ${STRINGS.voices.voiceCloner}`}
+                        title={`${group.displayName} ${STRINGS.voices.voiceCloner}`}
+                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                      >
+                        <Mic className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                        <span className="hidden sm:inline">{STRINGS.voices.voiceCloner}</span>
                       </Button>
                     )}
 
@@ -510,13 +554,19 @@ export function VoiceCatalog({
                               )}
                             </div>
                             <div className="mt-0.5 flex items-center gap-2 overflow-hidden text-[11.5px] text-[var(--c-ink-3)]">
-                              <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                                <LanguageFlagIcon
-                                  code={v.language}
-                                  label={v.language_label || cleanAccent}
-                                />
-                                <span>{cleanAccent}</span>
-                              </span>
+                              {v.isProfile ? (
+                                <span className="shrink-0 whitespace-nowrap">
+                                  {v.voiceCount ?? 0} {(v.voiceCount ?? 0) === 1 ? "voice" : "voices"}
+                                </span>
+                              ) : (
+                                <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                                  <LanguageFlagIcon
+                                    code={v.language}
+                                    label={v.language_label || cleanAccent}
+                                  />
+                                  <span>{cleanAccent}</span>
+                                </span>
+                              )}
                               {/* Profiles carry gender "Mixed" internally; the
                                   Custom Mix label above already says it. */}
                               {v.gender && !v.isProfile && (

@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from abogen.adapters.http.runtime import AppRuntime
+from abogen.voice_profiles import resolve_web_effective_language
 
 router = APIRouter(prefix="/api/listen-only", tags=["listen-only"])
 
@@ -30,7 +31,7 @@ class CreateListenOnlyRequest(BaseModel):
     tts_provider: str = "kokoro"
     tts_model: str = ""
     voice: str = "af_heart"
-    language: str = "en-US"
+    language: Optional[str] = None
     speed: float = 1.0
     supertonic_total_steps: int = 8
     auto_start: bool = True
@@ -89,6 +90,11 @@ def create_listen_only_session(payload: CreateListenOnlyRequest, request: Reques
     if not chapters_input:
         raise HTTPException(status_code=400, detail="No chapter text provided for Listen Only")
 
+    settings = runtime.settings_service.get_all()
+    effective_language = resolve_web_effective_language(
+        payload.language,
+        settings.get("language"),
+    )
     session = runtime.ephemeral_reader.create_session(
         title=title or "Listen Only",
         author=author,
@@ -96,7 +102,7 @@ def create_listen_only_session(payload: CreateListenOnlyRequest, request: Reques
         tts_provider=payload.tts_provider,
         tts_model=payload.tts_model,
         voice=payload.voice,
-        language=payload.language,
+        language=effective_language,
         speed=payload.speed,
         supertonic_total_steps=payload.supertonic_total_steps,
         auto_start=payload.auto_start,

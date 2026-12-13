@@ -474,6 +474,120 @@ API_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
             {"status": "404 model", "fix": "Unknown Aura voice name. Use a full model-style name such as aura-2-thalia-en."},
         ],
     },
+    "localai": {
+        "id": "localai",
+        "name": "LocalAI (Local)",
+        "description": "Self-hosted OpenAI-compatible LocalAI TTS server (Piper, Bark, Coqui, Kokoro backends)",
+        "base_url": "http://localhost:8080/v1",
+        "env_hint": "",
+        "default_model": "tts-1",
+        "default_voice": "alloy",
+        "models": [
+            {
+                "id": "tts-1",
+                "name": "LocalAI Default TTS",
+                "description": "Run Test & Fetch to load models installed on your LocalAI server",
+            },
+        ],
+        "voices": ["alloy", "echo", "nova"],
+        "adapter": "openai-compatible",
+        "max_chars": 3800,
+        "docs_url": "https://localai.io/features/text-to-audio/",
+        "key_help": "Leave blank unless your LocalAI instance has API_KEY authentication enabled.",
+        "local_note": "Start LocalAI on port 8080 and install a TTS model. If Abogen runs in Docker, use host.docker.internal:8080 or the container service name.",
+        "common_errors": [
+            {"status": "connection", "fix": "Server unreachable: confirm LocalAI is listening on port 8080."},
+            {"status": "404 model", "fix": "Model not installed in LocalAI. Run Test & Fetch to discover loaded models."},
+        ],
+    },
+    "replicate_kokoro": {
+        "id": "replicate_kokoro",
+        "name": "Replicate (Kokoro-82M)",
+        "description": "Cloud Kokoro-82M hosted on Replicate (pay-per-prediction, zero local GPU)",
+        "base_url": "https://api.replicate.com/v1",
+        "env_hint": "REPLICATE_API_TOKEN",
+        "default_model": "jaaari/kokoro-82m:f559560eb822dc509045f3921a1921234918b91739db4bf3daab2169b71c7a13",
+        "default_voice": "af_bella",
+        "models": [
+            {
+                "id": "jaaari/kokoro-82m:f559560eb822dc509045f3921a1921234918b91739db4bf3daab2169b71c7a13",
+                "name": "Kokoro 82M (Replicate)",
+                "description": "Hosted Kokoro-82M prediction model",
+            },
+        ],
+        "voices": [
+            "af_alloy", "af_aoede", "af_bella", "af_jessica", "af_kore", "af_nicole",
+            "af_nova", "af_river", "af_sarah", "af_sky", "am_adam", "am_echo",
+            "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck",
+            "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable",
+            "bm_george", "bm_lewis", "ff_siwis", "hf_alpha", "hf_beta", "hm_omega",
+            "hm_psi", "if_sara", "im_nicola", "jf_alpha", "jf_gongitsune", "jf_nezumi",
+            "jf_tebukuro", "jm_kumo", "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao",
+            "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang",
+        ],
+        "adapter": "replicate",
+        "max_chars": 2500,
+        "docs_url": "https://replicate.com/docs/reference/http",
+        "key_url": "https://replicate.com/account/api-tokens",
+        "key_help": "Paste your Replicate API token (starts with r8_). Predictions are billed per run on Replicate.",
+        "common_errors": [
+            {"status": "401", "fix": "Invalid Replicate API token. Generate one at replicate.com/account/api-tokens."},
+            {"status": "402", "fix": "Replicate billing or credits required for predictions."},
+            {"status": "429", "fix": "Replicate rate limit hit; retries run automatically."},
+        ],
+    },
+    "replicate_chatterbox": {
+        "id": "replicate_chatterbox",
+        "name": "Replicate (Chatterbox Turbo)",
+        "description": "Hosted Resemble AI Chatterbox Turbo on Replicate (pay-per-prediction, zero local VRAM)",
+        "base_url": "https://api.replicate.com/v1",
+        "env_hint": "REPLICATE_API_TOKEN",
+        "default_model": "resemble-ai/chatterbox-turbo",
+        "default_voice": "default",
+        "models": [
+            {
+                "id": "resemble-ai/chatterbox-turbo",
+                "name": "Chatterbox Turbo (Replicate)",
+                "description": "Low-latency hosted Chatterbox Turbo model",
+            },
+        ],
+        "voices": ["default"],
+        "adapter": "replicate",
+        "max_chars": 1200,
+        "docs_url": "https://replicate.com/resemble-ai/chatterbox-turbo",
+        "key_url": "https://replicate.com/account/api-tokens",
+        "key_help": "Paste your Replicate API token (starts with r8_). Text is sent to Replicate for synthesis.",
+        "common_errors": [
+            {"status": "401", "fix": "Invalid Replicate API token."},
+            {"status": "402", "fix": "Replicate billing or credits required."},
+        ],
+    },
+    "breeze_api": {
+        "id": "breeze_api",
+        "name": "BreezeBlue API",
+        "description": "Hosted BreezeBlue TTS-2 API (English/Chinese; commercial outputs require active paid plan)",
+        "base_url": "https://api.breeze.blue/v1",
+        "env_hint": "BREEZE_API_KEY",
+        "default_model": "breeze-tts-2",
+        "default_voice": "default",
+        "models": [
+            {
+                "id": "breeze-tts-2",
+                "name": "Breeze TTS 2",
+                "description": "BreezeBlue hosted speech model",
+            },
+        ],
+        "voices": ["default"],
+        "adapter": "breeze-api",
+        "max_chars": 2000,
+        "docs_url": "https://breezeblue.ai",
+        "key_url": "https://breezeblue.ai",
+        "key_help": "Paste your BreezeBlue API key (sent in the xi-api-key header). Note: commercial outputs require an active paid BreezeBlue subscription at generation time.",
+        "common_errors": [
+            {"status": "401", "fix": "Invalid BreezeBlue API key."},
+            {"status": "402", "fix": "Insufficient BreezeBlue credits or inactive subscription."},
+        ],
+    },
     "custom": {
         "id": "custom_api",
         "name": "Custom OpenAI-Compatible",
@@ -502,6 +616,8 @@ ADAPTER_IDS = (
     "google-ai-studio",
     "cartesia",
     "deepgram",
+    "replicate",
+    "breeze-api",
 )
 
 
@@ -1875,6 +1991,171 @@ class DeepgramAdapter(ApiAdapter):
         return models, voices
 
 
+class ReplicateAdapter(ApiAdapter):
+    """Replicate HTTP predictions API (``Authorization: Bearer``, wait/poll + audio URL)."""
+
+    speed_range = (0.5, 2.0)
+    id = "replicate"
+    default_max_chars = 2500
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/v1",))
+
+    def _headers(self, cfg, *, wait: bool = False) -> Dict[str, str]:
+        headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if wait:
+            headers["Prefer"] = "wait=60"
+        return headers
+
+    def _create_prediction(self, client, cfg, *, model_id: str, input_payload: Dict[str, Any], is_cancelled=None) -> Dict[str, Any]:
+        root = self._root(cfg)
+        if ":" in model_id:
+            _, version = model_id.split(":", 1)
+            url = f"{root}/v1/predictions"
+            body = {"version": version.strip(), "input": input_payload}
+        else:
+            owner_name = model_id.strip().strip("/")
+            url = f"{root}/v1/models/{owner_name}/predictions"
+            body = {"input": input_payload}
+
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg, wait=True), json=body),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        data = resp.json()
+        poll_url = str((data.get("urls") or {}).get("get") or "").strip()
+        deadline = time.monotonic() + max(30.0, float(cfg.timeout or 60.0))
+        while data.get("status") in {"starting", "processing"} and poll_url:
+            if is_cancelled and is_cancelled():
+                raise EngineError("Cancelled")
+            if time.monotonic() > deadline:
+                raise EngineError(f"{cfg.name}: Replicate prediction timed out.")
+            time.sleep(0.8)
+            poll_resp = client.get(poll_url, headers=self._headers(cfg), timeout=min(30.0, float(cfg.timeout or 60.0)))
+            if poll_resp.status_code >= 400:
+                raise EngineError(_friendly_http_error(cfg.name, poll_resp.status_code, poll_resp.text, secret=resolve_secret_value(cfg.api_key)))
+            data = poll_resp.json()
+        if data.get("status") in {"failed", "canceled"}:
+            raise EngineError(f"{cfg.name}: prediction {data.get('status')}: {data.get('error') or 'unknown error'}")
+        return data
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        is_kokoro = "kokoro" in (model_id or "").lower() or cfg.preset == "replicate_kokoro"
+        input_payload: Dict[str, Any] = {"text": text}
+        if is_kokoro:
+            input_payload["voice"] = voice_id or "af_bella"
+            input_payload["speed"] = max(0.5, min(2.0, float(speed)))
+        elif voice_id and voice_id != "default":
+            input_payload["voice"] = voice_id
+
+        pred = self._create_prediction(client, cfg, model_id=model_id, input_payload=input_payload, is_cancelled=is_cancelled)
+        output = pred.get("output")
+        if isinstance(output, list) and output:
+            output = output[0]
+        audio_url = str(output or "").strip()
+        if not audio_url.startswith("http"):
+            raise EngineError(f"{cfg.name}: Replicate prediction returned no downloadable audio URL.")
+        validate_base_url(audio_url)
+        dl_resp = _request_with_retries(
+            lambda: client.get(audio_url, timeout=float(cfg.timeout or 60.0)),
+            is_cancelled=is_cancelled,
+        )
+        if dl_resp.status_code >= 400:
+            raise EngineError(f"{cfg.name}: failed to download Replicate audio (HTTP {dl_resp.status_code}).")
+        return dl_resp.content
+
+    def discover(self, client, cfg, *, timeout):
+        url = f"{self._root(cfg)}/v1/account"
+        resp = client.get(url, headers=self._headers(cfg), timeout=timeout)
+        if resp.status_code >= 400:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                _friendly_http_error(cfg.name or "Replicate", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+            )
+        preset = API_PROVIDER_PRESETS.get(cfg.preset or "replicate_kokoro", API_PROVIDER_PRESETS["replicate_kokoro"])
+        voices = [str(v) for v in preset.get("voices", []) if v]
+        models = [
+            {
+                "id": str(m.get("id")),
+                "name": str(m.get("name") or m.get("id")),
+                "description": str(m.get("description") or ""),
+            }
+            for m in preset.get("models", [])
+            if isinstance(m, Mapping) and m.get("id")
+        ]
+        return models, voices
+
+
+class BreezeApiAdapter(ApiAdapter):
+    """BreezeBlue hosted speech API (``xi-api-key`` auth, ``/v1/text-to-speech/{voice}``)."""
+
+    speed_range = None
+    id = "breeze-api"
+    default_max_chars = 2000
+
+    def _root(self, cfg) -> str:
+        return _strip_path_suffix(cfg.base_url, ("/v1",))
+
+    def _headers(self, cfg) -> Dict[str, str]:
+        headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "audio/*, application/json"}
+        token = resolve_secret_value(cfg.api_key)
+        if token:
+            headers["xi-api-key"] = token
+        return headers
+
+    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+        del speed
+        voice_seg = parse.quote(voice_id or "default", safe="")
+        url = f"{self._root(cfg)}/v1/text-to-speech/{voice_seg}"
+        payload = {"text": text, "model_id": model_id or "breeze-tts-2"}
+        resp = _request_with_retries(
+            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+            is_cancelled=is_cancelled,
+        )
+        if resp.status_code >= 400:
+            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
+        return resp.content
+
+    def discover(self, client, cfg, *, timeout):
+        root = self._root(cfg)
+        headers = {**self._headers(cfg), "Accept": "application/json"}
+        resp = client.get(f"{root}/v1/models", headers=headers, timeout=timeout)
+        if resp.status_code >= 400:
+            raise ApiDiscoveryError(
+                resp.status_code,
+                _friendly_http_error(cfg.name or "BreezeBlue", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+            )
+        models: List[Dict[str, str]] = []
+        try:
+            m_data = resp.json()
+            raw_m = m_data if isinstance(m_data, list) else m_data.get("models", [])
+            for m in raw_m or []:
+                if isinstance(m, Mapping) and m.get("model_id"):
+                    models.append({
+                        "id": str(m["model_id"]),
+                        "name": str(m.get("name") or m["model_id"]),
+                        "description": str(m.get("description") or ""),
+                    })
+        except Exception:
+            pass
+        voices: List[str] = []
+        try:
+            v_resp = client.get(f"{root}/v1/voices", headers=headers, params={"page": 1, "page_size": 100}, timeout=timeout)
+            if v_resp.status_code == 200:
+                v_data = v_resp.json()
+                for item in (v_data.get("voices") or []):
+                    if isinstance(item, Mapping) and item.get("voice_id"):
+                        voices.append(str(item["voice_id"]))
+        except Exception:
+            pass
+        return models, voices or ["default"]
+
+
 _ADAPTERS: Dict[str, ApiAdapter] = {
     "openai-compatible": OpenAICompatibleAdapter(),
     "elevenlabs": ElevenLabsAdapter(),
@@ -1883,6 +2164,8 @@ _ADAPTERS: Dict[str, ApiAdapter] = {
     "google-ai-studio": GoogleAiStudioAdapter(),
     "cartesia": CartesiaAdapter(),
     "deepgram": DeepgramAdapter(),
+    "replicate": ReplicateAdapter(),
+    "breeze-api": BreezeApiAdapter(),
 }
 
 
@@ -1918,6 +2201,10 @@ def _infer_adapter_id(base_url: str, preset: str = "") -> str:
         return "cartesia"
     if "deepgram.com" in host:
         return "deepgram"
+    if "replicate.com" in host:
+        return "replicate"
+    if "breeze.blue" in host:
+        return "breeze-api"
     return "openai-compatible"
 
 

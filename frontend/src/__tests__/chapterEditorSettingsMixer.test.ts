@@ -212,19 +212,34 @@ test("drop box shimmer classes are restored and honour reduced motion", () => {
   assert.match(reduced, /\.abogen-shimmer-sweep\s*\{[^}]*display: none/, "reduced motion hides the sweep");
 });
 
-test("api providers render as a Settings list; the modal configures one provider", () => {
+test("api providers render in ModelsPage; the modal configures one provider", () => {
+  const modelsPage = readSrc("../pages/ModelsPage.tsx");
+  assert.ok(modelsPage.includes("providerListItems"), "ModelsPage builds provider list rows from presets + configured providers");
+  assert.ok(!modelsPage.includes("Not configured"), "unconfigured rows show no status badge");
+  assert.ok(!modelsPage.includes("<Badge>Configured</Badge>"), "configured is plain green text, not a badge container");
+  assert.ok(modelsPage.includes("text-emerald-500"), "configured providers show a green icon (no Configured text)");
+  assert.ok(!modelsPage.includes("Set Default"), "no Set Default action in the API providers list");
+  assert.ok(modelsPage.includes("min-w-0 flex-1"), "description section extends to full width");
+  assert.ok(!modelsPage.includes("api_key_masked"), "no API key preview in the providers list");
+  assert.ok(modelsPage.includes("Configure"), "unconfigured rows offer Configure");
+  assert.ok(modelsPage.includes("divide-y divide-[var(--c-border)]"), "rows use hairline dividers");
+  assert.ok(modelsPage.includes("API Providers ({apiProviders.length})"), "heading count counts configured providers only");
+  assert.ok(modelsPage.includes("configurePreset={configurePreset}"), "row Configure opens the shared modal prefilled");
+  assert.ok(modelsPage.includes("isRowActive"), "Cancel button only renders on the active downloading/installing row");
+  assert.ok(modelsPage.includes("engineGroups"), "ModelsPage groups curated & custom variants under one row per engine");
+  assert.ok(modelsPage.includes("setActiveEngineModel"), "ModelsPage switches active weights per engine");
+  assert.ok(modelsPage.includes("CustomWeightsModal"), "ModelsPage integrates Add Custom Weights modal");
+
+  const customModal = readSrc("../components/models/CustomWeightsModal.tsx");
+  assert.ok(customModal.includes("SegmentedControl"), "CustomWeightsModal uses shared SegmentedControl");
+  assert.ok(customModal.includes("FolderPicker"), "CustomWeightsModal supports local folders via shared FolderPicker");
+
   const settings = readSrc("../pages/SettingsPage.tsx");
-  assert.ok(settings.includes("providerListItems"), "Settings builds provider list rows from presets + configured providers");
-  assert.ok(!settings.includes("Not configured"), "unconfigured rows show no status badge");
-  assert.ok(!settings.includes("<Badge>Configured</Badge>"), "configured is plain green text, not a badge container");
-  assert.ok(settings.includes("text-emerald-500"), "configured providers show a green icon (no Configured text)");
-  assert.ok(!settings.includes("Set Default"), "no Set Default action in the API providers list");
-  assert.ok(settings.includes("min-w-0 flex-1"), "description section extends to full width");
-  assert.ok(!settings.includes("api_key_masked"), "no API key preview in the providers list");
-  assert.ok(settings.includes("Configure"), "unconfigured rows offer Configure");
-  assert.ok(settings.includes("divide-y divide-[var(--c-border)] border-y"), "rows use the Local Voice Engines list design");
-  assert.ok(settings.includes("API Providers ({apiProviders.length})"), "heading count counts configured providers only");
-  assert.ok(settings.includes("configurePreset={configurePreset}"), "row Configure opens the shared modal prefilled");
+  assert.ok(!settings.includes("Offline Model & Voice Cache"), "Settings no longer renders Kokoro cache section");
+  assert.ok(!settings.includes('activeSection === "providers"'), "Settings no longer renders moved providers section");
+
+  const shell = readSrc("../components/layout/AppShell.tsx");
+  assert.ok(shell.includes('to: "/models"'), "left sidebar includes top-level Models nav item");
 
   const modal = readSrc("../components/models/ApiProviderModal.tsx");
   assert.ok(!modal.includes("Quick Templates"), "preset chips are gone from the pop-up");
@@ -317,11 +332,23 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(mixer.includes('bodyLayout="fill"'), "the mixer body never scrolls; panes own their scroll regions");
   assert.ok(mixer.includes('height="h-[90dvh] md:h-[min(40rem,90dvh)]"'), "the fill panel is taller on mobile (90dvh, no 40rem ceiling) and capped on desktop");
   assert.ok(!mixer.includes("90vh"), "no vh units remain in the mixer height (dvh tracks mobile browser chrome)");
-  assert.ok(mixer.includes("mixLangLabel"), "mix rows keep the flag icon (labelled by language)");
-  assert.ok(!mixer.includes("{mixLangLabel} ·"), "mixer rows do not render the language name text");
+  assert.ok(!mixer.includes("mixLangLabel"), "mix rows do not show mix language label");
+  assert.ok(!mixer.includes("KOKORO_LANGUAGES"), "mixer removes mix language selector");
+  assert.ok(!mixer.includes("LanguageSelect"), "mixer header removes language picker");
+  assert.ok(mixer.includes('aria-label="Mixer settings"'), "mixer has Settings icon button next to close X");
+  assert.ok(mixer.includes('title="Mixer Settings"'), "mixer settings opens shared modal");
+  assert.ok(mixer.includes('schemaByKey.get("language")'), "mixer settings renders shared Language field");
+  assert.ok(mixer.includes('schemaByKey.get("speed")'), "mixer settings renders shared Speech Speed field");
+  assert.ok(mixer.includes("language: appLanguage"), "mixer preview uses current app language");
+  assert.ok(mixer.includes("speed: appSpeed"), "mixer preview uses current app speed");
   const voiceUtilsSrc = readSrc("../components/voices/voiceUtils.ts");
-  assert.ok(!voiceUtilsSrc.includes("Custom Mix ("), "catalog custom mixes use flag + voice count, not Custom Mix (n voices)");
-  assert.ok(voiceUtilsSrc.includes("${langInfo.label} ·"), "catalog custom mixes display the language name");
+  assert.ok(!voiceUtilsSrc.includes("Custom Mix ("), "catalog custom mixes use voice count, not Custom Mix (n voices)");
+  assert.ok(!voiceUtilsSrc.includes("${langInfo.label} ·"), "catalog custom mixes do not display stored mix language");
+  assert.ok(!voiceUtilsSrc.includes("resolveProfileLanguageInfo"), "voiceUtils does not read mix stored language");
+  const bookPanelSrc = readSrc("../components/studio/BookSettingsPanel.tsx");
+  assert.ok(!bookPanelSrc.includes("resolveProfileLanguageInfo"), "BookSettingsPanel does not read mix stored language");
+  assert.ok(bookPanelSrc.includes('schemaByKey.get("language")'), "BookSettingsPanel renders Language via shared SettingsField");
+  assert.ok(bookPanelSrc.includes('schemaByKey.get("speed")'), "BookSettingsPanel renders Speech Speed via shared SettingsField");
   assert.ok(!mixer.includes("max-h-80"), "saved mixes list has no arbitrary height cap");
   assert.ok(mixer.includes("px-2 py-2 md:min-h-0 md:flex-1 md:overflow-y-auto"), "mixes list scrolls internally only on desktop; on mobile it flows at natural height");
   assert.ok(!mixer.includes("grid-rows-[minmax(0,2fr)_minmax(0,3fr)]"), "mobile panes no longer split the body height into scroll regions");
@@ -330,7 +357,7 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(mixer.includes("Discard unsaved mixes?"), "closing with unsaved mixes asks first");
   assert.ok(mixer.includes("saveMix(key, { silent: true, alsoSaving: toSave })"), "Save & Use saves every unsaved mix in one batch");
   assert.ok(mixer.includes("Save (${saveAndUseCount})"), "Save & Use label shows how many mixes it will save");
-  assert.ok(mixer.includes("headerActions={headerActions}"), "language and preview sit in the modal header");
+  assert.ok(mixer.includes("headerActions={headerActions}"), "preview sits in the modal header");
   assert.ok(!mixer.includes("Adjust each voice's slider"), "the name/description block is removed");
   assert.ok(mixer.includes("{!dirty && ("), "the dots menu hides while the row shows Save");
   assert.ok(mixer.includes("[@media(hover:none)]:static!"), "row actions stay in flow on touch devices");
@@ -419,7 +446,7 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
     mixer.split('orientation="horizontal"').length - 1 >= 2,
     "both the header import/export menu and the custom-mix row menus use horizontal dots"
   );
-  assert.ok(mixer.includes('className="ml-1 h-9 text-xs"'), "header spacing evens Preview Mix to the 12px header rhythm");
+  assert.ok(mixer.includes('className="h-9 text-xs"'), "Preview Mix uses compact header button sizing");
   assert.ok(dropdown.includes('role="menu"'), "the action menu exposes menu semantics");
   assert.ok(dropdown.includes("destructive"), "destructive menu items (Delete/Discard) carry the danger tone");
 
@@ -445,22 +472,47 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(primitives.includes("export function ListRow"), "ListRow is defined once in primitives");
 });
 
-test("external API privacy notice lives only in Providers & Models", () => {
-  // The single grey notice in the Providers & Models settings section
+test("external API privacy notice lives only in Models > API Providers", () => {
+  // The single grey notice in Models > API Providers
   // is the one place users are told that cloud providers receive book
   // text; notices must not be repeated across other surfaces.
-  const settings = readSrc("../pages/SettingsPage.tsx");
+  const modelsPage = readSrc("../pages/ModelsPage.tsx");
   assert.ok(
-    settings.includes("Cloud API providers receive your book"),
-    "providers section carries the grey privacy text",
+    modelsPage.includes("Cloud API providers receive your book"),
+    "API Providers tab carries the grey privacy text",
   );
-  assert.ok(!settings.includes("<PrivacyNotice"), "no notice callouts elsewhere in Settings");
+  assert.ok(!modelsPage.includes("<PrivacyNotice"), "no notice callouts in ModelsPage");
+
+  const settings = readSrc("../pages/SettingsPage.tsx");
+  assert.ok(!settings.includes("<PrivacyNotice"), "no notice callouts in Settings");
 
   const providerModal = readSrc("../components/models/ApiProviderModal.tsx");
   assert.ok(!providerModal.includes("PrivacyNotice"), "provider modal carries no notice");
 
   const studio = readSrc("../pages/NewAudiobookPage.tsx");
   assert.ok(!studio.includes("PrivacyNotice"), "studio intake carries no notice");
+});
+
+test("VoiceCatalog defaults all providers collapsed and wires Cloner & Designer studios", () => {
+  const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
+  assert.ok(
+    catalog.includes("const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({})"),
+    "providers start collapsed by default",
+  );
+  assert.ok(
+    catalog.includes("const isExpanded = isFiltering ? true : Boolean(expandedMap[pid]);"),
+    "providers expand on click or when filtering",
+  );
+  assert.ok(catalog.includes("onOpenVoiceCloner"), "provider header wires Voice Cloner studio");
+  assert.ok(catalog.includes("onOpenVoiceDesigner"), "provider header wires Voice Designer studio");
+
+  const cloner = readSrc("../components/voices/VoiceClonerModal.tsx");
+  assert.ok(cloner.includes('bodyLayout="fill"'), "VoiceClonerModal uses Kokoro Mixer two-pane modal layout");
+  assert.ok(cloner.includes("Cloner settings"), "VoiceClonerModal has gear Settings popup");
+
+  const designer = readSrc("../components/voices/VoiceDesignerModal.tsx");
+  assert.ok(designer.includes('bodyLayout="fill"'), "VoiceDesignerModal uses Kokoro Mixer two-pane modal layout");
+  assert.ok(designer.includes("Voice Designer settings"), "VoiceDesignerModal has gear Settings popup");
 });
 
 test("API voices carry the green API badge in picker and selected-voice labels", () => {

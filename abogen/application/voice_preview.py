@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import logging
 import threading
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -26,7 +27,9 @@ SAMPLE_RATE = 24000
 
 _logger = logging.getLogger("abogen.preview")
 _preview_pipelines: Dict[Tuple[Language, str], Any] = {}
+_other_preview_pipelines: "OrderedDict[Tuple[str, str, str], Any]" = OrderedDict()
 _preview_pipeline_lock = threading.Lock()
+_MAX_CACHED_OTHER_PIPELINES = 2
 
 
 def clear_preview_pipelines() -> None:
@@ -38,6 +41,52 @@ def clear_preview_pipelines() -> None:
             except Exception:
                 pass
         _preview_pipelines.clear()
+        for pipeline in _other_preview_pipelines.values():
+            try:
+                pipeline.dispose()
+            except Exception:
+                pass
+        _other_preview_pipelines.clear()
+
+
+def _get_or_create_other_pipeline(
+    provider: str,
+    *,
+    language: Language,
+    device: str,
+    tts_model: str,
+) -> Any:
+    key = (provider, device, tts_model)
+    with _preview_pipeline_lock:
+        cached = _other_preview_pipelines.get(key)
+        if cached is not None:
+            _other_preview_pipelines.move_to_end(key)
+            return cached
+
+    from abogen.tts_plugin.utils import create_pipeline
+
+    _logger.info(
+        "Creating preview pipeline: provider=%s model=%s device=%s",
+        provider,
+        tts_model or "default",
+        device,
+    )
+    pipeline = create_pipeline(
+        provider,
+        language=language,
+        device=device,
+        model=tts_model or None,
+    )
+    with _preview_pipeline_lock:
+        _other_preview_pipelines[key] = pipeline
+        _other_preview_pipelines.move_to_end(key)
+        while len(_other_preview_pipelines) > _MAX_CACHED_OTHER_PIPELINES:
+            _, evicted = _other_preview_pipelines.popitem(last=False)
+            try:
+                evicted.dispose()
+            except Exception:
+                pass
+    return pipeline
 
 
 def get_preview_pipeline(language: Language, device: str) -> Any:
@@ -86,6 +135,7 @@ def generate_preview_wav(
     pronunciation_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
     manual_overrides: Optional[Iterable[Mapping[str, Any]]] = None,
     speakers: Optional[Mapping[str, Any]] = None,
+    provider_params: Optional[Mapping[str, Any]] = None,
 ) -> bytes:
     """Synthesize a short WAV preview clip and return its raw WAV bytes."""
     if not text or not text.strip():
@@ -198,20 +248,42 @@ def generate_preview_wav(
             split_pattern=preview_split,
         )
     else:
-        from abogen.tts_plugin.utils import create_pipeline
-
-        pipeline = create_pipeline(
-            provider,
-            language=language,
-            device="cpu",
-            model=tts_model.strip() or None,
-        )
-        segments = pipeline(
-            normalized_text,
-            voice=voice_spec,
-            speed=speed,
-            split_pattern=preview_split,
-        )
+        devices: List[str] = ["cpu"]
+        if use_gpu:
+            preferred = _select_device()
+            if preferred != "cpu":
+                devices.insert(0, preferred)
+        last_exc: Optional[Exception] = None
+        segments = None
+        extra_params = dict(provider_params or {})
+        extra_params["language"] = language.value if hasattr(language, "value") else str(language)
+        for dev in devices:
+            try:
+                pipeline = _get_or_create_other_pipeline(
+                    provider,
+                    language=language,
+                    device=dev,
+                    tts_model=tts_model.strip(),
+                )
+                segments = list(
+                    pipeline(
+                        normalized_text,
+                        voice=voice_spec,
+                        speed=speed,
+                        split_pattern=preview_split,
+                        **extra_params,
+                    )
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                with _preview_pipeline_lock:
+                    _other_preview_pipelines.pop((provider, dev, tts_model.strip()), None)
+                if dev == devices[-1]:
+                    raise
+                _logger.warning("Preview device %s failed for %s: %s", dev, provider, exc)
+        if segments is None and last_exc is not None:
+            raise last_exc
 
     audio_chunks: List[np.ndarray] = []
     accumulated = 0

@@ -316,7 +316,12 @@ export function NewAudiobookPage() {
       let changed = false;
       const next = { ...prev };
       (Object.keys(defaultOptions) as Array<keyof StudioOptionsState>).forEach((key) => {
-        if (
+        if (key === "language" || key === "speed" || key === "tts_provider" || key === "tts_model" || key === "voice") {
+          if (prev[key] !== defaultOptions[key]) {
+            (next as Record<string, unknown>)[key] = defaultOptions[key];
+            changed = true;
+          }
+        } else if (
           prev[key] === previous[key] &&
           prev[key] !== defaultOptions[key]
         ) {

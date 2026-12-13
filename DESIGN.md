@@ -1,0 +1,158 @@
+# DESIGN.md - Abogen Design System
+
+Abogen is a calm, local-first audiobook creation and reading workspace. The design system prioritizes legibility, predictable density, crisp hairline hierarchy, and zero visual clutter so long reading and narration sessions stay effortless.
+
+For implementation mechanics (concentric corner utilities, shared `SETTINGS_REGISTRY` / `<SettingsField>` wiring, the connection gate, and toast behavior), see [docs/design-system.md](docs/design-system.md). `DESIGN.md` is the single source of truth for visual identity, color tokens, typography, depth rules, and layout grammar.
+
+---
+
+## 1. Visual Theme & Atmosphere
+
+- **Editorial minimalism:** Surfaces evoke clean paper in light mode and calm slate ink-on-stone in dark mode. Content (book covers, chapter prose, voice catalogs, and controls) takes center stage with generous negative space and zero marketing chrome.
+- **Strictly flat craft:** No `box-shadow`, no drop shadows, no blur halos, and no glow rings. Depth and grouping are communicated exclusively through subtle surface-step contrast, 1px hairline borders (`--border-width`), and spatial rhythm.
+- **Brighter left navigation rail:** Unlike many dark interfaces where sidebars recede darker, Abogen keeps the left navigation panel (`--c-sidebar`) noticeably brighter/lighter than the main workspace canvas (`--c-canvas`) in both light and dark modes (`#ffffff` over `#f5f5f3` light; `#1f2229` over `#14161a` dark).
+- **Sparing accent use:** Warm terracotta (`--c-accent`) appears only where user attention matters most: primary creation CTAs, active reading highlights, active audio progress bars, and `RestoreDefaultButton`. Structural focus remains neutral.
+
+---
+
+## 2. Color Palette & Roles
+
+All colors live once in `:root` (light) and `html.dark` (dark) inside `frontend/src/styles/globals.css`. Components must reference CSS custom properties and never hardcode raw hex palettes.
+
+### Surface & Canvas Hierarchy
+
+| Token | Light Mode | Dark Mode | Functional Role |
+|---|---|---|---|
+| `--c-canvas` | `#f5f5f3` | `#14161a` | Main workspace background behind cards and pages |
+| `--c-sidebar` | `#ffffff` | `#1f2229` | Persistent left navigation panel (deliberately brighter than canvas) |
+| `--c-surface` | `#ffffff` | `#1b1e24` | Primary cards, panels, modals, dropdown panels |
+| `--c-elevated` | `#efefec` | `#252932` | Inset tracks, input wells, segmented bases, secondary headers |
+| `--c-hover` | `rgba(15, 15, 15, 0.045)` | `rgba(255, 255, 255, 0.06)` | Subtle row/button hover overlay |
+| `--c-surface-hover` | `#ffffff` | `#252932` | Opaque hover surface that brightens rather than darkens |
+| `--c-active` | `#e7e7e3` | `#2e333f` | Selected list rows, active navigation items, pressed secondary surfaces |
+
+### Borders & Neutral Focus
+
+| Token | Light Mode | Dark Mode | Functional Role |
+|---|---|---|---|
+| `--c-border` | `rgba(15, 15, 15, 0.085)` | `rgba(255, 255, 255, 0.09)` | Hairline dividers, card borders, list separators |
+| `--c-border-strong` | `rgba(15, 15, 15, 0.16)` | `rgba(255, 255, 255, 0.17)` | Input/control borders and secondary button outlines |
+| `--c-focus-border` | `#8a8a8a` | `#9aa3b2` | Neutral keyboard focus border/outline (`--outline-width` + `--outline-offset`), never accent orange |
+
+### Text & Primary Actions
+
+| Token | Light Mode | Dark Mode | Functional Role |
+|---|---|---|---|
+| `--c-ink` | `#171717` | `#f3f4f6` | Headings, body prose, input values, active labels |
+| `--c-ink-2` | `#525252` | `#abb1bd` | Supporting copy, descriptions, secondary icon/button labels |
+| `--c-ink-3` | `#767676` | `#7e8594` | Captions, metadata, timestamps, muted hints |
+| `--c-primary` | `#171717` | `#f3f4f6` | High-contrast monochrome primary button fill |
+| `--c-primary-hover` | `#2d2d2d` | `#e2e4e9` | Primary button hover fill |
+| `--c-primary-ink` | `#ffffff` | `#14161a` | Text color on primary action fill |
+
+### Accent & Semantic Status
+
+| Token | Light Mode | Dark Mode | Functional Role |
+|---|---|---|---|
+| `--c-accent` | `#c96442` | `#d97757` | Terracotta highlight for hero CTA (`accent` button), active reader cue, restore button |
+| `--c-accent-hover` | `#b55636` | `#e58768` | Accent button hover state |
+| `--c-accent-soft` | `rgba(201, 100, 66, 0.12)` | `rgba(217, 119, 87, 0.16)` | Soft accent badge background & active subtle fill |
+| `--c-success` | `#047857` | `#34d399` | Installed models, verified states, completed conversions |
+| `--c-success-soft` | `rgba(4, 120, 87, 0.1)` | `rgba(52, 211, 153, 0.14)` | Success badge & inline banner background |
+| `--c-warning` | `#b45309` | `#fbbf24` | Missing runtime, dirty state, non-blocking warnings |
+| `--c-warning-soft` | `rgba(180, 83, 9, 0.11)` | `rgba(251, 191, 36, 0.14)` | Warning badge & alert banner background |
+| `--c-danger` | `#b91c1c` | `#f87171` | Destructive actions, errors, missing files |
+| `--c-danger-soft` | `rgba(185, 28, 28, 0.1)` | `rgba(248, 113, 113, 0.14)` | Error badge & inline error banner background |
+
+---
+
+## 3. Typography Rules
+
+All fonts are bundled locally for offline-first desktop and web reliability:
+
+- **UI Sans (`Inter`):** `@fontsource/inter` weights 400, 500, 600, 700.
+- **Technical Mono (`JetBrains Mono`):** `@fontsource/jetbrains-mono` weights 400, 500 - used for paths, formula strings, SHA/ID tokens, and keyboard shortcuts.
+- **Numeric alignment:** Always apply Tailwind `tabular-nums` (`font-variant-numeric: tabular-nums`) on durations, file sizes, speeds (`1.2x`), disk free capacity, progress percentages, and chapter/voice counters.
+
+| Token | Value | Role |
+|---|---|---|
+| `--font-title` | `20px` | Page header titles (`PageHeader`, `tracking: var(--tracking-tight)`, weight 600) |
+| `--font-lg` | `15px` | Subtitles, modal headings, card headers |
+| `--font-section` | `14px` | Section headings inside cards and drawers |
+| `--font-md` | `13.5px` | Standard body text, input text, primary control labels |
+| `--font-sm` | `12px` | Helper copy, dense list metadata, secondary buttons (`sm`) |
+| `--font-xs` | `11px` | Uppercase section kickers, badges, status pills, keyboard hints |
+| `--tracking-tight` | `-0.015em` | Optical tightening on page titles and large headings |
+
+---
+
+## 4. Component Stylings
+
+Every control imports from `frontend/src/components/ui/` (`primitives.tsx`, `Dropdown.tsx`, `Modal.tsx`, `Dialog.tsx`, `StatusBadge.tsx`, `ToastContainer.tsx`, `SelectionPill.tsx`). Never build raw HTML `<select>` or `<input type="range">` in feature pages.
+
+- **Buttons (`Button`, `IconButton`):** Fixed shared height `--control-height` (`36px`; square icon `--control-height-icon` `36px`) and `rounded-md` (`--radius-md`). Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. All interactive states use clean color transitions + flat active press tint (`--c-active`), plus `.ds-focus` for keyboard navigation.
+- **Inputs & Textareas (`Input`, `Textarea`, `SearchInput`):** Control height `--control-height`, `--c-border-strong` resting border, `--c-ink-3` on hover, and thin neutral `--c-focus-border` outline-free focus. Disabled controls drop to 55% opacity with `cursor-not-allowed`.
+- **Dropdowns & Sliders (`Select`, `Slider`):** Custom accessible popovers (`--c-surface`) and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome.
+- **Badges & Status (`Badge`, `StatusBadge`, `StatusDot`, `Alert`):** Compact pill badges (`--radius-full`) and flat inline `Alert` banners (`--radius-md`) powered strictly by semantic `--c-success`, `--c-warning`, `--c-danger`, and `--c-accent` tokens.
+- **Lists & Selection (`ListRow`, `SelectionPill`):** Shared row padding, active selection fill (`--c-active`), Shift/Ctrl range support, and consistent dirty/invalid row states across Chapters and the Kokoro Voice Mixer.
+- **Dialogs & Modals (`Modal`, `ModalFooter`, `useDialog`):** Smooth keyframe presence transitions (`--duration-fast` / `--duration-normal` / `--duration-slow` with `--ease-out` / `--ease-in-out`) using `--radius-xl` containers with zero backdrop-blur distortion.
+
+### Unified Corner Scale
+
+| Token | Circular Radius | Squircle (`@supports (corner-shape: squircle)`) | Used For |
+|---|---|---|---|
+| `--radius-2xs` | `4px` | `4px` (round) | Inline highlights, tiny flags |
+| `--radius-xs` | `8px` | `11px` | Micro icon buttons (~24px), checkboxes, restore button |
+| `--radius-sm` | `12px` | `16px` | Compact icon buttons (28-32px), close buttons, single-line rows |
+| `--radius-md` | `16px` | `21px` | Standard `--control-height` buttons, inputs, menus, alerts, segmented tracks |
+| `--radius-lg` | `20px` | `27px` | `Card`, drawers, popovers, toasts, dropzones |
+| `--radius-xl` | `24px` | `32px` | `Modal` and confirmation dialogs |
+| `--radius-2xl` | `32px` | `43px` | Full-bleed showcase cards when needed |
+| `--radius-full` | `9999px` | `9999px` (round) | Badges, chips, pills, progress bars, slider thumbs |
+
+---
+
+## 5. Layout Principles
+
+- **Spacing scale:** Defined cleanly from `--space-1` (`4px`) through `--space-2` (`8px`), `--space-3` (`12px`), `--space-4` (`16px`), `--space-5` (`20px`), and `--space-6` (`24px`).
+- **Page rhythm:** Pages sit inside a centered `max-w-4xl` or `max-w-5xl` column with `PageHeader` at the top, followed by hairline-separated or `Card`-grouped controls (`space-y-5` / `space-y-6`).
+- **Single-source settings layouts:** Settings sections render flat without hidden "Advanced" disclosures so users can scan or search every parameter directly.
+
+---
+
+## 6. Depth & Elevation
+
+Abogen intentionally uses **0dp flat elevation**:
+1. Canvas (`--c-canvas`) sits at the bottom.
+2. Workspace cards and modals (`--c-surface`) step subtly in value and carry a 1px `--c-border` hairline.
+3. Inset wells and active pills (`--c-elevated`, `--c-active`) separate nested controls without drop shadows.
+4. No element anywhere in CSS or TSX may declare `shadow-*`, `box-shadow`, or `drop-shadow`.
+
+---
+
+## 7. Do's and Don'ts
+
+- **DO** compose controls from `frontend/src/components/ui/` and use `PageHeader`, `Alert`, `LoadingState`, `EmptyState`, `Card`, `Button`, `Badge`.
+- **DO** render every user setting through `<SettingsField>` from `SETTINGS_REGISTRY` instead of duplicating labels or option lists.
+- **DO** use `.ds-focus` on interactive controls and `--c-focus-border` on text inputs.
+- **DO** use `tabular-nums` for changing numeric readouts (duration, speed, file sizes, percentages).
+- **DON'T** add `shadow-sm/md/lg`, `box-shadow`, `drop-shadow`, or `ring-*` utilities anywhere.
+- **DON'T** use accent terracotta (`--c-accent`) as an input focus border or generic decoration.
+- **DON'T** hardcode radii like `rounded-[14px]`, pixel heights like `h-[38px]`, or raw `<select>` / `<input type="range">` elements outside `ui/primitives.tsx`.
+
+---
+
+## 8. Responsive Behavior
+
+- **Desktop (`>= 768px`):** Persistent collapsible/resizable left sidebar (`--c-sidebar`), sticky bottom player bar when audio is active, multi-column grids where content density benefits (e.g. Library book grid, Voice Catalog groups).
+- **Mobile (`< 768px`):** Sidebar collapses cleanly into an off-canvas slide-over drawer triggered by a top navigation menu button; header action bars wrap cleanly via `flex-wrap`; stacked single-column forms preserve full `--control-height` (`36px+`) tap targets and prevent horizontal overflow (`overflow-x-hidden`).
+
+---
+
+## 9. Agent Prompt Guide
+
+When building or updating any UI surface in Abogen:
+1. Check `DESIGN.md` first for color tokens (`--c-*`), type sizes (`--font-*`), spacing (`--space-*`), and corner rules (`--radius-*`).
+2. Import primitives (`Button`, `Input`, `Textarea`, `Select`, `Switch`, `Slider`, `Card`, `Badge`, `Alert`, `LoadingState`, `PageHeader`, `Modal`, `useDialog`, `ListRow`, `SelectionPill`) from `frontend/src/components/ui`.
+3. Never hand-roll settings widgets (`<SettingsField>` handles them cleanly from `SETTINGS_REGISTRY`).
+4. Verify in both **light and dark** themes, **desktop and mobile** viewports, and run `cd frontend && npm run typecheck && npm test && npm run build`.

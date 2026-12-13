@@ -121,8 +121,9 @@ def normalize_profile_entry(entry: Any) -> Dict[str, Any]:
     """Normalize a stored profile entry.
 
     Backwards compatible:
-    - Legacy Kokoro-only entries: {language, voices}
-    - New entries: include provider.
+    - Legacy/PyQt Kokoro entries: {language, voices} (preserves language if present)
+    - Web UI Kokoro mixes: {provider, voices} (omits language when not provided)
+    - Supertonic entries: include provider + voice + steps + speed.
     """
 
     if not isinstance(entry, dict):
@@ -132,12 +133,13 @@ def normalize_profile_entry(entry: Any) -> Dict[str, Any]:
     if not is_plugin_registered(provider):
         provider = "kokoro"
 
-    language = str(entry.get("language") or "a").strip().lower() or "a"
+    raw_language = entry.get("language")
+    language = str(raw_language).strip().lower() if isinstance(raw_language, str) else ""
 
     if provider == "supertonic":
-        return {
+        out: Dict[str, Any] = {
             "provider": "supertonic",
-            "language": language,
+            "language": language or "a",
             "voice": _normalize_supertonic_voice(
                 entry.get("voice") or entry.get("voice_name") or entry.get("name")
             ),
@@ -152,15 +154,18 @@ def normalize_profile_entry(entry: Any) -> Dict[str, Any]:
                 entry.get("speed") or entry.get("supertonic_speed")
             ),
         }
+        return out
 
     voices = _normalize_voice_entries(entry.get("voices", []))
     if not voices:
         return {}
-    return {
+    result: Dict[str, Any] = {
         "provider": "kokoro",
-        "language": language,
         "voices": voices,
     }
+    if language:
+        result["language"] = language
+    return result
 
 
 def _normalize_voice_entries(entries: Iterable) -> List[Tuple[str, float]]:
@@ -194,7 +199,7 @@ def normalize_voice_entries(entries: Iterable) -> List[Tuple[str, float]]:
     return _normalize_voice_entries(entries)
 
 
-def save_profile(name: str, *, language: str, voices: Iterable) -> None:
+def save_profile(name: str, *, language: str | None = None, voices: Iterable) -> None:
     """Persist a single profile after validating its data."""
 
     name = (name or "").strip()
@@ -205,12 +210,35 @@ def save_profile(name: str, *, language: str, voices: Iterable) -> None:
     if not normalized:
         raise ValueError("At least one voice with a weight above zero is required")
 
-    if not language:
-        language = Language.EN_US
-
     profiles = load_profiles()
-    profiles[name] = {"provider": "kokoro", "language": language, "voices": normalized}
+    entry: Dict[str, Any] = {"provider": "kokoro", "voices": normalized}
+    if isinstance(language, Language):
+        entry["language"] = language.value
+    elif isinstance(language, str) and language.strip():
+        entry["language"] = language.strip()
+    profiles[name] = entry
     save_profiles(profiles)
+
+
+def resolve_web_effective_language(
+    requested_language: Any,
+    app_language: Any = None,
+) -> str:
+    """Single backend rule for web/API synthesis, preview, and Reader.
+
+    Custom mixes never override the spoken language in the web UI; every
+    call uses the explicitly requested language or falls back to the
+    current app ``language`` setting (never a mix's stored ``language``).
+    """
+    if isinstance(requested_language, Language):
+        return requested_language.value
+    req = str(requested_language or "").strip()
+    if req:
+        return req
+    if isinstance(app_language, Language):
+        return app_language.value
+    app_lang = str(app_language or "").strip()
+    return app_lang or Language.EN_US.value
 
 
 def resolve_profile_language(entry: Any) -> Language:

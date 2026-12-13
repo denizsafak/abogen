@@ -298,13 +298,15 @@ def resolve_voice_choice(
     profile_name: str,
     custom_formula: str,
     profiles: Dict[str, Any],
+    *,
+    use_profile_language: bool = True,
 ) -> Tuple[str, str, Optional[str]]:
     """Resolve a user's voice selection into (resolved_voice, resolved_language, selected_profile).
 
     Handles three input modes:
-    1. Profile selection → resolves to formula (Kokoro) or speaker reference (SuperTonic)
-    2. Custom formula → used directly
-    3. Plain voice spec → passed through
+    1. Profile selection -> resolves to formula (Kokoro) or speaker reference (SuperTonic)
+    2. Custom formula -> used directly
+    3. Plain voice spec -> passed through
 
     Args:
         language: Current language code (e.g. "a", "e").
@@ -312,6 +314,8 @@ def resolve_voice_choice(
         profile_name: Selected profile name (empty string if none).
         custom_formula: Custom formula string (empty string if none).
         profiles: Dict of all available profiles.
+        use_profile_language: When False (web UI), ignore any language stored
+            on a custom mix and keep ``language``.
 
     Returns:
         (resolved_voice, resolved_language, selected_profile)
@@ -336,7 +340,7 @@ def resolve_voice_choice(
             resolved_voice = f"speaker:{profile_name}"
             selected_profile = profile_name
             profile_language = (entry or {}).get("language")
-            if profile_language:
+            if use_profile_language and profile_language:
                 resolved_language = str(profile_language)
         else:
             formula = formula_from_profile(entry or {}) if entry else None
@@ -344,7 +348,7 @@ def resolve_voice_choice(
                 resolved_voice = formula
                 selected_profile = profile_name
                 profile_language = (entry or {}).get("language")
-                if profile_language:
+                if use_profile_language and profile_language:
                     resolved_language = profile_language
 
     if custom_formula:

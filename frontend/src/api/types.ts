@@ -340,7 +340,7 @@ export interface ApiProviderTestResponse {
 
 export interface SettingSchemaItem {
   key: string;
-  type: "bool" | "int" | "float" | "str" | "list";
+  type: "bool" | "int" | "float" | "str" | "list" | "dict";
   default: unknown;
   min_value: number | null;
   max_value: number | null;
@@ -491,4 +491,90 @@ export interface EphemeralSessionManifest {
 export interface SpeakerConfigEntry {
   name: string;
   [key: string]: unknown;
+}
+
+export interface ModelCatalogEntry {
+  id: string;
+  engine_id: string;
+  name: string;
+  repo_id: string;
+  size_bytes: number;
+  size_label: string;
+  languages: string[];
+  license_name: string;
+  license_url: string;
+  requires_license_acceptance: boolean;
+  acceptance_key: string;
+  quality_notes: string;
+  supports_cloning: boolean;
+  installed: boolean;
+  dependency_installed: boolean;
+  install_extra: string;
+  pip_packages: string[];
+  is_core: boolean;
+  is_default?: boolean;
+  is_custom?: boolean;
+  is_manifest?: boolean;
+  source?: "huggingface" | "local" | string;
+  local_path?: string;
+  files?: string[];
+}
+
+export interface SpacyModelCatalogEntry {
+  id: string;
+  label: string;
+  size_bytes: number;
+  size_label: string;
+  installed: boolean;
+  license_name: string;
+}
+
+export interface ModelsCatalogResponse {
+  models_dir: string;
+  disk_free_bytes: number;
+  disk_free_label: string;
+  downloading: boolean;
+  installing?: boolean;
+  active_model_id?: string | null;
+  installing_engine_id?: string | null;
+  active_models?: Record<string, string>;
+  models: ModelCatalogEntry[];
+  spacy_models?: SpacyModelCatalogEntry[];
+}
+
+export interface ClonedVoiceRecord {
+  id: string;
+  name: string;
+  transcript: string;
+  duration_seconds: number;
+  sample_rate: number;
+  consent_confirmed: boolean;
+  created_at: string;
+  noise_warning: string;
+  rms_db: number;
+  peak_db: number;
+  audio_filename: string;
+}
+
+export interface ClonedVoicesResponse {
+  storage_dir: string;
+  voices: ClonedVoiceRecord[];
+}
+
+export interface DesignedVoiceRecord {
+  id: string;
+  provider_id: string;
+  name: string;
+  instruct: string;
+  language_mode: string;
+  attributes: Record<string, string>;
+  created_at: string;
+}
+
+export interface DesignSchemaResponse {
+  omnivoice: {
+    en: Record<string, string[]>;
+    zh: Record<string, string[]>;
+  };
+  presets: { id: string; label: string; prompt: string }[];
 }

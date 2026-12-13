@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ProviderDescriptor } from "../../api/types";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-import { Button, Input, Modal, ModalFooter, Select, Switch } from "../ui";
+import { Button, Dropdown, Input, Modal, ModalFooter, Slider, Switch } from "../ui";
 import { SettingsField } from "../settings/SettingsField";
 import { formatProviderName } from "./voiceUtils";
 
@@ -13,24 +13,17 @@ export interface ProviderSettingsModalProps {
 }
 
 /**
- * Provider-specific configuration modal launched from a provider's gear
- * icon. Speech speed is the one global setting (Settings > Audio) and
- * is deliberately not shown here for any engine. Supertonic quality
- * steps render through the shared `SettingsField` from the registry.
- * GPU acceleration
- * is deliberately not here: it is the one global setting in Settings >
- * System & Performance and applies to every engine that can use it.
- * Kokoro has no settings of its own, so it gets no entry point here at
- * all (its pop-up would be empty); the Voice Mixer opens from the
- * catalog. Only generic plugin parameters that are not global settings
- * keep a local draft with an explicit Save in the footer.
+ * Provider-specific configuration modal launched from a provider's Settings button.
+ * Reads and persists per-engine parameters under `provider_params[provider.id]` in
+ * the shared settings registry (Supertonic quality steps use `supertonic_total_steps`
+ * directly). Global Speed and GPU remain unified in Audio / System Settings.
  */
 export function ProviderSettingsModal({
   provider,
   open,
   onClose,
 }: ProviderSettingsModalProps) {
-  const { values: settingValues, setValues: setSettings, schemaByKey } = useSettings();
+  const { values: settingValues, setValue: setSetting, schemaByKey } = useSettings();
   const { success, error: toastError } = useToast();
 
   const [extraParams, setExtraParams] = useState<Record<string, unknown>>({});
@@ -38,15 +31,23 @@ export function ProviderSettingsModal({
 
   useEffect(() => {
     if (!open || !provider) return;
+    const savedAll =
+      settingValues.provider_params && typeof settingValues.provider_params === "object"
+        ? (settingValues.provider_params as Record<string, Record<string, unknown>>)
+        : {};
+    const savedForProvider = savedAll[provider.id] ?? {};
     const initialExtra: Record<string, unknown> = {};
     for (const param of provider.parameters ?? []) {
       const pKey = String(param.id || param.name || "");
-      if (!pKey) continue;
-      initialExtra[pKey] = settingValues[pKey] ?? param.default ?? "";
+      if (!pKey || pKey === "speed") continue;
+      if (pKey in savedForProvider) {
+        initialExtra[pKey] = savedForProvider[pKey];
+      } else {
+        initialExtra[pKey] = param.default ?? "";
+      }
     }
     setExtraParams(initialExtra);
-    // Re-seed only when the popup opens or the provider changes; typing
-    // in extra params is local draft state until Save.
+    // Re-seed only when the dialog opens or provider changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, provider]);
 
@@ -54,23 +55,35 @@ export function ProviderSettingsModal({
 
   const isSupertonic = provider.id === "supertonic";
   const displayName = formatProviderName(provider);
-  // Speed is the one global setting: an engine must never surface its
-  // own speed parameter here, even if a third-party plugin declares one.
   const providerParams = (provider.parameters ?? []).filter((param) => param.id !== "speed");
   const isBuiltIn = isSupertonic;
+
+  const handleResetDefaults = () => {
+    const defaults: Record<string, unknown> = {};
+    for (const param of providerParams) {
+      const pKey = String(param.id || param.name || "");
+      if (pKey) defaults[pKey] = param.default ?? "";
+    }
+    setExtraParams(defaults);
+  };
 
   const handleSaveExtra = async () => {
     setSaving(true);
     try {
-      const patch: Record<string, unknown> = {};
+      const cleaned: Record<string, unknown> = {};
       for (const param of providerParams) {
         const pKey = String(param.id || param.name || "");
-        if (pKey && pKey in extraParams) patch[pKey] = extraParams[pKey];
+        if (pKey && pKey in extraParams) {
+          cleaned[pKey] = extraParams[pKey];
+        }
       }
-      if (Object.keys(patch).length > 0) {
-        const ok = await setSettings(patch, { notify: false });
-        if (!ok) throw new Error("Provider settings were not saved.");
-      }
+      const existingAll =
+        settingValues.provider_params && typeof settingValues.provider_params === "object"
+          ? { ...(settingValues.provider_params as Record<string, Record<string, unknown>>) }
+          : {};
+      existingAll[provider.id] = cleaned;
+      const ok = await setSetting("provider_params", existingAll, { notify: false });
+      if (!ok) throw new Error("Provider settings could not be saved.");
       success(`${displayName} settings saved.`);
       onClose();
     } catch (err) {
@@ -95,13 +108,18 @@ export function ProviderSettingsModal({
 
         {!isBuiltIn && (
           <div className="space-y-4">
-            <div className="space-y-1 text-xs text-[var(--c-ink-2)]">
-              <p>Provider ID: <span className="font-mono">{provider.id}</span></p>
-              <p>Version: <span className="font-mono">{provider.version}</span></p>
-              <p>Voices: {provider.voices.length}</p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--c-ink-3)] tabular-nums">
+              <span>
+                Engine ID: <span className="font-mono text-[var(--c-ink-2)]">{provider.id}</span>
+              </span>
+              <span>
+                Version: <span className="font-mono text-[var(--c-ink-2)]">{provider.version}</span>
+              </span>
+              <span>{provider.voices.length} voices</span>
             </div>
-            {providerParams.length > 0 && (
-              <div className="space-y-3 border-t border-[var(--c-border)] pt-3">
+
+            {providerParams.length > 0 ? (
+              <div className="space-y-4 border-t border-[var(--c-border)] pt-4">
                 {providerParams.map((param) => {
                   const pKey = String(param.id || param.name || "");
                   if (!pKey) return null;
@@ -109,15 +127,18 @@ export function ProviderSettingsModal({
                   const pHelp = param.description || "";
                   const pType = String(param.type || typeof param.default || "string").toLowerCase();
                   const isBool = pType === "boolean" || pType === "bool";
+                  const isNumeric = pType === "int" || pType === "float";
                   const val = extraParams[pKey] ?? param.default ?? "";
-                  const options = Array.isArray(param.options) && param.options.length > 0
-                    ? param.options
-                    : null;
+                  const hasRange = isNumeric && param.min !== null && param.min !== undefined && param.max !== null && param.max !== undefined;
+                  const options =
+                    Array.isArray(param.options) && param.options.length > 0
+                      ? param.options
+                      : null;
 
                   return (
-                    <div key={pKey} className="space-y-1">
+                    <div key={pKey} className="space-y-1.5">
                       <div className="flex items-center justify-between gap-3">
-                        <span className="text-xs font-medium text-[var(--c-ink)]">{pLabel}</span>
+                        <span className="text-[13px] font-medium text-[var(--c-ink)]">{pLabel}</span>
                         {isBool && (
                           <Switch
                             checked={Boolean(val)}
@@ -126,25 +147,47 @@ export function ProviderSettingsModal({
                             }
                           />
                         )}
+                        {hasRange && (
+                          <span className="font-mono text-xs tabular-nums text-[var(--c-ink-2)]">
+                            {pType === "int" ? Math.round(Number(val)) : Number(val).toFixed(2)}
+                          </span>
+                        )}
                       </div>
-                      {pHelp && <p className="text-[11px] text-[var(--c-ink-3)]">{pHelp}</p>}
+                      {pHelp && <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">{pHelp}</p>}
+
                       {!isBool && options && (
-                        <Select
+                        <Dropdown
                           value={String(val)}
-                          onChange={(e) =>
-                            setExtraParams((prev) => ({ ...prev, [pKey]: e.target.value }))
+                          onValueChange={(nextVal) =>
+                            setExtraParams((prev) => ({ ...prev, [pKey]: nextVal }))
                           }
-                        >
-                          {options.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label || opt.value}
-                            </option>
-                          ))}
-                        </Select>
+                          ariaLabel={pLabel}
+                          options={options.map((opt) => ({
+                            value: String(opt.value),
+                            label: String(opt.label || opt.value),
+                          }))}
+                        />
                       )}
-                      {!isBool && !options && (
+
+                      {!isBool && !options && hasRange && (
+                        <Slider
+                          min={Number(param.min)}
+                          max={Number(param.max)}
+                          step={param.step ?? (pType === "int" ? 1 : 0.05)}
+                          value={Number(val)}
+                          onChange={(e) => {
+                            const num = Number(e.target.value);
+                            setExtraParams((prev) => ({
+                              ...prev,
+                              [pKey]: pType === "int" ? Math.round(num) : num,
+                            }));
+                          }}
+                        />
+                      )}
+
+                      {!isBool && !options && !hasRange && (
                         <Input
-                          type={pType === "int" || pType === "float" ? "number" : "text"}
+                          type={isNumeric ? "number" : "text"}
                           min={param.min ?? undefined}
                           max={param.max ?? undefined}
                           step={param.step ?? (pType === "float" ? "0.05" : undefined)}
@@ -165,27 +208,37 @@ export function ProviderSettingsModal({
                   );
                 })}
               </div>
+            ) : (
+              <p className="text-xs text-[var(--c-ink-3)] border-t border-[var(--c-border)] pt-3">
+                This engine uses the global Speech Speed, Language, and Hardware Acceleration settings.
+              </p>
             )}
           </div>
         )}
 
         <div className="border-t border-[var(--c-border)] pt-3">
-          <ModalFooter>
-            {!isBuiltIn && providerParams.length > 0 ? (
-              <>
-                <Button variant="ghost" onClick={onClose}>
-                  Cancel
+          {!isBuiltIn && providerParams.length > 0 ? (
+            <ModalFooter
+              start={
+                <Button variant="ghost" size="sm" onClick={handleResetDefaults}>
+                  Reset defaults
                 </Button>
-                <Button variant="primary" disabled={saving} onClick={() => void handleSaveExtra()}>
-                  {saving ? "Saving..." : "Save Changes"}
-                </Button>
-              </>
-            ) : (
+              }
+            >
+              <Button variant="ghost" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button variant="primary" disabled={saving} onClick={() => void handleSaveExtra()}>
+                {saving ? "Saving..." : "Save Changes"}
+              </Button>
+            </ModalFooter>
+          ) : (
+            <ModalFooter>
               <Button variant="secondary" onClick={onClose}>
                 Close
               </Button>
-            )}
-          </ModalFooter>
+            </ModalFooter>
+          )}
         </div>
       </div>
     </Modal>

@@ -134,6 +134,8 @@ export interface SettingsFieldProps {
   forceVisible?: boolean;
   /** Search query to highlight inside the title and help text. */
   highlight?: string;
+  /** Optional provider-filtered language options when rendering a language field. */
+  languageOptions?: { code: string; label: string }[];
 }
 
 /**
@@ -161,6 +163,7 @@ export function SettingsField({
   valuesByKey,
   forceVisible = false,
   highlight,
+  languageOptions,
 }: SettingsFieldProps) {
   const { values, setValue } = useSettings();
   const [sliderPreview, setSliderPreview] = useState<number | null>(null);
@@ -221,12 +224,16 @@ export function SettingsField({
     }
 
     // 3b. Language dropdown with flag icons. The option list comes from
-    // the registry definition (`option_labels`), never a local copy.
+    // the registry definition (`option_labels`), or a provider-filtered subset
+    // when supplied by a caller.
     if (item.widget === "language") {
-      const options = Object.entries(item.option_labels ?? {}).map(([code, label]) => ({
-        code,
-        label,
-      }));
+      const options =
+        languageOptions && languageOptions.length > 0
+          ? languageOptions
+          : Object.entries(item.option_labels ?? {}).map(([code, label]) => ({
+              code,
+              label,
+            }));
       return (
         <LanguageSelect
           value={String(value ?? item.default ?? "")}

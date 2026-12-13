@@ -60,7 +60,10 @@
   --font-xs: 11px;
   --font-sm: 12px;
   --font-md: 13.5px;
+  --font-section: 14px;
   --font-lg: 15px;
+  --font-title: 20px;
+  --tracking-tight: -0.015em;
   /* Shared animation tokens: the one duration/easing set for pop-ups,
      dialogs, notifications, dropdowns, panels and page elements.
      `lib/motion.ts` mirrors the millisecond values for JS timers that must
@@ -87,6 +90,12 @@
   --c-accent: #c96442;
   --c-accent-hover: #b55636;
   --c-accent-soft: rgba(201, 100, 66, 0.12);
+  --c-success: #047857;
+  --c-success-soft: rgba(4, 120, 87, 0.1);
+  --c-warning: #b45309;
+  --c-warning-soft: rgba(180, 83, 9, 0.11);
+  --c-danger: #b91c1c;
+  --c-danger-soft: rgba(185, 28, 28, 0.1);
   --c-primary: #171717;
   --c-primary-hover: #2d2d2d;
   --c-primary-ink: #ffffff;
@@ -127,6 +136,12 @@ html.dark {
   --c-accent: #d97757;
   --c-accent-hover: #e58768;
   --c-accent-soft: rgba(217, 119, 87, 0.16);
+  --c-success: #34d399;
+  --c-success-soft: rgba(52, 211, 153, 0.14);
+  --c-warning: #fbbf24;
+  --c-warning-soft: rgba(251, 191, 36, 0.14);
+  --c-danger: #f87171;
+  --c-danger-soft: rgba(248, 113, 113, 0.14);
   --c-primary: #f3f4f6;
   --c-primary-hover: #e2e4e9;
   --c-primary-ink: #14161a;

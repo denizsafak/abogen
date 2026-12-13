@@ -12,6 +12,9 @@ from pydantic import BaseModel, Field
 
 from abogen.constants import LANGUAGE_LABELS
 from abogen.adapters.http.runtime import AppRuntime
+from abogen.application.model_manager import all_catalog_specs
+from abogen.domain.cloned_voices import list_cloned_voices
+from abogen.domain.designed_voices import list_designed_voices
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.tts_plugin.api_providers import (
     API_PROVIDER_PRESETS,
@@ -124,6 +127,12 @@ def _provider_supported_languages(
             if code and code not in seen:
                 seen[code] = str(item.get("language_label") or code)
         return [{"code": code, "label": label} for code, label in seen.items()]
+    if plugin_id == "qwen3_tts":
+        return [{"code": c, "label": _language_label(c)} for c in ("en-US", "zh", "ja", "ko", "de", "fr", "ru", "pt-BR", "es", "it")]
+    if plugin_id in {"voxcpm", "breeze_tts_2"}:
+        return [{"code": "en-US", "label": "English"}, {"code": "zh", "label": "Chinese"}]
+    if plugin_id in {"chatterbox", "audio8_tts", "dots_tts", "index_tts", "omnivoice"}:
+        return [{"code": c, "label": _language_label(c)} for c in ("en-US", "es", "fr", "de", "it", "pt-BR", "ja", "zh", "ko", "ar")]
     return [{"code": "en-US", "label": "American English"}]
 
 
@@ -192,7 +201,34 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
                 entry["languages"] = list(_MULTILINGUAL_LANGUAGES)
             return entry
 
-        return [_serialize_generic(v) for v in raw_voices]
+        out_voices = [_serialize_generic(v) for v in raw_voices]
+        if "voice_clone" in (getattr(manifest, "capabilities", ()) or ()):
+            for rec in list_cloned_voices():
+                out_voices.append(
+                    {
+                        "id": f"clone:{rec.id}",
+                        "display_name": rec.name,
+                        "language": "na",
+                        "language_label": f"Cloned ({rec.duration_seconds:.1f}s)",
+                        "languages": list(_MULTILINGUAL_LANGUAGES),
+                        "gender": "",
+                        "tags": ["cloned", "local"],
+                    }
+                )
+        if "voice_design" in (getattr(manifest, "capabilities", ()) or ()):
+            for rec in list_designed_voices(provider_id=plugin_id):
+                out_voices.append(
+                    {
+                        "id": f"design:{rec.id}",
+                        "display_name": rec.name,
+                        "language": "na",
+                        "language_label": "Designed voice",
+                        "languages": list(_MULTILINGUAL_LANGUAGES),
+                        "gender": str((rec.attributes or {}).get("gender", "")).title(),
+                        "tags": ["designed", "local"],
+                    }
+                )
+        return out_voices
 
     try:
         ids = get_voices(plugin_id)
@@ -228,6 +264,98 @@ _BUILTIN_MODELS: Dict[str, List[Dict[str, Any]]] = {
             "free": True,
         }
     ],
+    "kitten_tts": [
+        {
+            "id": "kitten-tts-mini-0.8",
+            "name": "KittenTTS Mini 0.8",
+            "description": "Lightweight CPU-first English ONNX TTS (~80 MB)",
+            "free": True,
+        }
+    ],
+    "pocket_tts": [
+        {
+            "id": "pocket-tts-b6369a24",
+            "name": "Pocket TTS 100M",
+            "description": "Kyutai 100M CPU-first TTS with zero-shot voice cloning (~236 MB)",
+            "free": True,
+        }
+    ],
+    "chatterbox": [
+        {
+            "id": "chatterbox-turbo",
+            "name": "Chatterbox Turbo 350M",
+            "description": "Low-latency MIT TTS with voice cloning & PerTh watermark",
+            "free": True,
+        },
+        {
+            "id": "chatterbox-multilingual",
+            "name": "Chatterbox Multilingual 500M",
+            "description": "23-language MIT TTS with voice cloning & PerTh watermark",
+            "free": True,
+        },
+    ],
+    "qwen3_tts": [
+        {
+            "id": "qwen3-tts-1.7b-customvoice",
+            "name": "Qwen3-TTS 1.7B CustomVoice",
+            "description": "10-language expressive TTS with preset speakers & style instructions",
+            "free": True,
+        },
+        {
+            "id": "qwen3-tts-1.7b-base",
+            "name": "Qwen3-TTS 1.7B Base",
+            "description": "10-language zero-shot voice cloning checkpoint",
+            "free": True,
+        },
+    ],
+    "voxcpm": [
+        {
+            "id": "voxcpm-1.5",
+            "name": "VoxCPM 1.5",
+            "description": "English & Chinese zero-shot voice cloning (Apache-2.0)",
+            "free": True,
+        }
+    ],
+    "audio8_tts": [
+        {
+            "id": "audio8-tts-0.6b",
+            "name": "Audio8 TTS 0.6B",
+            "description": "44.1 kHz multilingual zero-shot cloning (Apache-2.0)",
+            "free": True,
+        }
+    ],
+    "dots_tts": [
+        {
+            "id": "dots-tts-soar",
+            "name": "Dot.TTS Soar",
+            "description": "48 kHz zero-shot voice cloning (Apache-2.0)",
+            "free": True,
+        }
+    ],
+    "index_tts": [
+        {
+            "id": "indextts-2.5",
+            "name": "IndexTTS 2.5",
+            "description": "Multilingual cloning with emotion strength control (Apache-2.0)",
+            "free": True,
+        }
+    ],
+    "breeze_tts_2": [
+        {
+            "id": "breeze-tts-2-q8",
+            "name": "Breeze-TTS-2 Local (Q8_0 / Non-Commercial)",
+            "description": "EN/ZH expressive narration & cloning (personal/non-commercial license; commercial use requires BreezeBlue API)",
+            "free": True,
+        }
+    ],
+    "omnivoice": [
+        {
+            "id": "omnivoice-0.6b",
+            "name": "OmniVoice 0.6B (CC-BY-NC)",
+            "description": "600+ language zero-shot cloning & voice design (personal/non-commercial weights)",
+            "free": True,
+        }
+    ],
 }
 
 
@@ -253,6 +381,9 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
         params = [asdict(p) for p in manifest.engine.parameters]
         requires = asdict(manifest.requires) if manifest.requires is not None else {}
         source = manager.get_plugin_source(manifest.id)
+        plugin_info = manager.get_plugin(manifest.id) or {}
+        avail_fn = getattr(plugin_info.get("module"), "is_available", None)
+        is_avail = bool(avail_fn()) if callable(avail_fn) else True
         api_cfg = api_configs_by_id.get(manifest.id) if source == "api" else None
 
         if api_cfg is not None:
@@ -285,18 +416,39 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             )
             provider_default_voice = api_cfg.default_voice or (voices[0]["id"] if voices else "")
         else:
-            models = _BUILTIN_MODELS.get(
-                manifest.id,
-                [
+            catalog_for_engine = [s for s in all_catalog_specs() if s.engine_id == manifest.id]
+            if catalog_for_engine:
+                models = [
                     {
-                        "id": manifest.id,
-                        "name": manifest.name,
-                        "description": manifest.description,
+                        "id": spec.id,
+                        "name": spec.name,
+                        "description": spec.quality_notes,
                         "free": True,
                     }
-                ],
+                    for spec in catalog_for_engine
+                ]
+            else:
+                models = _BUILTIN_MODELS.get(
+                    manifest.id,
+                    [
+                        {
+                            "id": manifest.id,
+                            "name": manifest.name,
+                            "description": manifest.description,
+                            "free": True,
+                        }
+                    ],
+                )
+            saved_engine_models = (
+                settings.get("engine_models")
+                if isinstance(settings.get("engine_models"), dict)
+                else {}
             )
-            provider_default_model = models[0]["id"] if models else manifest.id
+            chosen_id = str(saved_engine_models.get(manifest.id) or "").strip()
+            if chosen_id and any(m["id"] == chosen_id for m in models):
+                provider_default_model = chosen_id
+            else:
+                provider_default_model = models[0]["id"] if models else manifest.id
             provider_default_voice = voices[0]["id"] if voices else ""
 
         entry: Dict[str, Any] = {
@@ -316,6 +468,8 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             "voices": voices,
             "default_voice": provider_default_voice,
             "supported_languages": _provider_supported_languages(manifest.id, kokoro_catalog),
+            "available": is_avail,
+            "enabled": is_avail,
         }
         if api_cfg is not None:
             # Each voice carries the models that can speak it, so the

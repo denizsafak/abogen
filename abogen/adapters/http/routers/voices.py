@@ -6,8 +6,10 @@ import json
 import re
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
+
+from pydantic import BaseModel, Field
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
@@ -20,6 +22,19 @@ from abogen.adapters.http.schemas import (
 )
 from abogen.application.storage import _parse_language
 from abogen.application.voice_preview import generate_preview_wav
+from abogen.domain.cloned_voices import (
+    delete_cloned_voice,
+    list_cloned_voices,
+    resolve_cloned_voices_dir,
+    save_cloned_voice,
+    update_cloned_voice,
+)
+from abogen.domain.designed_voices import (
+    delete_designed_voice,
+    get_design_schema,
+    list_designed_voices,
+    save_designed_voice,
+)
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.speaker_configs import delete_config, list_configs, load_configs, save_configs
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
@@ -31,6 +46,7 @@ from abogen.voice_profiles import (
     load_profiles,
     normalize_profile_entry,
     reorder_profiles,
+    resolve_web_effective_language,
     save_profiles,
     serialize_profiles,
 )
@@ -108,6 +124,10 @@ def save_voice_profile(payload: VoiceProfileSaveRequest) -> dict:
     name = payload.name.strip()
     _validate_profile_name(name)
 
+    profiles = load_profiles()
+    existing_key = payload.original_name or name
+    existing_entry = profiles.get(existing_key)
+
     profile: Any = payload.profile
     if profile is None:
         provider = (payload.provider or "kokoro").strip().lower()
@@ -124,15 +144,24 @@ def save_voice_profile(payload: VoiceProfileSaveRequest) -> dict:
         else:
             profile = {
                 "provider": "kokoro",
-                "language": (payload.language or "a").strip().lower() or "a",
                 "voices": payload.voices,
             }
+            # Preserve an existing (e.g. PyQt) mix's stored language when edited
+            # or renamed from the web UI, without inventing one for new mixes.
+            explicit_lang = (payload.language or "").strip().lower()
+            existing_lang = (
+                str(existing_entry.get("language") or "").strip().lower()
+                if isinstance(existing_entry, dict)
+                else ""
+            )
+            if explicit_lang:
+                profile["language"] = explicit_lang
+            elif existing_lang:
+                profile["language"] = existing_lang
 
     normalized = normalize_profile_entry(profile)
     if not normalized:
         raise HTTPException(status_code=400, detail="Invalid profile payload")
-
-    profiles = load_profiles()
     # Renaming onto an existing mix would silently overwrite it; refuse.
     # (Saving edits under the mix's own name, with no original_name,
     # remains the normal update path.)
@@ -233,19 +262,30 @@ def export_voice_profiles(names: str | None = Query(default=None)) -> Response:
 def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
     runtime = _get_runtime(request)
     settings = runtime.settings_service.get_all()
-    use_gpu = bool(settings.get("use_gpu", False)) if payload.use_gpu is None else payload.use_gpu
-    language = _parse_language(payload.language)
+    use_gpu = bool(settings.get("use_gpu", True)) if payload.use_gpu is None else payload.use_gpu
+    effective_lang = resolve_web_effective_language(payload.language, settings.get("language"))
+    language = _parse_language(effective_lang)
+    speed = float(settings.get("speed", 1.0)) if payload.speed is None else payload.speed
+    all_provider_params = settings.get("provider_params") if isinstance(settings.get("provider_params"), dict) else {}
+    provider_id_clean = (payload.tts_provider or "kokoro").strip().lower()
+    engine_models = settings.get("engine_models") if isinstance(settings.get("engine_models"), dict) else {}
+    effective_model = (payload.tts_model or "").strip() or str(engine_models.get(provider_id_clean) or "").strip()
+    provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
+    merged_extra = dict(provider_extra or {})
+    if payload.instruct and payload.instruct.strip():
+        merged_extra["instruct"] = payload.instruct.strip()
     try:
         wav_bytes = generate_preview_wav(
             text=payload.text,
             voice_spec=payload.voice,
             language=language,
-            speed=payload.speed,
+            speed=speed,
             use_gpu=use_gpu,
             tts_provider=payload.tts_provider,
-            tts_model=payload.tts_model,
+            tts_model=effective_model,
             supertonic_total_steps=payload.supertonic_total_steps,
             max_seconds=payload.max_seconds,
+            provider_params=merged_extra or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -278,3 +318,129 @@ def save_speaker_config(payload: SpeakerConfigSaveRequest) -> dict:
 def remove_speaker_config(name: str) -> dict:
     delete_config(name)
     return {"status": "deleted", "configs": list_configs()}
+
+
+@router.get("/api/voices/clones")
+def get_cloned_voices() -> dict:
+    return {
+        "storage_dir": str(resolve_cloned_voices_dir()),
+        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+    }
+
+
+@router.post("/api/voices/clones", status_code=201)
+async def create_cloned_voice(
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    transcript: str = Form(default=""),
+    trim_start: float = Form(default=0.0),
+    trim_end: float = Form(default=0.0),
+    consent_confirmed: bool = Form(default=False),
+) -> dict:
+    audio_bytes = await file.read()
+    if len(audio_bytes) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    try:
+        record = save_cloned_voice(
+            name=name,
+            audio_bytes=audio_bytes,
+            filename=file.filename or "reference.wav",
+            transcript=transcript,
+            trim_start=trim_start,
+            trim_end=trim_end if trim_end > 0 else None,
+            consent_confirmed=consent_confirmed,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "voice": record.to_dict(),
+        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+    }
+
+
+class ClonedVoiceUpdateRequest(BaseModel):
+    name: str | None = None
+    transcript: str | None = None
+
+
+@router.put("/api/voices/clones/{voice_id}")
+def edit_cloned_voice(voice_id: str, payload: ClonedVoiceUpdateRequest) -> dict:
+    try:
+        updated = update_cloned_voice(
+            voice_id,
+            name=payload.name,
+            transcript=payload.transcript,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Cloned voice '{voice_id}' not found.")
+    return {
+        "voice": updated.to_dict(),
+        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+    }
+
+
+@router.delete("/api/voices/clones/{voice_id}")
+def remove_cloned_voice(voice_id: str) -> dict:
+    try:
+        deleted = delete_cloned_voice(voice_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Cloned voice '{voice_id}' not found.")
+    return {
+        "deleted": True,
+        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+    }
+
+
+class DesignedVoiceSaveRequest(BaseModel):
+    provider_id: str
+    name: str
+    instruct: str
+    language_mode: str = "en"
+    attributes: Dict[str, str] = Field(default_factory=dict)
+    voice_id: str | None = None
+
+
+@router.get("/api/voices/designed/schema")
+def designed_voice_schema() -> dict:
+    return get_design_schema()
+
+
+@router.get("/api/voices/designed")
+def get_designed_voices(provider_id: str | None = Query(default=None)) -> dict:
+    return {
+        "voices": [rec.to_dict() for rec in list_designed_voices(provider_id=provider_id)],
+    }
+
+
+@router.post("/api/voices/designed", status_code=201)
+def create_or_update_designed_voice(payload: DesignedVoiceSaveRequest) -> dict:
+    try:
+        rec = save_designed_voice(
+            provider_id=payload.provider_id,
+            name=payload.name,
+            instruct=payload.instruct,
+            language_mode=payload.language_mode,
+            attributes=payload.attributes,
+            voice_id=payload.voice_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "voice": rec.to_dict(),
+        "voices": [item.to_dict() for item in list_designed_voices(provider_id=payload.provider_id)],
+    }
+
+
+@router.delete("/api/voices/designed/{voice_id}")
+def remove_designed_voice(voice_id: str) -> dict:
+    deleted = delete_designed_voice(voice_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
+    return {
+        "deleted": True,
+        "voices": [item.to_dict() for item in list_designed_voices()],
+    }

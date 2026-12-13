@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle,
   BookOpen,
   FolderOpen,
   FolderPlus,
@@ -24,7 +23,7 @@ import {
   type BookCardModel,
 } from "../components/books/BookCard";
 import { BookCover } from "../components/books/BookCover";
-import { Button, EmptyState, Modal, SearchInput, SegmentedControl, Select, UnderlineTabs, cn } from "../components/ui";
+import { Alert, Button, EmptyState, Modal, PageHeader, SearchInput, SegmentedControl, Select, UnderlineTabs, cn } from "../components/ui";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayer } from "../lib/bookPlayer";
 import { useToast } from "../lib/toast";
@@ -358,58 +357,52 @@ export function LibraryPage() {
   return (
     <div className="mx-auto max-w-5xl space-y-6 animate-fade-up">
       {/* Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
-            {STRINGS.library.title}
-          </h1>
-          <p className="text-sm text-[var(--c-ink-2)]">
-            {STRINGS.library.subtitle}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => void refetchBooks()}
-            title="Refresh folders"
-            aria-label="Refresh folders"
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", folderBooksFetching && "animate-spin")} />
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setFoldersModalOpen(true)}
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            {STRINGS.library.foldersButton}
-            {folders.length > 0 && (
-              <span className="ml-0.5 text-[11px] font-mono text-[var(--c-ink-3)]">
-                ({folders.length})
-              </span>
-            )}
-          </Button>
-          <Link to="/">
-            <Button size="sm" variant="accent">
-              <Plus className="h-3.5 w-3.5" />
-              {STRINGS.nav.newAudiobook}
+      <PageHeader
+        title={STRINGS.library.title}
+        subtitle={STRINGS.library.subtitle}
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void refetchBooks()}
+              title="Refresh folders"
+              aria-label="Refresh folders"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", folderBooksFetching && "animate-spin")} />
             </Button>
-          </Link>
-        </div>
-      </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setFoldersModalOpen(true)}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {STRINGS.library.foldersButton}
+              {folders.length > 0 && (
+                <span className="ml-0.5 text-[11px] font-mono tabular-nums text-[var(--c-ink-3)]">
+                  ({folders.length})
+                </span>
+              )}
+            </Button>
+            <Link to="/">
+              <Button size="sm" variant="accent">
+                <Plus className="h-3.5 w-3.5" />
+                {STRINGS.nav.newAudiobook}
+              </Button>
+            </Link>
+          </>
+        }
+      />
 
       {/* Non-blocking folder notices */}
       {scanWarnings.length > 0 && (
-        <div className="flex items-start gap-2.5 border-l-2 border-amber-500 pl-3 py-1 text-xs text-[var(--c-ink-2)]">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+        <Alert tone="warning" title="Folder notice">
           <div className="space-y-0.5">
             {scanWarnings.slice(0, 3).map((w, i) => (
               <p key={i}>{w}</p>
             ))}
           </div>
-        </div>
+        </Alert>
       )}
 
       {/* Lightweight Continue Listening Row */}

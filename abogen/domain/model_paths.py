@@ -272,15 +272,32 @@ def resolve_supertonic_cache_dir(settings_dir: Optional[Path] = None) -> Path:
     return canonical
 
 
+def resolve_models_dir(settings_dir: Optional[Path] = None) -> Path:
+    """Return the unified models root shared by Web UI, CLI, and legacy PyQt."""
+    return resolve_hf_home(settings_dir)
+
+
+def format_size_bytes(num_bytes: int) -> str:
+    """Format byte counts into concise human-readable labels."""
+    size = float(max(0, int(num_bytes)))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024.0 or unit == "TB":
+            return f"{size:.0f} {unit}" if unit in {"B", "KB", "MB"} else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{num_bytes} B"
+
+
 __all__ = [
     "KOKORO_REPO_ID",
     "KOKORO_REPO_REVISION",
     "find_cached_hf_file",
     "find_cached_supertonic_dir",
+    "format_size_bytes",
     "is_supertonic_dir_populated",
     "iter_hf_hub_cache_dirs",
     "iter_supertonic_cache_dirs",
     "resolve_hf_home",
     "resolve_hf_hub_cache",
+    "resolve_models_dir",
     "resolve_supertonic_cache_dir",
 ]

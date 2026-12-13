@@ -1,0 +1,157 @@
+"""OmniVoice Local optional engine implementation (600+ languages, cloning & design)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable, Optional, Tuple
+
+import numpy as np
+
+from abogen.domain.designed_voices import validate_omnivoice_instruct
+from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.manifest import VoiceManifest
+from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+
+OMNIVOICE_VOICES: tuple[VoiceManifest, ...] = (
+    VoiceManifest(id="default", name="OmniVoice Balanced", tags=("multilingual", "neutral")),
+    VoiceManifest(id="female_young", name="OmniVoice Female Studio", tags=("multilingual", "female")),
+    VoiceManifest(id="male_calm", name="OmniVoice Male Deep", tags=("multilingual", "male")),
+    VoiceManifest(id="female_british", name="OmniVoice Female British", tags=("en-GB", "female")),
+    VoiceManifest(id="male_british", name="OmniVoice Male British", tags=("en-GB", "male")),
+    VoiceManifest(id="female_whisper", name="OmniVoice Soft Whisper", tags=("multilingual", "female")),
+)
+
+_PRESET_INSTRUCTS: dict[str, str] = {
+    "default": "",
+    "female_young": "female, young adult, moderate pitch",
+    "male_calm": "male, middle-aged, low pitch",
+    "female_british": "female, british accent, moderate pitch",
+    "male_british": "male, british accent, low pitch",
+    "female_whisper": "female, whisper",
+}
+
+OMNIVOICE_DEFAULT_MODEL = "k2-fsa/OmniVoice"
+OMNIVOICE_SAMPLE_RATE = 24000
+
+
+def _resolve_device_map(requested: str) -> str:
+    dev = (requested or "").strip().lower()
+    if dev.startswith("cuda"):
+        return dev if ":" in dev else "cuda:0"
+    if dev == "mps":
+        return "mps"
+    return "cpu"
+
+
+def is_available() -> bool:
+    """Return True when ``omnivoice`` and ``torch`` are installed."""
+    return is_package_installed("omnivoice") and is_package_installed("torch")
+
+
+def _default_runtime_factory(model_id: str, device: str) -> Any:
+    if not is_available():
+        raise ModelNotFoundError(
+            "OmniVoice runtime is not installed. Install it from Models in the sidebar "
+            "and accept its Non-Commercial CC-BY-NC-4.0 license."
+        )
+    try:
+        from omnivoice import OmniVoice  # type: ignore[import-not-found]
+
+        device_map = _resolve_device_map(device)
+        kwargs: dict[str, Any] = {"device_map": device_map}
+        try:
+            import torch
+
+            if device_map.startswith("cuda"):
+                kwargs["dtype"] = torch.float16
+        except Exception:
+            pass
+        return OmniVoice.from_pretrained(model_id, **kwargs)
+    except Exception as exc:
+        raise ModelLoadError(f"Failed to load OmniVoice '{model_id}': {exc}") from exc
+
+
+class OmniVoiceEngine(OptionalLocalEngine):
+    """k2-fsa OmniVoice 0.6B optional engine (CC-BY-NC-4.0 weights)."""
+
+    plugin_id = "omnivoice"
+    default_voice = "default"
+    default_language = "en-US"
+    speed_range = (0.7, 1.5)
+
+    def __init__(
+        self,
+        *,
+        device: str = "cpu",
+        model_id: str = OMNIVOICE_DEFAULT_MODEL,
+        runtime_factory: Optional[Callable[[], Any]] = None,
+    ) -> None:
+        self.device = _resolve_device_map(device)
+        self.model_id = model_id
+        super().__init__(
+            voices=OMNIVOICE_VOICES,
+            runtime_factory=runtime_factory or (lambda: _default_runtime_factory(self.model_id, self.device)),
+        )
+
+    def synthesize_with_runtime(
+        self,
+        runtime: Any,
+        *,
+        text: str,
+        voice_key: str,
+        language: str,
+        speed: float,
+        clone_wav: Optional[Path],
+        clone_transcript: str,
+        parameters: Any,
+    ) -> Tuple[np.ndarray, int]:
+        raw_instruct = str(parameters.get("instruct") or "").strip()
+        if not raw_instruct and clone_wav is None:
+            raw_instruct = _PRESET_INSTRUCTS.get(voice_key, "")
+
+        validated_instruct = ""
+        if raw_instruct:
+            try:
+                validated_instruct = validate_omnivoice_instruct(raw_instruct)
+            except ValueError as exc:
+                raise InvalidInputError(str(exc)) from exc
+
+        kwargs: dict[str, Any] = {
+            "text": text,
+            "language": (language or "en").split("-")[0].lower(),
+            "speed": float(speed),
+        }
+        if clone_wav is not None:
+            kwargs["ref_audio"] = str(clone_wav)
+            if clone_transcript:
+                kwargs["ref_text"] = clone_transcript
+        elif validated_instruct:
+            kwargs["instruct"] = validated_instruct
+
+        cfg_fields: dict[str, Any] = {}
+        for key in ("num_step", "guidance_scale", "t_shift", "denoise"):
+            if key in parameters and parameters[key] is not None:
+                cfg_fields[key] = parameters[key]
+        if cfg_fields:
+            try:
+                from omnivoice.models.omnivoice import (  # type: ignore[import-not-found]
+                    OmniVoiceGenerationConfig,
+                )
+
+                kwargs["generation_config"] = OmniVoiceGenerationConfig.from_dict(cfg_fields)
+            except ImportError:
+                pass
+
+        if callable(getattr(runtime, "generate", None)):
+            result = runtime.generate(**kwargs)
+            if isinstance(result, tuple) and len(result) == 2:
+                return np.asarray(result[0], dtype=np.float32), int(result[1])
+            tensor = result[0] if isinstance(result, list) else result
+            if hasattr(tensor, "detach"):
+                audio = tensor.detach().cpu().numpy()
+            else:
+                audio = np.asarray(tensor)
+            sr = int(getattr(runtime, "sample_rate", OMNIVOICE_SAMPLE_RATE) or OMNIVOICE_SAMPLE_RATE)
+            return np.asarray(audio, dtype=np.float32), sr
+
+        raise ModelLoadError("OmniVoice runtime does not expose a generate() entry point.")

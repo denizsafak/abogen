@@ -1,63 +1,48 @@
 # Abogen design system
 
+> Visual identity, color roles, typography scale, depth rules, responsive
+> behavior, and do/don't rules live in [DESIGN.md](../DESIGN.md) as the single
+> visual specification. This document covers the technical wiring and CSS/React
+> architecture implementing that specification.
+
 One shared theme for the whole frontend. Every button, input, slider,
 toggle, dropdown, pop-up, card, list, menu and tooltip is built from the
 components in `frontend/src/components/ui/` and the tokens in
 `frontend/src/styles/globals.css`. Pages must not hardcode heights,
 radii, spacing, animation timings or focus colours.
 
-**Flat design rule:** no glow or shadow effects on any element - no
-`box-shadow`, drop shadows, or halo rings. Hover states change
-background/border/text color; keyboard focus uses a thin neutral
-outline (`.ds-focus`) or a thin neutral border (inputs).
+## Tokens & Corner System (`styles/globals.css`)
 
-## Tokens (`styles/globals.css`)
-
-Defined once on `:root` (light) and `html.dark` (dark), with the corner
-radius scale in Tailwind's `@theme` block at the top of the same file:
-
-| Token | Meaning |
-| --- | --- |
-| `--space-1` ... `--space-6` | Spacing scale (4px to 24px) |
-| `--radius-2xs` ... `--radius-full` | Corner radius scale (see Corner system below); controls use `rounded-md` |
-| `--border-width`, `--outline-width`, `--outline-offset` | Border and focus-outline geometry shared by every surface |
-| `--control-height` / `--control-height-icon` | The height of every button, input and dropdown trigger (36px) |
-| `--font-xs/sm/md/lg` | Type sizes |
-| `--duration-fast/normal/slow`, `--ease-out`, `--ease-in-out` | The one shared animation token set for pop-ups, dialogs, notifications, dropdowns, panels and page elements. `lib/motion.ts` mirrors the millisecond values for JS timers that must match exit animations - keep them in sync |
-| `--c-*` | Colour palette (canvas, sidebar, surface, surface-hover, ink, accent, ...). `--c-surface-hover` is the opaque hover surface that brightens rather than darkens |
-| `--c-focus-border` | Neutral focus outline/border (never the orange accent). Inputs show only a thin neutral border; buttons/controls use the `.ds-focus` thin outline |
-
-## Corner system
+All color (`--c-*`), semantic status (`--c-success`, `--c-warning`,
+`--c-danger` + `-soft`), spacing (`--space-1`..`--space-6`), typography
+(`--font-xs/sm/md/section/lg/title`, `--tracking-tight`), and flat geometry
+tokens are defined once in `:root` (light) and `html.dark` (dark) inside
+`frontend/src/styles/globals.css` and cataloged with hex values in
+[DESIGN.md](../DESIGN.md). `lib/motion.ts` mirrors `--duration-fast`,
+`--duration-normal`, and `--duration-slow` for JS timers that match exit
+animations; keep both in sync.
 
 There is exactly one corner system, in `styles/globals.css`. Radius values
-exist only as the `@theme` scale tokens below; no component or page may
-hardcode a radius, use an arbitrary `rounded-[...]` value, or draw corners
-with `clip-path`, masks or SVG.
+exist only as the `@theme` scale tokens (`--radius-2xs` through
+`--radius-full`); no component or page may hardcode a radius, use an
+arbitrary `rounded-[...]` value, or draw corners with `clip-path`, masks,
+or SVG.
 
-| Level | Token (circular) | Used by |
+| Level | Circular -> Squircle | Used by |
 | --- | --- | --- |
-| `2xs` (4px) | `--radius-2xs` | Inline text highlights, tiny flags |
-| `xs` (8px) | `--radius-xs` | Tiny icon buttons (~24px boxes: `p-1` buttons, 24px squares), checkboxes, restore-default button, small book covers |
-| `sm` (12px) | `--radius-sm` | Compact icon buttons (28-32px boxes), h-8 text buttons, logos, single-line list rows, modal close button |
-| `md` (16px) | `--radius-md` | Controls at control height (buttons, inputs, textareas, dropdown triggers), dropdown menus and small menus, segmented tracks, alerts and inset panels, primary navigation rows, multiline list rows, medium book covers |
-| `lg` (20px) | `--radius-lg` | Cards, rich popovers, toasts, drawer/job panels, dropzone, large book covers, icon tiles (40px+) |
-| `xl` (24px) | `--radius-xl` | Modals/dialogs |
-| `2xl` (32px) | `--radius-2xl` | Largest standalone surfaces, when needed |
-| `full` | `--radius-full` | Pills, badges, chips, toggles and slider thumbs, progress bars, player transport buttons, circular avatars/buttons |
-
-Levels are chosen by the element's smaller dimension and role, not by
-taste per instance: interactive elements sit near a third of their height
-(24px box -> `xs`, 28-32px -> `sm`, 36px control height -> `md`), rows use
-`sm` when single-line and `md` when taller, multiline, or primary
-navigation, images scale with their size (book covers `xs`/`xs`/`md`/`lg`
-for xs/sm/md/lg), and containers step up by role (menu `md`, card/popover
-`lg`, modal `xl`).
+| `2xs` | `4px` -> `4px` | Inline text highlights, tiny flags |
+| `xs` | `8px` -> `11px` | Tiny icon buttons (~24px), checkboxes, restore-default button, small covers |
+| `sm` | `12px` -> `16px` | Compact icon buttons (28-32px), modal close button, single-line rows |
+| `md` | `16px` -> `21px` | Controls at `--control-height` (`36px`), menus, segmented tracks, alerts |
+| `lg` | `20px` -> `27px` | `Card`, rich popovers, toasts, drawers, dropzone, large covers |
+| `xl` | `24px` -> `32px` | `Modal` and confirmation dialogs |
+| `2xl` | `32px` -> `43px` | Largest standalone surfaces, when needed |
+| `full` | `9999px` | Pills, badges, chips, toggles, progress bars, slider thumbs |
 
 - **Continuous corners:** inside `@supports (corner-shape: squircle)` the
-  shared block retunes the scale tokens (roughly 1.33x, e.g. `md` 16px to
-  21px, so a squircle reads as round as the circular original) and sets
-  `corner-shape: squircle` once for the app. Engines without support
-  (Firefox today; older WebKit/WebView runtimes) keep clean circular
+  shared block retunes the scale tokens (~1.33x) and sets
+  `corner-shape: squircle` once for the app. Engines without support keep clean
+  circular corners.
   corners from the same tokens. `rounded-full` and `rounded-2xs` keep
   `corner-shape: round` explicitly. Borders, outlines, focus rings and
   overflow clipping follow `corner-shape` natively.

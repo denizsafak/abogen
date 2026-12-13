@@ -75,6 +75,12 @@ const NAV_ITEMS = [
     match: (path: string) => path.startsWith("/voices"),
   },
   {
+    to: "/models",
+    label: STRINGS.nav.models,
+    icon: Cpu,
+    match: (path: string) => path.startsWith("/models"),
+  },
+  {
     to: "/settings",
     label: STRINGS.nav.settings,
     icon: Settings,
@@ -87,6 +93,7 @@ function getHeaderTitle(pathname: string): string {
   if (pathname.includes("/reader") || pathname.startsWith("/listen/")) return "Reader";
   if (pathname.startsWith("/library")) return STRINGS.nav.library;
   if (pathname.startsWith("/voices")) return STRINGS.nav.voices;
+  if (pathname.startsWith("/models")) return STRINGS.nav.models;
   if (pathname.startsWith("/settings")) return STRINGS.nav.settings;
   if (pathname.startsWith("/books/")) return "Audiobook";
   return STRINGS.appName;

@@ -10,6 +10,7 @@ import { ThemeProvider } from "./lib/theme";
 import { ToastProvider } from "./lib/toast";
 import { BookDetailPage } from "./pages/BookDetailPage";
 import { LibraryPage } from "./pages/LibraryPage";
+import { ModelsPage } from "./pages/ModelsPage";
 import { NewAudiobookPage } from "./pages/NewAudiobookPage";
 import { ReaderPage } from "./pages/ReaderPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -56,14 +57,14 @@ function AppRoutes({
         <Route path="/books/:jobId" element={<BookDetailPage />} />
         <Route path="/books/:jobId/reader" element={<ReaderPage />} />
         <Route path="/voices" element={<VoicesPage />} />
-        <Route path="/settings" element={<SettingsPage modelNotice={modelNotice} />} />
+        <Route path="/models" element={<ModelsPage modelNotice={modelNotice} />} />
+        <Route path="/settings" element={<SettingsPage />} />
 
         {/* Backward-compatible legacy route redirects */}
         <Route path="/queue" element={<Navigate to="/library" replace />} />
         <Route path="/studio/:draftId" element={<LegacyStudioRedirect />} />
         <Route path="/jobs/:jobId" element={<LegacyJobRedirect />} />
         <Route path="/jobs/:jobId/reader" element={<LegacyJobRedirect reader />} />
-        <Route path="/models" element={<Navigate to="/settings?section=providers" replace />} />
         <Route path="/overrides" element={<Navigate to="/settings?section=pronunciations" replace />} />
         <Route path="/books" element={<Navigate to="/new?source=calibre" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />

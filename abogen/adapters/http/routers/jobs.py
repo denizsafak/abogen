@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from abogen.adapters.http.runtime import AppRuntime
+from abogen.voice_profiles import resolve_web_effective_language
 from abogen.adapters.http.schemas import (
     BatchCreateJobsRequest,
     CreateJobRequest,
@@ -169,11 +170,16 @@ def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) ->
         source_path.name if source_path else "direct_text.txt"
     )
 
+    effective_language = resolve_web_effective_language(
+        payload.language,
+        runtime.settings_service.get_all().get("language"),
+    )
+
     return ConversionRequest(
         source_path=source_path,
         direct_text=payload.direct_text,
         original_filename=original_filename,
-        language=_parse_language(payload.language),
+        language=_parse_language(effective_language),
         tts_provider=payload.tts_provider,
         tts_model=payload.tts_model,
         voice=payload.voice,

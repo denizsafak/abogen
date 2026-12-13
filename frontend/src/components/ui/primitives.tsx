@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { RotateCcw, Search, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, Loader2, RotateCcw, Search, X } from "lucide-react";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { clampToStep } from "../../lib/sliderMath";
 
@@ -73,15 +73,15 @@ export function Button({
 }) {
   const variants: Record<ButtonVariant, string> = {
     primary:
-      "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)] border border-transparent",
+      "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)] active:opacity-90 border border-transparent",
     accent:
-      "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] border border-transparent",
+      "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] active:opacity-90 border border-transparent",
     secondary:
-      "bg-transparent text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)]",
+      "bg-transparent text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)]",
     ghost:
-      "bg-transparent text-[var(--c-ink-2)] hover:text-[var(--c-ink)] hover:bg-[var(--c-hover)] border border-transparent",
+      "bg-transparent text-[var(--c-ink-2)] hover:text-[var(--c-ink)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)] border border-transparent",
     danger:
-      "bg-red-600 text-white hover:bg-red-700 border border-transparent",
+      "bg-[var(--c-danger)] text-white hover:opacity-90 active:opacity-85 border border-transparent",
   };
   const sizes: Record<ButtonSize, string> = {
     sm: "px-3 text-xs gap-1.5",
@@ -115,7 +115,7 @@ export function IconButton({
     <button
       type={type}
       className={cn(
-        "inline-flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
+        "inline-flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] active:bg-[var(--c-active)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
         className
       )}
       {...props}
@@ -191,11 +191,11 @@ export function Badge({
     accent:
       "bg-[var(--c-accent-soft)] text-[var(--c-accent)] border-transparent",
     success:
-      "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-transparent",
+      "bg-[var(--c-success-soft)] text-[var(--c-success)] border-transparent",
     warning:
-      "bg-amber-500/12 text-amber-600 dark:text-amber-400 border-transparent",
+      "bg-[var(--c-warning-soft)] text-[var(--c-warning)] border-transparent",
     danger:
-      "bg-red-500/12 text-red-600 dark:text-red-400 border-transparent",
+      "bg-[var(--c-danger-soft)] text-[var(--c-danger)] border-transparent",
   };
   return (
     <span
@@ -210,7 +210,7 @@ export function Badge({
   );
 }
 
-/** Shared text input: control height, shared radius, neutral focus ring. */
+/** Shared text input: control height, shared radius, neutral focus outline. */
 export function Input({
   className,
   ...props
@@ -218,7 +218,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "h-[var(--control-height)] w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
+        "h-[var(--control-height)] w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-ink-3)] focus:border-[var(--c-focus-border)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55",
         className
       )}
       {...props}
@@ -233,7 +233,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors focus:border-[var(--c-focus-border)] focus:outline-none",
+        "w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-ink-3)] focus:border-[var(--c-focus-border)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55",
         className
       )}
       {...props}
@@ -926,4 +926,102 @@ export function EmptyState({
     return <Card>{content}</Card>;
   }
   return content;
+}
+
+/**
+ * Shared inline alert banner using semantic surface tints and flat 1px
+ * borders (never blurred shadows or harsh outlines).
+ */
+export function Alert({
+  tone = "info",
+  title,
+  children,
+  action,
+  className,
+}: {
+  tone?: "info" | "success" | "warning" | "danger";
+  title?: string;
+  children: React.ReactNode;
+  action?: React.ReactNode;
+  className?: string;
+}) {
+  const toneStyles = {
+    info: "border-[var(--c-border)] bg-[var(--c-elevated)]/60 text-[var(--c-ink-2)]",
+    success: "border-[var(--c-border)] bg-[var(--c-success-soft)] text-[var(--c-ink)]",
+    warning: "border-[var(--c-border)] bg-[var(--c-warning-soft)] text-[var(--c-ink)]",
+    danger: "border-[var(--c-border)] bg-[var(--c-danger-soft)] text-[var(--c-danger)]",
+  };
+  const iconMap = {
+    info: <Info className="h-4 w-4 shrink-0 text-[var(--c-ink-2)]" />,
+    success: <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--c-success)]" />,
+    warning: <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--c-warning)]" />,
+    danger: <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--c-danger)]" />,
+  };
+  return (
+    <div
+      role={tone === "danger" ? "alert" : "status"}
+      className={cn(
+        "flex items-start gap-2.5 rounded-md border px-3.5 py-2.5 text-xs",
+        toneStyles[tone],
+        className
+      )}
+    >
+      <div className="mt-0.5">{iconMap[tone]}</div>
+      <div className="min-w-0 flex-1 space-y-0.5 leading-relaxed">
+        {title && <div className="font-medium text-[var(--c-ink)]">{title}</div>}
+        <div>{children}</div>
+      </div>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
+  );
+}
+
+/** Accessible loading indicator matching Abogen's calm minimal rhythm. */
+export function LoadingState({
+  label = "Loading...",
+  className,
+}: {
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={cn("flex items-center justify-center gap-2 py-10 text-xs text-[var(--c-ink-3)]", className)}
+    >
+      <Loader2 className="h-4 w-4 animate-spin text-[var(--c-accent)]" aria-hidden="true" />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+/**
+ * Shared page title block giving every top-level screen consistent scale,
+ * tracking, and responsive action alignment.
+ */
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+  className,
+}: {
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  actions?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex flex-wrap items-center justify-between gap-3", className)}>
+      <div className="min-w-0 space-y-0.5">
+        <h1 className="text-[length:var(--font-title)] font-semibold tracking-[var(--tracking-tight)] text-[var(--c-ink)]">
+          {title}
+        </h1>
+        {subtitle && (
+          <p className="text-sm text-[var(--c-ink-2)]">{subtitle}</p>
+        )}
+      </div>
+      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+    </div>
+  );
 }

@@ -12,6 +12,7 @@ import {
   Play,
   Plus,
   Search,
+  Settings,
   Square,
   Trash2,
   Upload,
@@ -28,12 +29,14 @@ import {
 } from "../../lib/listSelection";
 import { MOTION, prefersReducedMotion } from "../../lib/motion";
 import { usePresence } from "../../hooks/usePresence";
+import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import {
   ActionMenu,
   Button,
   Checkbox,
+  IconButton,
   Input,
   ListRow,
   Modal,
@@ -45,33 +48,9 @@ import {
   useDialog,
   type ActionMenuItem,
 } from "../ui";
-import { LanguageSelect } from "./LanguageSelect";
+import { SettingsField } from "../settings/SettingsField";
 import { GenderIcon, LanguageFlagIcon } from "./VoiceIcons";
 import { buildKokoroFormula, type KokoroProfileEntry } from "./voiceUtils";
-
-const KOKORO_LANGUAGES = [
-  { code: "a", label: "American English" },
-  { code: "b", label: "British English" },
-  { code: "e", label: "Spanish" },
-  { code: "f", label: "French" },
-  { code: "h", label: "Hindi" },
-  { code: "i", label: "Italian" },
-  { code: "j", label: "Japanese" },
-  { code: "p", label: "Portuguese (BR)" },
-  { code: "z", label: "Mandarin Chinese" },
-];
-
-const ISO_TO_KOKORO_LETTER: Record<string, string> = {
-  "en-us": "a",
-  "en-gb": "b",
-  es: "e",
-  fr: "f",
-  hi: "h",
-  it: "i",
-  ja: "j",
-  "pt-br": "p",
-  zh: "z",
-};
 
 const MIX_NAME_RE = /^[\w\- ]+$/;
 
@@ -96,12 +75,6 @@ interface MixDragSession {
   dropIndex: number | null;
 }
 
-function normalizeKokoroLangCode(raw?: string): string {
-  const cleaned = (raw || "a").trim().toLowerCase();
-  if (KOKORO_LANGUAGES.some((l) => l.code === cleaned)) return cleaned;
-  return ISO_TO_KOKORO_LETTER[cleaned] ?? "a";
-}
-
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -121,7 +94,6 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
  */
 interface MixDraft {
   name: string;
-  language: string;
   weights: Record<string, number>;
   touched: boolean;
 }
@@ -185,11 +157,15 @@ export function KokoroVoiceMixerModal({
   onUseProfile,
 }: KokoroVoiceMixerModalProps) {
   const queryClient = useQueryClient();
+  const { values: settingValues, schemaByKey } = useSettings();
+  const appLanguage = String(settingValues.language || "en-US");
+  const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
   const { success, error: toastError, toasts } = useToast();
   const hasToast = toasts.some((t) => !t.closing);
   const { confirm, alert, prompt } = useDialog();
   const { playingKey, loadingKey, togglePreview } = useVoicePreview();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [mixerSettingsOpen, setMixerSettingsOpen] = useState(false);
 
   const kokoroProfiles = useMemo(() => {
     const entries: Record<string, KokoroProfileEntry> = {};
@@ -279,12 +255,11 @@ export function KokoroVoiceMixerModal({
     if (entry) {
       return {
         name: key,
-        language: normalizeKokoroLangCode(entry.language),
         weights: weightsFromEntry(entry),
         touched: false,
       };
     }
-    return { name: key, language: "a", weights: {}, touched: false };
+    return { name: key, weights: {}, touched: false };
   };
 
   const uniqueNewName = (existing: string[]): string => {
@@ -337,7 +312,7 @@ export function KokoroVoiceMixerModal({
       setSeededNewName(name);
       setOrderedNames([name]);
       seededOrderRef.current = [name];
-      setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
+      setDrafts({ [name]: { name, weights: {}, touched: false } });
       selectMixForEditing(name);
       setPendingVoiceCenter(null);
     }
@@ -896,7 +871,7 @@ export function KokoroVoiceMixerModal({
           setSeededNewName(name);
           setOrderedNames([name]);
           setDrafts({
-            [name]: { name, language: "a", weights: {}, touched: false },
+            [name]: { name, weights: {}, touched: false },
           });
           selectMixForEditing(name);
         }
@@ -974,7 +949,6 @@ export function KokoroVoiceMixerModal({
       const res = await api.saveVoiceProfile({
         name: draft.name.trim(),
         provider: "kokoro",
-        language: draft.language,
         voices: pairs,
         ...(position !== undefined ? { position } : {}),
       });
@@ -1019,7 +993,7 @@ export function KokoroVoiceMixerModal({
         setNewNames([name]);
         setOrderedNames((prev) => [...prev, name]);
         setSeededNewName(name);
-        setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
+        setDrafts({ [name]: { name, weights: {}, touched: false } });
         selectMixForEditing(name);
       }
     }
@@ -1071,7 +1045,7 @@ export function KokoroVoiceMixerModal({
           setNewNames([name]);
           setOrderedNames((prev) => [...prev, name]);
           setSeededNewName(name);
-          setDrafts({ [name]: { name, language: "a", weights: {}, touched: false } });
+          setDrafts({ [name]: { name, weights: {}, touched: false } });
           selectMixForEditing(name);
         }
       }
@@ -1185,7 +1159,6 @@ export function KokoroVoiceMixerModal({
         name,
         original_name: key,
         provider: "kokoro",
-        language: normalizeKokoroLangCode(entry.language),
         voices: pairsFromWeights(weightsFromEntry(entry)),
       });
       publishProfiles(res.profiles as Record<string, unknown>);
@@ -1216,7 +1189,7 @@ export function KokoroVoiceMixerModal({
     setOrderedNames((prev) => [...prev, trimmed]);
     setDrafts((prev) => ({
       ...prev,
-      [trimmed]: { name: trimmed, language: "a", weights: {}, touched: false },
+      [trimmed]: { name: trimmed, weights: {}, touched: false },
     }));
     selectMixForEditing(trimmed);
     setPendingScrollMix(trimmed);
@@ -1452,76 +1425,74 @@ export function KokoroVoiceMixerModal({
     </ModalFooter>
   );
 
-  // Language and preview live in the modal header actions (they wrap
-  // below the title on narrow panels). The import/export menu is a
-  // close action instead: pinned immediately left of the X on the
-  // title row at every width, including mobile. Header spacing is
-  // evened to 12px throughout: the Modal's header-actions row gaps
-  // items by 8px and separates groups by 12px (gap-x-3), so Preview
-  // carries ml-1 (4px) on top of the row gap; on wide panels the
-  // close-actions group sits 12px from Preview (gap-x-3) and 12px
-  // from the X (gap-3 in the Modal close row).
+  // Preview sits in the modal header actions (it wraps below the title on
+  // narrow panels). The import/export menu and Mixer Settings button are
+  // close actions: pinned immediately left of the X on the title row at
+  // every width, including mobile.
   const headerActions = (
-    <>
-      <LanguageSelect
-        value={currentDraft?.language ?? "a"}
-        onChange={(val) => updateCurrentDraft((draft) => ({ ...draft, language: val }))}
-        options={KOKORO_LANGUAGES}
-        ariaLabel="Mix language"
-        className="w-44"
-      />
-      <Button
-        size="sm"
-        variant="secondary"
-        disabled={!formula}
-        onClick={() =>
-          currentDraft &&
-          void togglePreview("kokoro-mixer-preview", {
-            text: sampleText,
-            voice: formula,
-            language: currentDraft.language,
-            tts_provider: "kokoro",
-          })
-        }
-        className="ml-1 h-9 text-xs"
-      >
-        {loadingKey === "kokoro-mixer-preview" ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : playingKey === "kokoro-mixer-preview" ? (
-          <Square className="h-3 w-3 fill-current text-[var(--c-accent)]" />
-        ) : (
-          <Play className="h-3.5 w-3.5 fill-current text-[var(--c-accent)]" />
-        )}
-        {playingKey === "kokoro-mixer-preview" ? "Stop" : "Preview Mix"}
-      </Button>
-    </>
+    <Button
+      size="sm"
+      variant="secondary"
+      disabled={!formula}
+      onClick={() =>
+        currentDraft &&
+        void togglePreview("kokoro-mixer-preview", {
+          text: sampleText,
+          voice: formula,
+          language: appLanguage,
+          speed: appSpeed,
+          tts_provider: "kokoro",
+        })
+      }
+      className="h-9 text-xs"
+    >
+      {loadingKey === "kokoro-mixer-preview" ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : playingKey === "kokoro-mixer-preview" ? (
+        <Square className="h-3 w-3 fill-current text-[var(--c-accent)]" />
+      ) : (
+        <Play className="h-3.5 w-3.5 fill-current text-[var(--c-accent)]" />
+      )}
+      {playingKey === "kokoro-mixer-preview" ? "Stop" : "Preview Mix"}
+    </Button>
   );
 
   const headerCloseActions = (
-    <ActionMenu
-      ariaLabel="Import and export actions"
-      title="Import / Export"
-      orientation="horizontal"
-      triggerClassName="h-[var(--control-height-icon)] w-[var(--control-height-icon)] rounded-sm"
-      items={[
-        {
-          id: "import",
-          label: "Import",
-          icon: <Upload className="h-3.5 w-3.5 shrink-0" />,
-          onSelect: () => fileInputRef.current?.click(),
-        },
-        {
-          id: "export-all",
-          label: exporting ? "Exporting..." : "Export All",
-          icon: <Download className="h-3.5 w-3.5 shrink-0" />,
-          disabled: exporting || savedNames.length === 0,
-          onSelect: () => void handleExportAll(),
-        },
-      ]}
-    />
+    <>
+      <ActionMenu
+        ariaLabel="Import and export actions"
+        title="Import / Export"
+        orientation="horizontal"
+        triggerClassName="h-[var(--control-height-icon)] w-[var(--control-height-icon)] rounded-sm"
+        items={[
+          {
+            id: "import",
+            label: "Import",
+            icon: <Upload className="h-3.5 w-3.5 shrink-0" />,
+            onSelect: () => fileInputRef.current?.click(),
+          },
+          {
+            id: "export-all",
+            label: exporting ? "Exporting..." : "Export All",
+            icon: <Download className="h-3.5 w-3.5 shrink-0" />,
+            disabled: exporting || savedNames.length === 0,
+            onSelect: () => void handleExportAll(),
+          },
+        ]}
+      />
+      <IconButton
+        onClick={() => setMixerSettingsOpen(true)}
+        title="Mixer settings"
+        aria-label="Mixer settings"
+        className="rounded-sm"
+      >
+        <Settings className="h-4 w-4" aria-hidden="true" />
+      </IconButton>
+    </>
   );
 
   return (
+    <>
     <Modal
       open={open}
       onClose={() => void requestClose()}
@@ -1588,12 +1559,6 @@ export function KokoroVoiceMixerModal({
                   const voiceCount = isNew
                     ? pairsFromWeights(drafts[name]?.weights ?? {}).length
                     : pairsFromWeights(savedWeights).length;
-                  const mixLangCode = normalizeKokoroLangCode(
-                    drafts[name]?.language ?? entry?.language
-                  );
-                  const mixLangLabel =
-                    KOKORO_LANGUAGES.find((l) => l.code === mixLangCode)?.label ??
-                    mixLangCode;
                   const editing = selectedKey === name;
                   const selected = selectedMixNames.includes(name);
                   const showDuplicateAction = !isNew && !drafts[name];
@@ -1706,7 +1671,6 @@ export function KokoroVoiceMixerModal({
                           {dirty ? `* ${name}` : name}
                         </span>
                         <span className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
-                          <LanguageFlagIcon code={mixLangCode} label={mixLangLabel} />
                           <span className="truncate">
                             {isNew ? "Unsaved mix" : `${voiceCount} ${voiceCount === 1 ? "voice" : "voices"}`}
                           </span>
@@ -1983,5 +1947,30 @@ export function KokoroVoiceMixerModal({
         />
       )}
     </Modal>
+
+    <Modal
+      open={mixerSettingsOpen}
+      onClose={() => setMixerSettingsOpen(false)}
+      title="Mixer Settings"
+      subtitle="Shared language and speech speed used across Abogen and mixer previews."
+      maxWidth="max-w-lg"
+      footer={
+        <ModalFooter>
+          <Button variant="secondary" onClick={() => setMixerSettingsOpen(false)}>
+            Close
+          </Button>
+        </ModalFooter>
+      }
+    >
+      <div>
+        {schemaByKey.get("language") && (
+          <SettingsField item={schemaByKey.get("language")!} />
+        )}
+        {schemaByKey.get("speed") && (
+          <SettingsField item={schemaByKey.get("speed")!} />
+        )}
+      </div>
+    </Modal>
+    </>
   );
 }

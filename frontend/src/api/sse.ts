@@ -226,9 +226,13 @@ export function useAbogenEvents(queryClient: QueryClient) {
         if (
           notice.status === "completed" ||
           notice.status === "cancelled" ||
-          notice.status === "downloaded"
+          notice.status === "downloaded" ||
+          notice.status === "warning" ||
+          notice.status === "failed"
         ) {
           queryClient.invalidateQueries({ queryKey: ["models-status"] });
+          queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+          queryClient.invalidateQueries({ queryKey: ["providers"] });
         }
       } catch {
         // ignore

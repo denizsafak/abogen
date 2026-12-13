@@ -9,6 +9,7 @@ export interface VoicePreviewParams {
   tts_provider?: string;
   tts_model?: string;
   supertonic_total_steps?: number;
+  instruct?: string;
 }
 
 export interface VoicePreviewSnapshot {

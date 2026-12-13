@@ -255,7 +255,7 @@ class VoiceProfileSaveRequest(BaseModel):
     position: Optional[int] = None
     profile: Optional[Dict[str, Any]] = None
     provider: str = "kokoro"
-    language: str = "a"
+    language: Optional[str] = None
     voices: List[Any] = Field(default_factory=list)
     voice: Optional[str] = None
     total_steps: Optional[int] = None
@@ -283,13 +283,14 @@ class VoiceProfileImportRequest(BaseModel):
 class VoicePreviewRequest(BaseModel):
     text: str = "Hello world"
     voice: str = "af_heart"
-    language: str = "en-US"
-    speed: float = 1.0
+    language: Optional[str] = None
+    speed: Optional[float] = None
     use_gpu: Optional[bool] = None
     tts_provider: str = "kokoro"
     tts_model: str = ""
     supertonic_total_steps: int = 8
     max_seconds: float = 8.0
+    instruct: Optional[str] = None
 
 
 class SpeakerConfigSaveRequest(BaseModel):
@@ -349,6 +350,23 @@ class LLMPreviewRequest(BaseModel):
 
 class ModelDownloadRequest(BaseModel):
     categories: Optional[List[str]] = None
+
+
+class CustomModelCreateRequest(BaseModel):
+    engine_id: str
+    name: str
+    source: str = "huggingface"
+    repo_id: str = ""
+    filename: str = ""
+    revision: str = ""
+    local_path: str = ""
+    quality_notes: str = ""
+    license_name: str = ""
+    install_now: bool = False
+
+
+class SetActiveEngineModelRequest(BaseModel):
+    model_id: str
 
 
 class SettingsPatchRequest(BaseModel):

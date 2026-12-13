@@ -225,6 +225,7 @@ class TestAllPluginsCapabilities:
             "voice_list",
             "preview",
             "voice_clone",
+            "voice_design",
             "voice_blend",
             "streaming",
             "cancel",
