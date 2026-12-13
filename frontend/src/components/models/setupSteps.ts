@@ -2,6 +2,7 @@ import type {
   ActivityItem,
   EngineCatalogEntry,
   EngineVariantEntry,
+  SetupStepRecord,
 } from "../../api/types";
 
 /**
@@ -157,6 +158,225 @@ function formatActivityProgress(activity: ActivityItem | null): string {
     return "";
   }
   return `${Math.round(Math.max(0, Math.min(1, activity.progress)) * 100)}%`;
+}
+
+function activityMetadata(item: ActivityItem): Record<string, unknown> {
+  return (item.metadata ?? {}) as Record<string, unknown>;
+}
+
+function metadataText(item: ActivityItem, key: string): string {
+  const value = activityMetadata(item)[key];
+  if (value === undefined || value === null) return "";
+  return String(value).trim();
+}
+
+/** The install activity that owns the latest failure or live step report. */
+function latestInstallActivity(
+  engine: EngineCatalogEntry,
+  items: ActivityItem[] | undefined,
+  variantId?: string,
+): ActivityItem | null {
+  const activities = engineActivities(engine, items);
+  const scoped = latestActivity(activities, INSTALL_ACTIVITY_KINDS, variantId);
+  if (scoped) return scoped;
+  if (!variantId) return null;
+  const engineWide = latestActivity(activities, INSTALL_ACTIVITY_KINDS);
+  // Runtime activities carry no variant id and describe the whole engine, so
+  // they may still explain a failure for the selected variant.
+  return engineWide && !activityVariantId(engineWide) ? engineWide : null;
+}
+
+/** A structured reason the last install stopped, with a recovery action. */
+export interface InstallFailureInfo {
+  error: string;
+  category: string;
+  remediation: string;
+  actionHint: string;
+  variantId?: string;
+}
+
+interface FailureClassification {
+  category: string;
+  remediation: string;
+  actionHint: string;
+}
+
+/** Plain fallback classifier for failures reported without metadata. */
+function classifyInstallFailure(message: string): FailureClassification {
+  const text = message.toLowerCase();
+  if (
+    /(hugging face|hf_token|gated|unauthori[sz]ed|forbidden|access token|\b401\b|\b403\b)/.test(
+      text,
+    )
+  ) {
+    return {
+      category: "auth",
+      remediation:
+        "Add a Hugging Face access token for gated models, then retry the setup.",
+      actionHint: "hf_token",
+    };
+  }
+  if (
+    /(runtime|python|pip|torch|venv|virtualenv|module not found|import error)/.test(
+      text,
+    )
+  ) {
+    return {
+      category: "runtime",
+      remediation:
+        "Repair the isolated runtime, then retry the setup.",
+      actionHint: "repair",
+    };
+  }
+  if (/(no space|disk|storage full|enospc|out of room)/.test(text)) {
+    return {
+      category: "disk",
+      remediation:
+        "Free space in the model storage folder, then retry the setup.",
+      actionHint: "retry",
+    };
+  }
+  if (
+    /(network|connection|timed? ?out|timeout|dns|ssl|tls|offline|http|download)/.test(
+      text,
+    )
+  ) {
+    return {
+      category: "network",
+      remediation: "Check the connection, then retry the setup.",
+      actionHint: "retry",
+    };
+  }
+  return {
+    category: "install",
+    remediation: "Retry the setup. If it fails again, open the activity log.",
+    actionHint: "retry",
+  };
+}
+
+/**
+ * Failure details for the latest install of an engine or one variant.
+ *
+ * Backend metadata (`error_category`, `remediation`, `action_hint`) wins; the
+ * plain error text is classified only when those fields are absent. Returns
+ * null when the latest install activity did not fail or the target is ready.
+ */
+export function extractInstallFailure(params: {
+  engine: EngineCatalogEntry;
+  activityItems?: ActivityItem[];
+  variantId?: string;
+}): InstallFailureInfo | null {
+  const { engine, activityItems, variantId } = params;
+
+  const target = variantId
+    ? engine.variants.find((variant) => variant.id === variantId)
+    : undefined;
+  if (target?.ready) return null;
+
+  const activity = latestInstallActivity(engine, activityItems, variantId);
+  if (!activity || activity.state !== "failed") return null;
+
+  const failedVariantId = activityVariantId(activity) || variantId || "";
+  const failedTarget =
+    target ||
+    (failedVariantId
+      ? engine.variants.find((variant) => variant.id === failedVariantId)
+      : undefined);
+  if (failedTarget?.ready) return null;
+
+  const error = (
+    activity.error ||
+    activity.subtitle ||
+    activity.title ||
+    "The install did not finish."
+  ).trim();
+  const fallback = classifyInstallFailure(error);
+
+  return {
+    error,
+    category: metadataText(activity, "error_category") || fallback.category,
+    remediation: metadataText(activity, "remediation") || fallback.remediation,
+    actionHint: metadataText(activity, "action_hint") || fallback.actionHint,
+    ...(failedVariantId ? { variantId: failedVariantId } : {}),
+  };
+}
+
+function normalizeSetupStep(value: unknown, index: number): SetupStepRecord | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const id = String(record.id ?? record.step ?? `step-${index + 1}`).trim();
+  if (!id) return null;
+  const label = String(record.label ?? record.title ?? id).trim();
+  const state = String(record.state ?? record.status ?? "pending").trim();
+  const detail = record.detail === undefined || record.detail === null
+    ? undefined
+    : String(record.detail).trim();
+  return {
+    id,
+    label: label || id,
+    state: state || "pending",
+    ...(detail ? { detail } : {}),
+  };
+}
+
+function parseSetupSteps(value: unknown): SetupStepRecord[] | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    try {
+      return parseSetupSteps(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+  }
+  if (Array.isArray(value)) {
+    const steps = value
+      .map((entry, index) => normalizeSetupStep(entry, index))
+      .filter((step): step is SetupStepRecord => step !== null);
+    return steps.length > 0 ? steps : null;
+  }
+  if (value && typeof value === "object") {
+    // Older payloads report the steps as an id -> {label, state} map.
+    const steps = Object.entries(value as Record<string, unknown>)
+      .map(([id, entry], index) =>
+        entry && typeof entry === "object"
+          ? normalizeSetupStep({ id, ...(entry as Record<string, unknown>) }, index)
+          : null,
+      )
+      .filter((step): step is SetupStepRecord => step !== null);
+    return steps.length > 0 ? steps : null;
+  }
+  return null;
+}
+
+/**
+ * The structured backend step list (`metadata.setup_steps`) for the live or
+ * failed install of an engine or variant. Returns null when the backend has
+ * not reported steps for the latest activity.
+ */
+export function extractBackendSetupSteps(params: {
+  engine: EngineCatalogEntry;
+  activityItems?: ActivityItem[];
+  variantId?: string;
+}): SetupStepRecord[] | null {
+  const { engine, activityItems, variantId } = params;
+  const activities = engineActivities(engine, activityItems).filter(
+    (item) =>
+      INSTALL_ACTIVITY_KINDS.includes(item.kind) &&
+      (item.active || item.state === "failed") &&
+      (variantId === undefined ||
+        !activityVariantId(item) ||
+        activityVariantId(item) === variantId),
+  );
+  const sorted = [...activities].sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return b.updated_at - a.updated_at;
+  });
+  for (const activity of sorted) {
+    const steps = parseSetupSteps(activityMetadata(activity).setup_steps);
+    if (steps) return steps;
+  }
+  return null;
 }
 
 /**

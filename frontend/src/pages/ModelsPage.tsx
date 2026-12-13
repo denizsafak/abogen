@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   CircleDashed,
   Cloud,
+  Cpu,
   Download,
   Folder,
   Info,
@@ -30,7 +31,7 @@ import {
 } from "../api/client";
 import type { ModelDownloadNotice } from "../api/sse";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { CapabilityList } from "../components/models/CapabilityList";
+import { CapabilityList, capabilityVisual } from "../components/models/CapabilityList";
 import { CustomWeightsModal } from "../components/models/CustomWeightsModal";
 import { EngineAboutModal } from "../components/models/EngineAboutModal";
 import { EngineDialog } from "../components/models/EngineDialog";
@@ -89,6 +90,15 @@ function formatBytes(bytes: number): string {
     return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
   }
   return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+function routingTone(
+  status: string,
+): "neutral" | "accent" | "success" | "warning" | "danger" {
+  if (status === "accelerated") return "success";
+  if (status === "cpu_fallback") return "warning";
+  if (status === "unavailable") return "danger";
+  return "neutral";
 }
 
 /** Quiet pill used for the header's storage and Hugging Face controls. */
@@ -155,6 +165,9 @@ export function ModelsPage({
   const [hfTokenDraft, setHfTokenDraft] = useState("");
   const [hfBusy, setHfBusy] = useState(false);
   const [unloading, setUnloading] = useState<string | null>(null);
+  const [verifyingVariantId, setVerifyingVariantId] = useState<string | null>(
+    null,
+  );
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -521,6 +534,48 @@ export function ModelsPage({
     }
   };
 
+  const handleSetCapabilityPreference = async (
+    engine: EngineCatalogEntry,
+    capability: string,
+    variant: EngineVariantEntry,
+  ) => {
+    try {
+      await api.setCapabilityPreference(engine.id, capability, variant.id);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["models-catalog"] }),
+        queryClient.invalidateQueries({ queryKey: ["providers"] }),
+      ]);
+      success(
+        `${variant.name} now handles ${capabilityVisual(capability).label}.`,
+      );
+    } catch (err) {
+      toastError(
+        err instanceof Error
+          ? err.message
+          : `Could not assign ${variant.name} to that role.`,
+      );
+    }
+  };
+
+  const handleVerifyVariant = async (variant: EngineVariantEntry) => {
+    setVerifyingVariantId(variant.id);
+    try {
+      const res = await api.verifyVariant(variant.id);
+      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+      if (res.ok) {
+        success(res.message || `${variant.name} verified.`);
+      } else {
+        toastError(res.message || `${variant.name} failed verification.`);
+      }
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : `Could not verify ${variant.name}.`,
+      );
+    } finally {
+      setVerifyingVariantId(null);
+    }
+  };
+
   const handleInstallSpacy = async (entry: SpacyModelCatalogEntry) => {
     setBusyId(`spacy:${entry.id}`);
     try {
@@ -674,6 +729,33 @@ export function ModelsPage({
     catalogData?.disk_free_label ||
     "";
 
+  const hardware = catalogData?.hardware;
+  const hardwareLabel = useMemo(() => {
+    if (!hardware) return "";
+    if (hardware.cuda_available) {
+      const name = hardware.cuda_device_name || "CUDA";
+      return hardware.cuda_vram_gb > 0
+        ? `${name}, ${hardware.cuda_vram_gb} GB`
+        : name;
+    }
+    if (
+      /darwin/i.test(hardware.system) &&
+      !/x86_64/i.test(hardware.machine)
+    ) {
+      return "Apple Silicon";
+    }
+    return "CPU";
+  }, [hardware]);
+  const hardwareTitle = hardware
+    ? [
+        hardware.system,
+        hardware.machine,
+        hardware.ram_gb > 0 ? `${hardware.ram_gb} GB RAM` : "",
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+
   const activeFilterCount =
     (installFilter === "all" ? 0 : 1) + (capabilityFilter === "all" ? 0 : 1);
   const installFilterLabel =
@@ -690,6 +772,15 @@ export function ModelsPage({
         subtitle="Install voice engines, connect cloud APIs, and manage spaCy languages."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {hardwareLabel && (
+              <span
+                className="inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] px-2.5 text-xs font-medium text-[var(--c-ink-2)]"
+                title={hardwareTitle}
+              >
+                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                {hardwareLabel}
+              </span>
+            )}
             <Popover
               ariaLabel="Storage and GPU memory"
               panelClassName="w-[21rem] max-w-[calc(100vw-2rem)] space-y-3"
@@ -1241,6 +1332,16 @@ export function ModelsPage({
                         Not installed
                       </span>
                     )}
+                    {engine.routing && (
+                      <span
+                        className="inline-flex"
+                        title={engine.routing.reason}
+                      >
+                        <Badge tone={routingTone(engine.routing.status)}>
+                          {engine.routing.label}
+                        </Badge>
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-[var(--c-ink-2)]">{engine.description}</p>
                   <CapabilityList
@@ -1578,6 +1679,15 @@ export function ModelsPage({
           setCustomModalOpen(true);
         }}
         onRuntimeAction={handleRuntimeAction}
+        onSetCapabilityPreference={(engine, capability, variant) => {
+          void handleSetCapabilityPreference(engine, capability, variant);
+        }}
+        onOpenHfToken={() => {
+          setEngineDialogId(null);
+          setHfOpen(true);
+        }}
+        onVerifyVariant={handleVerifyVariant}
+        verifyingVariantId={verifyingVariantId}
       />
 
       <EngineAboutModal

@@ -2,18 +2,27 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Check,
+  CheckCircle2,
+  Circle,
+  Cpu,
+  KeyRound,
   Loader2,
+  Minus,
   Plus,
+  RotateCcw,
   ShieldCheck,
   Square,
   Trash2,
   Wrench,
+  XCircle,
 } from "lucide-react";
 import {
   api,
   type ActivityItem,
   type EngineCatalogEntry,
   type EngineVariantEntry,
+  type SetupStepRecord,
 } from "../../api/client";
 import {
   Alert,
@@ -24,12 +33,21 @@ import {
   Modal,
   ModalFooter,
   ProgressBar,
+  cn,
 } from "../ui";
 import { FileBrowserModal } from "../FileBrowserModal";
-import { orderedCapabilityPairs } from "./CapabilityList";
+import {
+  capabilityVisual,
+  orderedCapabilityPairs,
+} from "./CapabilityList";
 import { EngineAboutModal } from "./EngineAboutModal";
 import { useToast } from "../../lib/toast";
-import { findEngineActivityProgress } from "./setupSteps";
+import {
+  extractBackendSetupSteps,
+  extractInstallFailure,
+  findEngineActivityProgress,
+  pickDefaultSetupVariant,
+} from "./setupSteps";
 
 export type EngineDialogMode = "info" | "setup";
 
@@ -75,6 +93,49 @@ export interface EngineDialogProps {
    * The first download then asks where models should live.
    */
   modelStorageConfigured?: boolean;
+  /** Assign a capability role to one ready variant. */
+  onSetCapabilityPreference?: (
+    engine: EngineCatalogEntry,
+    capability: string,
+    variant: EngineVariantEntry,
+  ) => void;
+  /** Jump to the Hugging Face token control after a gated-model failure. */
+  onOpenHfToken?: () => void;
+  /** Re-check that an installed variant still loads. */
+  onVerifyVariant?: (variant: EngineVariantEntry) => Promise<void> | void;
+  verifyingVariantId?: string | null;
+}
+
+type BadgeTone = "neutral" | "accent" | "success" | "warning" | "danger";
+
+function routingTone(status: string): BadgeTone {
+  if (status === "accelerated") return "success";
+  if (status === "cpu_fallback") return "warning";
+  if (status === "unavailable") return "danger";
+  return "neutral";
+}
+
+const STEP_FALLBACK_LABELS: Record<string, string> = {
+  preflight: "Preflight",
+  runtime: "Runtime",
+  weights: "Model files",
+  verify: "Ready check",
+};
+
+function setupStepIcon(state: string) {
+  if (state === "done") {
+    return { Icon: CheckCircle2, className: "text-[var(--c-success)]" };
+  }
+  if (state === "running") {
+    return { Icon: Loader2, className: "animate-spin text-[var(--c-accent)]" };
+  }
+  if (state === "failed") {
+    return { Icon: XCircle, className: "text-[var(--c-danger)]" };
+  }
+  if (state === "skipped") {
+    return { Icon: Minus, className: "text-[var(--c-ink-3)]" };
+  }
+  return { Icon: Circle, className: "text-[var(--c-ink-3)]" };
 }
 
 function formatBytes(bytes: number): string {
@@ -217,6 +278,10 @@ export function EngineDialog({
   onLicenseRequired,
   onInstallOne,
   modelStorageConfigured,
+  onSetCapabilityPreference,
+  onOpenHfToken,
+  onVerifyVariant,
+  verifyingVariantId,
 }: EngineDialogProps) {
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
@@ -330,6 +395,79 @@ export function EngineDialog({
     ),
   );
 
+  const scopedVariantId = engine.busy_variant || undefined;
+  const installFailure = extractInstallFailure({
+    engine,
+    activityItems,
+    variantId: scopedVariantId,
+  });
+  const backendSteps = extractBackendSetupSteps({
+    engine,
+    activityItems,
+    variantId: scopedVariantId,
+  });
+  const installRunning = Boolean(engine.busy || anyVariantBusy);
+  const showSetupProgress = Boolean(backendSteps && (installRunning || installFailure));
+
+  const engineCapabilities = Array.from(
+    new Set(setupVariants.flatMap((variant) => variant.capabilities ?? [])),
+  );
+  const showCapabilityPills =
+    engineCapabilities.length > 1 && setupVariants.length > 1;
+
+  const failureVariant =
+    (installFailure?.variantId
+      ? setupVariants.find((variant) => variant.id === installFailure.variantId)
+      : undefined) ??
+    setupVariants.find((variant) => variant.id === scopedVariantId) ??
+    pickDefaultSetupVariant(engine);
+
+  const failureAction = (() => {
+    if (!installFailure) return null;
+    if (installFailure.actionHint === "hf_token" && onOpenHfToken) {
+      return (
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-7"
+          onClick={onOpenHfToken}
+        >
+          <KeyRound className="h-3 w-3" />
+          Set Hugging Face token
+        </Button>
+      );
+    }
+    if (installFailure.actionHint === "repair" && engine.runtime_required) {
+      return (
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-7"
+          disabled={runtimeBusy}
+          onClick={() => onRuntimeAction(engine, "repair")}
+        >
+          <Wrench className="h-3 w-3" />
+          Repair runtime
+        </Button>
+      );
+    }
+    if (installFailure.actionHint === "retry" && failureVariant) {
+      return (
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-7"
+          disabled={!engine.compatibility.compatible || needsStorageChoice}
+          onClick={() => installVariant(failureVariant)}
+        >
+          <RotateCcw className="h-3 w-3" />
+          Retry
+        </Button>
+      );
+    }
+    return null;
+  })();
+
   const openAbout = onOpenAbout
     ? () => onOpenAbout(engine)
     : onModeChange
@@ -381,7 +519,69 @@ export function EngineDialog({
             <span>{engine.installed_size_label} on disk</span>
           )}
           <span>{engine.license_name}</span>
+          {engine.routing && (
+            <span
+              className="inline-flex items-center gap-1"
+              title={engine.routing.reason}
+            >
+              <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <Badge tone={routingTone(engine.routing.status)}>
+                {engine.routing.label}
+              </Badge>
+            </span>
+          )}
         </div>
+
+        {showSetupProgress && backendSteps && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-y border-[var(--c-border)] py-2">
+            {backendSteps.map((step: SetupStepRecord) => {
+              const { Icon, className } = setupStepIcon(step.state);
+              const label =
+                step.label || STEP_FALLBACK_LABELS[step.id] || step.id;
+              return (
+                <span
+                  key={step.id}
+                  className="inline-flex min-w-0 items-center gap-1.5 text-[10.5px]"
+                  title={step.detail || label}
+                >
+                  <Icon
+                    className={cn("h-3 w-3 shrink-0", className)}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className={cn(
+                      "truncate",
+                      step.state === "failed"
+                        ? "text-[var(--c-danger)]"
+                        : step.state === "running"
+                          ? "text-[var(--c-ink)]"
+                          : "text-[var(--c-ink-3)]",
+                    )}
+                  >
+                    {label}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        {installFailure && (
+          <Alert
+            tone="warning"
+            title="Setup could not finish"
+            action={failureAction}
+          >
+            <div className="space-y-1">
+              <div className="text-[11.5px] text-[var(--c-ink-2)]">
+                {installFailure.error}
+              </div>
+              <div className="text-[11px] text-[var(--c-ink-3)]">
+                {installFailure.remediation}
+              </div>
+            </div>
+          </Alert>
+        )}
 
         {engine.busy && !anyVariantBusy && (
           <div className="space-y-1 rounded-md border border-[var(--c-border)] p-2.5">
@@ -533,6 +733,66 @@ export function EngineDialog({
                           {features.join(", ")}
                         </p>
                       )}
+                      {showCapabilityPills && variant.ready && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {orderedCapabilityPairs(
+                            variant.capabilities,
+                            variant.capability_labels,
+                          ).map(([capability, label]) => {
+                            const visual = capabilityVisual(capability, label);
+                            const assigned =
+                              engine.capability_preferences?.[capability] ===
+                              variant.id;
+                            const canAssign =
+                              !assigned && Boolean(onSetCapabilityPreference);
+                            const pillClass = cn(
+                              "ds-focus inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+                              assigned
+                                ? "border-transparent bg-[var(--c-active)] text-[var(--c-ink)]"
+                                : "border-[var(--c-border)] text-[var(--c-ink-3)]",
+                              canAssign &&
+                                "cursor-pointer hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
+                            );
+                            const title = assigned
+                              ? `Handles ${visual.label}.`
+                              : `Assign this model to ${visual.label}.`;
+                            if (canAssign) {
+                              return (
+                                <button
+                                  key={capability}
+                                  type="button"
+                                  className={pillClass}
+                                  title={title}
+                                  onClick={() =>
+                                    onSetCapabilityPreference?.(
+                                      engine,
+                                      capability,
+                                      variant,
+                                    )
+                                  }
+                                >
+                                  {visual.label}
+                                </button>
+                              );
+                            }
+                            return (
+                              <span
+                                key={capability}
+                                className={pillClass}
+                                title={title}
+                              >
+                                {assigned && (
+                                  <Check
+                                    className="h-2.5 w-2.5"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {visual.label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                       {variant.broken_reason && (
                         <p className="text-[10.5px] text-[var(--c-warning)]">
                           {variant.broken_reason}
@@ -617,6 +877,21 @@ export function EngineDialog({
                                 Use
                               </Button>
                             )}
+                          {variant.installed && !variantBusy && onVerifyVariant && (
+                            <IconButton
+                              className="h-7 w-7 text-[var(--c-ink-3)]"
+                              title={`Verify ${variant.name}`}
+                              aria-label={`Verify ${variant.name}`}
+                              disabled={verifyingVariantId === variant.id}
+                              onClick={() => void onVerifyVariant(variant)}
+                            >
+                              {verifyingVariantId === variant.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                              )}
+                            </IconButton>
+                          )}
                           {removable && (
                             <IconButton
                               className="h-7 w-7 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"

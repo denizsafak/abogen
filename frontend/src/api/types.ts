@@ -619,6 +619,33 @@ export interface EngineCompatibility {
   preferred_torch_index: string;
 }
 
+/** Hardware route the backend picked for an engine (GPU, Apple Silicon, CPU). */
+export interface EngineRoutingInfo {
+  effective_device: "cuda" | "mps" | "cpu" | "unavailable" | string;
+  status: "accelerated" | "cpu_fallback" | "cpu_only" | "unavailable" | string;
+  label: string;
+  reason: string;
+}
+
+/** One structured setup step reported by the backend install pipeline. */
+export interface SetupStepRecord {
+  id: string;
+  label: string;
+  state: "pending" | "running" | "done" | "failed" | "skipped" | string;
+  detail?: string;
+}
+
+/** Result of POST /api/models/variants/{variant_id}/verify. */
+export interface VerifyVariantResult {
+  ok: boolean;
+  variant_id: string;
+  engine_id: string;
+  state: string;
+  broken_reason?: string;
+  verified_at?: string;
+  message: string;
+}
+
 export interface EngineCatalogEntry {
   id: string;
   name: string;
@@ -650,6 +677,10 @@ export interface EngineCatalogEntry {
   unavailable_reason: string;
   busy?: boolean;
   busy_variant?: string;
+  /** Hardware route chosen for this engine. */
+  routing?: EngineRoutingInfo;
+  /** Capability key -> variant id the user assigned to that role. */
+  capability_preferences?: Record<string, string>;
 }
 
 export interface HfTokenStatus {

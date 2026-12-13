@@ -51,6 +51,290 @@ from abogen.domain.model_paths import (
 
 LOCK_REASON = "Remove all installed models before changing the models folder."
 
+#: Plain-language labels for the install stages reported in activity metadata.
+SETUP_STEP_LABELS: Dict[str, str] = {
+    "preflight": "Checking this computer",
+    "runtime": "Preparing the engine runtime",
+    "weights": "Downloading model files",
+    "verify": "Verifying downloaded files",
+}
+
+#: Classified install failures, in match order. Each entry is
+#: ``(category, action_hint, patterns, remediation)``.
+_INSTALL_ERROR_RULES: Tuple[Tuple[str, str, Tuple[str, ...], str], ...] = (
+    (
+        "disk",
+        "storage",
+        (
+            "no space left",
+            "enospc",
+            "disk full",
+            "not enough disk",
+            "not enough free space",
+            "not enough space",
+            "insufficient space",
+        ),
+        "Free space on the models drive, then retry. Installing also needs "
+        "temporary space for the download.",
+    ),
+    (
+        "gated",
+        "hf_token",
+        (
+            "401",
+            "403",
+            "gated",
+            "unauthorized",
+            "access to model",
+            "hf_token",
+            "hugging face token",
+            "repository not found and requires authentication",
+        ),
+        "Add a Hugging Face token with access to this repository, accept the "
+        "model terms on its page, then retry.",
+    ),
+    (
+        "network",
+        "retry",
+        (
+            "timeout",
+            "timed out",
+            "connection",
+            "dns",
+            "ssl",
+            "proxy",
+            "temporary failure",
+            "502",
+            "503",
+            "504",
+            "chunkedencoding",
+            "remote end closed",
+        ),
+        "Check the internet connection and proxy settings, then retry. A "
+        "temporary network failure is the most common cause.",
+    ),
+    (
+        "memory",
+        "memory",
+        (
+            "out of memory",
+            "oom",
+            "cuda out of memory",
+            "cannot allocate memory",
+        ),
+        "Close other applications or choose a smaller model variant, then retry.",
+    ),
+    (
+        "runtime",
+        "repair",
+        (
+            "uv",
+            "pip",
+            "wheel",
+            "compiler",
+            "cl.exe",
+            "gcc",
+            "build failed",
+            "self-test",
+            "failed to import",
+            "modulenotfounderror",
+            "runtime",
+        ),
+        "Repair the engine runtime to rebuild the isolated environment, then retry.",
+    ),
+    (
+        "hardware",
+        "",
+        (
+            "unsupported os",
+            "requires cuda",
+            "requires gpu",
+            "driver",
+            "incompatible",
+            "not supported on",
+        ),
+        "This model cannot run on this computer. Check the engine hardware "
+        "requirements.",
+    ),
+)
+
+_UNKNOWN_ERROR_REMEDIATION = "Check the installation log, then retry."
+
+
+def classify_install_error(error: Any) -> Dict[str, str]:
+    """Classify an install failure into a category with a plain remediation.
+
+    The result always carries ``category``, ``remediation`` and ``action_hint``
+    so the UI can offer the right next action (open storage settings, add a
+    Hugging Face token, repair the runtime, or simply retry).
+    """
+    text = str(error or "").strip().lower()
+    if not text and error is not None:
+        text = type(error).__name__.lower()
+    for category, action_hint, patterns, remediation in _INSTALL_ERROR_RULES:
+        if any(pattern in text for pattern in patterns):
+            return {
+                "category": category,
+                "remediation": remediation,
+                "action_hint": action_hint,
+            }
+    return {
+        "category": "unknown",
+        "remediation": _UNKNOWN_ERROR_REMEDIATION,
+        "action_hint": "retry",
+    }
+
+
+def _hardware_value(hardware: Any, name: str, default: Any = None) -> Any:
+    """Read one hardware field from an object or a plain dictionary."""
+    if hardware is None:
+        return default
+    if isinstance(hardware, dict):
+        return hardware.get(name, default)
+    return getattr(hardware, name, default)
+
+
+def _engine_wants_acceleration(engine: EngineManifest) -> bool:
+    """True when the engine or any variant recommends a GPU."""
+    runtime = engine.runtime
+    if runtime.requires_gpu or runtime.min_vram_gb > 0:
+        return True
+    return any(
+        variant.requires_gpu or variant.min_vram_gb > 0
+        for variant in engine.variants
+    )
+
+
+def _compute_routing(
+    engine: EngineManifest, hardware: Any, compatibility: Any
+) -> Dict[str, str]:
+    """Return the device an engine would use on this computer, in plain words.
+
+    The routing distinguishes four situations: an accelerated engine (CUDA or
+    Apple Silicon), an engine that recommends a GPU but falls back to the CPU,
+    an engine that runs on the CPU by design, and an engine that cannot run
+    here at all. ``HardwareReport`` may be an object or a plain dictionary.
+    """
+    reasons: List[str] = []
+    compatible = True
+    if compatibility is not None:
+        compatible = bool(getattr(compatibility, "compatible", True))
+        reasons = [
+            str(item).strip()
+            for item in (getattr(compatibility, "reasons", None) or ())
+            if str(item).strip()
+        ]
+    if not getattr(engine, "enabled", True) or not compatible:
+        reason = " ".join(reasons)
+        if not reason:
+            reason = str(getattr(engine, "unavailable_reason", "") or "").strip()
+        if not reason:
+            reason = f"{engine.name} cannot run on this computer."
+        return {
+            "effective_device": "unavailable",
+            "status": "unavailable",
+            "label": "Unavailable",
+            "reason": reason,
+        }
+
+    if _hardware_value(hardware, "cuda_available", False):
+        name = str(_hardware_value(hardware, "cuda_device_name", "") or "").strip()
+        return {
+            "effective_device": "cuda",
+            "status": "accelerated",
+            "label": "CUDA",
+            "reason": f"Runs on {name}" if name else "Runs on the NVIDIA GPU.",
+        }
+    if _hardware_value(hardware, "apple_silicon", False):
+        return {
+            "effective_device": "mps",
+            "status": "accelerated",
+            "label": "Apple Silicon (MPS)",
+            "reason": "Runs on the Apple Silicon GPU (MPS).",
+        }
+    if _engine_wants_acceleration(engine):
+        return {
+            "effective_device": "cpu",
+            "status": "cpu_fallback",
+            "label": "CPU fallback",
+            "reason": "No compatible GPU detected; runs on CPU.",
+        }
+    return {
+        "effective_device": "cpu",
+        "status": "cpu_only",
+        "label": "CPU",
+        "reason": "Runs on CPU.",
+    }
+
+
+def _new_setup_steps(*, runtime_required: bool) -> List[Dict[str, Any]]:
+    """Build the four install stages in their fixed display order."""
+    return [
+        {
+            "id": "preflight",
+            "label": SETUP_STEP_LABELS["preflight"],
+            "state": "pending",
+            "detail": "",
+        },
+        {
+            "id": "runtime",
+            "label": SETUP_STEP_LABELS["runtime"],
+            "state": "pending" if runtime_required else "skipped",
+            "detail": "" if runtime_required else "Not required for this engine.",
+        },
+        {
+            "id": "weights",
+            "label": SETUP_STEP_LABELS["weights"],
+            "state": "pending",
+            "detail": "",
+        },
+        {
+            "id": "verify",
+            "label": SETUP_STEP_LABELS["verify"],
+            "state": "pending",
+            "detail": "",
+        },
+    ]
+
+
+def _set_setup_step(
+    steps: List[Dict[str, Any]],
+    step_id: str,
+    state: str,
+    detail: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Update one stage in place and return it."""
+    for step in steps:
+        if step["id"] != step_id:
+            continue
+        step["state"] = state
+        if detail is not None:
+            step["detail"] = detail[:300]
+        return step
+    return None
+
+
+def _fail_setup_steps(
+    steps: List[Dict[str, Any]], step_id: str, detail: str
+) -> List[Dict[str, Any]]:
+    """Mark the failing stage and skip every stage that never started."""
+    if not steps:
+        return steps
+    _set_setup_step(steps, step_id, "failed", detail)
+    reached = False
+    for step in steps:
+        if step["id"] == step_id:
+            reached = True
+            continue
+        if reached and step["state"] == "pending":
+            step["state"] = "skipped"
+    return steps
+
+
+def _steps_metadata(steps: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Return a metadata patch carrying a copy of the live setup steps."""
+    return {"setup_steps": [dict(step) for step in steps]}
+
 
 @dataclass
 class _Operation:
@@ -464,6 +748,7 @@ class EngineService:
             for item in variants:
                 collected.extend(item.get("capabilities") or ())
             engine_capabilities = list(order_capabilities(collected))
+            engine_preferences = preferences.get(engine.id)
             engine_payload = {
                 "id": engine.id,
                 "name": engine.name,
@@ -489,6 +774,8 @@ class EngineService:
                 "runtime": runtime_status.to_dict(),
                 "runtime_required": self._runtime_required(engine),
                 "compatibility": compatibility.to_dict(),
+                "routing": _compute_routing(engine, hardware, compatibility),
+                "capability_preferences": dict(engine_preferences or {}),
                 "installed_size_bytes": sum(item["size_on_disk"] for item in variants),
                 "total_size_bytes": sum(variant.size_bytes for variant in engine.variants),
                 "enabled": engine.enabled,
@@ -598,18 +885,50 @@ class EngineService:
         except Exception:
             pass
 
-    def _activity_fail(self, activity_id: str, message: str, error: str) -> None:
+    def _activity_fail(
+        self,
+        activity_id: str,
+        message: str,
+        error: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
         if self._activity is None:
             return
+        payload = dict(metadata or {})
+        classification = classify_install_error(error)
+        payload["error_category"] = classification["category"]
+        payload["remediation"] = classification["remediation"]
+        payload["action_hint"] = classification["action_hint"]
         try:
             self._activity.fail(
                 activity_id,
                 message=message,
                 error=error,
                 actions=["retry", "details", "dismiss"],
+                metadata=payload,
             )
         except Exception:
             pass
+
+    def _step_update(
+        self,
+        activity_id: str,
+        steps: List[Dict[str, Any]],
+        step_id: str,
+        state: str,
+        *,
+        detail: Optional[str] = None,
+        message: Optional[str] = None,
+        progress: Optional[float] = None,
+    ) -> None:
+        """Publish one setup stage change with the whole step list."""
+        _set_setup_step(steps, step_id, state, detail)
+        patch: Dict[str, Any] = {"metadata": _steps_metadata(steps)}
+        if message is not None:
+            patch["message"] = message
+        if progress is not None:
+            patch["progress"] = progress
+        self._activity_update(activity_id, **patch)
 
     def _activity_cancel(self, activity_id: str) -> None:
         if self._activity is None:
@@ -1029,15 +1348,41 @@ class EngineService:
         target_folder: Optional[str] = None,
     ) -> None:
         needs_runtime = False
+        stage = "preflight"
+        steps = _new_setup_steps(runtime_required=self._runtime_required(engine))
         try:
+            self._step_update(
+                activity_id,
+                steps,
+                "preflight",
+                "running",
+                message=f"Checking this computer for {engine.name}",
+                progress=0.01,
+            )
             runtime_status = self.runtime.status(engine.id)
             runtime_required = self._runtime_required(engine)
             needs_runtime = runtime_required and not runtime_status.installed
+            if not needs_runtime:
+                _set_setup_step(
+                    steps,
+                    "runtime",
+                    "skipped",
+                    "The engine runtime is already installed."
+                    if runtime_required
+                    else "Not required for this engine.",
+                )
+            self._step_update(
+                activity_id, steps, "preflight", "done", detail="Ready to install."
+            )
             if needs_runtime:
-                self._activity_update(
+                stage = "runtime"
+                self._step_update(
                     activity_id,
+                    steps,
+                    "runtime",
+                    "running",
                     message=f"Creating the {engine.name} runtime",
-                    progress=0.01,
+                    progress=0.02,
                 )
                 runtime_kwargs: Dict[str, Any] = {
                     "progress": lambda ratio, message: self._activity_update(
@@ -1050,13 +1395,24 @@ class EngineService:
                 if target_folder:
                     runtime_kwargs["target_folder"] = target_folder
                 self.runtime.install(engine.id, **runtime_kwargs)
+                self._step_update(
+                    activity_id,
+                    steps,
+                    "runtime",
+                    "done",
+                    detail=f"The {engine.name} runtime passed its self-test.",
+                )
             if cancel.is_set():
                 self._activity_cancel(activity_id)
                 return
             base = 0.45 if needs_runtime else 0.01
             span = 0.54 if needs_runtime else 0.98
-            self._activity_update(
+            stage = "weights"
+            self._step_update(
                 activity_id,
+                steps,
+                "weights",
+                "running",
                 message=f"Downloading {variant.name}",
                 progress=base,
             )
@@ -1071,10 +1427,37 @@ class EngineService:
             }
             if target_folder:
                 install_kwargs["target_folder"] = target_folder
-            self.store.install(variant.id, **install_kwargs)
+            state = self.store.install(variant.id, **install_kwargs)
+            self._step_update(
+                activity_id,
+                steps,
+                "weights",
+                "done",
+                detail=f"{variant.name} is downloaded.",
+            )
             if cancel.is_set():
                 self._activity_cancel(activity_id)
                 return
+            stage = "verify"
+            self._step_update(
+                activity_id,
+                steps,
+                "verify",
+                "running",
+                message=f"Verifying {variant.name}",
+                progress=0.99,
+            )
+            if state is not None and not getattr(state, "installed", True):
+                raise RuntimeError(
+                    state.broken_reason or "The weights failed verification."
+                )
+            self._step_update(
+                activity_id,
+                steps,
+                "verify",
+                "done",
+                detail="Files match the install record.",
+            )
             self._activate_if_unset(engine.id, variant.id)
             self._activity_finish(
                 activity_id,
@@ -1085,6 +1468,8 @@ class EngineService:
         except (DownloadCancelled, RuntimeInstallCancelled):
             self._activity_cancel(activity_id)
         except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            _fail_setup_steps(steps, stage, error)
             log_hint = (
                 f"\n\nLog: {self.runtime.log_path(engine.id)}"
                 if needs_runtime
@@ -1093,7 +1478,8 @@ class EngineService:
             self._activity_fail(
                 activity_id,
                 message=f"Could not install {variant.name}",
-                error=f"{str(exc) or type(exc).__name__}{log_hint}",
+                error=f"{error}{log_hint}",
+                metadata=_steps_metadata(steps) if steps else None,
             )
         finally:
             with self._lock:
@@ -1116,10 +1502,42 @@ class EngineService:
         target_folder: Optional[str] = None,
     ) -> None:
         needs_runtime = False
+        stage = "preflight"
+        name = record.custom_name or record.variant_id
+        steps = _new_setup_steps(runtime_required=self._runtime_required(engine))
         try:
+            self._step_update(
+                activity_id,
+                steps,
+                "preflight",
+                "running",
+                message=f"Checking this computer for {engine.name}",
+                progress=0.01,
+            )
             runtime_status = self.runtime.status(engine.id)
             needs_runtime = self._runtime_required(engine) and not runtime_status.installed
+            if not needs_runtime:
+                _set_setup_step(
+                    steps,
+                    "runtime",
+                    "skipped",
+                    "The engine runtime is already installed."
+                    if self._runtime_required(engine)
+                    else "Not required for this engine.",
+                )
+            self._step_update(
+                activity_id, steps, "preflight", "done", detail="Ready to install."
+            )
             if needs_runtime:
+                stage = "runtime"
+                self._step_update(
+                    activity_id,
+                    steps,
+                    "runtime",
+                    "running",
+                    message=f"Creating the {engine.name} runtime",
+                    progress=0.02,
+                )
                 runtime_kwargs: Dict[str, Any] = {
                     "progress": lambda ratio, message: self._activity_update(
                         activity_id,
@@ -1131,6 +1549,22 @@ class EngineService:
                 if target_folder:
                     runtime_kwargs["target_folder"] = target_folder
                 self.runtime.install(engine.id, **runtime_kwargs)
+                self._step_update(
+                    activity_id,
+                    steps,
+                    "runtime",
+                    "done",
+                    detail=f"The {engine.name} runtime passed its self-test.",
+                )
+            stage = "weights"
+            self._step_update(
+                activity_id,
+                steps,
+                "weights",
+                "running",
+                message=f"Downloading {name}",
+                progress=0.45,
+            )
             install_kwargs: Dict[str, Any] = {
                 "progress": lambda ratio, message: self._activity_update(
                     activity_id,
@@ -1142,17 +1576,46 @@ class EngineService:
             }
             if target_folder:
                 install_kwargs["target_folder"] = target_folder
-            self.store.install(record.variant_id, **install_kwargs)
+            state = self.store.install(record.variant_id, **install_kwargs)
+            self._step_update(
+                activity_id,
+                steps,
+                "weights",
+                "done",
+                detail=f"{name} is downloaded.",
+            )
+            stage = "verify"
+            self._step_update(
+                activity_id,
+                steps,
+                "verify",
+                "running",
+                message=f"Verifying {name}",
+                progress=0.99,
+            )
+            if state is not None and not getattr(state, "installed", True):
+                raise RuntimeError(
+                    state.broken_reason or "The weights failed verification."
+                )
+            self._step_update(
+                activity_id,
+                steps,
+                "verify",
+                "done",
+                detail="Files match the install record.",
+            )
             self._activate_if_unset(engine.id, record.variant_id)
             self._activity_finish(
                 activity_id,
-                message=f"{record.custom_name or record.variant_id} is ready",
+                message=f"{name} is ready",
                 result_summary="Custom weights are installed and verified.",
                 actions=["open", "dismiss"],
             )
         except (DownloadCancelled, RuntimeInstallCancelled):
             self._activity_cancel(activity_id)
         except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            _fail_setup_steps(steps, stage, error)
             log_hint = (
                 f"\n\nLog: {self.runtime.log_path(engine.id)}"
                 if needs_runtime
@@ -1160,8 +1623,9 @@ class EngineService:
             )
             self._activity_fail(
                 activity_id,
-                message=f"Could not install {record.custom_name or record.variant_id}",
-                error=f"{str(exc) or type(exc).__name__}{log_hint}",
+                message=f"Could not install {name}",
+                error=f"{error}{log_hint}",
+                metadata=_steps_metadata(steps) if steps else None,
             )
         finally:
             with self._lock:
@@ -1249,7 +1713,33 @@ class EngineService:
         cancel: threading.Event,
         repair: bool,
     ) -> None:
+        stage = "preflight"
+        steps = _new_setup_steps(runtime_required=True)
+        _set_setup_step(steps, "weights", "skipped", "No model files are involved.")
+        _set_setup_step(
+            steps, "verify", "skipped", "The runtime self-test covers this stage."
+        )
         try:
+            self._step_update(
+                activity_id,
+                steps,
+                "preflight",
+                "running",
+                message=f"Checking this computer for {engine.name}",
+                progress=0.01,
+            )
+            self._step_update(
+                activity_id, steps, "preflight", "done", detail="Ready to install."
+            )
+            stage = "runtime"
+            self._step_update(
+                activity_id,
+                steps,
+                "runtime",
+                "running",
+                message=f"Creating the {engine.name} runtime",
+                progress=0.02,
+            )
             self.runtime.install(
                 engine.id,
                 progress=lambda ratio, message: self._activity_update(
@@ -1258,6 +1748,13 @@ class EngineService:
                     message=message,
                 ),
                 cancel_event=cancel,
+            )
+            self._step_update(
+                activity_id,
+                steps,
+                "runtime",
+                "done",
+                detail=f"The {engine.name} runtime passed its self-test.",
             )
             self._activity_finish(
                 activity_id,
@@ -1268,10 +1765,13 @@ class EngineService:
         except RuntimeInstallCancelled:
             self._activity_cancel(activity_id)
         except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            _fail_setup_steps(steps, stage, error)
             self._activity_fail(
                 activity_id,
                 message=f"Could not {'repair' if repair else 'install'} the {engine.name} runtime",
-                error=str(exc) or type(exc).__name__,
+                error=error,
+                metadata=_steps_metadata(steps) if steps else None,
             )
         finally:
             with self._lock:
@@ -1393,6 +1893,75 @@ class EngineService:
     def probe_runtime(self, engine_id: str) -> Dict[str, Any]:
         return self.runtime.probe(engine_id)
 
+    def verify_variant(self, variant_id: str, *, full_hash: bool = True) -> Dict[str, Any]:
+        """Re-verify installed weights and report their recorded state.
+
+        ``full_hash`` hashes every recorded file instead of comparing sizes
+        only. The check never downloads anything; it compares local files with
+        the install record.
+        """
+        pair = get_variant(variant_id)
+        record = self.store.get_record(variant_id)
+        if pair is None and record is None:
+            return {
+                "ok": False,
+                "known": False,
+                "installed": False,
+                "variant_id": variant_id,
+                "engine_id": "",
+                "state": "unknown",
+                "broken_reason": "",
+                "verified_at": 0.0,
+                "message": f"Unknown model variant: {variant_id}",
+            }
+        if pair is not None:
+            engine, variant = pair
+            engine_id = engine.id
+            name = variant.name
+            state = self.store.state_for(engine, variant)
+        else:
+            engine_id = record.engine_id
+            name = record.custom_name or record.variant_id
+            state = self.store.state_for_record(record)
+        if record is None or not record.installed_path:
+            return {
+                "ok": False,
+                "known": True,
+                "installed": False,
+                "variant_id": variant_id,
+                "engine_id": engine_id,
+                "state": state.state,
+                "broken_reason": state.broken_reason,
+                "verified_at": state.verified_at,
+                "message": f"{name} is not installed. Install it before verifying.",
+            }
+        current = self.store.verify(variant_id, full_hash=full_hash)
+        ok = bool(current.installed)
+        if ok:
+            has_checksums = any(item.sha256 for item in record.files)
+            if full_hash and has_checksums:
+                message = f"{name} matches its recorded checksums."
+            elif full_hash:
+                message = (
+                    f"{name} matches its recorded file sizes. This install has "
+                    "no stored checksums."
+                )
+            else:
+                message = f"{name} matches its recorded file sizes."
+        else:
+            message = current.broken_reason or f"{name} failed verification."
+        return {
+            "ok": ok,
+            "known": True,
+            "installed": bool(current.installed),
+            "variant_id": variant_id,
+            "engine_id": engine_id,
+            "state": current.state,
+            "broken_reason": current.broken_reason,
+            "verified_at": current.verified_at,
+            "message": message,
+        }
+
     # -- settings ------------------------------------------------------
 
     def set_active_variant(self, engine_id: str, variant_id: str) -> Dict[str, Any]:
@@ -1480,4 +2049,4 @@ class EngineService:
         return {"ok": True, "preferences": preferences}
 
 
-__all__ = ["EngineService", "iter_variants"]
+__all__ = ["EngineService", "classify_install_error", "iter_variants"]

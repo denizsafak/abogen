@@ -34,11 +34,17 @@ import type {
   SettingSchemaItem,
   SettingsSectionDef,
   SpeakerConfigEntry,
+  VerifyVariantResult,
   VoiceCatalogItem,
 } from "./types";
 
 export { ApiError, apiFetch } from "./http";
 export * from "./types";
+export type {
+  EngineRoutingInfo,
+  SetupStepRecord,
+  VerifyVariantResult,
+} from "./types";
 
 /** Read the shared single model storage folder state. */
 async function fetchModelStorage(): Promise<ModelStorageResponse> {
@@ -602,6 +608,11 @@ export const api = {
     apiFetch<{ removed: boolean; deleted: boolean; model_id: string }>(
       `/api/models/variants/${encodeURIComponent(variantId)}`,
       { method: "DELETE" }
+    ),
+  verifyVariant: (variantId: string) =>
+    apiFetch<VerifyVariantResult>(
+      `/api/models/variants/${encodeURIComponent(variantId)}/verify`,
+      { method: "POST" }
     ),
   installRuntime: (engineId: string) =>
     apiFetch<{ started: boolean; engine_id: string; activity_id?: string; message: string }>(

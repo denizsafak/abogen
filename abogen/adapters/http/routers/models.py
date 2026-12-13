@@ -236,6 +236,22 @@ def install_variant(
     return result
 
 
+@router.post("/variants/{variant_id}/verify")
+def verify_variant(variant_id: str, request: Request) -> dict:
+    """Re-verify installed weights, hashing every recorded file."""
+    result = _get_runtime(request).engine_service.verify_variant(
+        variant_id, full_hash=True
+    )
+    if not result.get("known"):
+        raise HTTPException(
+            status_code=404,
+            detail=result.get("message") or f"Unknown model: {variant_id}",
+        )
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result)
+    return result
+
+
 @router.delete("/variants/{variant_id}")
 def remove_variant(variant_id: str, request: Request) -> dict:
     runtime = _get_runtime(request)

@@ -65,7 +65,59 @@ _SAFE_METADATA_KEYS = {
     "filename",
     "path",
     "url",
+    "error_category",
+    "remediation",
+    "action_hint",
+    "setup_steps",
 }
+
+#: Metadata keys that carry a small, capped list of dictionaries instead of a
+#: single primitive value. Install setup steps are the only such key.
+_STRUCTURED_METADATA_KEYS = {"setup_steps"}
+
+_SETUP_STEP_STATES = {"pending", "running", "done", "failed", "skipped"}
+
+
+def _safe_setup_steps(value: Any) -> List[Dict[str, str]]:
+    """Return a sanitized copy of an install ``setup_steps`` list."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    steps: List[Dict[str, str]] = []
+    for item in value[:16]:
+        if not isinstance(item, dict):
+            continue
+        step_id = str(item.get("id") or "").strip()[:60]
+        if not step_id:
+            continue
+        state = str(item.get("state") or "pending")
+        if state not in _SETUP_STEP_STATES:
+            state = "pending"
+        steps.append(
+            {
+                "id": step_id,
+                "label": str(item.get("label") or "")[:120],
+                "state": state,
+                "detail": str(item.get("detail") or "")[:300],
+            }
+        )
+    return steps
+
+
+def _safe_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Keep only the documented, content-free metadata keys."""
+    safe: Dict[str, Any] = {}
+    for key, value in dict(metadata or {}).items():
+        name = str(key)
+        if name not in _SAFE_METADATA_KEYS:
+            continue
+        if name in _STRUCTURED_METADATA_KEYS:
+            steps = _safe_setup_steps(value)
+            if steps:
+                safe[name] = steps
+            continue
+        if isinstance(value, (str, int, float, bool, type(None))):
+            safe[name] = value
+    return safe
 
 
 @dataclass
@@ -121,12 +173,7 @@ class ActivityRecord:
             log_path=str(raw.get("log_path") or ""),
             route=str(raw.get("route") or ""),
             actions=[str(a) for a in raw.get("actions") or [] if str(a)],
-            metadata={
-                str(key): value
-                for key, value in dict(raw.get("metadata") or {}).items()
-                if key in _SAFE_METADATA_KEYS
-                and isinstance(value, (str, int, float, bool, type(None)))
-            },
+            metadata=_safe_metadata(raw.get("metadata")),
         )
 
 
@@ -281,12 +328,7 @@ class ActivityRegistry:
         their worker starts; the default keeps every other caller running.
         """
         now = self._clock()
-        safe_meta = {
-            str(key): value
-            for key, value in dict(metadata or {}).items()
-            if key in _SAFE_METADATA_KEYS
-            and isinstance(value, (str, int, float, bool, type(None)))
-        }
+        safe_meta = _safe_metadata(metadata)
         record = ActivityRecord(
             id=activity_id or uuid.uuid4().hex[:16],
             kind=kind if kind in ACTIVITY_KINDS else "system",
@@ -351,11 +393,8 @@ class ActivityRegistry:
             if actions is not None:
                 record.actions = list(actions)
             if metadata:
-                for key, value in metadata.items():
-                    if key in _SAFE_METADATA_KEYS and isinstance(
-                        value, (str, int, float, bool, type(None))
-                    ):
-                        record.metadata[key] = value
+                for key, value in _safe_metadata(metadata).items():
+                    record.metadata[key] = value
             if state is not None:
                 record.state = state
                 if state in {STATE_COMPLETED, STATE_FAILED, STATE_CANCELLED, STATE_NEEDS_ATTENTION}:
@@ -394,6 +433,7 @@ class ActivityRegistry:
         message: str,
         error: str = "",
         actions: Optional[Iterable[str]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Optional[ActivityRecord]:
         return self.update(
             activity_id,
@@ -401,8 +441,8 @@ class ActivityRegistry:
             message=message,
             error=error or message,
             actions=actions or ["retry", "details", "dismiss"],
+            metadata=metadata,
         )
-
     def cancel(self, activity_id: str) -> bool:
         """Mark an activity cancelled and invoke its registered callback."""
         with self._lock:

@@ -10,6 +10,8 @@ import type {
 import {
   computeSetupPlan,
   estimatedTimeLabelForBytes,
+  extractBackendSetupSteps,
+  extractInstallFailure,
   findEngineActivityProgress,
   pickDefaultSetupVariant,
   RUNTIME_ESTIMATE_BYTES,
@@ -652,4 +654,126 @@ test("EngineDialog keeps one-time folder setup and no per-install override", () 
   assert.ok(dialog.includes("storageData?.locked"), "setup stops once the folder is locked");
   assert.ok(dialog.includes("api.setActiveModelStorageFolder"), "setup saves the single folder");
   assert.ok(dialog.includes("Choose a Model Storage Folder"), "setup uses the folder browser");
+});
+
+test("install failure prefers structured backend metadata", () => {
+  const failure = extractInstallFailure({
+    engine: engine(),
+    activityItems: [
+      activity({
+        state: "failed",
+        error: "Download failed.",
+        metadata: {
+          engine_id: "demo",
+          variant_id: "demo-small",
+          error_category: "auth",
+          remediation: "Add a token and retry.",
+          action_hint: "hf_token",
+        },
+      }),
+    ],
+  });
+
+  assert.equal(failure?.error, "Download failed.");
+  assert.equal(failure?.category, "auth");
+  assert.equal(failure?.remediation, "Add a token and retry.");
+  assert.equal(failure?.actionHint, "hf_token");
+  assert.equal(failure?.variantId, "demo-small");
+});
+
+test("install failure falls back to a plain classifier", () => {
+  const failure = extractInstallFailure({
+    engine: engine(),
+    activityItems: [
+      activity({
+        state: "failed",
+        active: false,
+        error: "Runtime setup failed: Python import error for torch.",
+      }),
+    ],
+  });
+
+  assert.equal(failure?.category, "runtime");
+  assert.equal(failure?.actionHint, "repair");
+  assert.match(failure?.remediation ?? "", /Repair the isolated runtime/);
+});
+
+test("install failure is null when nothing failed or the model is ready", () => {
+  assert.equal(
+    extractInstallFailure({
+      engine: engine(),
+      activityItems: [activity({ state: "completed", active: false })],
+    }),
+    null,
+  );
+
+  assert.equal(
+    extractInstallFailure({
+      engine: engine({
+        variants: [
+          variant({ id: "demo-small", installed: true, ready: true, state: "installed" }),
+        ],
+      }),
+      activityItems: [activity({ state: "failed", error: "Old failure." })],
+      variantId: "demo-small",
+    }),
+    null,
+  );
+});
+
+test("backend setup steps come from the live or failed activity", () => {
+  const steps = [
+    { id: "preflight", label: "Preflight", state: "done" },
+    { id: "runtime", label: "Runtime", state: "running", detail: "Creating venv" },
+    { id: "weights", label: "Model files", state: "pending" },
+    { id: "verify", label: "Ready check", state: "pending" },
+  ];
+
+  const live = extractBackendSetupSteps({
+    engine: engine(),
+    activityItems: [
+      activity({
+        metadata: {
+          engine_id: "demo",
+          variant_id: "demo-small",
+          setup_steps: JSON.stringify(steps),
+        },
+      }),
+    ],
+  });
+  assert.deepEqual(
+    live?.map((step) => [step.id, step.state]),
+    [
+      ["preflight", "done"],
+      ["runtime", "running"],
+      ["weights", "pending"],
+      ["verify", "pending"],
+    ],
+  );
+  assert.equal(live?.[1].detail, "Creating venv");
+
+  const failed = extractBackendSetupSteps({
+    engine: engine(),
+    activityItems: [
+      activity({
+        state: "failed",
+        active: false,
+        error: "Download stopped.",
+        metadata: {
+          engine_id: "demo",
+          variant_id: "demo-small",
+          setup_steps: steps,
+        } as unknown as ActivityItem["metadata"],
+      }),
+    ],
+  });
+  assert.equal(failed?.length, 4);
+
+  assert.equal(
+    extractBackendSetupSteps({
+      engine: engine(),
+      activityItems: [activity({ metadata: { engine_id: "demo", variant_id: "demo-small" } })],
+    }),
+    null,
+  );
 });
