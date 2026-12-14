@@ -204,7 +204,7 @@ export function EngineAboutModal({
           </div>
         )}
 
-        <dl className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
+        <dl className="divide-y divide-[var(--c-border)] border-t border-[var(--c-border)]">
           <AboutRow label="Version">{engine.version}</AboutRow>
           <AboutRow label="License">
             {licenseName} ({commercialLabel(engine, current)})

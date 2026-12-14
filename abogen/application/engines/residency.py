@@ -525,10 +525,10 @@ class ModelResidencyManager:
     def _entry_is_stale(self, entry: LoadedModelEntry) -> str:
         """Return a short reason when an entry no longer owns real memory."""
         if entry.state == "loading":
-            # A load can attach its engine before it finishes, and the worker
-            # can die mid-load. Never wait the full loading timeout for a
-            # process that is already gone.
-            if entry.engine is not None and self._engine_alive_state(entry.engine) is False:
+            # A load can attach its engine before worker.start() spawns the
+            # child process. Only drop a loading reservation when a spawned
+            # worker actually exited (has_exited is True), never pre-spawn.
+            if entry.engine is not None and self._engine_died_while_loading(entry.engine):
                 return "its worker process died while loading"
             since = entry.loading_since or 0.0
             if since > 0 and (time.monotonic() - since) > STALE_LOADING_SECONDS:
@@ -540,6 +540,21 @@ class ModelResidencyManager:
         if self._engine_alive_state(engine) is False:
             return "its worker process is gone"
         return ""
+
+    @classmethod
+    def _engine_died_while_loading(cls, engine: Any) -> bool:
+        """True when a loading engine's spawned worker process actually exited."""
+        worker = getattr(engine, "worker", None)
+        exited = getattr(worker, "has_exited", None)
+        if exited is None:
+            exited = getattr(engine, "has_exited", None)
+        if exited is not None:
+            try:
+                return bool(exited() if callable(exited) else exited)
+            except Exception:
+                return False
+        # Fallback for test doubles that only expose ``alive``: treat False as dead.
+        return cls._engine_alive_state(engine) is False
 
     @staticmethod
     def _engine_alive_state(engine: Any) -> Optional[bool]:
@@ -677,12 +692,12 @@ class ModelResidencyManager:
 
     # -- entry lifecycle ------------------------------------------------
 
-    def _dispose_engine(self, engine: Any) -> None:
+    def _dispose_engine(self, engine: Any, *, soft_unload: bool = True) -> None:
         """Release one engine (and its worker) without touching the registry."""
         if engine is None:
             return
         unload = getattr(engine, "unload", None)
-        if callable(unload):
+        if soft_unload and callable(unload):
             try:
                 unload()
             except Exception:
@@ -694,13 +709,21 @@ class ModelResidencyManager:
             except Exception:
                 pass
 
-    def _dispose_entry_locked(self, entry: LoadedModelEntry) -> None:
-        """Stop one engine and drop it from the registry (lock held)."""
+    def _dispose_entry_locked(
+        self, entry: LoadedModelEntry, *, soft_unload: bool = True
+    ) -> None:
+        """Stop one engine and drop it from the registry (lock held).
+
+        ``soft_unload=False`` skips the polite "release weights" RPC and goes
+        straight to ``dispose()``. A wedged worker would never answer that RPC,
+        so only a dispose (which terminates or kills the subprocess) frees its
+        VRAM.
+        """
         self._entries.pop(entry.key, None)
         engine = entry.engine
         entry.engine = None
         entry.state = "unloaded"
-        self._dispose_engine(engine)
+        self._dispose_engine(engine, soft_unload=soft_unload)
 
     def _evict_idle_locked(self, device: str) -> int:
         removed = 0
@@ -1385,27 +1408,57 @@ class ModelResidencyManager:
                 self._condition.notify_all()
         return removed
 
-    def unload(self, engine_id: Optional[str] = None, variant_id: Optional[str] = None) -> int:
-        """Unload idle models matching the filters (never an active lease)."""
+    def unload(
+        self,
+        engine_id: Optional[str] = None,
+        variant_id: Optional[str] = None,
+        *,
+        force: bool = False,
+    ) -> int:
+        """Unload models matching the filters.
+
+        By default only idle models are unloaded (never a model with an active
+        lease). ``force=True`` also takes entries that are still leased or
+        loading, cancels their in-flight worker request and disposes the
+        engine, which terminates the worker subprocess and frees its VRAM
+        immediately. That is the only way to release memory held by a wedged
+        or timed-out worker.
+        """
         removed = 0
         with self._condition:
             for entry in list(self._entries.values()):
-                if entry.active_leases > 0:
-                    continue
+                if not force:
+                    if entry.active_leases > 0:
+                        continue
                 if engine_id and entry.engine_id != engine_id:
                     continue
                 if variant_id and entry.variant_id != variant_id:
                     continue
-                self._dispose_entry_locked(entry)
+                if force:
+                    _log.info(
+                        "Force-unloading %s/%s on %s (leases=%d, state=%s)",
+                        entry.engine_id,
+                        entry.variant_id,
+                        entry.device,
+                        entry.active_leases,
+                        entry.state,
+                    )
+                    cancel = getattr(entry.engine, "cancel_active", None)
+                    if callable(cancel):
+                        try:
+                            cancel()
+                        except Exception:
+                            pass
+                self._dispose_entry_locked(entry, soft_unload=not force)
                 removed += 1
             if removed:
                 self._invalidate_snapshot()
                 self._condition.notify_all()
         return removed
 
-    def unload_all(self) -> int:
-        """Unload every idle model. Models in use are left untouched."""
-        return self.unload()
+    def unload_all(self, *, force: bool = False) -> int:
+        """Unload every model. Models in use are left untouched unless forced."""
+        return self.unload(force=force)
 
     def status(self) -> Dict[str, Any]:
         """Return a memory and loaded-model snapshot for the Models page."""

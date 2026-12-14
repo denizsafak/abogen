@@ -378,13 +378,13 @@ _BUILTIN_MODELS: Dict[str, List[Dict[str, Any]]] = {
     "qwen3_tts": [
         {
             "id": "qwen3-tts-1.7b-customvoice",
-            "name": "Qwen3-TTS 1.7B CustomVoice",
+            "name": "Qwen3-TTS Preset Voices (1.7B)",
             "description": "10-language expressive TTS with preset speakers & style instructions",
             "free": True,
         },
         {
             "id": "qwen3-tts-1.7b-base",
-            "name": "Qwen3-TTS 1.7B Base",
+            "name": "Qwen3-TTS Voice Cloning (1.7B)",
             "description": "10-language zero-shot voice cloning checkpoint",
             "free": True,
         },

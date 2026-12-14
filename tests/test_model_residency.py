@@ -25,7 +25,7 @@ from abogen.tts_plugin.errors import EngineError, GpuBusyError, OutOfMemoryError
 
 _CUSTOM_17 = "qwen3-tts-1.7b-customvoice"
 _BASE_17 = "qwen3-tts-1.7b-base"
-_CUSTOM_06 = "qwen3-tts-0.6b-customvoice"
+_DESIGN_17 = "qwen3-tts-1.7b-voicedesign"
 _DOTS = "dots-tts-soar"
 
 _GIB = 1024**3
@@ -206,13 +206,13 @@ def test_lru_eviction_unloads_the_oldest_idle_model_first() -> None:
         pass
     clock.advance(10)
 
-    with _lease(manager, _CUSTOM_06) as third:
+    with _lease(manager, _DESIGN_17) as third:
         assert third is not None
 
     # Both idle models were unloaded, oldest first, to make room for the third.
     assert factory.disposed[:2] == [_CUSTOM_17, _BASE_17]
     loaded = [entry["variant_id"] for entry in manager.status()["loaded_models"]]
-    assert loaded == [_CUSTOM_06]
+    assert loaded == [_DESIGN_17]
 
 
 def test_busy_model_is_never_evicted() -> None:
@@ -447,7 +447,7 @@ def test_stuck_loading_reservation_is_pruned(monkeypatch) -> None:
         key=key,
         engine_id="qwen3_tts",
         variant_id=_CUSTOM_17,
-        variant_name="1.7B CustomVoice",
+        variant_name="Preset Voices (1.7B)",
         device="cuda",
         estimated_bytes=_FOOTPRINT,
         active_leases=1,
@@ -473,7 +473,7 @@ def test_loading_entry_with_a_dead_worker_is_stale_immediately() -> None:
         key=key,
         engine_id="qwen3_tts",
         variant_id=_CUSTOM_17,
-        variant_name="1.7B CustomVoice",
+        variant_name="Preset Voices (1.7B)",
         device="cuda",
         estimated_bytes=_FOOTPRINT,
         active_leases=1,
@@ -674,7 +674,7 @@ def test_busy_gpu_names_the_holder_and_recovers_after_release() -> None:
                 with _lease(manager, _BASE_17, priority="preview"):
                     pass
             message = str(excinfo.value)
-            assert "1.7B CustomVoice" in message
+            assert "Preset Voices (1.7B)" in message
             assert "GPU is busy" in message
 
             holders = manager.status()["gpu_holders"]

@@ -460,9 +460,9 @@ test("pickDefaultSetupVariant: resume, active, installed, default, first", () =>
   assert.equal(pickDefaultSetupVariant(engine({ variants: [] })), null);
 });
 
-test("variant choice is offered only when several non-custom variants exist", () => {
+test("variant choice is offered only when several variants exist", () => {
   const single = computeSetupPlan({
-    engine: engine({ variants: [variant({ id: "a" }), variant({ id: "custom", is_custom: true })] }),
+    engine: engine({ variants: [variant({ id: "a" })] }),
   });
   assert.equal(single.hasChoice, false);
 
@@ -562,11 +562,25 @@ test("engine dialog lists variants directly and closes right after Install", () 
   assert.equal(dialog.includes("Setup steps"), false);
   assert.equal(dialog.includes("Checkbox"), false);
   assert.ok(dialog.includes("installVariant"), "one shared install action");
-  assert.ok(dialog.includes("onClose();"), "Install closes the pop-up at once");
+  assert.ok(
+    !dialog.slice(dialog.indexOf("const installVariant"), dialog.indexOf("const handleRemoveVariant")).includes("onClose()"),
+    "Install keeps the Setup pop-up open to show live progress",
+  );
   assert.ok(dialog.includes("onLicenseRequired"), "gated installs open the license pop-up");
   assert.ok(dialog.includes("findEngineActivityProgress"), "busy rows show live progress");
-  assert.ok(dialog.includes("Add weights"));
-  for (const label of ["Not installed", "Installed", "Installing", "Broken", "Active"]) {
+  assert.equal(dialog.includes("Add weights"), false, "custom weights are removed");
+  assert.ok(
+    dialog.includes("<DeviceChip routing={engine.routing} />"),
+    "the summary strip shows the hardware DeviceChip",
+  );
+  assert.match(
+    dialog,
+    /variant="accent"[\s\S]{0,200}Install/,
+    "Install is the accent primary action",
+  );
+  assert.equal(dialog.includes("Not installed"), false, "no redundant Not installed badge");
+  assert.equal(dialog.includes("Installs with first model"), false, "no Installs with first model row");
+  for (const label of ["Installed", "Installing", "Broken", "Active"]) {
     assert.ok(dialog.includes(label), `${label} status label exists`);
   }
 });
@@ -806,6 +820,15 @@ test("engine about pop-up shows long notes inline without a More details toggle"
     detailsIndex < tableIndex,
     "the detail paragraphs sit before the metadata table",
   );
+  assert.ok(
+    about.includes("border-t border-[var(--c-border)]"),
+    "the metadata table only draws its top hairline",
+  );
+  assert.equal(
+    about.includes("border-y border-[var(--c-border)]"),
+    false,
+    "no bottom divider trails under the final Links row",
+  );
 });
 
 test("engine setup keeps one badge, one action per row and no step checklist", () => {
@@ -819,8 +842,14 @@ test("engine setup keeps one badge, one action per row and no step checklist", (
   assert.ok(dialog.includes("Choose..."), "the one-time folder bar offers a picker");
   assert.ok(dialog.includes("Use this folder"), "the one-time folder bar confirms the choice");
   assert.ok(dialog.includes("Runtime: Python"), "the utility row names the runtime");
-  assert.ok(dialog.includes("Installs with first model"), "waiting runtime copy stays plain");
-  assert.ok(dialog.includes('"Built-in"'), "engines without a runtime say so");
+  assert.ok(
+    dialog.includes("{engine.runtime_required && (runtime.installed || runtime.state === \"broken\") && ("),
+    "the runtime bar only renders when the runtime is installed or broken",
+  );
+  assert.ok(
+    dialog.includes("border-t border-[var(--c-border)] pt-2.5"),
+    "the runtime bar is a quiet hairline strip",
+  );
 
   // Reading order: summary, folder, alert, progress, variant list, utility.
   const folderIndex = dialog.indexOf("{needsStorageChoice &&");

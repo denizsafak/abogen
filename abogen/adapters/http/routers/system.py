@@ -36,7 +36,7 @@ def _get_runtime(request: Request) -> AppRuntime:
 
 
 @router.get("/api/health", response_model=HealthResponse)
-def health() -> HealthResponse:
+async def health() -> HealthResponse:
     return HealthResponse(status="ok", version=VERSION)
 
 

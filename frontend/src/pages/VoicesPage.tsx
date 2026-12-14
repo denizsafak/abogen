@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { Copy, Download, Mic, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Mic, Pencil, PlugZap, Plus, Trash2, Upload } from "lucide-react";
 import {
   api,
   type ClonedVoiceRecord,
@@ -127,14 +127,6 @@ export function VoicesPage() {
     if (variants.length === 0) return true;
     return variants.some((variant) => variant.installed);
   });
-  const visibleProviderIds = new Set(visibleProviders.map((provider) => provider.id));
-  const localEnginesAwaitingInstall = providers.filter(
-    (provider) =>
-      provider.source !== "api" &&
-      provider.kind !== "openai-compatible" &&
-      (provider.variants ?? []).length > 0 &&
-      !visibleProviderIds.has(provider.id),
-  );
   // The selected narrator lives in exactly one place: the settings store.
   const defaultProviderId = String(settingValues.tts_provider || "kokoro");
   const defaultVoiceId = String(settingValues.voice || "af_heart");
@@ -350,6 +342,16 @@ export function VoicesPage() {
       <PageHeader
         title={STRINGS.voices.title}
         subtitle={STRINGS.voices.subtitle}
+        actions={
+          <Button
+            size="sm"
+            variant="accent"
+            onClick={() => navigate("/models")}
+          >
+            <PlugZap className="h-3.5 w-3.5" />
+            Manage providers
+          </Button>
+        }
       />
 
       {/* Preview sentence editor: shared Textarea, character count, samples. */}
@@ -400,6 +402,7 @@ export function VoicesPage() {
       {/* Subtle Underline Tabs */}
       <UnderlineTabs
         ariaLabel="Voices"
+        className="flex-wrap"
         value={tab}
         onChange={(v) => setTab(v as VoicesTab)}
         options={[
@@ -433,25 +436,6 @@ export function VoicesPage() {
         />
       )}
 
-      {tab === "catalog" && localEnginesAwaitingInstall.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--c-border)] px-4 py-3">
-          <p className="min-w-0 text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
-            {localEnginesAwaitingInstall.length}{" "}
-            {localEnginesAwaitingInstall.length === 1
-              ? "local engine is"
-              : "local engines are"}{" "}
-            not installed. Install a model to see its voices here.
-          </p>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => navigate("/models")}
-          >
-            Manage models
-          </Button>
-        </div>
-      )}
-
       {tab === "cast" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -469,7 +453,7 @@ export function VoicesPage() {
               className="w-48"
             />
             <Button
-              variant="primary"
+              variant="accent"
               disabled={!cfgName.trim()}
               onClick={async () => {
                 await api.saveSpeakerConfig(cfgName.trim(), {

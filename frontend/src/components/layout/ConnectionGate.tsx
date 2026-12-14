@@ -43,7 +43,8 @@ export interface ConnectionState {
 
 const READY_MIN_MS = 700;
 const INITIAL_GRACE_MS = 2500;
-const LOST_GRACE_MS = 2500;
+const LOST_GRACE_MS = 12000;
+const LOST_MIN_FAILURES = 2;
 const READY_POLL_MS = 5000;
 
 export function ConnectionGate({
@@ -131,15 +132,17 @@ export function ConnectionGate({
       }
 
       // Unreachable: start (or continue) the down clock. The app stays
-      // mounted during the grace period so a momentary blip never
-      // flashes the error screen up.
+      // mounted during the grace period so a momentary blip or heavy model
+      // install never flashes the error screen up.
       setDetail(outcome.message);
       if (firstFailureAtRef.current === null) {
         firstFailureAtRef.current = Date.now();
       }
       const downFor = Date.now() - firstFailureAtRef.current;
       const grace = hasConnectedRef.current ? LOST_GRACE_MS : INITIAL_GRACE_MS;
-      if (downFor >= grace) {
+      const enoughFailures =
+        !hasConnectedRef.current || attemptRef.current + 1 >= LOST_MIN_FAILURES;
+      if (downFor >= grace && enoughFailures) {
         setPhase("lost");
       }
     },

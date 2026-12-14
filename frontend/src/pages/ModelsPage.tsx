@@ -25,14 +25,13 @@ import {
   type ApiProviderPreset,
   type EngineCatalogEntry,
   type EngineVariantEntry,
-  type ModelCatalogEntry,
   type ProviderDescriptor,
   type SpacyModelCatalogEntry,
 } from "../api/client";
 import type { ModelDownloadNotice } from "../api/sse";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import { CapabilityList, capabilityVisual } from "../components/models/CapabilityList";
-import { CustomWeightsModal } from "../components/models/CustomWeightsModal";
+import { DeviceChip } from "../components/models/DeviceChip";
 import { EngineAboutModal } from "../components/models/EngineAboutModal";
 import { EngineDialog } from "../components/models/EngineDialog";
 import { ModelFoldersControl } from "../components/models/ModelFoldersControl";
@@ -92,15 +91,6 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
 
-function routingTone(
-  status: string,
-): "neutral" | "accent" | "success" | "warning" | "danger" {
-  if (status === "accelerated") return "success";
-  if (status === "cpu_fallback") return "warning";
-  if (status === "unavailable") return "danger";
-  return "neutral";
-}
-
 /** Quiet pill used for the header's storage and Hugging Face controls. */
 const chipTriggerClass =
   "ds-focus inline-flex h-[var(--control-height-icon)] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]";
@@ -140,15 +130,12 @@ export function ModelsPage({
 
   // License gate modal before installing restricted models
   const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
-  const [pendingInstallModel, setPendingInstallModel] = useState<ModelCatalogEntry | null>(null);
   const [pendingInstallBatch, setPendingInstallBatch] = useState<{
     ids: string[];
   } | null>(null);
 
   // Provider configuration modals
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
-  const [customModalOpen, setCustomModalOpen] = useState(false);
-  const [customInitialEngine, setCustomInitialEngine] = useState<string | undefined>(undefined);
   const [runtimeBusy, setRuntimeBusy] = useState<string | null>(null);
   const [engineDialogId, setEngineDialogId] = useState<string | null>(null);
   const [aboutEngine, setAboutEngine] = useState<EngineCatalogEntry | null>(null);
@@ -359,39 +346,6 @@ export function ModelsPage({
     void runInstallBatch(variantIds);
   };
 
-  const customEngineChoices = useMemo(() => {
-    const seen = new Set<string>();
-    const enginesById = new Map(
-      (catalogData?.engines ?? []).map((engine) => [engine.id, engine]),
-    );
-    const defaultCapabilities = new Map<string, string[]>();
-    for (const model of catalogData?.models ?? []) {
-      if (model.is_default && model.capabilities?.length) {
-        defaultCapabilities.set(model.engine_id, model.capabilities);
-      }
-    }
-    const list: {
-      id: string;
-      label: string;
-      capabilities: string[];
-      defaultCapabilities: string[];
-    }[] = [];
-    for (const m of catalogData?.models ?? []) {
-      if (seen.has(m.engine_id)) continue;
-      seen.add(m.engine_id);
-      const prov = localProvidersById.get(m.engine_id);
-      const engine = enginesById.get(m.engine_id);
-      list.push({
-        id: m.engine_id,
-        label: prov ? formatProviderName(prov) : engine?.name ?? m.name,
-        capabilities: engine?.capabilities ?? m.capabilities ?? [],
-        defaultCapabilities:
-          defaultCapabilities.get(m.engine_id) ?? m.capabilities ?? [],
-      });
-    }
-    return list;
-  }, [catalogData?.engines, catalogData?.models, localProvidersById]);
-
   const filteredCloud = useMemo(() => {
     if (!q) return providerListItems;
     return providerListItems.filter((item) => {
@@ -413,20 +367,6 @@ export function ModelsPage({
     catalogData?.downloading || catalogData?.installing || busyId !== null,
   );
   const activeModelId = catalogData?.active_model_id || null;
-
-  const executeUnifiedInstall = async (entry: ModelCatalogEntry) => {
-    setEngineDialogId(null);
-    setBusyId(entry.id);
-    try {
-      const res = await api.installVariant(entry.id);
-      success(res.message || `Installing ${entry.name}...`);
-      await refreshModels();
-    } catch (err) {
-      toastError(err instanceof Error ? err.message : `Failed to install ${entry.name}`);
-    } finally {
-      setBusyId(null);
-    }
-  };
 
   const handleRuntimeAction = async (
     engine: EngineCatalogEntry,
@@ -475,49 +415,22 @@ export function ModelsPage({
     }
   };
 
-  const handleRequestInstall = (entry: ModelCatalogEntry) => {
-    const accepted = acceptedLicenseKeys(settingValues.accepted_engine_licenses);
-    if (entry.requires_license_acceptance && !accepted.includes(entry.acceptance_key)) {
-      const info: EngineLicenseInfo = licenseInfoForEngine(entry.engine_id) ?? {
-        engineId: entry.engine_id,
-        engineName: entry.name,
-        licenseName: entry.license_name,
-        licenseUrl: entry.license_url,
-        requiresAcceptance: true,
-        acceptanceKey: entry.acceptance_key,
-        summary: entry.quality_notes,
-        restrictions: [],
-      };
-      setPendingInstallModel(entry);
-      setReviewLicense(info);
-      return;
-    }
-    void executeUnifiedInstall(entry);
-  };
-
   const handleRemoveVariant = async (entry: EngineVariantEntry) => {
-    const isLocalCustom = entry.is_custom && entry.source === "local";
     const ok = await confirm({
-      title: isLocalCustom ? `Unregister "${entry.name}"?` : `Remove "${entry.name}"?`,
-      description: isLocalCustom
-        ? "This removes the weight entry from Abogen's list. Your files on disk are never deleted."
-        : `This removes the downloaded weights (${entry.size_label}) from ${catalogData?.models_dir || "your models folder"}. You can re-install anytime.`,
-      confirmLabel: isLocalCustom ? "Unregister" : "Remove Model",
+      title: `Remove "${entry.name}"?`,
+      description: `This removes the downloaded weights (${entry.size_label}) from ${catalogData?.models_dir || "your models folder"}. You can re-install anytime.`,
+      confirmLabel: "Remove Model",
       destructive: true,
     });
     if (!ok) return;
     setBusyId(entry.id);
     try {
-      if (entry.is_custom) {
-        await api.deleteCustomModel(entry.id);
-      } else {
-        const res = await api.removeVariant(entry.id);
-        if (res?.removed === false) {
-          toastError(`Could not remove ${entry.name}.`);
-          return;
-        }
+      const res = await api.removeVariant(entry.id);
+      if (res?.removed === false) {
+        toastError(`Could not remove ${entry.name}.`);
+        return;
       }
-      success(isLocalCustom ? `Unregistered ${entry.name}.` : `Removed ${entry.name}.`);
+      success(`Removed ${entry.name}.`);
       // Refresh the dialog and the Models page together: the catalog, the
       // provider list, the folder's free space and the loaded model memory
       // all change when weights disappear.
@@ -686,10 +599,20 @@ export function ModelsPage({
       : "all";
     setUnloading(key);
     try {
-      const next = await api.unloadModel(payload);
+      const next = await api.unloadModel({
+        engine_id: payload?.engine_id,
+        variant_id: payload?.variant_id,
+        force: true,
+      });
       queryClient.setQueryData(["models-memory"], next);
+      await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+      await queryClient.refetchQueries({ queryKey: ["models-memory"] });
       await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-      success(payload?.engine_id ? "Model unloaded." : "All loaded models unloaded.");
+      if ((next.unloaded ?? 0) > 0) {
+        success(payload?.engine_id ? "Model unloaded." : "All loaded models unloaded.");
+      } else {
+        success("No loaded model was found to unload.");
+      }
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not unload the model.");
     } finally {
@@ -1103,7 +1026,7 @@ export function ModelsPage({
           {tab === "cloud" && (
             <Button
               size="sm"
-              variant="secondary"
+              variant="accent"
               className="mb-2"
               onClick={() => {
                 setEditingProvider(null);
@@ -1339,22 +1262,15 @@ export function ModelsPage({
                         Not installed
                       </span>
                     )}
-                    {engine.routing && (
-                      <span
-                        className="inline-flex"
-                        title={engine.routing.reason}
-                      >
-                        <Badge tone={routingTone(engine.routing.status)}>
-                          {engine.routing.label}
-                        </Badge>
-                      </span>
-                    )}
                   </div>
                   <p className="text-xs text-[var(--c-ink-2)]">{engine.description}</p>
-                  <CapabilityList
-                    capabilities={engine.capabilities}
-                    labels={engine.capability_labels}
-                  />
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <CapabilityList
+                      capabilities={engine.capabilities}
+                      labels={engine.capability_labels}
+                    />
+                    {engine.routing && <DeviceChip routing={engine.routing} />}
+                  </div>
                   {rowBusy && (
                     <div className="max-w-md space-y-1 pt-0.5">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1680,11 +1596,6 @@ export function ModelsPage({
         }}
         onRemove={handleRemoveVariant}
         onCancel={(engine) => void handleCancelEngine(engine)}
-        onAddWeights={(engine) => {
-          setEngineDialogId(null);
-          setCustomInitialEngine(engine.id);
-          setCustomModalOpen(true);
-        }}
         onRuntimeAction={handleRuntimeAction}
         onSetCapabilityPreference={(engine, capability, variant) => {
           void handleSetCapabilityPreference(engine, capability, variant);
@@ -1710,10 +1621,9 @@ export function ModelsPage({
         accepted={false}
         onClose={() => {
           setReviewLicense(null);
-          setPendingInstallModel(null);
           setPendingInstallBatch(null);
         }}
-        onAccept={() => {
+        onAccept={async () => {
           if (!reviewLicense) return;
           const next = Array.from(
             new Set([
@@ -1721,17 +1631,12 @@ export function ModelsPage({
               reviewLicense.acceptanceKey,
             ]),
           );
-          void setSetting("accepted_engine_licenses", next, { notify: false });
-          const model = pendingInstallModel;
           const batch = pendingInstallBatch;
           setReviewLicense(null);
-          setPendingInstallModel(null);
           setPendingInstallBatch(null);
-          setEngineDialogId(null);
+          await setSetting("accepted_engine_licenses", next, { notify: false });
           if (batch) {
             void runInstallBatch(batch.ids);
-          } else if (model) {
-            void executeUnifiedInstall(model);
           }
         }}
       />
@@ -1751,24 +1656,6 @@ export function ModelsPage({
         open={settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}
-      />
-
-      <CustomWeightsModal
-        open={customModalOpen}
-        onClose={() => setCustomModalOpen(false)}
-        engines={customEngineChoices}
-        initialEngineId={customInitialEngine}
-        onAdded={({ modelId, installAfter }) => {
-          void refreshModels();
-          if (installAfter) {
-            void api.getModelsCatalog().then((fresh) => {
-              const target = fresh.models.find((m) => m.id === modelId);
-              if (target) {
-                handleRequestInstall(target);
-              }
-            });
-          }
-        }}
       />
     </div>
   );

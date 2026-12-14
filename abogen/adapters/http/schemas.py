@@ -359,20 +359,6 @@ class ModelDownloadRequest(BaseModel):
     categories: Optional[List[str]] = None
 
 
-class CustomModelCreateRequest(BaseModel):
-    engine_id: str
-    name: str
-    source: str = "huggingface"
-    repo_id: str = ""
-    filename: str = ""
-    revision: str = ""
-    local_path: str = ""
-    quality_notes: str = ""
-    license_name: str = ""
-    install_now: bool = False
-    capabilities: List[str] = Field(default_factory=list)
-
-
 class SetActiveEngineModelRequest(BaseModel):
     model_id: str
 

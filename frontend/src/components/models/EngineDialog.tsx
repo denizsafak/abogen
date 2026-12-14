@@ -3,10 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Check,
-  Cpu,
+  Download,
   KeyRound,
   Loader2,
-  Plus,
   RotateCcw,
   ShieldCheck,
   Square,
@@ -31,6 +30,7 @@ import {
 } from "../ui";
 import { FileBrowserModal } from "../FileBrowserModal";
 import { capabilityVisual, orderedCapabilityPairs } from "./CapabilityList";
+import { DeviceChip } from "./DeviceChip";
 import { EngineAboutModal } from "./EngineAboutModal";
 import { useToast } from "../../lib/toast";
 import {
@@ -65,7 +65,6 @@ export interface EngineDialogProps {
   onUse: (variant: EngineVariantEntry) => void;
   onRemove: (variant: EngineVariantEntry) => void;
   onCancel: (engine: EngineCatalogEntry) => void;
-  onAddWeights: (engine: EngineCatalogEntry) => void;
   onRuntimeAction: (
     engine: EngineCatalogEntry,
     action: "repair" | "probe" | "remove",
@@ -98,13 +97,6 @@ export interface EngineDialogProps {
 
 type BadgeTone = "neutral" | "accent" | "success" | "warning" | "danger";
 
-function routingTone(status: string): BadgeTone {
-  if (status === "accelerated") return "success";
-  if (status === "cpu_fallback") return "warning";
-  if (status === "unavailable") return "danger";
-  return "neutral";
-}
-
 function formatBytes(bytes: number): string {
   if (!bytes) return "0 MB";
   if (bytes >= 1024 ** 3) {
@@ -128,7 +120,7 @@ function variantBadge(
   variant: EngineVariantEntry,
   busy: boolean,
   needsLicense: boolean,
-): VariantBadge {
+): VariantBadge | null {
   if (busy) return { label: "Installing", tone: "accent" };
   if (variant.state === "broken") return { label: "Broken", tone: "danger" };
   if (variant.ready && variant.active) return { label: "Active", tone: "accent" };
@@ -141,7 +133,7 @@ function variantBadge(
     return { label: "Drive unavailable", tone: "warning" };
   }
   if (variant.installed) return { label: "Runtime needed", tone: "warning" };
-  return { label: "Not installed", tone: "neutral" };
+  return null;
 }
 
 /**
@@ -170,7 +162,6 @@ export function EngineDialog({
   onUse,
   onRemove,
   onCancel,
-  onAddWeights,
   onRuntimeAction,
   onLicenseRequired,
   onInstallOne,
@@ -266,12 +257,10 @@ export function EngineDialog({
       !accepted.includes(variant.acceptance_key);
     if (needsLicense && onLicenseRequired) {
       onLicenseRequired(variant);
-      onClose();
       return;
     }
     if (onInstallOne) onInstallOne(variant.id);
     else onInstall([variant.id]);
-    onClose();
   };
 
   const handleRemoveVariant = async (variant: EngineVariantEntry) => {
@@ -375,15 +364,11 @@ export function EngineDialog({
       : undefined;
 
   const runtime = engine.runtime;
-  const runtimeStatus = !engine.runtime_required
-    ? "Built-in"
-    : runtime.installed
-      ? runtime.python_version
-        ? `Runtime: Python ${runtime.python_version}`
-        : "Runtime: ready"
-      : runtime.state === "broken"
-        ? `Runtime: ${runtime.reason || "repair required"}`
-        : "Installs with first model";
+  const runtimeStatus = runtime.installed
+    ? runtime.python_version
+      ? `Runtime: Python ${runtime.python_version}`
+      : "Runtime: ready"
+    : `Runtime: ${runtime.reason || "repair required"}`;
 
   const title = allReady ? `Manage ${engine.name}` : `Set up ${engine.name}`;
   const compatibilityWarnings = engine.compatibility.compatible
@@ -411,30 +396,16 @@ export function EngineDialog({
       }
     >
       <div className="space-y-4">
-        <div className="space-y-1.5">
-          <p className="text-[12.5px] leading-relaxed text-[var(--c-ink-2)]">
+        <div className="space-y-2">
+          <p className="text-[13px] leading-relaxed text-[var(--c-ink-2)]">
             {engine.description}
           </p>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--c-ink-3)]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-y border-[var(--c-border)] py-2 text-[11px] text-[var(--c-ink-3)]">
             <span className="tabular-nums" title="Total download size">
               {engine.total_size_label}
             </span>
-            <span aria-hidden="true">·</span>
             <span>{engine.license_name}</span>
-            {engine.routing && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span
-                  className="inline-flex items-center gap-1"
-                  title={engine.routing.reason}
-                >
-                  <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <Badge tone={routingTone(engine.routing.status)}>
-                    {engine.routing.label}
-                  </Badge>
-                </span>
-              </>
-            )}
+            {engine.routing && <DeviceChip routing={engine.routing} />}
           </div>
           {compatibilityWarnings.length > 0 && (
             <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--c-ink-3)]">
@@ -538,7 +509,7 @@ export function EngineDialog({
           </div>
         )}
 
-        <div className="divide-y divide-[var(--c-border)] overflow-hidden rounded-md border border-[var(--c-border)]">
+        <div className="divide-y divide-[var(--c-border)]">
           {setupVariants.map((variant) => {
             const live = findEngineActivityProgress({
               engine,
@@ -578,15 +549,20 @@ export function EngineDialog({
             return (
               <div
                 key={variant.id}
-                className="flex flex-wrap items-start justify-between gap-3 px-3 py-2.5"
+                className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-1 last:pb-1"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[13px] font-medium text-[var(--c-ink)]">
                       {variant.name}
                     </span>
-                    <Badge tone={badge.tone}>{badge.label}</Badge>
+                    {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
                   </div>
+                  {variant.description && (
+                    <p className="text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
+                      {variant.description}
+                    </p>
+                  )}
                   {meta && (
                     <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
                       {meta}
@@ -679,11 +655,12 @@ export function EngineDialog({
                       {!variant.ready && !repairable && (
                         <Button
                           size="sm"
-                          variant="secondary"
+                          variant="accent"
                           className="h-7"
                           disabled={!canInstall}
                           onClick={() => installVariant(variant)}
                         >
+                          <Download className="h-3 w-3" />
                           Install
                         </Button>
                       )}
@@ -730,60 +707,49 @@ export function EngineDialog({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5">
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
-            {engine.runtime_required ? (
+        {engine.runtime_required && (runtime.installed || runtime.state === "broken") && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
               <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            ) : (
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            )}
-            <span className="truncate" title={runtimeStatus}>
-              {runtimeStatus}
+              <span className="truncate" title={runtimeStatus}>
+                {runtimeStatus}
+              </span>
             </span>
-          </span>
-          <div className="flex flex-wrap items-center justify-end gap-1">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7"
-              onClick={() => onAddWeights(engine)}
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-              Add weights
-            </Button>
-            {runtime.installed && (
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7"
-                  disabled={runtimeBusy}
-                  onClick={() => onRuntimeAction(engine, "probe")}
-                >
-                  Test
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7"
-                  disabled={runtimeBusy}
-                  onClick={() => onRuntimeAction(engine, "repair")}
-                >
-                  Repair
-                </Button>
-                <IconButton
-                  className="h-7 w-7 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
-                  title="Remove runtime"
-                  aria-label="Remove runtime"
-                  disabled={runtimeBusy}
-                  onClick={() => onRuntimeAction(engine, "remove")}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </IconButton>
-              </>
-            )}
+            <div className="flex flex-wrap items-center justify-end gap-1">
+              {runtime.installed && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7"
+                    disabled={runtimeBusy}
+                    onClick={() => onRuntimeAction(engine, "probe")}
+                  >
+                    Test
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7"
+                    disabled={runtimeBusy}
+                    onClick={() => onRuntimeAction(engine, "repair")}
+                  >
+                    Repair
+                  </Button>
+                  <IconButton
+                    className="h-7 w-7 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
+                    title="Remove runtime"
+                    aria-label="Remove runtime"
+                    disabled={runtimeBusy}
+                    onClick={() => onRuntimeAction(engine, "remove")}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </IconButton>
+                </>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         <FileBrowserModal
           open={folderBrowserOpen}

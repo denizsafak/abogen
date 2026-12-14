@@ -22,7 +22,6 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 import httpx
 
 from abogen.application.events import EventBus, ModelDownloadEvent
-from abogen.domain.custom_models import CustomModelRecord, delete_custom_model, list_custom_models
 from abogen.domain.model_paths import (
     KOKORO_REPO_ID,
     KOKORO_REPO_REVISION,
@@ -93,10 +92,6 @@ class ModelCatalogSpec:
     revision: Optional[str] = None
     is_core: bool = False
     is_default: bool = True
-    is_custom: bool = False
-    is_manifest: bool = False
-    source: str = "huggingface"
-    local_path: str = ""
 
 
 MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
@@ -255,7 +250,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
     ModelCatalogSpec(
         id="qwen3-tts-1.7b-customvoice",
         engine_id="qwen3_tts",
-        name="Qwen3-TTS 1.7B CustomVoice",
+        name="Qwen3-TTS Preset Voices (1.7B)",
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
         size_bytes=4_600_000_000,
         languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"),
@@ -270,27 +265,9 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         check_module="qwen_tts",
     ),
     ModelCatalogSpec(
-        id="qwen3-tts-0.6b-customvoice",
-        engine_id="qwen3_tts",
-        name="Qwen3-TTS 0.6B CustomVoice (Compact)",
-        repo_id="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-        size_bytes=1_900_000_000,
-        languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"),
-        license_name="Apache-2.0",
-        license_url="https://github.com/QwenLM/Qwen3-TTS",
-        requires_license_acceptance=False,
-        acceptance_key="qwen3_tts:apache-2.0",
-        quality_notes="Smaller 0.6B 10-language CustomVoice checkpoint (~4 GB VRAM).",
-        supports_cloning=True,
-        install_extra="qwen3",
-        pip_packages=("qwen-tts>=0.1.1", "torch>=2.5.0", "transformers>=4.51.0"),
-        check_module="qwen_tts",
-        is_default=False,
-    ),
-    ModelCatalogSpec(
         id="qwen3-tts-1.7b-voicedesign",
         engine_id="qwen3_tts",
-        name="Qwen3-TTS 1.7B VoiceDesign",
+        name="Qwen3-TTS Voice Design (1.7B)",
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
         size_bytes=4_600_000_000,
         languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"),
@@ -308,7 +285,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
     ModelCatalogSpec(
         id="qwen3-tts-1.7b-base",
         engine_id="qwen3_tts",
-        name="Qwen3-TTS 1.7B Base (Zero-Shot)",
+        name="Qwen3-TTS Voice Cloning (1.7B)",
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-Base",
         size_bytes=4_600_000_000,
         languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"),
@@ -522,45 +499,9 @@ def get_engine_base_spec(engine_id: str) -> Optional[ModelCatalogSpec]:
     return fallback
 
 
-def _custom_record_to_spec(rec: CustomModelRecord) -> ModelCatalogSpec:
-    base = get_engine_base_spec(rec.engine_id)
-    return ModelCatalogSpec(
-        id=rec.id,
-        engine_id=rec.engine_id,
-        name=rec.name,
-        repo_id=rec.repo_id,
-        size_bytes=rec.size_bytes,
-        languages=base.languages if base else ("en",),
-        license_name=rec.license_name or (base.license_name if base else "Custom"),
-        license_url=base.license_url if base else "",
-        requires_license_acceptance=base.requires_license_acceptance if base else False,
-        acceptance_key=base.acceptance_key if base else "",
-        quality_notes=rec.quality_notes or f"Custom {rec.source} weights",
-        supports_cloning=base.supports_cloning if base else False,
-        install_extra=base.install_extra if base else "",
-        pip_packages=base.pip_packages if base else (),
-        check_module=base.check_module if base else "",
-        files=rec.files,
-        revision=rec.revision,
-        is_core=False,
-        is_default=False,
-        is_custom=True,
-        is_manifest=rec.is_manifest,
-        source=rec.source,
-        local_path=rec.local_path,
-    )
-
-
 def all_catalog_specs() -> List[ModelCatalogSpec]:
-    """Return built-in catalog variants merged with user-registered custom weights."""
-    specs = list(MODEL_CATALOG_SPECS)
-    seen = {s.id for s in specs}
-    for rec in list_custom_models():
-        if rec.id in seen:
-            continue
-        seen.add(rec.id)
-        specs.append(_custom_record_to_spec(rec))
-    return specs
+    """Return the built-in catalogue variants."""
+    return list(MODEL_CATALOG_SPECS)
 
 
 def resolve_model_target(
@@ -583,9 +524,6 @@ def resolve_model_target(
             resolved = p.resolve()
             return str(resolved), resolved
         return raw, None
-    if spec.source == "local" and spec.local_path:
-        resolved = Path(spec.local_path).expanduser().resolve()
-        return str(resolved), resolved
     if eid == "chatterbox" and spec.id in {
         "chatterbox-turbo",
         "chatterbox-multilingual",
@@ -869,8 +807,6 @@ class ModelManager:
         )
 
     def _is_repo_cached(self, spec: ModelCatalogSpec) -> bool:
-        if spec.source == "local":
-            return bool(spec.local_path and Path(spec.local_path).expanduser().exists())
         if spec.id == "kokoro-82m":
             status = self.get_status()
             return all(item.installed for item in status.kokoro_model) and (
@@ -935,10 +871,6 @@ class ModelManager:
                     "pip_packages": list(spec.pip_packages),
                     "is_core": spec.is_core,
                     "is_default": spec.is_default,
-                    "is_custom": spec.is_custom,
-                    "is_manifest": spec.is_manifest,
-                    "source": spec.source,
-                    "local_path": spec.local_path,
                     "files": list(spec.files),
                 }
             )
@@ -1011,21 +943,6 @@ class ModelManager:
             if not dep_ok and spec.pip_packages:
                 _, install_cmd = self._prepare_engine_install(spec.engine_id)
                 runtime_extra_bytes = 500_000_000
-
-            if spec.source == "local":
-                if install_cmd is None:
-                    return {
-                        "ok": True,
-                        "started": False,
-                        "already_installed": True,
-                        "model_id": spec.id,
-                        "engine_id": spec.engine_id,
-                        "downloading": False,
-                        "installing": False,
-                        "active_model_id": None,
-                        "message": f"{spec.name} is ready on disk.",
-                    }
-                return self.start_engine_install(spec.engine_id)
 
             models_dir = resolve_active_model_folder()
             check_disk_space(models_dir, spec.size_bytes + runtime_extra_bytes)
@@ -1115,8 +1032,6 @@ class ModelManager:
         spec = self.get_catalog_entry(model_id)
         if spec is None:
             raise KeyError(f"Unknown model id: {model_id}")
-        if spec.source == "local":
-            return False
 
         from abogen.offline_mode import is_offline_mode
 
@@ -1145,16 +1060,10 @@ class ModelManager:
             return True
 
     def delete_model(self, model_id: str) -> bool:
-        """Delete a cached model or custom registration safely inside Abogen's managed cache."""
+        """Delete a cached model safely inside Abogen's managed cache."""
         spec = self.get_catalog_entry(model_id)
         if spec is None:
             raise KeyError(f"Unknown model id: {model_id}")
-
-        if spec.source == "local":
-            # Never delete user-owned local files or drop-in directories.
-            if spec.is_custom and not spec.is_manifest:
-                return delete_custom_model(spec.id) is not None
-            return False
 
         if spec.id == "supertonic-3":
             target = resolve_supertonic_cache_dir()
@@ -1190,9 +1099,6 @@ class ModelManager:
             shutil.rmtree(repo_dir)
             deleted_any = True
 
-        if spec.is_custom and not spec.is_manifest:
-            if delete_custom_model(spec.id) is not None:
-                deleted_any = True
         return deleted_any
 
     def _prepare_engine_install(self, engine_id: str) -> tuple[tuple[str, ...], List[str]]:

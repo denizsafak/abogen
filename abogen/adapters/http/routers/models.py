@@ -9,19 +9,13 @@ from pydantic import BaseModel, Field
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
-    CustomModelCreateRequest,
     ModelDownloadRequest,
     SetActiveEngineModelRequest,
 )
 from abogen.adapters.http.security import resolve_allowed_path
 from abogen.domain import huggingface_token
-from abogen.domain.custom_models import (
-    delete_custom_model,
-    save_custom_model,
-)
 from abogen.domain.engine_manifest import default_variant, get_engine
 from abogen.domain.model_paths import validate_model_folder
-from abogen.application.voice_preview import clear_preview_pipelines
 
 router = APIRouter(prefix="/api/models", tags=["models"])
 
@@ -38,6 +32,9 @@ class CapabilityPreferenceRequest(BaseModel):
 class UnloadModelsRequest(BaseModel):
     engine_id: str = ""
     variant_id: str = ""
+    #: Force also takes models that are still leased or loading, and stops
+    #: their worker so a wedged GPU model actually releases its VRAM.
+    force: bool = False
 
 
 class ModelInstallRequest(BaseModel):
@@ -156,20 +153,27 @@ def models_memory() -> dict:
 def models_unload(
     request: Request, payload: Optional[UnloadModelsRequest] = None
 ) -> dict:
-    """Unload idle models (matching filters, or all) and return fresh status."""
+    """Unload models (matching filters, or all) and return fresh status.
+
+    A plain unload only takes idle models. ``force=true`` also stops models
+    that are still in use or wedged, which is how a stuck GPU worker gets its
+    VRAM back.
+    """
     from abogen.application.engines.residency import get_residency_manager
     from abogen.application.voice_preview import clear_preview_cache
 
     manager = get_residency_manager()
     engine_id = (payload.engine_id.strip() if payload is not None else "") or None
     variant_id = (payload.variant_id.strip() if payload is not None else "") or None
+    force = bool(payload.force) if payload is not None else False
     if engine_id or variant_id:
-        unloaded = manager.unload(engine_id, variant_id)
+        unloaded = manager.unload(engine_id, variant_id, force=force)
     else:
-        unloaded = manager.unload_all()
+        unloaded = manager.unload_all(force=force)
     clear_preview_cache()
     status = manager.status()
     status["unloaded"] = unloaded
+    status["forced"] = force
     return status
 
 
@@ -420,98 +424,6 @@ def models_download_cancel(request: Request) -> dict:
     if engine.get("cancelled"):
         cancelled = True
     return {"cancelled": cancelled}
-
-
-@router.post("/custom", status_code=201)
-def add_custom_model(payload: CustomModelCreateRequest, request: Request) -> dict:
-    """Register custom Hugging Face or local weights for an engine."""
-    runtime = _get_runtime(request)
-    engine = get_engine(payload.engine_id)
-    if engine is None:
-        raise HTTPException(status_code=400, detail=f"Unknown TTS engine: {payload.engine_id}")
-
-    source = (payload.source or "huggingface").strip().lower()
-    resolved_local = ""
-    if source == "local":
-        candidate = resolve_allowed_path(payload.local_path, runtime)
-        resolved_local = str(candidate)
-
-    files_arg = [payload.filename.strip()] if (payload.filename or "").strip() else []
-    try:
-        record = save_custom_model(
-            engine_id=engine.id,
-            name=payload.name,
-            source=source,
-            repo_id=payload.repo_id,
-            files=files_arg,
-            revision=payload.revision or None,
-            local_path=resolved_local,
-            quality_notes=payload.quality_notes,
-            license_name=payload.license_name,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    template = default_variant(engine.id)
-    from abogen.domain.engine_manifest import CAPABILITIES
-
-    requested = [
-        capability
-        for capability in (payload.capabilities or [])
-        if capability in CAPABILITIES
-    ]
-    capabilities = requested or (list(template.capabilities) if template is not None else [])
-    try:
-        runtime.engine_service.store.register_custom(
-            engine_id=engine.id,
-            variant_id=record.id,
-            name=record.name,
-            source=source,
-            local_path=resolved_local,
-            repo_id=record.repo_id,
-            capabilities=capabilities,
-            size_bytes=record.size_bytes,
-            revision=record.revision or "",
-            download_patterns=record.files,
-        )
-    except ValueError as exc:
-        delete_custom_model(record.id)
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    install_result = None
-    if payload.install_now:
-        _require_license(runtime, engine.id, record.id)
-        install_result = runtime.engine_service.start_install(record.id)
-        if not install_result.get("started") and not install_result.get("already_installed"):
-            raise HTTPException(status_code=409, detail=install_result)
-
-    return {
-        "model": record.to_dict(),
-        "started": bool(install_result and install_result.get("started")),
-        "install": install_result,
-    }
-
-
-@router.delete("/custom/{model_id}")
-def remove_custom_model(model_id: str, request: Request) -> dict:
-    """Remove a custom weight registration (leaves user local files intact)."""
-    runtime = _get_runtime(request)
-    removed = delete_custom_model(model_id)
-    if removed is None:
-        raise HTTPException(status_code=404, detail=f"Custom model not found: {model_id}")
-
-    runtime.engine_service.store.remove(model_id)
-    settings = runtime.settings_service.get_all()
-    engine_models = (
-        dict(settings.get("engine_models") or {})
-        if isinstance(settings.get("engine_models"), dict)
-        else {}
-    )
-    if engine_models.get(removed.engine_id) == removed.id:
-        engine_models.pop(removed.engine_id, None)
-        runtime.settings_service.update({"engine_models": engine_models})
-        clear_preview_pipelines()
-    return {"deleted": True, "model_id": removed.id}
 
 
 @router.post("/spacy/{model_name}/install")

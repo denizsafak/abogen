@@ -245,15 +245,18 @@ def _extract_tarball_safely(archive_path: Path, destination: Path) -> None:
 
     Git host tarballs wrap the tree in a single top-level folder, which is
     stripped so ``source/requirements.txt`` is where the manifest expects it.
-    Absolute member paths, ``..`` traversal, symlinks, hardlinks and device
-    entries are all refused: a runtime install must never write outside the
-    temporary runtime directory.
+    Absolute member paths, ``..`` traversal and device entries are refused:
+    a runtime install must never write outside the temporary runtime directory.
+    Symbolic and hard links are skipped entirely instead of being extracted,
+    so upstream repositories that ship benign links (for example a ``data``
+    directory in a training repository) still extract without any link
+    traversal risk.
     """
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive_path, "r:*") as bundle:
-        members = bundle.getmembers()
-        for member in members:
+        members: List[tarfile.TarInfo] = []
+        for member in bundle.getmembers():
             name = member.name.replace("\\", "/")
             if name.startswith("/") or (len(name) > 1 and name[1] == ":"):
                 raise RuntimeError(
@@ -265,13 +268,13 @@ def _extract_tarball_safely(archive_path: Path, destination: Path) -> None:
                     f"Refusing a path traversal in {Path(archive_path).name}: {member.name}"
                 )
             if member.issym() or member.islnk():
-                raise RuntimeError(
-                    f"Refusing a link in {Path(archive_path).name}: {member.name}"
-                )
+                # Never create links: they could point outside the runtime.
+                continue
             if member.isdev():
                 raise RuntimeError(
                     f"Refusing a device entry in {Path(archive_path).name}: {member.name}"
                 )
+            members.append(member)
         roots = {
             Path(member.name.replace("\\", "/")).parts[0]
             for member in members
@@ -648,12 +651,6 @@ class RuntimeManager:
         if runtime.requires_gpu and hardware.cuda_available and hardware.cuda_vram_gb:
             if hardware.cuda_vram_gb < 4:
                 warnings.append("Very small GPU memory; CPU may be faster for this engine.")
-        if runtime.optional_packages:
-            warnings.append(
-                "Optional speed-ups are not installed automatically: "
-                + ", ".join(runtime.optional_packages)
-                + "."
-            )
         return CompatibilityReport(
             engine_id=engine.id,
             compatible=not reasons,
@@ -1331,8 +1328,41 @@ class RuntimeManager:
                         progress=reporter,
                         cancel_event=cancel_event,
                         start=0.58,
-                        span=0.30,
+                        span=0.28,
                     )
+
+                if engine.runtime.optional_packages and hardware.cuda_available:
+                    for optional_pkg in engine.runtime.optional_packages:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise RuntimeInstallCancelled("Runtime install cancelled.")
+                        try:
+                            log_handle.write(
+                                f"Trying optional prebuilt wheel: {optional_pkg}\n"
+                            )
+                            log_handle.flush()
+                            self._pip_install(
+                                engine,
+                                python_path,
+                                ["--only-binary", ":all:", optional_pkg],
+                                index_url="",
+                                constraints=constraints,
+                                cwd=source_dir,
+                                env=env,
+                                log_handle=log_handle,
+                                progress=reporter,
+                                cancel_event=cancel_event,
+                                start=0.86,
+                                span=0.03,
+                            )
+                        except RuntimeInstallCancelled:
+                            raise
+                        except Exception as exc:
+                            log_handle.write(
+                                f"Optional package {optional_pkg} skipped "
+                                f"(no prebuilt wheel available: {exc}). "
+                                f"PyTorch built-in attention will be used.\n"
+                            )
+                            log_handle.flush()
 
                 reporter(0.90, "Running runtime self-test")
                 self._self_test(engine, python_path, temp_dir, env, log_handle)
@@ -1380,6 +1410,12 @@ class RuntimeManager:
                 raise RuntimeError(f"{exc} Last log lines: {tail}") from exc
             raise
         finally:
+            # Every temporary artifact lives inside ``temp_dir``: the partially
+            # built venv, the checkout and the ``source-part-*.tar.gz``
+            # archives. On success it was moved to ``final_dir``, so this only
+            # removes leftovers after a failure, cancellation or interruption.
+            # ``logs/install.log`` stays behind for diagnostics.
+            shutil.rmtree(temp_dir, ignore_errors=True)
             with self._lock:
                 self._installing.discard(engine.id)
 

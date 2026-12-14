@@ -711,21 +711,47 @@ export function VoiceCatalog({
             const isSetUp =
               variants.length === 0 ||
               variants.some((variant) => variant.ready ?? variant.installed);
+            // Multi-variant local engines (such as Qwen3-TTS) keep preset
+            // speakers in a separate checkpoint. Hide unplayable preset rows
+            // when that preset variant is not installed yet, while keeping
+            // any designed or cloned voices the user created.
+            const presetVariants = !isApi
+              ? variants.filter((variant) =>
+                  (variant.capabilities ?? []).includes("preset_voices"),
+                )
+              : [];
+            const presetVariantMissing =
+              presetVariants.length > 0 &&
+              !presetVariants.some((variant) => variant.ready ?? variant.installed);
+            const missingPresetName = presetVariants[0]?.name || "the preset voices model";
             // Placeholder entries never reach a group (groupAndFilterVoices
             // drops them), so every row here is a real voice.
-            const visibleVoices = group.voices;
+            const visibleVoices = presetVariantMissing
+              ? group.voices.filter(
+                  (voice) =>
+                    voice.id.startsWith("clone:") || voice.id.startsWith("design:"),
+                )
+              : group.voices;
+            const usableTotalVoices = presetVariantMissing
+              ? visibleVoices.length
+              : group.totalVoices;
             const providerVoices = (group.provider.voices ?? []).filter(
               (voice) => !isPlaceholderVoice(voice),
             );
-            const hasPresetRows = providerVoices.some(
-              (voice) =>
-                !voice.id.startsWith("clone:") && !voice.id.startsWith("design:"),
-            );
+            const hasPresetRows =
+              !presetVariantMissing &&
+              providerVoices.some(
+                (voice) =>
+                  !voice.id.startsWith("clone:") && !voice.id.startsWith("design:"),
+              );
             const hasCloneRows = providerVoices.some((voice) =>
               voice.id.startsWith("clone:"),
             );
             const showNoPresetNotice =
-              declaresCloning && !hasPresetRows && !hasCloneRows;
+              !presetVariantMissing &&
+              declaresCloning &&
+              !hasPresetRows &&
+              !hasCloneRows;
 
             return (
               <section key={pid} className="px-4 py-1 sm:px-5">
@@ -753,10 +779,10 @@ export function VoiceCatalog({
                       <span className="min-w-0 truncate text-[13.5px] font-semibold text-[var(--c-ink)]">
                         {group.displayName}
                       </span>
-                      {group.totalVoices > 0 && (
+                      {usableTotalVoices > 0 && (
                         <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-[var(--c-ink-3)]">
-                          {group.voices.length}
-                          {group.voices.length !== group.totalVoices ? `/${group.totalVoices}` : ""}
+                          {visibleVoices.length}
+                          {visibleVoices.length !== usableTotalVoices ? `/${usableTotalVoices}` : ""}
                         </span>
                       )}
                       {isApi && <ApiVoiceBadge />}
@@ -844,6 +870,47 @@ export function VoiceCatalog({
                 {/* Hairline Voice Rows (selected uses the sidebar nav active fill) */}
                 {isExpanded && (
                   <div className="space-y-1 pb-3 pl-5 sm:pl-7">
+                    {presetVariantMissing && (
+                      <p className="text-xs leading-relaxed text-[var(--c-ink-2)]">
+                        Built-in preset voices require{" "}
+                        <span className="font-medium text-[var(--c-ink)]">
+                          {missingPresetName}
+                        </span>
+                        .{" "}
+                        <button
+                          type="button"
+                          onClick={() => navigate("/models")}
+                          className="ds-focus inline-flex cursor-pointer items-center px-0.5 font-medium text-[var(--c-accent)] underline underline-offset-2 transition-colors hover:text-[var(--c-ink)]"
+                        >
+                          Install in Models
+                        </button>
+                        {supportsDesign && onOpenVoiceDesigner && (
+                          <>
+                            {" or "}
+                            <button
+                              type="button"
+                              onClick={() => onOpenVoiceDesigner(group.provider)}
+                              className="ds-focus inline-flex cursor-pointer items-center px-0.5 font-medium text-[var(--c-accent)] underline underline-offset-2 transition-colors hover:text-[var(--c-ink)]"
+                            >
+                              Design a voice
+                            </button>
+                          </>
+                        )}
+                        {supportsCloning && onOpenVoiceCloner && (
+                          <>
+                            {" or "}
+                            <button
+                              type="button"
+                              onClick={() => onOpenVoiceCloner(group.provider)}
+                              className="ds-focus inline-flex cursor-pointer items-center px-0.5 font-medium text-[var(--c-accent)] underline underline-offset-2 transition-colors hover:text-[var(--c-ink)]"
+                            >
+                              Clone a voice
+                            </button>
+                          </>
+                        )}
+                        .
+                      </p>
+                    )}
                     {showNoPresetNotice && (
                       <NoPresetVoicesNotice
                         engineName={group.displayName}
@@ -856,11 +923,13 @@ export function VoiceCatalog({
                         }
                       />
                     )}
-                    {!showNoPresetNotice && visibleVoices.length === 0 && (
-                      <p className="text-xs leading-relaxed text-[var(--c-ink-3)]">
-                        No voices available for this model yet.
-                      </p>
-                    )}
+                    {!showNoPresetNotice &&
+                      !presetVariantMissing &&
+                      visibleVoices.length === 0 && (
+                        <p className="text-xs leading-relaxed text-[var(--c-ink-3)]">
+                          No voices available for this model yet.
+                        </p>
+                      )}
                     {visibleVoices.map((v) => {
                       const voiceKey = makeVoiceKey(v.providerId, v.id);
                       const isSelected = isVoiceSelected(

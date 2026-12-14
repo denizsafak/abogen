@@ -203,7 +203,7 @@ class VariantManifest:
         min_ram_gb: Recommended system memory.
         requires_gpu: Whether these weights require a GPU.
         is_default: Preferred variant for the engine.
-        source: ``huggingface``, ``local``, ``custom`` or ``supertonic``.
+        source: ``huggingface``, ``local`` or ``supertonic``.
         quality_notes: Extra guidance shown on the card.
         storage: ``folder`` for a full snapshot, ``file`` for one file.
         estimated_vram_bytes: Measured or estimated GPU memory at runtime.
@@ -1055,19 +1055,22 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         languages=QWEN_LANGUAGES,
         plugin_id="qwen3_tts",
         help_text=(
-            "Qwen3-TTS ships three kinds of weights and they are not interchangeable. "
-            "CustomVoice gives the nine preset speakers and style instructions. "
-            "VoiceDesign creates a voice from a written description. Base clones a "
-            "voice from a reference recording and its transcript. Install each one "
-            "you need; Abogen picks the right one for each feature."
+            "Qwen3-TTS uses one model per job, and the three models are not "
+            "interchangeable. Preset Voices handles ordinary narration with the nine "
+            "built-in speakers and style instructions. Voice Cloning copies a voice "
+            "from a reference clip and can lock a designed voice for long books. Voice "
+            "Design creates a brand-new voice from a written description. The runtime "
+            "installs once and is shared, so you only download the models you need. "
+            "Abogen automatically picks the right installed model for preset "
+            "narration, voice cloning or voice design."
         ),
         runtime=_QWEN_RUNTIME,
         design_spec=QWEN3_DESIGN_SPEC,
         variants=(
             VariantManifest(
                 id="qwen3-tts-1.7b-customvoice",
-                name="1.7B CustomVoice",
-                description="Nine preset speakers with style instructions.",
+                name="Preset Voices (1.7B)",
+                description="9 built-in speakers with style instructions for standard narration.",
                 capabilities=(CAPABILITY_PRESET_VOICES,),
                 size_bytes=4_600_000_000,
                 repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
@@ -1085,28 +1088,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 quality_notes="Use for normal narration with a preset speaker. No cloning.",
             ),
             VariantManifest(
-                id="qwen3-tts-0.6b-customvoice",
-                name="0.6B CustomVoice",
-                description="Compact preset speakers for smaller GPUs.",
-                capabilities=(CAPABILITY_PRESET_VOICES,),
-                size_bytes=1_900_000_000,
-                repo_id="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
-                license_name="Apache-2.0",
-                license_url="https://github.com/QwenLM/Qwen3-TTS",
-                license_commercial=True,
-                languages=QWEN_LANGUAGES,
-                voice_ids=QWEN_VOICES,
-                min_vram_gb=4.0,
-                min_ram_gb=8.0,
-                estimated_vram_bytes=2_400_000_000,
-                estimated_ram_bytes=4_500_000_000,
-                supports_seed=True,
-                quality_notes="Lower memory than 1.7B. No cloning.",
-            ),
-            VariantManifest(
                 id="qwen3-tts-1.7b-voicedesign",
-                name="1.7B VoiceDesign",
-                description="Create a voice from a written description.",
+                name="Voice Design (1.7B)",
+                description="Create a brand-new voice from a written description.",
                 capabilities=(CAPABILITY_VOICE_DESIGN,),
                 size_bytes=4_600_000_000,
                 repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
@@ -1126,8 +1110,8 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
             ),
             VariantManifest(
                 id="qwen3-tts-1.7b-base",
-                name="1.7B Base",
-                description="Clone a voice from a reference sample and transcript.",
+                name="Voice Cloning (1.7B)",
+                description="Clone any voice from a reference clip and lock designed voices for long books.",
                 capabilities=(CAPABILITY_VOICE_CLONING,),
                 size_bytes=4_600_000_000,
                 repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-Base",

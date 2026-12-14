@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Check, Clock, Loader2, Play, Plus, Square, Wand2 } from "lucide-react";
+import { Anchor, Check, Loader2, Pause, Play, Square, Wand2 } from "lucide-react";
 import {
   api,
   type DesignedTakeItem,
@@ -19,6 +19,7 @@ import {
   Modal,
   ModalFooter,
   SegmentedControl,
+  Select,
   Textarea,
   ToggleChip,
   cn,
@@ -31,9 +32,8 @@ import { useToast } from "../../lib/toast";
 const DEFAULT_SAMPLE_TEXT =
   "Chapter One. A gentle breeze moved across the harbor as dawn broke.";
 
-export const DESIGN_STEPS = ["Describe", "Audition", "Save"] as const;
-
 const TOUCH_TARGET = "min-h-[44px] sm:min-h-0";
+const SAVE_AND_USE_LABEL = "Save & use";
 
 const OMNIVOICE_GROUP_LABELS: Record<string, string> = {
   gender: "Gender",
@@ -87,6 +87,13 @@ function readNumber(record: Record<string, unknown>, key: string): number | null
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 export interface ModelVoiceDesignerModalProps {
   open: boolean;
   onClose: () => void;
@@ -102,14 +109,16 @@ export interface ModelVoiceDesignerModalProps {
  * Model-specific Voice Designer.
  *
  * The engine is fixed by the caller, so this surface only asks for what that
- * engine needs: a closed attribute set for OmniVoice or free prose with
- * suggestions for Qwen3 and Breeze. It follows three calm steps (describe,
- * audition, name and save), keeps takes in one plain list, and exposes seeds
- * plus the reference anchor upgrade path for reproducible voices.
+ * engine needs: a closed attribute set for OmniVoice, or free prose with
+ * presets for Qwen3, VoxCPM 2 and Breeze. It is a calm two-column studio
+ * (setup on the left, preview and takes on the right) instead of a scrolling
+ * wizard, and the footer always holds Close and Save.
  *
  * Accessibility is built in: visible labels, a focus-trapped picker, keyboard
  * take navigation, tied validation messages, a polite live region, 44px
- * mobile targets, and reduced-motion friendly transitions.
+ * mobile targets, and reduced-motion friendly transitions. Generating takes
+ * can be cancelled from the studio or by closing it, which aborts the HTTP
+ * request and asks the backend to stop its worker.
  */
 export function ModelVoiceDesignerModal({
   open,
@@ -125,12 +134,15 @@ export function ModelVoiceDesignerModal({
   const { success, error: toastError } = useToast();
   const { values: settingValues } = useSettings();
 
-  const [step, setStep] = useState(0);
+  const appLanguage = String(settingValues.language || "en-US");
+  const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
+
   const [name, setName] = useState(initialVoice?.name ?? "");
   const [promptText, setPromptText] = useState(initialVoice?.instruct ?? "");
   const [omniLang, setOmniLang] = useState<"en" | "zh">(
     initialVoice?.language_mode === "zh" ? "zh" : "en",
   );
+  const [language, setLanguage] = useState(appLanguage);
   const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_TEXT);
   const [seedInput, setSeedInput] = useState(
     initialVoice?.seed != null ? String(initialVoice.seed) : "",
@@ -159,9 +171,7 @@ export function ModelVoiceDesignerModal({
 
   const takeAudioRef = useRef<HTMLAudioElement | null>(null);
   const takeRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  const appLanguage = String(settingValues.language || "en-US");
-  const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const { data: schemaData } = useQuery({
     queryKey: ["designed-voices-schema"],
@@ -172,6 +182,26 @@ export function ModelVoiceDesignerModal({
 
   const engineSpec: EngineDesignSpec | null =
     provider && schemaData?.engines ? schemaData.engines[provider.id] ?? null : null;
+
+  const languageOptions = useMemo(() => {
+    const supported = (provider?.supported_languages ?? [])
+      .filter((item) => Boolean(item.code))
+      .map((item) => ({ value: item.code, label: item.label || item.code }));
+    return supported.length > 0
+      ? supported
+      : [{ value: "en-US", label: "English (US)" }];
+  }, [provider]);
+
+  const defaultLanguage =
+    languageOptions.find((option) => option.value === appLanguage)?.value ??
+    languageOptions[0]?.value ??
+    appLanguage;
+
+  useEffect(() => {
+    setLanguage((prev) =>
+      languageOptions.some((option) => option.value === prev) ? prev : defaultLanguage,
+    );
+  }, [languageOptions, defaultLanguage]);
 
   const designVariants = useMemo(() => {
     if (!provider) return [];
@@ -214,11 +244,11 @@ export function ModelVoiceDesignerModal({
     const nextName = initialVoice?.name ?? "";
     const nextInstruct = initialVoice?.instruct ?? "";
     const nextSeed = initialVoice?.seed != null ? String(initialVoice.seed) : "";
-    setStep(0);
     setName(nextName);
     setPromptText(nextInstruct);
     setSeedInput(nextSeed);
     setOmniLang(initialVoice?.language_mode === "zh" ? "zh" : "en");
+    setLanguage(defaultLanguage);
     setSampleText(DEFAULT_SAMPLE_TEXT);
     setTakes([]);
     setSelectedTakeId(null);
@@ -238,6 +268,8 @@ export function ModelVoiceDesignerModal({
 
   useEffect(() => {
     return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
       stopTakeAudio();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -283,13 +315,9 @@ export function ModelVoiceDesignerModal({
 
   const builtInstruct = promptText.trim();
   const selectedTake = takes.find((take) => take.take_id === selectedTakeId) ?? null;
-  const selectedTakeIndex = selectedTake
-    ? takes.findIndex((take) => take.take_id === selectedTake.take_id)
-    : -1;
   const parsedSeed = /^\d+$/.test(seedInput.trim()) ? Number(seedInput.trim()) : null;
   const noInstalledDesignModel =
     Boolean(schemaData && engineSpec) && designVariants.length === 0;
-  const saveIsPrimary = step === DESIGN_STEPS.length - 1 || Boolean(initialVoice);
   const dirty =
     takes.length > 0 ||
     name !== baseline.name ||
@@ -297,35 +325,8 @@ export function ModelVoiceDesignerModal({
     seedInput !== baseline.seed;
 
   const isEditing = Boolean(initialVoice);
-
-  const canReachStep = (targetStep: number): boolean => {
-    if (noInstalledDesignModel || !engineSpec) return false;
-    if (isEditing) return targetStep >= 0 && targetStep < DESIGN_STEPS.length;
-    if (targetStep === 0) return true;
-    if (!builtInstruct) return false;
-    if (targetStep === 1) return true;
-    return targetStep === 2 && (takes.length > 0 || Boolean(savedVoiceId));
-  };
-
-  const goToStep = (targetStep: number) => {
-    if (targetStep === step || !canReachStep(targetStep)) return;
-    if (targetStep === 1 && seedInput.trim() && parsedSeed === null) {
-      setErrors((prev) => ({
-        ...prev,
-        seed: "Use a whole number of 0 or higher, or leave the seed empty.",
-      }));
-      return;
-    }
-    setErrors((prev) => ({ ...prev, general: undefined }));
-    setStep(targetStep);
-  };
-
-  const consistencyExplanation =
-    supportsAnchor && anchorVariantInstalled
-      ? `Saves a reference clip with ${anchorVariantName || "the anchor model"} so this voice sounds identical every time.`
-      : supportsAnchor
-        ? `Saves a fixed seed now. Install ${anchorVariantName || "the anchor model"} for a reference clip.`
-        : "Saves a fixed seed so this voice sounds identical every time.";
+  const canSave = Boolean(name.trim() && builtInstruct && engineSpec && variantId);
+  const canGenerate = Boolean(builtInstruct && engineSpec && variantId);
 
   const stopTakeAudio = () => {
     const audio = takeAudioRef.current;
@@ -336,6 +337,19 @@ export function ModelVoiceDesignerModal({
       takeAudioRef.current = null;
     }
     setPlayingTakeId(null);
+  };
+
+  /** Abort the in-flight takes request and stop the backend worker. */
+  const cancelActiveGeneration = (notifyServer: boolean) => {
+    const controller = abortControllerRef.current;
+    if (!controller) return;
+    abortControllerRef.current = null;
+    controller.abort();
+    setGenerating(false);
+    setStatusMessage("Take generation cancelled");
+    if (notifyServer) {
+      void api.cancelDesignedTakes(provider?.id ?? "").catch(() => undefined);
+    }
   };
 
   const toggleTakeAudio = (take: DesignedTakeItem) => {
@@ -438,7 +452,7 @@ export function ModelVoiceDesignerModal({
     if (!name.trim()) setName("Designed voice");
   };
 
-  const handleGenerateTakes = async (count: number) => {
+  const handleGenerateTakes = async () => {
     const problems: FieldErrors = {};
     if (!builtInstruct) {
       problems.prompt = choicesOnly
@@ -462,32 +476,44 @@ export function ModelVoiceDesignerModal({
     setErrors({});
     setGenerating(true);
     setStatusMessage("Generating takes...");
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     try {
-      const res = await api.generateDesignedTakes({
-        text: sampleText.trim() || DEFAULT_SAMPLE_TEXT,
-        instruct: builtInstruct,
-        engine_id: provider!.id,
-        variant_id: variantId || undefined,
-        language: appLanguage,
-        speed: appSpeed,
-        count,
-        seeds: parsedSeed !== null ? [parsedSeed] : undefined,
-      });
-      const next = count === 1 ? [...takes, ...res.takes] : res.takes;
-      setTakes(next);
-      const first = res.takes[0]?.take_id ?? null;
-      setSelectedTakeId(first);
-      if (res.takes[0]) setSeedInput(String(res.takes[0].seed));
+      const res = await api.generateDesignedTakes(
+        {
+          text: sampleText.trim() || DEFAULT_SAMPLE_TEXT,
+          instruct: builtInstruct,
+          engine_id: provider!.id,
+          variant_id: variantId || undefined,
+          language: language || appLanguage,
+          speed: appSpeed,
+          count: 3,
+          seeds: parsedSeed !== null ? [parsedSeed] : undefined,
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      setTakes(res.takes);
+      setSelectedTakeId(res.takes[0]?.take_id ?? null);
+      if (res.takes[0]) {
+        setSeedInput(String(res.takes[0].seed));
+        setErrors((prev) => ({ ...prev, seed: undefined }));
+      }
       setStatusMessage(
-        next.length === 1 ? "1 take ready" : `${next.length} takes ready`,
+        res.takes.length === 1 ? "1 take ready" : `${res.takes.length} takes ready`,
       );
     } catch (err) {
+      // Closing the studio or pressing Cancel is not a failure; stay quiet.
+      if (controller.signal.aborted || isAbortError(err)) return;
       const message = err instanceof Error ? err.message : "Could not generate takes";
       setErrors({ general: message });
       setStatusMessage(`Take generation failed: ${message}`);
       toastError("Could not generate takes", { description: message });
     } finally {
-      setGenerating(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setGenerating(false);
+      }
     }
   };
 
@@ -509,12 +535,6 @@ export function ModelVoiceDesignerModal({
     }
     if (Object.keys(problems).length > 0) {
       setErrors(problems);
-      // The single-page edit view has no steps to jump to, so it only shows
-      // the inline error and moves focus to the field that needs attention.
-      if (!isEditing) {
-        if (problems.name) setStep(2);
-        else if (problems.prompt || problems.seed) setStep(0);
-      }
       if (typeof document !== "undefined") {
         const targetId = problems.name
           ? "designer-voice-name"
@@ -543,7 +563,7 @@ export function ModelVoiceDesignerModal({
           : undefined,
         voice_id: savedVoiceId,
         variant_id: variantId || undefined,
-        language: appLanguage,
+        language: language || appLanguage,
         speed: appSpeed,
         takes_history: takes.map((take, index) => ({
           take_id: take.take_id,
@@ -587,6 +607,8 @@ export function ModelVoiceDesignerModal({
   };
 
   const requestClose = async () => {
+    // Closing while takes are generating must stop the worker right away.
+    if (abortControllerRef.current) cancelActiveGeneration(true);
     if (!dirty) {
       stopTakeAudio();
       onClose();
@@ -605,534 +627,417 @@ export function ModelVoiceDesignerModal({
 
   if (!provider) return null;
 
-  const stepIndicator = (
-    <nav aria-label="Design steps" className="w-full">
-      <ol className="flex items-center gap-2">
-        {DESIGN_STEPS.map((label, index) => {
-          const state = index < step ? "done" : index === step ? "current" : "todo";
-          const clickable = canReachStep(index);
-          return (
-            <li key={label} className="flex min-w-0 flex-1 items-center gap-2">
-              <button
-                type="button"
-                disabled={!clickable}
-                aria-current={state === "current" ? "step" : undefined}
-                onClick={() => goToStep(index)}
-                className={cn(
-                  "flex min-h-[44px] min-w-[44px] items-center gap-2 rounded-md px-1 text-left transition-colors ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
-                  clickable ? "cursor-pointer" : "cursor-default opacity-60",
-                )}
-              >
-                <span
-                  className={cn(
-                    "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-medium tabular-nums",
-                    state === "current" &&
-                      "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
-                    state === "done" &&
-                      "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
-                    state === "todo" &&
-                      "border-[var(--c-border)] text-[var(--c-ink-3)]",
-                  )}
-                >
-                  {state === "done" ? (
-                    <Check className="h-3 w-3" aria-hidden="true" />
-                  ) : (
-                    index + 1
-                  )}
-                </span>
-                <span
-                  className={cn(
-                    "truncate text-[11px]",
-                    state === "current"
-                      ? "font-medium text-[var(--c-ink)]"
-                      : "text-[var(--c-ink-3)]",
-                  )}
-                >
-                  {label}
-                </span>
-              </button>
-              {index < DESIGN_STEPS.length - 1 && (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "h-px min-w-3 flex-1",
-                    index < step ? "bg-[var(--c-accent)]/45" : "bg-[var(--c-border)]",
-                  )}
-                />
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
-  );
+  const leftColumn = (
+    <div className="space-y-4">
+      <div className="space-y-1.5">
+        <label
+          htmlFor="designer-voice-name"
+          className="block text-xs font-medium text-[var(--c-ink)]"
+        >
+          Name
+        </label>
+        <Input
+          id="designer-voice-name"
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            setErrors((prev) => ({ ...prev, name: undefined }));
+          }}
+          aria-invalid={Boolean(errors.name) || undefined}
+          aria-describedby={errors.name ? "designer-name-error" : undefined}
+          placeholder="e.g. Warm Documentary Narrator"
+        />
+        {errors.name && (
+          <p id="designer-name-error" className="text-xs text-[var(--c-danger)]">
+            {errors.name}
+          </p>
+        )}
+      </div>
 
-  const stepDescribe = (
-    <section aria-labelledby="designer-prompt-label" className="space-y-4">
-      <div className="space-y-1">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="min-w-0 space-y-1.5">
+          <label
+            htmlFor="designer-language"
+            className="block text-xs font-medium text-[var(--c-ink)]"
+          >
+            Language
+          </label>
+          <Select
+            id="designer-language"
+            value={language}
+            onChange={(event) => setLanguage(event.target.value)}
+            aria-label="Voice language"
+          >
+            {languageOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div className="min-w-0 space-y-1.5">
+          <label
+            htmlFor="designer-seed"
+            className="block text-xs font-medium text-[var(--c-ink)]"
+          >
+            Seed (optional)
+          </label>
+          <Input
+            id="designer-seed"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            value={seedInput}
+            onChange={(event) => {
+              setSeedInput(event.target.value);
+              setErrors((prev) => ({ ...prev, seed: undefined }));
+            }}
+            aria-invalid={Boolean(errors.seed) || undefined}
+            aria-describedby={errors.seed ? "designer-seed-error" : "designer-seed-help"}
+            placeholder="Random"
+          />
+          {errors.seed ? (
+            <p id="designer-seed-error" className="text-xs text-[var(--c-danger)]">
+              {errors.seed}
+            </p>
+          ) : (
+            <p id="designer-seed-help" className="text-[10.5px] text-[var(--c-ink-3)]">
+              Reuse a take seed to reproduce it.
+            </p>
+          )}
+        </div>
+      </div>
+
+      <section aria-labelledby="designer-prompt-label" className="space-y-2">
         {choicesOnly ? (
           <h4
             id="designer-prompt-label"
-            className="text-sm font-semibold text-[var(--c-ink)]"
+            className="text-xs font-medium text-[var(--c-ink)]"
           >
-            Voice attributes
+            Voice description
           </h4>
         ) : (
           <label
             id="designer-prompt-label"
             htmlFor="designer-prompt"
-            className="block text-sm font-semibold text-[var(--c-ink)]"
+            className="block text-xs font-medium text-[var(--c-ink)]"
           >
             Voice description
           </label>
         )}
-        <p className="text-xs leading-relaxed text-[var(--c-ink-2)]">
-          {choicesOnly
-            ? "Pick one value from each attribute group. Free typing is off for this model."
-            : "Write the timbre, age, warmth and delivery you want."}
-        </p>
-      </div>
 
-      {choicesOnly && attributeLanguages.length > 1 && (
-        <div
-          role="group"
-          aria-labelledby="designer-language-label"
-          className="flex flex-wrap items-center gap-3 py-1"
-        >
-          <span
-            id="designer-language-label"
-            className="text-xs font-medium text-[var(--c-ink)]"
+        {choicesOnly && attributeLanguages.length > 1 && (
+          <div
+            role="group"
+            aria-labelledby="designer-language-label"
+            className="flex flex-wrap items-center gap-2"
           >
-            Attribute language
-          </span>
-          <SegmentedControl
-            size="sm"
-            ariaLabel="Attribute language"
-            value={omniLang}
-            onChange={handleLanguageChange}
-            options={[
-              { value: "en", label: "EN" },
-              { value: "zh", label: "ZH" },
-            ]}
-            className="max-w-[11rem]"
-          />
-        </div>
-      )}
-
-      {!choicesOnly && presets.length > 0 && (
-        <div
-          className="flex flex-wrap gap-1.5"
-          role="group"
-          aria-label="Suggested descriptions"
-        >
-          {presets.map((preset) => (
-            <ToggleChip
-              key={preset.id}
-              active={promptText.trim() === preset.prompt}
-              ariaLabel={`Use preset ${preset.label}`}
-              className="min-h-[44px] sm:min-h-0 motion-reduce:transition-none"
-              onClick={() => {
-                handlePromptChange(preset.prompt);
-                if (!name.trim()) setName(preset.label);
-              }}
+            <span
+              id="designer-language-label"
+              className="text-[10.5px] font-medium text-[var(--c-ink-3)]"
             >
-              {preset.label}
-            </ToggleChip>
-          ))}
-        </div>
-      )}
-
-      <TagPromptInput
-        id="designer-prompt"
-        labelId="designer-prompt-label"
-        describedBy={errors.prompt ? "designer-prompt-error" : undefined}
-        invalid={Boolean(errors.prompt)}
-        value={promptText}
-        onChange={handlePromptChange}
-        groups={attributeGroups}
-        groupLabels={groupLabels}
-        separator={separator}
-        rows={4}
-        mode={choicesOnly ? "choices_only" : "free_text"}
-        exclusiveGroups={exclusiveGroups}
-        warnUnknown={false}
-        onSurpriseMe={choicesOnly ? surpriseMe : undefined}
-        surpriseLabel="Surprise me"
-        attributesLabel="Add attribute"
-        placeholder={
-          choicesOnly
-            ? undefined
-            : "Describe the voice, for example: warm mid-range narrator, slow and steady, gentle humor."
-        }
-      />
-      {errors.prompt && (
-        <p id="designer-prompt-error" className="text-xs text-[var(--c-danger)]">
-          {errors.prompt}
-        </p>
-      )}
-
-      <div className="space-y-1.5 border-t border-[var(--c-border)] pt-4">
-        <label
-          htmlFor="designer-seed"
-          className="block text-xs font-medium text-[var(--c-ink)]"
-        >
-          Seed (optional)
-        </label>
-        <Input
-          id="designer-seed"
-          inputMode="numeric"
-          pattern="[0-9]*"
-          value={seedInput}
-          onChange={(event) => {
-            setSeedInput(event.target.value);
-            setErrors((prev) => ({ ...prev, seed: undefined }));
-          }}
-          aria-invalid={Boolean(errors.seed) || undefined}
-          aria-describedby={errors.seed ? "designer-seed-error" : "designer-seed-help"}
-          placeholder="Random"
-        />
-        {errors.seed ? (
-          <p id="designer-seed-error" className="text-xs text-[var(--c-danger)]">
-            {errors.seed}
-          </p>
-        ) : (
-          <p id="designer-seed-help" className="text-[10.5px] text-[var(--c-ink-3)]">
-            Reuse a take seed to reproduce it exactly.
-          </p>
-        )}
-      </div>
-    </section>
-  );
-
-  const stepAudition = (
-    <section aria-labelledby="designer-takes-label" className="space-y-4">
-      <div className="space-y-1">
-        <h4
-          id="designer-takes-label"
-          className="text-sm font-semibold text-[var(--c-ink)]"
-        >
-          Audition takes
-        </h4>
-        <p className="text-xs leading-relaxed text-[var(--c-ink-2)]">
-          Listen to a few versions, then pick the one you want to keep.
-        </p>
-      </div>
-
-      <div className="space-y-1.5">
-        <label
-          htmlFor="designer-sample-text"
-          className="block text-xs font-medium text-[var(--c-ink)]"
-        >
-          Preview text
-        </label>
-        <Textarea
-          id="designer-sample-text"
-          rows={2}
-          value={sampleText}
-          onChange={(event) => handleSampleTextChange(event.target.value)}
-          placeholder="The sentence the takes will read aloud..."
-        />
-        <p className="text-[10.5px] text-[var(--c-ink-3)]">
-          Uses the shared Language and Speech Speed settings.
-        </p>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant={takes.length === 0 ? "primary" : "secondary"}
-          disabled={generating || !builtInstruct}
-          onClick={() => void handleGenerateTakes(3)}
-          className={TOUCH_TARGET}
-        >
-          {generating ? (
-            <Loader2
-              className="h-4 w-4 animate-spin motion-reduce:animate-none"
-              aria-hidden="true"
+              Attribute language
+            </span>
+            <SegmentedControl
+              size="sm"
+              ariaLabel="Attribute language"
+              value={omniLang}
+              onChange={handleLanguageChange}
+              options={[
+                { value: "en", label: "EN" },
+                { value: "zh", label: "ZH" },
+              ]}
+              className="max-w-[9rem]"
             />
-          ) : (
-            <Wand2 className="h-4 w-4" aria-hidden="true" />
-          )}
-          {generating ? "Generating..." : "Generate takes"}
-        </Button>
-        <Button
-          variant="secondary"
-          disabled={generating || !builtInstruct}
-          onClick={() => void handleGenerateTakes(1)}
-          className={TOUCH_TARGET}
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          New take
-        </Button>
-        <span className="text-[11px] text-[var(--c-ink-3)]">
-          Drafts may vary until saved.
-        </span>
-      </div>
+          </div>
+        )}
 
-      <p
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="min-h-[1.25rem] text-xs text-[var(--c-ink-2)]"
-      >
-        {statusMessage}
-      </p>
-
-      {takes.length === 0 ? (
-        <p className="text-xs text-[var(--c-ink-3)]">
-          {isEditing
-            ? "Keep your existing voice parameters, or generate new takes to re-audition."
-            : "No takes yet. Generate a few to compare them here."}
-        </p>
-      ) : (
-        <div
-          role="listbox"
-          aria-label="Audition takes"
-          aria-orientation="vertical"
-          className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]"
-        >
-          {takes.map((take, index) => {
-            const selected = selectedTakeId === take.take_id;
-            const playing = playingTakeId === take.take_id;
-            return (
+        {choicesOnly ? (
+          <TagPromptInput
+            id="designer-prompt"
+            labelId="designer-prompt-label"
+            describedBy={errors.prompt ? "designer-prompt-error" : undefined}
+            invalid={Boolean(errors.prompt)}
+            value={promptText}
+            onChange={handlePromptChange}
+            groups={attributeGroups}
+            groupLabels={groupLabels}
+            separator={separator}
+            rows={4}
+            mode={choicesOnly ? "choices_only" : "free_text"}
+            exclusiveGroups={exclusiveGroups}
+            warnUnknown={false}
+            onSurpriseMe={choicesOnly ? surpriseMe : undefined}
+            surpriseLabel="Surprise me"
+            attributesLabel="Add attribute"
+          />
+        ) : (
+          <>
+            {presets.length > 0 && (
               <div
-                key={take.take_id}
-                role="presentation"
-                className="flex items-center gap-2 py-1"
+                role="group"
+                aria-label="Suggested descriptions"
+                className="flex flex-wrap items-center gap-1.5"
               >
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  aria-current={selected ? "true" : undefined}
-                  tabIndex={
-                    selected || (selectedTakeId === null && index === 0) ? 0 : -1
-                  }
-                  ref={(node) => {
-                    takeRefs.current[index] = node;
-                  }}
-                  onClick={() => selectTake(take)}
-                  onKeyDown={(event) => handleTakeKeyDown(event, index)}
-                  className={cn(
-                    "flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-left transition-colors ds-focus motion-reduce:transition-none",
-                    selected
-                      ? "bg-[var(--c-active)] text-[var(--c-ink)]"
-                      : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)]",
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold",
-                      selected
-                        ? "border-[var(--c-ink-2)] text-[var(--c-ink)]"
-                        : "border-[var(--c-border-strong)] text-[var(--c-ink-3)]",
-                    )}
+                <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                  Presets
+                </span>
+                {presets.map((preset) => (
+                  <ToggleChip
+                    key={preset.id}
+                    active={promptText.trim() === preset.prompt}
+                    ariaLabel={`Use preset ${preset.label}`}
+                    className="min-h-[44px] sm:min-h-0 motion-reduce:transition-none"
+                    onClick={() => {
+                      handlePromptChange(preset.prompt);
+                      if (!name.trim()) setName(preset.label);
+                    }}
                   >
-                    {selected ? <Check className="h-3 w-3" /> : index + 1}
-                  </span>
-                  <span className="min-w-0 space-y-0.5">
-                    <span className="block text-[13px] font-medium text-[var(--c-ink)]">
-                      Take {index + 1}
-                    </span>
-                    <span className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
-                      <span className="inline-flex items-center gap-1 tabular-nums">
-                        <Clock className="h-3 w-3" aria-hidden="true" />
-                        {take.duration_seconds.toFixed(1)}s
-                      </span>
-                      <span className="font-mono">seed {take.seed}</span>
-                      {selected && (
-                        <span className="font-medium text-[var(--c-ink-2)]">
-                          Selected
-                        </span>
-                      )}
-                    </span>
-                  </span>
-                </button>
-                <IconButton
-                  title={playing ? `Stop take ${index + 1}` : `Play take ${index + 1}`}
-                  aria-label={
-                    playing ? `Stop take ${index + 1}` : `Play take ${index + 1}`
-                  }
-                  onClick={() => toggleTakeAudio(take)}
-                  className="min-h-[44px] min-w-[44px] shrink-0 transition-colors sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
-                >
-                  {playing ? (
-                    <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-                  ) : (
-                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  )}
-                </IconButton>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={`Use take ${index + 1}`}
-                  onClick={() => selectTake(take)}
-                  className="min-h-[44px] shrink-0 sm:min-h-0"
-                >
-                  Use
-                </Button>
+                    {preset.label}
+                  </ToggleChip>
+                ))}
               </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
-  );
-
-  const stepSave = (
-    <section aria-labelledby="designer-save-label" className="space-y-4">
-      <div className="space-y-1">
-        <h4
-          id="designer-save-label"
-          className="text-sm font-semibold text-[var(--c-ink)]"
-        >
-          Name and save
-        </h4>
-        <p className="text-xs leading-relaxed text-[var(--c-ink-2)]">
-          {consistencyExplanation}
-        </p>
-      </div>
-
-      <div className="space-y-1.5">
-        <label
-          htmlFor="designer-voice-name"
-          className="block text-xs font-medium text-[var(--c-ink)]"
-        >
-          Voice name
-        </label>
-        <Input
-          id="designer-voice-name"
-          value={name}
-          onChange={(event) => {
-            setName(event.target.value);
-            setErrors((prev) => ({ ...prev, name: undefined }));
-          }}
-          aria-invalid={Boolean(errors.name) || undefined}
-          aria-describedby={errors.name ? "designer-name-error" : undefined}
-          placeholder="e.g. Warm Documentary Narrator"
-        />
-        {errors.name && (
-          <p id="designer-name-error" className="text-xs text-[var(--c-danger)]">
-            {errors.name}
+            )}
+            <Textarea
+              id="designer-prompt"
+              rows={4}
+              value={promptText}
+              onChange={(event) => handlePromptChange(event.target.value)}
+              aria-labelledby="designer-prompt-label"
+              aria-invalid={Boolean(errors.prompt) || undefined}
+              aria-describedby={errors.prompt ? "designer-prompt-error" : undefined}
+              placeholder="Describe the voice, for example: warm mid-range narrator, slow and steady, gentle humor."
+              className="resize-none"
+            />
+          </>
+        )}
+        {errors.prompt && (
+          <p id="designer-prompt-error" className="text-xs text-[var(--c-danger)]">
+            {errors.prompt}
           </p>
         )}
-      </div>
-
-      <dl className="divide-y divide-[var(--c-border)] rounded-lg border border-[var(--c-border)] px-3.5 text-xs">
-        <div className="flex items-baseline justify-between gap-3 py-2">
-          <dt className="text-[var(--c-ink-3)]">Model</dt>
-          <dd className="truncate text-[var(--c-ink-2)]">{provider.name}</dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-3 py-2">
-          <dt className="shrink-0 text-[var(--c-ink-3)]">Voice prompt</dt>
-          <dd className="truncate text-[var(--c-ink-2)]">{builtInstruct || "None"}</dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-3 py-2">
-          <dt className="text-[var(--c-ink-3)]">Take / seed</dt>
-          <dd className="truncate font-mono text-[11px] text-[var(--c-ink-2)]">
-            {selectedTake
-              ? `Take ${selectedTakeIndex + 1} · seed ${selectedTake.seed}`
-              : parsedSeed !== null
-                ? `seed ${parsedSeed}`
-                : "Automatic"}
-          </dd>
-        </div>
-      </dl>
-
-      {anchorUpgrade?.variant_name && (
-        <div className="space-y-1.5 border-l-2 border-[var(--c-warning)] pl-3">
-          <p className="text-xs font-medium text-[var(--c-ink)]">
-            Reference clip upgrade available
-          </p>
-          <p className="text-[11px] leading-relaxed text-[var(--c-ink-2)]">
-            Install {anchorUpgrade.variant_name} to save a reference clip for this voice.
-          </p>
-          <Button
-            size="sm"
-            variant="secondary"
-            className={TOUCH_TARGET}
-            onClick={() => {
-              onClose();
-              navigate("/models");
-            }}
-          >
-            Install model
-          </Button>
-        </div>
-      )}
-
-      {(initialVoice?.takes_history ?? []).length > 0 && (
-        <div className="space-y-1">
-          <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--c-ink-3)]">
-            Saved takes
-          </p>
-          <ul className="space-y-1">
-            {(initialVoice?.takes_history ?? []).map((take, index) => {
-              const seed = readNumber(take, "seed");
-              const duration = readNumber(take, "duration_seconds");
-              return (
-                <li
-                  key={`${index}-${seed ?? "take"}`}
-                  className="flex items-center justify-between gap-2 text-[11px] text-[var(--c-ink-2)]"
-                >
-                  <span>Take {index + 1}</span>
-                  <span className="font-mono text-[10.5px] text-[var(--c-ink-3)]">
-                    {seed !== null ? `seed ${seed}` : ""}
-                    {seed !== null && duration !== null ? " - " : ""}
-                    {duration !== null ? `${duration.toFixed(1)}s` : ""}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-    </section>
-  );
-
-  // Editing a saved voice is one calm page: name, prompt (or attributes),
-  // seed, then a compact audition row. There are no steps to walk.
-  const editView = (
-    <div className="space-y-5">
-      <div className="space-y-1.5">
-        <label
-          htmlFor="designer-voice-name"
-          className="block text-xs font-medium text-[var(--c-ink)]"
-        >
-          Voice name
-        </label>
-        <Input
-          id="designer-voice-name"
-          value={name}
-          onChange={(event) => {
-            setName(event.target.value);
-            setErrors((prev) => ({ ...prev, name: undefined }));
-          }}
-          aria-invalid={Boolean(errors.name) || undefined}
-          aria-describedby={errors.name ? "designer-name-error" : undefined}
-          placeholder="e.g. Warm Documentary Narrator"
-        />
-        {errors.name && (
-          <p id="designer-name-error" className="text-xs text-[var(--c-danger)]">
-            {errors.name}
-          </p>
-        )}
-      </div>
-
-      {stepDescribe}
-
-      <div className="border-t border-[var(--c-border)] pt-4">{stepAudition}</div>
-
-      {errors.general && <Alert tone="danger">{errors.general}</Alert>}
+      </section>
     </div>
   );
 
-  const canGoNext =
-    step === 0
-      ? Boolean(builtInstruct)
-      : step === 1
-        ? isEditing || takes.length > 0
-        : false;
+  const rightColumn = (
+    <div className="space-y-3">
+      <section aria-labelledby="designer-takes-label" className="space-y-2">
+        <div className="flex items-baseline justify-between gap-2">
+          <h4
+            id="designer-takes-label"
+            className="text-xs font-medium text-[var(--c-ink)]"
+          >
+            Preview and takes
+          </h4>
+          <span className="truncate text-[10px] text-[var(--c-ink-3)]">
+            Drafts may vary until saved.
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="designer-sample-text"
+            className="block text-xs font-medium text-[var(--c-ink)]"
+          >
+            Sample line
+          </label>
+          <Textarea
+            id="designer-sample-text"
+            rows={2}
+            value={sampleText}
+            onChange={(event) => handleSampleTextChange(event.target.value)}
+            placeholder="The sentence the takes will read aloud..."
+            className="resize-none"
+          />
+        </div>
+
+        {generating ? (
+          <Button
+            variant="secondary"
+            onClick={() => cancelActiveGeneration(true)}
+            className={cn("w-full", TOUCH_TARGET)}
+          >
+            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            Cancel
+          </Button>
+        ) : (
+          <Button
+            variant="accent"
+            disabled={!canGenerate}
+            onClick={() => void handleGenerateTakes()}
+            className={cn("w-full", TOUCH_TARGET)}
+          >
+            <Wand2 className="h-4 w-4" aria-hidden="true" />
+            Generate takes
+          </Button>
+        )}
+
+        <p
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="min-h-[1.25rem] text-xs text-[var(--c-ink-2)]"
+        >
+          {statusMessage}
+        </p>
+
+        {errors.general && (
+          <p className="text-xs leading-relaxed text-[var(--c-danger)]">
+            {errors.general}
+          </p>
+        )}
+
+        {takes.length === 0 ? (
+          <p className="rounded-md border border-dashed border-[var(--c-border)] px-3 py-4 text-center text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+            {isEditing
+              ? "Keep your existing voice parameters, or generate new takes to re-audition."
+              : "No takes yet. Generate a few to compare them here."}
+          </p>
+        ) : (
+          <div
+            role="listbox"
+            aria-label="Audition takes"
+            aria-orientation="vertical"
+            className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]"
+          >
+            {takes.map((take, index) => {
+              const selected = selectedTakeId === take.take_id;
+              const playing = playingTakeId === take.take_id;
+              return (
+                <div key={take.take_id} className="flex items-center gap-1.5 py-1">
+                  <IconButton
+                    title={playing ? `Stop take ${index + 1}` : `Play take ${index + 1}`}
+                    aria-label={
+                      playing ? `Stop take ${index + 1}` : `Play take ${index + 1}`
+                    }
+                    onClick={() => toggleTakeAudio(take)}
+                    className="min-h-[44px] min-w-[44px] shrink-0 rounded-full border border-[var(--c-border)] sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
+                  >
+                    {playing ? (
+                      <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    )}
+                  </IconButton>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    aria-current={selected ? "true" : undefined}
+                    tabIndex={
+                      selected || (selectedTakeId === null && index === 0) ? 0 : -1
+                    }
+                    ref={(node) => {
+                      takeRefs.current[index] = node;
+                    }}
+                    onClick={() => selectTake(take)}
+                    onKeyDown={(event) => handleTakeKeyDown(event, index)}
+                    className={cn(
+                      "flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ds-focus motion-reduce:transition-none",
+                      selected
+                        ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                        : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)]",
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold",
+                        selected
+                          ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
+                          : "border-[var(--c-border-strong)] text-[var(--c-ink-3)]",
+                      )}
+                    >
+                      {selected ? <Check className="h-3 w-3" /> : index + 1}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12.5px] font-medium text-[var(--c-ink)]">
+                        Take {index + 1}
+                      </span>
+                      <span className="flex items-center gap-2 text-[10.5px] text-[var(--c-ink-3)]">
+                        <span className="tabular-nums">
+                          {take.duration_seconds.toFixed(1)}s
+                        </span>
+                        <span className="font-mono">seed {take.seed}</span>
+                      </span>
+                    </span>
+                    {selected && (
+                      <span className="shrink-0 text-[10.5px] font-medium text-[var(--c-accent)]">
+                        Selected
+                      </span>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {supportsAnchor && (selectedTake || isEditing) && (
+          <div className="flex items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2 text-[10.5px]">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--c-ink-2)]">
+              <Anchor className="h-3 w-3 shrink-0" aria-hidden="true" />
+              {anchorVariantInstalled
+                ? "Reference clip on save"
+                : "Fixed seed on save"}
+            </span>
+            <span className="truncate text-[var(--c-ink-3)]">
+              {anchorVariantName || "Same voice every time"}
+            </span>
+          </div>
+        )}
+
+        {anchorUpgrade?.variant_name && (
+          <div className="space-y-1.5 border-l-2 border-[var(--c-warning)] pl-2.5">
+            <p className="text-[11px] font-medium text-[var(--c-ink)]">
+              Reference clip upgrade available
+            </p>
+            <p className="text-[11px] leading-relaxed text-[var(--c-ink-2)]">
+              Install {anchorUpgrade.variant_name} to save a reference clip for this voice.
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              className={TOUCH_TARGET}
+              onClick={() => {
+                onClose();
+                navigate("/models");
+              }}
+            >
+              Install model
+            </Button>
+          </div>
+        )}
+
+        {(initialVoice?.takes_history ?? []).length > 0 && (
+          <div className="space-y-1 border-t border-[var(--c-border)] pt-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+              Saved takes
+            </p>
+            <ul className="space-y-0.5">
+              {(initialVoice?.takes_history ?? []).map((take, index) => {
+                const seed = readNumber(take, "seed");
+                const duration = readNumber(take, "duration_seconds");
+                return (
+                  <li
+                    key={`${index}-${seed ?? "take"}`}
+                    className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--c-ink-2)]"
+                  >
+                    <span>Take {index + 1}</span>
+                    <span className="font-mono text-[10px] text-[var(--c-ink-3)]">
+                      {seed !== null ? `seed ${seed}` : ""}
+                      {seed !== null && duration !== null ? " - " : ""}
+                      {duration !== null ? `${duration.toFixed(1)}s` : ""}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </section>
+    </div>
+  );
 
   return (
     <Modal
@@ -1144,148 +1049,75 @@ export function ModelVoiceDesignerModal({
           : `Design a voice for ${provider.name}`
       }
       subtitle={`Voices saved here work only with ${provider.name}.`}
-      maxWidth="max-w-2xl"
+      maxWidth="max-w-3xl"
       bodyLayout="fill"
-      height="h-[90dvh] md:h-[min(36rem,90dvh)]"
+      height="h-[90dvh] md:h-[min(34rem,90dvh)]"
       footer={
-        isEditing ? (
-          <ModalFooter>
+        <ModalFooter>
+          <Button
+            variant="ghost"
+            className={TOUCH_TARGET}
+            disabled={saving}
+            onClick={() => void requestClose()}
+          >
+            Close
+          </Button>
+          {onUseVoice && (
             <Button
-              variant="ghost"
+              variant="secondary"
+              disabled={saving || !canSave}
               className={TOUCH_TARGET}
-              disabled={saving}
-              onClick={() => void requestClose()}
+              onClick={() => void handleSave(true)}
             >
-              Close
+              {SAVE_AND_USE_LABEL}
             </Button>
-            <Button
-              variant="primary"
-              disabled={saving || !engineSpec}
-              className={TOUCH_TARGET}
-              onClick={() => void handleSave(false)}
-            >
-              {saving && (
-                <Loader2
-                  className="h-4 w-4 animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              )}
-              {saving ? "Saving..." : "Save changes"}
-            </Button>
-            {onUseVoice && (
-              <Button
-                variant="secondary"
-                disabled={saving || !engineSpec}
-                className={TOUCH_TARGET}
-                onClick={() => void handleSave(true)}
-              >
-                Save & use
-              </Button>
+          )}
+          <Button
+            variant="accent"
+            disabled={saving || !canSave}
+            className={TOUCH_TARGET}
+            onClick={() => void handleSave(false)}
+          >
+            {saving && (
+              <Loader2
+                className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
             )}
-          </ModalFooter>
-        ) : (
-          <ModalFooter>
-            {step > 0 ? (
-              <Button
-                variant="ghost"
-                className={TOUCH_TARGET}
-                disabled={saving}
-                onClick={() => setStep((current) => Math.max(0, current - 1))}
-              >
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                Back
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                className={TOUCH_TARGET}
-                onClick={() => void requestClose()}
-              >
-                Close
-              </Button>
-            )}
-            {step < DESIGN_STEPS.length - 1 ? (
-              <Button
-                variant="primary"
-                className={TOUCH_TARGET}
-                disabled={!canGoNext}
-                onClick={() => goToStep(step + 1)}
-              >
-                Next
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            ) : (
-              <>
-                {onUseVoice && (
-                  <Button
-                    variant="secondary"
-                    disabled={saving || !engineSpec}
-                    className={TOUCH_TARGET}
-                    onClick={() => void handleSave(false)}
-                  >
-                    Save only
-                  </Button>
-                )}
-                <Button
-                  variant={saveIsPrimary ? "primary" : "secondary"}
-                  disabled={saving || !engineSpec}
-                  className={TOUCH_TARGET}
-                  onClick={() => void handleSave(true)}
-                >
-                  {saving && (
-                    <Loader2
-                      className="h-4 w-4 animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  )}
-                  {saving ? "Saving..." : onUseVoice ? "Save & use" : "Save voice"}
-                </Button>
-              </>
-            )}
-          </ModalFooter>
-        )
+            {saving ? "Saving..." : isEditing ? "Save changes" : "Save voice"}
+          </Button>
+        </ModalFooter>
       }
     >
-      <div className="h-full min-h-0 overflow-y-auto">
-        <div className="mx-auto w-full max-w-xl space-y-5 px-5 py-5">
-          {!isEditing && !noInstalledDesignModel && engineSpec && (
-            <div className="border-b border-[var(--c-border)] pb-4">{stepIndicator}</div>
-          )}
-          {noInstalledDesignModel ? (
-            <div className="space-y-3 py-8 text-center">
-              <h4 className="text-sm font-semibold text-[var(--c-ink)]">
-                Install a voice design model
-              </h4>
-              <p className="mx-auto max-w-sm text-xs leading-relaxed text-[var(--c-ink-2)]">
-                {provider.name} needs its voice design weights installed before it can
-                create a voice.
-              </p>
-              <Button
-                variant="primary"
-                className={TOUCH_TARGET}
-                onClick={() => navigate("/models")}
-              >
-                Install model
-              </Button>
+      <div className="h-full min-h-0 overflow-y-auto p-5">
+        {noInstalledDesignModel ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 py-8 text-center">
+            <h4 className="text-sm font-semibold text-[var(--c-ink)]">
+              Install a voice design model
+            </h4>
+            <p className="mx-auto max-w-sm text-xs leading-relaxed text-[var(--c-ink-2)]">
+              {provider.name} needs its voice design weights installed before it can
+              create a voice.
+            </p>
+            <Button variant="accent" className={TOUCH_TARGET} onClick={() => navigate("/models")}>
+              Install model
+            </Button>
+          </div>
+        ) : !schemaData ? (
+          <LoadingState label="Loading voice design..." />
+        ) : !engineSpec ? (
+          <Alert tone="warning" title="Voice design is not available">
+            This model does not publish a voice design schema. Choose a design-capable
+            model instead.
+          </Alert>
+        ) : (
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <div className="min-w-0 border-b border-[var(--c-border)] pb-5 md:border-b-0 md:border-r md:pb-0 md:pr-5">
+              {leftColumn}
             </div>
-          ) : !schemaData ? (
-            <LoadingState label="Loading voice design..." />
-          ) : !engineSpec ? (
-            <Alert tone="warning" title="Voice design is not available">
-              This model does not publish a voice design schema. Choose a design-capable
-              model instead.
-            </Alert>
-          ) : isEditing ? (
-            editView
-          ) : (
-            <>
-              {step === 0 && stepDescribe}
-              {step === 1 && stepAudition}
-              {step === 2 && stepSave}
-              {errors.general && <Alert tone="danger">{errors.general}</Alert>}
-            </>
-          )}
-        </div>
+            <div className="min-w-0">{rightColumn}</div>
+          </div>
+        )}
       </div>
     </Modal>
   );

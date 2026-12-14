@@ -8,12 +8,11 @@ touched.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, Mapping, Optional
 
 from abogen.domain.engine_manifest import (
-    order_capabilities,
     CAPABILITY_PRESET_VOICES,
     CAPABILITY_VOICE_BLEND,
     CAPABILITY_VOICE_CLONING,
@@ -154,44 +153,6 @@ def _installed_variant(engine: EngineManifest, variant: VariantManifest) -> Opti
     return path if path.exists() else None
 
 
-def _installed_custom(engine: EngineManifest) -> list[Tuple[VariantManifest, Path]]:
-    """Return installed user weights and a synthetic variant for each."""
-    from .model_store import get_model_store
-
-    store = get_model_store()
-    template = next((item for item in engine.variants if item.is_default), None)
-    if template is None and engine.variants:
-        template = engine.variants[0]
-    if template is None:
-        return []
-    result: list[Tuple[VariantManifest, Path]] = []
-    for record in store.list_records():
-        if record.engine_id != engine.id or not record.custom:
-            continue
-        state = store.state_for_record(record)
-        if not state.installed or not state.installed_path:
-            continue
-        path = Path(state.installed_path)
-        if not path.exists():
-            continue
-        capabilities = order_capabilities(
-            record.custom_capabilities or template.capabilities
-        )
-        variant = replace(
-            template,
-            id=record.variant_id,
-            name=record.custom_name or record.variant_id,
-            description="Custom weights registered by you.",
-            capabilities=capabilities,
-            size_bytes=state.size_on_disk or template.size_bytes,
-            repo_id=record.repo_id,
-            source=record.source,
-            is_default=False,
-        )
-        result.append((variant, path))
-    return result
-
-
 def resolve_variant_for_capability(
     engine_id: str,
     capability: str,
@@ -215,12 +176,7 @@ def resolve_variant_for_capability(
         )
 
     candidates = tuple(v for v in engine.variants if variant_supports(v, capability))
-    custom = [
-        (variant, path)
-        for variant, path in _installed_custom(engine)
-        if variant_supports(variant, capability)
-    ]
-    if not candidates and not custom:
+    if not candidates:
         raise CapabilityUnavailableError(
             engine_id=engine.id,
             engine_name=engine.name,
@@ -235,18 +191,12 @@ def resolve_variant_for_capability(
             preferred = str(engine_prefs.get(capability) or "").strip()
 
     ordered: list[VariantManifest] = []
-    custom_by_id = {variant.id: (variant, path) for variant, path in custom}
-    if preferred and preferred in custom_by_id:
-        ordered.append(custom_by_id[preferred][0])
-    elif preferred:
+    if preferred:
         match = next((v for v in candidates if v.id == preferred), None)
         if match is not None:
             ordered.append(match)
     legacy = _legacy_active_variant(engine.id)
-    if legacy and legacy in custom_by_id:
-        if custom_by_id[legacy][0] not in ordered:
-            ordered.append(custom_by_id[legacy][0])
-    elif legacy:
+    if legacy:
         match = next((v for v in candidates if v.id == legacy), None)
         if match is not None and match not in ordered:
             ordered.append(match)
@@ -256,18 +206,8 @@ def resolve_variant_for_capability(
     for variant in candidates:
         if variant not in ordered:
             ordered.append(variant)
-    for variant, _ in custom:
-        if variant not in ordered:
-            ordered.append(variant)
 
     for variant in ordered:
-        if variant.id in custom_by_id:
-            return VariantSelection(
-                engine=engine,
-                variant=variant,
-                capability=capability,
-                path=custom_by_id[variant.id][1],
-            )
         path = _record_path(variant.id)
         if path is None:
             path = _installed_variant(engine, variant)
@@ -281,7 +221,7 @@ def resolve_variant_for_capability(
 
     installed_any = any(
         _installed_variant(engine, variant) is not None for variant in engine.variants
-    ) or bool(custom)
+    )
     raise CapabilityUnavailableError(
         engine_id=engine.id,
         engine_name=engine.name,
@@ -297,10 +237,7 @@ def _installed_selection(
     capability: str,
 ) -> Optional[VariantSelection]:
     """Return a selection for ``variant`` when it is installed locally."""
-    custom = {item.id: path for item, path in _installed_custom(engine)}
-    path = custom.get(variant.id)
-    if path is None:
-        path = _record_path(variant.id)
+    path = _record_path(variant.id)
     if path is None:
         path = _installed_variant(engine, variant)
     if path is None:
@@ -319,13 +256,7 @@ def _installed_variant_by_id(
     raw = str(variant_id or "").strip()
     if not raw:
         return None
-    known = engine.variant(raw)
-    if known is not None:
-        return known
-    for variant, _ in _installed_custom(engine):
-        if variant.id == raw:
-            return variant
-    return None
+    return engine.variant(raw)
 
 
 def _designed_voice_record(voice_spec: str) -> Any:
@@ -475,22 +406,6 @@ def ensure_local_weights(
         candidate = Path(raw).expanduser()
         if candidate.exists():
             return str(candidate.resolve())
-        from .model_store import get_model_store
-
-        custom_record = get_model_store().get_record(raw)
-        if custom_record is not None and custom_record.engine_id == engine.id:
-            state = get_model_store().state_for_record(custom_record)
-            if state.installed and state.installed_path:
-                path = Path(state.installed_path)
-                if path.exists():
-                    return str(path)
-            raise CapabilityUnavailableError(
-                engine_id=engine.id,
-                engine_name=engine.name,
-                capability=capability or "",
-                required_variants=(),
-                installed=False,
-            )
         pair = get_variant(raw)
         if pair is not None and pair[0].id == engine.id:
             path = resolve_variant_path(engine.id, pair[1].id)

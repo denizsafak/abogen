@@ -239,11 +239,57 @@ test("api providers render in ModelsPage; the modal configures one provider", ()
   assert.ok(modelsPage.includes("isRowActive"), "Cancel button only renders on the active downloading/installing row");
   assert.ok(modelsPage.includes("engineGroups"), "ModelsPage groups curated & custom variants under one row per engine");
   assert.ok(modelsPage.includes("setActiveEngineModel"), "ModelsPage switches active weights per engine");
-  assert.ok(modelsPage.includes("CustomWeightsModal"), "ModelsPage integrates Add Custom Weights modal");
+  assert.equal(
+    modelsPage.includes("CustomWeightsModal"),
+    false,
+    "the custom weights modal is removed from ModelsPage",
+  );
+  assert.equal(modelsPage.includes("Add weights"), false, "the Add weights action is gone");
+  assert.ok(
+    modelsPage.includes("<DeviceChip routing={engine.routing} />"),
+    "local engine rows show the shared hardware DeviceChip",
+  );
 
-  const customModal = readSrc("../components/models/CustomWeightsModal.tsx");
-  assert.ok(customModal.includes("SegmentedControl"), "CustomWeightsModal uses shared SegmentedControl");
-  assert.ok(customModal.includes("FolderPicker"), "CustomWeightsModal supports local folders via shared FolderPicker");
+  // One accent creation CTA per toolbar, matching Library's New button.
+  const addProviderIndex = modelsPage.indexOf("Add provider");
+  const addProviderButton = modelsPage.slice(
+    modelsPage.lastIndexOf("<Button", addProviderIndex),
+    addProviderIndex,
+  );
+  assert.ok(
+    addProviderButton.includes('variant="accent"'),
+    "Add provider matches the Library New button theme",
+  );
+
+  const voicesPage = readSrc("../pages/VoicesPage.tsx");
+  assert.equal(
+    voicesPage.includes("local engines are not installed"),
+    false,
+    "the uninstalled-engines banner is removed from Voices",
+  );
+  for (const [label, message] of [
+    ["Manage providers", "Voices exposes Manage providers beside its tabs"],
+    ["Save Cast Preset", "the cast preset action stays available"],
+  ]) {
+    const index = voicesPage.indexOf(label);
+    const button = voicesPage.slice(voicesPage.lastIndexOf("<Button", index), index);
+    assert.ok(index > -1, message);
+    assert.ok(button.includes('variant="accent"'), `${label} uses the accent CTA`);
+  }
+  const manageProvidersIndex = voicesPage.indexOf("Manage providers");
+  const manageProvidersButton = voicesPage.slice(
+    voicesPage.lastIndexOf("<Button", manageProvidersIndex),
+    voicesPage.indexOf("</Button>", manageProvidersIndex),
+  );
+  assert.ok(
+    manageProvidersButton.includes('navigate("/models")'),
+    "Manage providers opens the Models workspace",
+  );
+  assert.ok(
+    voicesPage.indexOf("<PageHeader") < manageProvidersIndex &&
+      manageProvidersIndex < voicesPage.indexOf("<UnderlineTabs"),
+    "Manage providers sits in the Voices PageHeader actions",
+  );
 
   const settings = readSrc("../pages/SettingsPage.tsx");
   assert.ok(!settings.includes("Offline Model & Voice Cache"), "Settings no longer renders Kokoro cache section");
@@ -548,7 +594,14 @@ test("VoiceCatalog defaults all providers collapsed and wires Cloner & Designer 
     designer.includes('bodyLayout="fill"'),
     "the designer is a guided workspace, not the mixer shell",
   );
-  assert.ok(designer.includes("mx-auto w-full max-w-xl"), "the designer workspace is one centred text column");
+  assert.ok(
+    designer.includes("md:border-r"),
+    "the setup column is separated by a hairline",
+  );
+  assert.ok(
+    designer.includes("md:grid-cols-2"),
+    "the designer studio is a two-column layout",
+  );
   assert.ok(designer.includes("Voice description"), "the designer starts from the voice description");
   assert.ok(designer.includes("<TagPromptInput"), "the designer uses the shared tag prompt input");
   assert.ok(

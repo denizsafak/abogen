@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Command,
   Cpu,
   Library,
+  MemoryStick,
   Menu,
   Mic2,
   Moon,
@@ -22,7 +23,7 @@ import { STRINGS } from "../../i18n/strings";
 import { useTheme } from "../../lib/theme";
 import { BookPlayerBar } from "../player/BookPlayerBar";
 import { useToast } from "../../lib/toast";
-import { Button, cn } from "../ui";
+import { Button, ProgressBar, cn } from "../ui";
 import { CommandPalette } from "./CommandPalette";
 
 /** Sidebar width limits (Task D3): sensible bounds so content never breaks. */
@@ -53,6 +54,16 @@ function readStoredCollapsed(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Compact byte label shared by the sidebar memory readout. */
+function formatMemoryBytes(bytes: number): string {
+  if (!bytes) return "0 MB";
+  if (bytes >= 1024 ** 3) {
+    const value = bytes / 1024 ** 3;
+    return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
 
 const NAV_ITEMS = [
@@ -198,6 +209,17 @@ export function AppShell({
     staleTime: 60_000,
   });
 
+  const queryClient = useQueryClient();
+  const [unloadingMemoryKey, setUnloadingMemoryKey] = useState<string | null>(null);
+  const { data: memoryData } = useQuery({
+    queryKey: ["models-memory"],
+    queryFn: api.getMemoryStatus,
+    staleTime: 5_000,
+    refetchInterval: 10_000,
+  });
+  const loadedModels = memoryData?.loaded_models ?? [];
+  const loadedCount = loadedModels.length;
+
   const { data: activityData } = useQuery({
     queryKey: ["activity", "badge"],
     queryFn: () => api.getActivity({ limit: 150 }),
@@ -211,6 +233,32 @@ export function AppShell({
 
   // Tell the user when something finishes or fails while they are elsewhere.
   const { success: toastSuccess, error: toastError } = useToast();
+
+  const handleSidebarUnload = async (model: {
+    engine_id: string;
+    variant_id: string;
+  }) => {
+    const key = `${model.engine_id}:${model.variant_id}`;
+    setUnloadingMemoryKey(key);
+    try {
+      const res = await api.unloadModel({
+        engine_id: model.engine_id,
+        variant_id: model.variant_id,
+        force: true,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+      if ((res.unloaded ?? 0) > 0) {
+        toastSuccess("Model unloaded.");
+      } else {
+        toastError("No loaded model was found to unload.");
+      }
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "Could not unload the model.");
+    } finally {
+      setUnloadingMemoryKey(null);
+    }
+  };
+
   const seenTerminalRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     // Wait for the first real snapshot so old history never toasts on load.
@@ -389,6 +437,64 @@ export function AppShell({
         })}
       </nav>
 
+      {/* Loaded models and GPU memory, always in reach above the footer. */}
+      {!collapsed && loadedCount > 0 && memoryData && (
+        <section
+          aria-label="Loaded models"
+          className="mx-2 mb-1.5 space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-2.5"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[10.5px] font-medium text-[var(--c-ink-2)]">
+              <MemoryStick
+                className="h-3 w-3 shrink-0 text-[var(--c-ink-3)]"
+                aria-hidden="true"
+              />
+              {memoryData.gpu_available ? "GPU memory" : "Memory"}
+            </span>
+            <span className="shrink-0 text-[10px] tabular-nums text-[var(--c-ink-3)]">
+              {memoryData.gpu_available
+                ? `${formatMemoryBytes(memoryData.gpu_used_by_abogen_bytes)} / ${formatMemoryBytes(memoryData.gpu_total_bytes)}`
+                : `${formatMemoryBytes(memoryData.ram_free_bytes)} free`}
+            </span>
+          </div>
+          <ProgressBar
+            className="h-0.5"
+            value={
+              memoryData.gpu_available
+                ? memoryData.gpu_total_bytes > 0
+                  ? memoryData.gpu_used_by_abogen_bytes / memoryData.gpu_total_bytes
+                  : 0
+                : memoryData.ram_total_bytes > 0
+                  ? memoryData.ram_used_bytes / memoryData.ram_total_bytes
+                  : 0
+            }
+          />
+          <ul className="space-y-1">
+            {loadedModels.map((model) => {
+              const key = `${model.engine_id}:${model.variant_id}`;
+              return (
+                <li key={key} className="flex items-center justify-between gap-2">
+                  <span
+                    className="min-w-0 truncate text-[11px] text-[var(--c-ink-2)]"
+                    title={model.variant_name}
+                  >
+                    {model.variant_name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleSidebarUnload(model)}
+                    disabled={unloadingMemoryKey === key}
+                    className="shrink-0 cursor-pointer rounded-xs px-1 text-[10px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    Unload
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* Footer Status & Utilities (no top border per design) */}
       <div className="px-2 pb-2.5 pt-1 space-y-1">
         <div className={cn("flex items-center gap-1", collapsed && "flex-col")}>
@@ -406,6 +512,19 @@ export function AppShell({
                 {caps?.gpu_available ? STRINGS.nav.gpuReady : STRINGS.nav.cpuMode}
               </span>
             </div>
+          )}
+          {collapsed && loadedCount > 0 && (
+            <span
+              title={`${loadedCount} loaded model${loadedCount === 1 ? "" : "s"} in memory`}
+              aria-label={`${loadedCount} loaded model${loadedCount === 1 ? "" : "s"} in memory`}
+              className="relative inline-flex items-center justify-center rounded-sm px-2 py-1 text-[var(--c-ink-3)]"
+            >
+              <MemoryStick className="h-3.5 w-3.5" />
+              <span
+                aria-hidden="true"
+                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--c-accent)]"
+              />
+            </span>
           )}
           <Button
             size="sm"

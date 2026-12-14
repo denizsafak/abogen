@@ -65,6 +65,14 @@ test("OmniVoice uses choices_only while free-text specs keep free_text", () => {
   assert.ok(source.includes('{ value: "zh", label: "ZH" }'), "the ZH toggle exists");
   assert.ok(source.includes("presets"), "free-text specs can offer presets");
   assert.ok(source.includes("<ToggleChip"), "presets render as optional suggestion chips");
+  assert.ok(
+    source.includes("rows={4}"),
+    "free-text specs use a clean four-line description textarea",
+  );
+  assert.ok(
+    source.includes('id="designer-prompt"') && source.includes("<TagPromptInput"),
+    "choices-only specs keep the shared tag prompt input",
+  );
 });
 
 test("Generated takes render as one simple list with take number, play, duration, seed, and use", () => {
@@ -82,7 +90,10 @@ test("Generated takes render as one simple list with take number, play, duration
   assert.ok(source.includes("duration_seconds.toFixed(1)"), "each row shows its duration");
   assert.ok(source.includes("Play take"), "each row has a labelled play action");
   assert.ok(source.includes("Stop take"), "the play action becomes stop while playing");
-  assert.ok(source.includes("Use take"), "each row has a select/use action");
+  assert.ok(
+    source.includes("onClick={() => selectTake(take)}"),
+    "clicking a take row selects it as the active take",
+  );
   assert.ok(source.includes("selected &&"), "the selected state carries visible text");
   assert.ok(source.includes("Selected"), "selection is not conveyed by color alone");
 
@@ -113,8 +124,12 @@ test("Every field has a visible label, tied validation, and a polite live region
     "the takes section is named by its heading",
   );
   assert.ok(
-    source.includes('aria-labelledby="designer-save-label"'),
-    "the save section is named by its heading",
+    source.includes('id="designer-takes-label"'),
+    "the takes heading exists for the labelled section",
+  );
+  assert.ok(
+    source.includes('htmlFor="designer-language"'),
+    "the language dropdown has a visible label",
   );
 
   assert.ok(source.includes('aria-live="polite"'), "status updates use a polite live region");
@@ -243,19 +258,42 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
   assert.ok(source.includes("<Modal"), "the modal is built on the shared Modal");
   assert.ok(source.includes('bodyLayout="fill"'), "the workspace fills the shared modal body");
 
-  // Step-by-step create flow + single-page edit mode.
+  // A calm, non-scrolling two-column studio with a fixed footer.
   assert.ok(
-    source.includes('export const DESIGN_STEPS = ["Describe", "Audition", "Save"] as const;'),
-    "the designer uses a 3-step create flow",
+    source.includes('maxWidth="max-w-3xl"'),
+    "the designer is a wide two-column studio",
   );
-  assert.ok(source.includes('aria-label="Design steps"'), "design stepper is labelled");
-  assert.ok(source.includes("const editView = ("), "edit mode renders one single-page view");
-  assert.ok(source.includes("isEditing ? ("), "the footer swaps to edit actions");
+  assert.ok(
+    source.includes("grid grid-cols-1 gap-5 md:grid-cols-2"),
+    "the studio lays setup and preview side by side on desktop",
+  );
+  assert.ok(source.includes('variant="accent"'), "the primary CTA uses the accent button");
+  assert.ok(source.includes("Save voice"), "the footer offers Save voice");
   assert.ok(source.includes('"Save changes"'), "edit mode offers Save changes");
-  assert.equal(source.includes("Step {step + 1} of"), false, "edit mode has no step counter");
+  assert.equal(source.includes("Step {step + 1} of"), false, "there is no step counter");
   assert.equal(
     /isEditing && dirty/.test(source),
     false,
-    "edit mode does not gate Save changes behind dirty step logic",
+    "save is not gated behind dirty step logic",
+  );
+
+  // Closing or cancelling aborts the request and stops the backend worker.
+  assert.ok(source.includes("abortControllerRef"), "the active request has an abort controller");
+  assert.ok(source.includes("controller.abort()"), "cancel aborts the fetch request");
+  assert.ok(
+    source.includes("signal: controller.signal"),
+    "the abort signal is forwarded to take generation",
+  );
+  assert.ok(
+    source.includes("api.cancelDesignedTakes"),
+    "the backend is asked to stop its worker",
+  );
+  assert.ok(
+    source.includes("cancelActiveGeneration(true)"),
+    "closing and Cancel both notify the backend",
+  );
+  assert.ok(
+    source.includes("controller.signal.aborted || isAbortError(err)"),
+    "user-initiated aborts never raise a spurious error",
   );
 });

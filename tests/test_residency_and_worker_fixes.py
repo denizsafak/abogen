@@ -67,6 +67,10 @@ class _RecordingEngine:
     def unload(self) -> None:
         pass
 
+    def cancel_active(self) -> bool:
+        self.factory.events.append(("cancel", self.index))
+        return True
+
     def dispose(self) -> None:
         self.factory.events.append(("dispose", self.index))
 
@@ -653,3 +657,218 @@ def test_optional_engine_reuses_a_predicted_key_without_reloading_runtime() -> N
     engine.ensure_runtime_for_voice("clone:abc")
 
     assert events == ["load:preset", "dispose", "load:clone"]
+
+
+# ---------------------------------------------------------------------------
+# force unload: a wedged worker must release its VRAM
+# ---------------------------------------------------------------------------
+
+
+class _RecordingManager:
+    """Residency manager double that records unload calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+
+    def unload(
+        self,
+        engine_id: Any = None,
+        variant_id: Any = None,
+        *,
+        force: bool = False,
+    ) -> int:
+        self.calls.append(("unload", engine_id, variant_id, force))
+        return 1
+
+    def unload_all(self, *, force: bool = False) -> int:
+        self.calls.append(("unload_all", force))
+        return 2
+
+    def status(self) -> dict:
+        return {"loaded_models": []}
+
+
+def _lease_model(manager, tmp_path: Path):
+    return manager.acquire(
+        "qwen3_tts",
+        "qwen3-tts-1.7b-customvoice",
+        tmp_path / "weights",
+        "preset_voices",
+        "cuda",
+        priority="preview",
+        language="en-US",
+        timeout=5.0,
+    )
+
+
+def test_plain_unload_skips_a_model_with_an_active_lease(tmp_path: Path) -> None:
+    factory = _EngineFactory()
+    manager = _manager(factory, _probe())
+
+    lease = _lease_model(manager, tmp_path)
+    engine = lease.__enter__()
+    try:
+        assert engine is not None
+        assert manager.unload() == 0
+        assert len(manager.status()["loaded_models"]) == 1
+        assert factory.events == [("ensure", 0)]
+    finally:
+        lease.__exit__(None, None, None)
+
+
+def test_force_unload_disposes_a_model_with_an_active_lease(
+    tmp_path: Path,
+) -> None:
+    factory = _EngineFactory()
+    manager = _manager(factory, _probe())
+
+    lease = _lease_model(manager, tmp_path)
+    engine = lease.__enter__()
+    try:
+        assert engine is not None
+        # The worker request is cancelled and the worker disposed, which is the
+        # only way a stuck model gives its VRAM back.
+        assert manager.unload(force=True) == 1
+        assert ("cancel", 0) in factory.events
+        assert ("dispose", 0) in factory.events
+        assert manager.status()["loaded_models"] == []
+        assert manager._entries == {}
+    finally:
+        lease.__exit__(None, None, None)
+
+
+def test_force_unload_can_target_one_engine(tmp_path: Path) -> None:
+    factory = _EngineFactory()
+    manager = _manager(factory, _probe())
+
+    lease = _lease_model(manager, tmp_path)
+    lease.__enter__()
+    try:
+        assert manager.unload(engine_id="kokoro", force=True) == 0
+        assert len(manager.status()["loaded_models"]) == 1
+        assert manager.unload(engine_id="qwen3_tts", force=True) == 1
+        assert manager.status()["loaded_models"] == []
+    finally:
+        lease.__exit__(None, None, None)
+
+
+def test_unload_endpoint_accepts_force(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from abogen.adapters.http.routers import models as models_router
+
+    manager = _RecordingManager()
+    monkeypatch.setattr(
+        residency_module, "get_residency_manager", lambda: manager
+    )
+    app = FastAPI()
+    app.include_router(models_router.router)
+
+    with TestClient(app) as client:
+        forced = client.post(
+            "/api/models/unload",
+            json={"engine_id": "qwen3_tts", "force": True},
+        )
+        assert forced.status_code == 200
+        assert forced.json()["forced"] is True
+        assert forced.json()["unloaded"] == 1
+
+        plain = client.post("/api/models/unload", json={})
+        assert plain.status_code == 200
+        assert plain.json()["forced"] is False
+        assert plain.json()["unloaded"] == 2
+
+    assert manager.calls == [
+        ("unload", "qwen3_tts", None, True),
+        ("unload_all", False),
+    ]
+
+
+def test_worker_stop_kills_a_process_that_ignores_terminate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    worker = WorkerProcess("qwen3_tts")
+
+    class _StuckProc(_FakeProc):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.killed = False
+
+        def terminate(self) -> None:
+            # SIGTERM is ignored: the process stays alive until it is killed.
+            self._returncode = None
+
+        def wait(self, timeout: float | None = None) -> int | None:
+            if not self.killed:
+                raise subprocess.TimeoutExpired(cmd="abogen-worker", timeout=timeout)
+            return self._returncode
+
+        def kill(self) -> None:
+            self.killed = True
+            self._returncode = -9
+
+    proc = _StuckProc()
+    worker._proc = proc  # type: ignore[assignment]
+
+    worker.stop()
+
+    assert proc.killed is True
+
+
+# ---------------------------------------------------------------------------
+# cancelling designed voice takes
+# ---------------------------------------------------------------------------
+
+
+def test_cancel_designed_takes_sets_active_events_and_force_unloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from abogen.application import voice_design_service as service
+
+    manager = _RecordingManager()
+    monkeypatch.setattr(
+        residency_module, "get_residency_manager", lambda: manager
+    )
+    event = service._register_take_cancel("qwen3_tts")
+    try:
+        assert event.is_set() is False
+        assert service.cancel_designed_takes("qwen3_tts") is True
+        assert event.is_set() is True
+        assert manager.calls == [("unload", "qwen3_tts", None, True)]
+    finally:
+        service._unregister_take_cancel("qwen3_tts", event)
+
+
+def test_designed_takes_cancel_endpoint_returns_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from abogen.adapters.http.routers import voices as voices_router
+
+    seen: dict[str, Any] = {}
+
+    def _fake_cancel(engine_id: str = "") -> bool:
+        seen["engine_id"] = engine_id
+        return True
+
+    monkeypatch.setattr(voices_router, "cancel_designed_takes", _fake_cancel)
+    app = FastAPI()
+    app.include_router(voices_router.router)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/voices/designed/takes/cancel",
+            json={"provider": "Qwen3_TTS"},
+        )
+        assert response.status_code == 200
+        assert response.json() == {"cancelled": True}
+        assert seen["engine_id"] == "qwen3_tts"
+
+        blank = client.post("/api/voices/designed/takes/cancel")
+        assert blank.status_code == 200
+        assert seen["engine_id"] == ""

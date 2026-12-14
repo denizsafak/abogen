@@ -27,6 +27,7 @@ from abogen.adapters.http.schemas import (
 )
 from abogen.application.storage import _parse_language
 from abogen.application.voice_design_service import (
+    cancel_designed_takes,
     generate_takes,
     get_take_audio,
     lock_and_save_designed_voice,
@@ -804,6 +805,30 @@ def designed_voice_takes(payload: DesignedTakesRequest, request: Request) -> Any
     except Exception as exc:
         return _error_response(exc)
     return {"takes": takes}
+
+
+class DesignedTakesCancelRequest(BaseModel):
+    """Optional provider filter for cancelling take generation."""
+
+    provider: str = ""
+    engine_id: str = ""
+
+
+@router.post("/api/voices/designed/takes/cancel")
+def cancel_designed_voice_takes(
+    payload: Optional[DesignedTakesCancelRequest] = None,
+) -> dict:
+    """Stop running take generation and release the engine's GPU worker.
+
+    Closing the Voice Designer modal calls this so an in-flight take cannot
+    keep the GPU busy until the worker timeout.
+    """
+    engine_id = (
+        ((payload.provider or payload.engine_id) if payload is not None else "")
+        .strip()
+        .lower()
+    )
+    return {"cancelled": cancel_designed_takes(engine_id)}
 
 
 @router.get("/api/voices/designed/takes/{take_id}/audio")

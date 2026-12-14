@@ -52,8 +52,20 @@ _log = logging.getLogger("abogen.worker")
 # responsive instead of blocking for the whole per-request timeout.
 _CANCEL_POLL_SECONDS = 0.25
 
+#: How long a terminated worker gets before it is killed outright. A wedged GPU
+#: worker can ignore SIGTERM, and only a kill releases its VRAM.
+_STOP_WAIT_SECONDS = 3.0
+
 _HARMLESS_STDERR = (
     "sox could not be found",
+    "sox: command not found",
+    "if you do not have sox",
+    "http://sox.sourceforge.net",
+    "if you do (or think that you should) have sox",
+    "path variables.",
+    "********",
+    "exception ignored in: <finalize object",
+    "directory not empty:",
     "flash-attn",
     "flash_attn",
     "triton",
@@ -124,6 +136,20 @@ def _stderr_level(line: str) -> str:
     return "debug"
 
 
+def _format_bytes(value: Any) -> str:
+    """Compact human readable size for log lines (``3.6 GB``, ``512 MB``)."""
+    try:
+        size = float(value or 0)
+    except (TypeError, ValueError):
+        return "unknown"
+    if size <= 0:
+        return "0 MB"
+    for unit, scale in (("GB", 1024.0**3), ("MB", 1024.0**2), ("KB", 1024.0)):
+        if size >= scale:
+            return f"{size / scale:.1f} {unit}"
+    return f"{int(size)} B"
+
+
 class WorkerProcess:
     """A single long-lived engine worker with a synchronous request API."""
 
@@ -152,6 +178,11 @@ class WorkerProcess:
         return self._proc is not None and self._proc.poll() is None
 
     @property
+    def has_exited(self) -> bool:
+        """True only when a spawned process actually terminated (not pre-spawn)."""
+        return self._proc is not None and self._proc.poll() is not None
+
+    @property
     def pid(self) -> int:
         proc = self._proc
         if proc is None:
@@ -164,6 +195,11 @@ class WorkerProcess:
     @property
     def last_memory_stats(self) -> Dict[str, int]:
         return dict(self._last_memory_stats)
+
+    @property
+    def tag(self) -> str:
+        """Log prefix that identifies this worker in the terminal."""
+        return f"[model:{self.engine_id} pid={self.pid}]"
 
     def start(self, device: str = "") -> None:
         with self._lock:
@@ -207,6 +243,11 @@ class WorkerProcess:
                 bufsize=1,
             )
             self._closed = False
+            _log.info(
+                "%s Started worker (device=%s)",
+                self.tag,
+                requested_device or "auto",
+            )
             self._reader = threading.Thread(
                 target=self._read_stdout,
                 args=(generation, self._proc),
@@ -227,6 +268,11 @@ class WorkerProcess:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    _log.error(
+                        "%s Worker did not report ready within %ss",
+                        self.tag,
+                        45,
+                    )
                     self.stop()
                     raise ModelLoadError(
                         "The engine worker did not start. Open the runtime log from Models "
@@ -237,6 +283,11 @@ class WorkerProcess:
                 except queue.Empty:
                     proc = self._proc
                     if proc is not None and proc.poll() is not None:
+                        _log.error(
+                            "%s Worker exited before it was ready (code=%s)",
+                            self.tag,
+                            proc.poll(),
+                        )
                         self.stop()
                         raise ModelLoadError(
                             "The engine worker exited before it was ready. Open the "
@@ -253,6 +304,11 @@ class WorkerProcess:
                 if kind == "ready":
                     return
                 if kind == "exit":
+                    _log.error(
+                        "%s Worker exited before it was ready (code=%s)",
+                        self.tag,
+                        event.get("returncode"),
+                    )
                     self.stop()
                     raise ModelLoadError(
                         "The engine worker exited before it was ready. Open the "
@@ -301,6 +357,10 @@ class WorkerProcess:
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
+        try:
+            pid = int(proc.pid or 0)
+        except Exception:
+            pid = 0
         for line in proc.stderr:
             line = line.rstrip()
             if not line:
@@ -319,14 +379,17 @@ class WorkerProcess:
                 _log.debug("[%s worker progress] %s", self.engine_id, line[:200])
                 continue
             if _is_harmless(line):
+                # Library chatter (SoX, flash-attn, deprecation notices) stays
+                # available for debugging without flooding the terminal.
+                _log.debug("[%s worker] %s", self.engine_id, line[:400])
                 continue
             level = _stderr_level(line)
             if level == "error":
-                _log.error("[%s worker] %s", self.engine_id, line[:400])
+                _log.error("[model:%s pid=%s] %s", self.engine_id, pid, line[:400])
             elif level == "warning":
-                _log.warning("[%s worker] %s", self.engine_id, line[:400])
+                _log.warning("[model:%s pid=%s] %s", self.engine_id, pid, line[:400])
             else:
-                _log.debug("[%s worker] %s", self.engine_id, line[:400])
+                _log.info("[model:%s pid=%s] %s", self.engine_id, pid, line[:400])
 
     def request(
         self,
@@ -354,6 +417,11 @@ class WorkerProcess:
             except (BrokenPipeError, OSError) as exc:
                 self._clear_active_request(request_id)
                 self._progress_callback = previous_callback
+                _log.error(
+                    "%s Worker closed the connection while writing request %s",
+                    self.tag,
+                    request_id,
+                )
                 raise ModelLoadError(
                     f"The {self.engine_id} worker closed the connection. Repair the runtime."
                 ) from exc
@@ -391,6 +459,11 @@ class WorkerProcess:
                 waited += slice_timeout
                 if waited < timeout:
                     continue
+                _log.error(
+                    "%s Worker did not answer within %ss; stopping it",
+                    self.tag,
+                    int(timeout),
+                )
                 self.stop()
                 raise EngineError(
                     f"The {self.engine_id} worker did not answer within {int(timeout)} seconds."
@@ -405,6 +478,12 @@ class WorkerProcess:
                     # A process this client already replaced. Ignore it.
                     continue
                 tail = " ".join(self._stderr_tail[-3:]).strip()
+                _log.error(
+                    "%s Worker exited unexpectedly (code=%s)%s",
+                    self.tag,
+                    response.get("returncode"),
+                    f": {tail[:300]}" if tail else "",
+                )
                 raise ModelLoadError(
                     f"The {self.engine_id} worker exited unexpectedly. "
                     f"{tail[:300] or 'Open the runtime log from Models.'}"
@@ -436,6 +515,13 @@ class WorkerProcess:
                 error = response.get("error") or {}
                 message = str(error.get("message") or "Engine worker failed.")
                 kind = str(error.get("type") or "")
+                _log.error(
+                    "%s Request %s failed (%s): %s",
+                    self.tag,
+                    request_id,
+                    kind or "EngineError",
+                    message[:400],
+                )
                 if kind == "ModelNotFoundError":
                     raise ModelNotFoundError(message)
                 if kind == "ModelLoadError":
@@ -458,8 +544,15 @@ class WorkerProcess:
         try:
             self.request({"op": "unload"}, timeout=120.0)
             self._last_memory_stats = {"vram_bytes": 0, "rss_bytes": 0}
+            _log.info("%s Unloaded weights", self.tag)
             return True
-        except Exception:
+        except Exception as exc:
+            _log.warning(
+                "%s Soft unload failed (%s: %s); the worker keeps its memory",
+                self.tag,
+                type(exc).__name__,
+                exc,
+            )
             return False
 
     def flush_cuda(self) -> bool:
@@ -478,6 +571,7 @@ class WorkerProcess:
             return False
         self._cancel_target = target
         self._cancel_event.set()
+        _log.info("%s Cancelling request %s", self.tag, target)
         return True
 
     def stop(self) -> None:
@@ -490,18 +584,42 @@ class WorkerProcess:
         if proc is None:
             return
         try:
+            pid = int(proc.pid or 0)
+        except Exception:
+            pid = 0
+        try:
             if proc.stdin is not None:
                 proc.stdin.close()
         except Exception:
             pass
+        _log.info("[model:%s pid=%s] Stopping worker", self.engine_id, pid)
         try:
             proc.terminate()
-            proc.wait(timeout=5)
+            proc.wait(timeout=_STOP_WAIT_SECONDS)
+            _log.info("[model:%s pid=%s] Worker stopped", self.engine_id, pid)
+            return
         except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+            pass
+        # A worker stuck inside a CUDA kernel ignores SIGTERM. Kill it so its
+        # VRAM is released instead of staying allocated by a zombie worker.
+        try:
+            proc.kill()
+            _log.warning(
+                "[model:%s pid=%s] Worker ignored terminate; killed it to free memory",
+                self.engine_id,
+                pid,
+            )
+        except Exception as exc:
+            _log.error(
+                "[model:%s pid=%s] Failed to kill worker: %s",
+                self.engine_id,
+                pid,
+                exc,
+            )
+        try:
+            proc.wait(timeout=_STOP_WAIT_SECONDS)
+        except Exception:
+            pass
 
     def close(self) -> None:
         self.stop()
@@ -584,7 +702,22 @@ class WorkerEngineSession(EngineSession):
                 "instruct": instruct,
                 "out_path": str(out_path),
             }
+            tag = self._engine.worker_tag
+            _log.info(
+                "%s Synthesizing (%d chars, voice=%s, lang=%s)",
+                tag,
+                len(text),
+                voice or "default",
+                language,
+            )
+            started = time.monotonic()
             response = self._engine.worker.request(payload, timeout=timeout)
+            _log.info(
+                "%s Synthesized %.1fs audio in %.1fs",
+                tag,
+                float(response.get("duration") or 0.0),
+                time.monotonic() - started,
+            )
             wav_bytes = out_path.read_bytes()
             segments: list[AudioSegment] = []
             for item in response.get("segments") or []:
@@ -685,6 +818,13 @@ class WorkerEngine(Engine):
             ):
                 return
             self.worker.start(self.device)
+            _log.info(
+                "%s Loading %s on %s...",
+                self.worker_tag,
+                variant_id or effective_path or self.engine_id,
+                self.device or "auto",
+            )
+            started = time.monotonic()
             self.worker.request(
                 {
                     "op": "load",
@@ -696,6 +836,14 @@ class WorkerEngine(Engine):
                     "language": effective_language,
                 },
                 timeout=1800.0,
+            )
+            stats = self.worker.last_memory_stats
+            _log.info(
+                "%s Ready in %.1fs (VRAM: %s, RAM: %s)",
+                self.worker_tag,
+                time.monotonic() - started,
+                _format_bytes(stats.get("vram_bytes")),
+                _format_bytes(stats.get("rss_bytes")),
             )
             self._loaded_variant = variant_id
             self._loaded_capability = effective_capability
@@ -747,6 +895,12 @@ class WorkerEngine(Engine):
         return self.worker.pid
 
     @property
+    def worker_tag(self) -> str:
+        """Terminal log prefix for this engine's worker (falls back gracefully)."""
+        tag = getattr(self.worker, "tag", "")
+        return str(tag) if tag else f"[model:{self.engine_id} pid={self.worker.pid}]"
+
+    @property
     def last_memory_stats(self) -> Dict[str, int]:
         return self.worker.last_memory_stats
 
@@ -755,6 +909,7 @@ class WorkerEngine(Engine):
         with self._lock:
             if self._disposed:
                 return
+            _log.info("%s Unloading weights (soft)", self.worker_tag)
             self.worker.unload()
             self._loaded_variant = ""
             self._loaded_capability = ""
@@ -774,6 +929,7 @@ class WorkerEngine(Engine):
         if self._disposed:
             return
         self._disposed = True
+        _log.info("%s Disposing engine and worker", self.worker_tag)
         self.worker.stop()
 
 

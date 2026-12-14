@@ -728,7 +728,7 @@ class _FakeResidencyManager:
         self.kwargs_calls.append(dict(kwargs))
         if self.busy_always or (self.busy_on_gpu and device != "cpu"):
             raise self._GpuBusyError(
-                "The GPU is busy with 1.7B CustomVoice. Try again in a moment.",
+                "The GPU is busy with Preset Voices (1.7B). Try again in a moment.",
                 engine_id=str(engine_id),
                 variant_id=str(variant_id),
             )

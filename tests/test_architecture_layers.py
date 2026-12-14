@@ -82,3 +82,27 @@ def test_domain_never_imports_application_or_infrastructure() -> None:
                 violations.append(f"{rel}: imports {imp}")
 
     assert not violations, "Domain upward import violations:\n" + "\n".join(violations)
+
+
+def test_custom_weights_feature_is_removed() -> None:
+    """The "Add weights" feature is gone: no module, import, route or symbol."""
+    assert not (ABOGEN_ROOT / "domain" / "custom_models.py").exists()
+
+    forbidden_symbols = (
+        "abogen.domain.custom_models",
+        "custom_models",
+        "register_custom",
+        "CustomModelCreateRequest",
+        "ABOGEN_CUSTOM_MODELS_PATH",
+    )
+    violations: List[str] = []
+    for py_file in sorted(ABOGEN_ROOT.rglob("*.py")):
+        if "__pycache__" in py_file.parts:
+            continue
+        text = py_file.read_text(encoding="utf-8")
+        for symbol in forbidden_symbols:
+            if symbol in text:
+                rel = py_file.relative_to(ABOGEN_ROOT.parent)
+                violations.append(f"{rel}: still references {symbol}")
+
+    assert not violations, "Custom weights leftovers:\n" + "\n".join(violations)

@@ -533,7 +533,7 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ path }),
     }),
-  unloadModel: (payload?: { engine_id?: string; variant_id?: string }) =>
+  unloadModel: (payload?: { engine_id?: string; variant_id?: string; force?: boolean }) =>
     apiFetch<MemoryStatusResponse>("/api/models/unload", {
       method: "POST",
       body: JSON.stringify(payload ?? {}),
@@ -663,31 +663,6 @@ export const api = {
     ),
   cancelModelDownload: () =>
     apiFetch<{ cancelled: boolean }>("/api/models/download/cancel", { method: "POST" }),
-  addCustomModel: (payload: {
-    engine_id: string;
-    name: string;
-    source: "huggingface" | "local";
-    repo_id?: string;
-    filename?: string;
-    revision?: string;
-    local_path?: string;
-    quality_notes?: string;
-    license_name?: string;
-    install_now?: boolean;
-    capabilities?: string[];
-  }) =>
-    apiFetch<{
-      model: { id: string; engine_id: string; name: string; source: string };
-      started: boolean;
-    }>("/api/models/custom", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  deleteCustomModel: (modelId: string) =>
-    apiFetch<{ deleted: boolean; model_id: string }>(
-      `/api/models/custom/${encodeURIComponent(modelId)}`,
-      { method: "DELETE" }
-    ),
   setActiveEngineModel: (engineId: string, modelId: string) =>
     apiFetch<{
       ok: boolean;
@@ -758,19 +733,28 @@ export const api = {
         ? `/api/voices/designed?provider_id=${encodeURIComponent(providerId)}`
         : "/api/voices/designed"
     ),
-  generateDesignedTakes: (payload: {
-    text: string;
-    instruct: string;
-    engine_id: string;
-    variant_id?: string;
-    language?: string;
-    speed?: number;
-    count?: number;
-    seeds?: number[];
-  }) =>
+  generateDesignedTakes: (
+    payload: {
+      text: string;
+      instruct: string;
+      engine_id: string;
+      variant_id?: string;
+      language?: string;
+      speed?: number;
+      count?: number;
+      seeds?: number[];
+    },
+    options?: { signal?: AbortSignal }
+  ) =>
     apiFetch<{ takes: DesignedTakeItem[] }>("/api/voices/designed/takes", {
       method: "POST",
       body: JSON.stringify(payload),
+      signal: options?.signal,
+    }),
+  cancelDesignedTakes: (provider?: string) =>
+    apiFetch<{ cancelled: boolean }>("/api/voices/designed/takes/cancel", {
+      method: "POST",
+      body: JSON.stringify({ provider: provider || "" }),
     }),
   designedTakeAudioUrl: (takeId: string) =>
     `/api/voices/designed/takes/${encodeURIComponent(takeId)}/audio`,

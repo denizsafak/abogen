@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
+import tarfile
 import threading
 import time
 from dataclasses import replace
@@ -492,33 +494,63 @@ def test_create_pipeline_never_downloads_missing_weights(monkeypatch) -> None:
         utils.create_pipeline("kitten_tts")
 
 
-def test_custom_weights_can_supply_a_capability(tmp_path: Path, monkeypatch) -> None:
-    import abogen.application.engines.model_store as store_module
+def test_extract_tarball_safely_skips_links(tmp_path: Path) -> None:
+    """Upstream repositories ship benign links that must never fail an install."""
+    from abogen.application.engines.runtime_manager import _extract_tarball_safely
 
-    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
-    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf" / "hub"))
-    store = _store(tmp_path)
-    monkeypatch.setattr(store_module, "_STORE", store)
-    weights = _write_variant(tmp_path / "custom-base", {"model.safetensors": b"custom"})
-    record = store.register_custom(
-        engine_id="qwen3_tts",
-        variant_id="my-qwen-base",
-        name="My Qwen Base",
-        source="local",
-        local_path=str(weights),
-        capabilities=["voice_cloning"],
-    )
-    assert record.custom is True
+    archive = tmp_path / "source-part-0.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        def add_file(name: str, data: bytes = b"") -> None:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
 
-    selection = resolve_variant_for_capability("qwen3_tts", "voice_cloning")
-    assert selection.variant.id == "my-qwen-base"
-    assert selection.variant.capabilities == ("voice_cloning",)
-    assert selection.path == weights.resolve()
+        add_file("Matcha-TTS-main/README.md", b"hello")
+        add_file("Matcha-TTS-main/matcha/requirements.txt", b"torch\n")
+        symlink = tarfile.TarInfo("Matcha-TTS-main/data")
+        symlink.type = tarfile.SYMTYPE
+        symlink.linkname = "matcha/data"
+        bundle.addfile(symlink)
+        hardlink = tarfile.TarInfo("Matcha-TTS-main/README-copy.md")
+        hardlink.type = tarfile.LNKTYPE
+        hardlink.linkname = "Matcha-TTS-main/README.md"
+        bundle.addfile(hardlink)
 
-    # The same custom weights must not be selected for a capability they do
-    # not declare.
-    with pytest.raises(CapabilityUnavailableError):
-        resolve_variant_for_capability("qwen3_tts", "voice_design")
+    destination = tmp_path / "source"
+    _extract_tarball_safely(archive, destination)
+
+    assert (destination / "README.md").read_text(encoding="utf-8") == "hello"
+    assert (destination / "matcha" / "requirements.txt").is_file()
+    assert not (destination / "data").exists()
+    assert not (destination / "README-copy.md").exists()
+    assert destination.is_dir()
+    assert [item for item in destination.iterdir() if item.is_symlink()] == []
+
+
+def test_extract_tarball_safely_rejects_traversal_and_absolute_paths(
+    tmp_path: Path,
+) -> None:
+    from abogen.application.engines.runtime_manager import _extract_tarball_safely
+
+    traversal = tmp_path / "traversal.tar.gz"
+    with tarfile.open(traversal, "w:gz") as bundle:
+        info = tarfile.TarInfo("../escape.txt")
+        info.size = len(b"nope")
+        bundle.addfile(info, io.BytesIO(b"nope"))
+
+    with pytest.raises(RuntimeError, match="traversal"):
+        _extract_tarball_safely(traversal, tmp_path / "traversal-out")
+    assert not (tmp_path / "escape.txt").exists()
+
+    absolute = tmp_path / "absolute.tar.gz"
+    with tarfile.open(absolute, "w:gz") as bundle:
+        info = tarfile.TarInfo("/etc/abogen-escape.txt")
+        info.size = len(b"nope")
+        bundle.addfile(info, io.BytesIO(b"nope"))
+
+    with pytest.raises(RuntimeError, match="absolute path"):
+        _extract_tarball_safely(absolute, tmp_path / "absolute-out")
+    assert not Path("/etc/abogen-escape.txt").exists()
 
 
 def test_runtime_pip_install_uses_the_installer_supported_flag(
@@ -618,6 +650,41 @@ def test_runtime_install_failure_reports_the_log_tail(tmp_path: Path, monkeypatc
     assert "unexpected argument" in message
 
 
+def test_runtime_install_failure_cleans_up_temporary_artifacts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A failed install keeps only logs/install.log, never temp dirs or archives."""
+    manager = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+        hardware=_hardware(tmp_path),
+    )
+    monkeypatch.setattr(
+        manager,
+        "compatibility",
+        lambda engine_id: CompatibilityReport(
+            engine_id=engine_id, compatible=True, reasons=[]
+        ),
+    )
+
+    def fail_to_create(engine, root, *, env, **kwargs):
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "source").mkdir(parents=True, exist_ok=True)
+        (root / "source" / "requirements.txt").write_text("torch\n", encoding="utf-8")
+        (root / "source-part-0.tar.gz").write_bytes(b"archive")
+        raise RuntimeError("Could not create the environment")
+
+    monkeypatch.setattr(manager, "_create_venv", fail_to_create)
+    with pytest.raises(RuntimeError):
+        manager.install("kokoro")
+
+    temp_root = tmp_path / "models" / "tmp"
+    assert temp_root.is_dir()
+    assert list(temp_root.iterdir()) == []
+    log_text = manager.log_path("kokoro").read_text(encoding="utf-8")
+    assert "installing Kokoro" in log_text
+
+
 def test_engine_service_queues_multiple_selected_models(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -659,14 +726,14 @@ def test_engine_service_queues_multiple_selected_models(
     assert first["started"] is True
     assert entered.wait(2) is True
 
-    second = service.start_install("qwen3-tts-0.6b-customvoice")
+    second = service.start_install("qwen3-tts-1.7b-base")
     assert second["started"] is True
     assert second["queued"] is True
     assert service.is_busy("qwen3_tts") is True
 
     queued = [item for item in activity.list() if item["state"] == "queued"]
     assert [item["metadata"]["variant_id"] for item in queued] == [
-        "qwen3-tts-0.6b-customvoice"
+        "qwen3-tts-1.7b-base"
     ]
 
     release.set()
@@ -679,12 +746,12 @@ def test_engine_service_queues_multiple_selected_models(
         }
         if (
             states.get("qwen3-tts-1.7b-customvoice") == "completed"
-            and states.get("qwen3-tts-0.6b-customvoice") == "completed"
+            and states.get("qwen3-tts-1.7b-base") == "completed"
         ):
             break
         time.sleep(0.02)
     assert states.get("qwen3-tts-1.7b-customvoice") == "completed"
-    assert states.get("qwen3-tts-0.6b-customvoice") == "completed"
+    assert states.get("qwen3-tts-1.7b-base") == "completed"
     assert service.is_busy("qwen3_tts") is False
 
 
@@ -724,25 +791,6 @@ def test_capability_display_order_is_canonical() -> None:
         CAPABILITY_PRESET_VOICES,
         CAPABILITY_VOICE_BLEND,
     )
-
-
-def test_custom_weights_store_capabilities_in_canonical_order(
-    tmp_path: Path, monkeypatch
-) -> None:
-    import abogen.application.engines.model_store as store_module
-
-    store = _store(tmp_path)
-    monkeypatch.setattr(store_module, "_STORE", store)
-    weights = _write_variant(tmp_path / "custom", {"model.safetensors": b"x"})
-    record = store.register_custom(
-        engine_id="qwen3_tts",
-        variant_id="ordered-capabilities",
-        name="Ordered",
-        source="local",
-        local_path=str(weights),
-        capabilities=["preset_voices", "voice_cloning"],
-    )
-    assert record.custom_capabilities == ["voice_cloning", "preset_voices"]
 
 
 def test_manifest_records_seed_anchor_and_support_repositories() -> None:

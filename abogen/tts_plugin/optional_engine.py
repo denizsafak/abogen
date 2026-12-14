@@ -121,6 +121,7 @@ class OptionalLocalSession(EngineSession):
             else (request.parameters or {})
         )
         explicit_clone = str(req_params_early.get("clone_audio_path") or "").strip()
+        explicit_design = str(req_params_early.get("design") or "").strip()
         clone_wav: Optional[Path] = None
         clone_transcript: str = ""
         design_instruct: str = ""
@@ -138,6 +139,11 @@ class OptionalLocalSession(EngineSession):
                 raise ModelNotFoundError(f"Cloned reference voice not found: {raw_voice}")
             record, clone_wav = resolved
             clone_transcript = record.transcript
+        elif raw_voice.lower() in {"design:__draft__", "design:__preload__"}:
+            design_instruct = (
+                str(req_params_early.get("instruct") or "").strip()
+                or (explicit_design if explicit_design != "1" else "")
+            )
         elif raw_voice.lower().startswith("design:"):
             from abogen.domain.designed_voices import get_designed_voice
 
@@ -146,11 +152,18 @@ class OptionalLocalSession(EngineSession):
                 raise ModelNotFoundError(f"Designed voice not found: {raw_voice}")
             design_instruct = designed.instruct
 
-        # An explicit reference clip is a cloning request even when the voice
-        # key itself is neutral, so select cloning weights before loading.
+        # An explicit reference clip or draft design prompt selects the right
+        # capability weights even when the voice key itself is neutral.
         selection_key = raw_voice
         if clone_wav is not None and not raw_voice.lower().startswith("clone:"):
             selection_key = "clone:__explicit__"
+        elif explicit_design and not raw_voice.lower().startswith("design:"):
+            selection_key = "design:__draft__"
+            if not design_instruct:
+                design_instruct = (
+                    str(req_params_early.get("instruct") or "").strip()
+                    or (explicit_design if explicit_design != "1" else "")
+                )
         runtime = self._engine.ensure_runtime_for_voice(selection_key)
 
         merged_params: dict[str, Any] = {}
@@ -182,7 +195,7 @@ class OptionalLocalSession(EngineSession):
         audio, sr = self._engine.synthesize_with_runtime(
             runtime,
             text=text,
-            voice_key=raw_voice,
+            voice_key=selection_key,
             language=language,
             speed=native_speed,
             clone_wav=clone_wav,

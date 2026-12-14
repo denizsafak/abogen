@@ -575,7 +575,6 @@ export interface ModelCatalogEntry {
   pip_packages: string[];
   is_core: boolean;
   is_default?: boolean;
-  is_custom?: boolean;
   is_manifest?: boolean;
   source?: "huggingface" | "local" | string;
   local_path?: string;

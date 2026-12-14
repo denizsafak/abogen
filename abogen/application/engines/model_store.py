@@ -26,12 +26,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from abogen.domain.engine_manifest import (
-    order_capabilities,
     EngineManifest,
     VariantManifest,
-    get_engine,
     get_variant,
-    iter_variants,
 )
 from abogen.domain.model_paths import (
     KOKORO_REPO_ID,
@@ -126,9 +123,6 @@ class InstallRecord:
     files: List[InstallFile] = field(default_factory=list)
     revision: str = ""
     source: str = "huggingface"
-    custom: bool = False
-    custom_name: str = ""
-    custom_capabilities: List[str] = field(default_factory=list)
     manifest_version: str = ""
     storage: str = "folder"
     legacy: bool = False
@@ -183,9 +177,6 @@ class InstallRecord:
             files=files,
             revision=str(raw.get("revision") or ""),
             source=str(raw.get("source") or "huggingface"),
-            custom=bool(raw.get("custom", False)),
-            custom_name=str(raw.get("custom_name") or ""),
-            custom_capabilities=list(raw.get("custom_capabilities") or []),
             manifest_version=str(raw.get("manifest_version") or ""),
             storage=str(raw.get("storage") or "folder"),
             legacy=bool(raw.get("legacy", False)),
@@ -209,7 +200,6 @@ class VariantState:
     size_on_disk: int = 0
     installed_at: float = 0.0
     verified_at: float = 0.0
-    custom: bool = False
     legacy: bool = False
     storage_folder: str = ""
 
@@ -225,7 +215,6 @@ class VariantState:
             "size_label": format_size_bytes(self.size_on_disk),
             "installed_at": self.installed_at,
             "verified_at": self.verified_at,
-            "custom": self.custom,
             "legacy": self.legacy,
             "storage_folder": self.storage_folder,
         }
@@ -697,7 +686,6 @@ class ModelStore:
                 variant_id=record.variant_id,
                 state=INSTALL_STATE_NOT_INSTALLED,
                 installed=False,
-                custom=record.custom,
                 legacy=record.legacy,
                 storage_folder=folder,
             )
@@ -711,7 +699,6 @@ class ModelStore:
                 installed_path=record.installed_path,
                 installed_at=record.installed_at,
                 verified_at=record.verified_at,
-                custom=record.custom,
                 legacy=record.legacy,
                 storage_folder=folder,
             )
@@ -735,8 +722,7 @@ class ModelStore:
                     size_on_disk=size,
                     installed_at=record.installed_at,
                     verified_at=record.verified_at,
-                    custom=record.custom,
-                    legacy=record.legacy,
+                        legacy=record.legacy,
                     storage_folder=folder,
                 )
         if not ok:
@@ -750,7 +736,6 @@ class ModelStore:
                 size_on_disk=size,
                 installed_at=record.installed_at,
                 verified_at=record.verified_at,
-                custom=record.custom,
                 legacy=record.legacy,
                 storage_folder=folder,
             )
@@ -763,7 +748,6 @@ class ModelStore:
             size_on_disk=size,
             installed_at=record.installed_at,
             verified_at=record.verified_at,
-            custom=record.custom,
             legacy=record.legacy,
             storage_folder=folder,
         )
@@ -1127,16 +1111,7 @@ class ModelStore:
         """Download, verify and record a variant. Raises on cancel or failure."""
         pair = get_variant(variant_id)
         if pair is None:
-            record = self.get_record(variant_id)
-            if record is None:
-                raise KeyError(f"Unknown variant: {variant_id}")
-            # A registered custom variant resolves through its own record.
-            return self._reinstall_custom(
-                record,
-                progress=progress,
-                cancel_event=cancel_event,
-                target_folder=target_folder,
-            )
+            raise KeyError(f"Unknown variant: {variant_id}")
         engine, variant = pair
         if variant.source == "local":
             raise ValueError("Local weights are already installed by path.")
@@ -1403,43 +1378,6 @@ class ModelStore:
             progress(min(0.99, ratio), f"Verifying {name} ({index}/{len(paths)})")
             files.append(InstallFile(path=relative, size=size, sha256=checksum))
         return files
-
-    def _reinstall_custom(
-        self,
-        record: InstallRecord,
-        *,
-        progress: Optional[Callable[[float, str], None]],
-        cancel_event: Optional[threading.Event],
-        target_folder: Optional[Path] = None,
-    ) -> VariantState:
-        if record.source == "local":
-            path = Path(record.installed_path)
-            if not path.exists():
-                raise BrokenVariantError(
-                    engine_id=record.engine_id,
-                    variant_id=record.variant_id,
-                    reason="local weights were moved or deleted",
-                )
-            return self._record_state(record)
-        pair = get_variant(record.variant_id)
-        size = pair[1].size_bytes if pair is not None else 0
-        engine = get_engine(record.engine_id)
-        return self._install_hf(
-            engine_id=record.engine_id,
-            variant_id=record.variant_id,
-            name=record.custom_name or record.variant_id,
-            repo_id=record.repo_id,
-            revision=record.revision or None,
-            patterns=tuple(record.download_patterns),
-            storage=record.storage,
-            source=record.source,
-            size_bytes=size,
-            manifest_version=engine.version if engine is not None else record.manifest_version,
-            progress=progress,
-            cancel_event=cancel_event,
-            token=None,
-            target_folder=target_folder,
-        )
 
     def move_variant(
         self,
@@ -1817,93 +1755,6 @@ class ModelStore:
             self._write_records()
         report["removed"] = True
         return report
-
-    def register_custom(
-        self,
-        *,
-        engine_id: str,
-        variant_id: str,
-        name: str,
-        source: str,
-        local_path: str = "",
-        repo_id: str = "",
-        capabilities: Iterable[str] = (),
-        size_bytes: int = 0,
-        revision: str = "",
-        download_patterns: Iterable[str] = (),
-    ) -> InstallRecord:
-        """Register a user-selected local folder/file or HF repo as a variant."""
-        engine = get_engine(engine_id)
-        if engine is None:
-            raise ValueError(f"Unknown engine: {engine_id}")
-        if source not in {"local", "huggingface"}:
-            raise ValueError("Custom weights must be a local folder or a Hugging Face repository.")
-        if source == "local":
-            path = Path(local_path).expanduser()
-            if not path.exists():
-                raise ValueError("The selected local weights path does not exist.")
-            if path.is_file():
-                if path.stat().st_size <= 0:
-                    raise ValueError("The selected weights file is empty.")
-                files = [InstallFile(path=path.name, size=path.stat().st_size, sha256=sha256_file(path))]
-            else:
-                files = []
-                total = 0
-                for child in _iter_files(path):
-                    size = child.stat().st_size
-                    total += size
-                    files.append(
-                        InstallFile(
-                            path=str(child.relative_to(path)),
-                            size=size,
-                            sha256="",
-                        )
-                    )
-                if not files:
-                    raise ValueError("The selected folder contains no weight files.")
-                size_bytes = total
-            installed_path = str(path.resolve())
-        else:
-            installed_path = ""
-            files = []
-            if not repo_id.strip():
-                raise ValueError("A Hugging Face repository id is required.")
-        now = self._clock()
-        record = InstallRecord(
-            engine_id=engine.id,
-            variant_id=variant_id,
-            installed_path=installed_path,
-            installed_at=now,
-            verified_at=now if source == "local" else 0.0,
-            files=files,
-            revision=str(revision or ""),
-            source=source,
-            custom=True,
-            custom_name=name.strip() or variant_id,
-            custom_capabilities=list(order_capabilities(capabilities)),
-            manifest_version=engine.version,
-            repo_id=repo_id.strip(),
-            download_patterns=list(download_patterns),
-            folder_root=str(self.models_dir),
-        )
-        with self._lock:
-            self._load_records()[variant_id] = record
-            self._write_records()
-        return record
-
-    def custom_variants(self) -> List[Tuple[str, str, str, List[str], str]]:
-        """Return ``(engine_id, variant_id, name, capabilities, source)`` entries."""
-        return [
-            (
-                record.engine_id,
-                record.variant_id,
-                record.custom_name or record.variant_id,
-                list(record.custom_capabilities),
-                record.source,
-            )
-            for record in self._load_records().values()
-            if record.custom
-        ]
 
     def _emit(self, payload: Dict[str, Any]) -> None:
         if self._event_sink is not None:

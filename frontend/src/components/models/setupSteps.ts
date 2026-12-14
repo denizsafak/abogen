@@ -138,10 +138,7 @@ export function findEngineActivityProgress(params: {
 }): EngineActivityProgress | null {
   const { engine, activityItems, variantId } = params;
   const activities = engineActivities(engine, activityItems);
-  let live = latestActivity(activities, INSTALL_ACTIVITY_KINDS, variantId);
-  if (!live && variantId) {
-    live = latestActivity(activities, INSTALL_ACTIVITY_KINDS);
-  }
+  const live = latestActivity(activities, INSTALL_ACTIVITY_KINDS, variantId);
   if (!live || !live.active) return null;
   const progress = Math.max(0, Math.min(1, live.progress ?? 0));
   const label = (live.subtitle || live.title || "Installing").trim();
@@ -435,8 +432,7 @@ export function computeSetupPlan(params: {
       ? engine.variants.find((variant) => variant.id === variantId)
       : undefined) ?? pickDefaultSetupVariant(engine);
 
-  const nonCustomVariants = engine.variants.filter((variant) => !variant.is_custom);
-  const hasChoice = nonCustomVariants.length > 1;
+  const hasChoice = engine.variants.length > 1;
 
   if (!selectedVariant) {
     return {

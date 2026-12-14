@@ -7,6 +7,7 @@ are persisted, through the designed voice and cloned voice domain modules.
 
 from __future__ import annotations
 
+import inspect
 import io
 import random
 import re
@@ -121,6 +122,72 @@ ANCHOR_PASSAGES: Dict[str, str] = {
 
 _takes: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 _takes_lock = threading.Lock()
+
+#: Cancel flags of take batches that are generating right now, keyed by engine
+#: id. Closing the studio modal or pressing Cancel must stop the active batch
+#: instead of letting a wedged worker drive the GPU until it times out.
+_active_takes: Dict[str, List[threading.Event]] = {}
+_active_takes_lock = threading.Lock()
+
+
+def _register_take_cancel(engine_id: str) -> threading.Event:
+    """Track one running take batch so it can be cancelled by engine id."""
+    event = threading.Event()
+    key = (engine_id or "").strip().lower()
+    with _active_takes_lock:
+        _active_takes.setdefault(key, []).append(event)
+    return event
+
+
+def _unregister_take_cancel(engine_id: str, event: threading.Event) -> None:
+    key = (engine_id or "").strip().lower()
+    with _active_takes_lock:
+        events = _active_takes.get(key)
+        if not events:
+            return
+        try:
+            events.remove(event)
+        except ValueError:
+            return
+        if not events:
+            _active_takes.pop(key, None)
+
+
+def cancel_designed_takes(engine_id: str = "") -> bool:
+    """Cancel running take generations and release their GPU worker.
+
+    Every matching cancel flag is set, and the residency manager force-unloads
+    the affected engine so a worker stuck inside a long generation is stopped
+    and its VRAM is freed immediately. Returns True when something was
+    cancelled.
+    """
+    target = (engine_id or "").strip().lower()
+    with _active_takes_lock:
+        keys = [
+            key
+            for key, events in _active_takes.items()
+            if events and (not target or key == target)
+        ]
+        events = [
+            event for key in keys for event in _active_takes.get(key, [])
+        ]
+    for event in events:
+        event.set()
+    cancelled = bool(events)
+    try:
+        from abogen.application.engines.residency import get_residency_manager
+
+        manager = get_residency_manager()
+        # Only the engines this cancel really concerns are force-unloaded: an
+        # unfiltered request must never stop an unrelated running conversion.
+        for key in keys or ([target] if target else []):
+            if manager.unload(engine_id=key, force=True):
+                cancelled = True
+    except Exception:
+        # Cancellation is best effort: a missing or closing manager must never
+        # turn a cancel request into an error.
+        pass
+    return cancelled
 
 
 def clear_take_cache() -> None:
@@ -242,6 +309,7 @@ def _generate_wav(
     variant_id: str,
     activity_registry: Any = None,
     max_seconds: float = 30.0,
+    cancel_event: Optional[threading.Event] = None,
 ) -> bytes:
     """Generate one take through the shared preview path.
 
@@ -250,19 +318,42 @@ def _generate_wav(
     """
     from abogen.application.voice_preview import generate_preview_wav
 
-    provider_params = {"instruct": instruct} if instruct else None
+    provider_params = (
+        {"instruct": instruct, "design": instruct}
+        if instruct
+        else {"design": "1"}
+    )
+    kwargs: Dict[str, Any] = {}
+    if cancel_event is not None and _accepts_cancel_event(generate_preview_wav):
+        # Forward the studio cancel flag when the preview path supports one, so
+        # an abandoned batch stops at the next engine checkpoint.
+        kwargs["cancel_event"] = cancel_event
     return generate_preview_wav(
         text=text,
-        voice_spec="default",
+        voice_spec="design:__draft__",
         language=_resolve_language(language),
         speed=float(speed or 1.0),
         use_gpu=bool(use_gpu),
         tts_provider=engine_id,
-        tts_model=_model_path(engine_id, variant_id),
+        tts_model=variant_id or _model_path(engine_id, variant_id),
         max_seconds=max_seconds,
         provider_params=provider_params,
         seed=seed,
         activity_registry=activity_registry,
+        **kwargs,
+    )
+
+
+def _accepts_cancel_event(func: Any) -> bool:
+    """True when a preview callable can take a ``cancel_event`` keyword."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    if "cancel_event" in parameters:
+        return True
+    return any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
     )
 
 
@@ -343,19 +434,36 @@ def generate_takes(
     )
 
     takes: List[Dict[str, Any]] = []
+    cancel_event = _register_take_cancel(engine.id)
+    cancelled = False
     try:
         for seed in seed_list:
-            wav_bytes = _generate_wav(
-                engine_id=engine.id,
-                instruct=clean_instruct,
-                text=clean_text,
-                language=language,
-                speed=speed,
-                use_gpu=use_gpu,
-                seed=seed,
-                variant_id=use_variant_id,
-                activity_registry=activity_registry,
-            )
+            if cancel_event.is_set():
+                cancelled = True
+                break
+            try:
+                wav_bytes = _generate_wav(
+                    engine_id=engine.id,
+                    instruct=clean_instruct,
+                    text=clean_text,
+                    language=language,
+                    speed=speed,
+                    use_gpu=use_gpu,
+                    seed=seed,
+                    variant_id=use_variant_id,
+                    activity_registry=activity_registry,
+                    cancel_event=cancel_event,
+                )
+            except Exception:
+                # A cancelled batch stops quietly: the worker was stopped on
+                # purpose, so its error is not a user-visible failure.
+                if cancel_event.is_set():
+                    cancelled = True
+                    break
+                raise
+            if cancel_event.is_set():
+                cancelled = True
+                break
             take_id = uuid.uuid4().hex
             duration = _wav_duration(wav_bytes)
             _store_take(
@@ -383,6 +491,11 @@ def generate_takes(
     except Exception as exc:
         _activity_finish(activity_registry, activity_id, error=str(exc)[:300])
         raise
+    finally:
+        _unregister_take_cancel(engine.id, cancel_event)
+    if cancelled:
+        _activity_finish(activity_registry, activity_id, error="Takes cancelled")
+        return takes
     _activity_finish(activity_registry, activity_id)
     return takes
 
@@ -718,6 +831,7 @@ def upgrade_designed_voice_anchor(
 __all__ = [
     "ANCHOR_PASSAGES",
     "MAX_CACHED_TAKES",
+    "cancel_designed_takes",
     "check_anchor_quality",
     "clear_take_cache",
     "generate_takes",

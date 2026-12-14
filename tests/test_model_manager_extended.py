@@ -422,9 +422,9 @@ def test_model_manager_delete_kokoro_weights_manually(tmp_path, monkeypatch) -> 
     assert not (hf_cache / "models--hexgrad--Kokoro-82M").exists()
 
 
-def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, monkeypatch) -> None:
-    from pathlib import Path
+def test_curated_multi_variants_and_active_switching(tmp_path, monkeypatch) -> None:
     from abogen.application.model_manager import all_catalog_specs, resolve_model_target
+    from abogen.application.engines.model_store import VariantState
     from abogen.tts_plugin.host_context import HostContext
     from abogen.tts_plugin.types import EngineConfig
 
@@ -432,20 +432,10 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
     hf_cache = tmp_path / "hf_cache"
     monkeypatch.setenv("HF_HOME", str(models_dir))
     monkeypatch.setenv("HF_HUB_CACHE", str(hf_cache))
-    monkeypatch.setenv("ABOGEN_CUSTOM_MODELS_PATH", str(tmp_path / "custom_models.json"))
-
-    # Drop-in data-only manifest under <models_dir>/custom/my-qwen/model.json
-    drop_dir = models_dir / "custom" / "my-qwen"
-    drop_dir.mkdir(parents=True)
-    (drop_dir / "weights.safetensors").write_bytes(b"weights")
-    (drop_dir / "model.json").write_text(
-        '{"engine_id": "qwen3_tts", "name": "Drop-In Qwen3", "local_path": "weights.safetensors"}',
-        encoding="utf-8",
-    )
 
     spec_ids = {s.id for s in all_catalog_specs()}
     assert {
-        "qwen3-tts-0.6b-customvoice",
+        "qwen3-tts-1.7b-customvoice",
         "qwen3-tts-1.7b-voicedesign",
         "qwen3-tts-1.7b-base",
         "chatterbox-multilingual",
@@ -454,9 +444,10 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
         "kitten-tts-micro-0.8",
         "kitten-tts-nano-0.8",
     }.issubset(spec_ids)
-    assert "custom-qwen3_tts-my-qwen" in spec_ids
+    # The catalogue only exposes curated variants; user-registered weights are gone.
+    assert not any(spec_id.startswith("custom-") for spec_id in spec_ids)
 
-    # Target resolution handles variants, gguf filenames, and local files cleanly
+    # Target resolution handles curated variants and repo ids cleanly
     assert resolve_model_target("qwen3_tts", "qwen3-tts-1.7b-voicedesign") == (
         "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
         None,
@@ -468,10 +459,6 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
     assert resolve_model_target("breeze_tts_2", "breeze-tts-2") == (
         "BreezeBlue/breeze-tts-2",
         None,
-    )
-    assert resolve_model_target("qwen3_tts", "custom-qwen3_tts-my-qwen") == (
-        str((drop_dir / "weights.safetensors").resolve()),
-        (drop_dir / "weights.safetensors").resolve(),
     )
 
     # Deleting a dedicated HF repo removes the cached snapshot.
@@ -492,80 +479,60 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
     from plugins.omnivoice import create_engine as omni_factory
     from plugins.voxcpm import create_engine as vox_factory
 
-    assert qwen_factory(ctx, None, EngineConfig(device="cpu", model="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")).model_id == "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+    assert qwen_factory(ctx, None, EngineConfig(device="cpu", model="Qwen/Qwen3-TTS-12Hz-1.7B-Base")).model_id == "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
     assert chat_factory(ctx, None, EngineConfig(device="cpu", model="chatterbox-multilingual")).variant == "chatterbox-multilingual"
     assert breeze_factory(ctx, None, EngineConfig(device="cpu", model="BreezeBlue/breeze-tts-2")).model_id == "BreezeBlue/breeze-tts-2"
     assert kitten_factory(ctx, None, EngineConfig(device="cpu", model="KittenML/kitten-tts-nano-0.8")).model_id == "KittenML/kitten-tts-nano-0.8"
     assert omni_factory(ctx, None, EngineConfig(device="cpu", model="custom/omni")).model_id == "custom/omni"
     assert vox_factory(ctx, None, EngineConfig(device="cpu", model="custom/vox")).model_id == "custom/vox"
 
-    # HTTP routes for custom weights (HF + local) and active engine model selection
-    local_weights = tmp_path / "uploads" / "custom_lora.safetensors"
+    # HTTP route for active engine model selection
     runtime, backing = _make_runtime(tmp_path)
-    local_weights.write_bytes(b"local-lora")
+    chosen = "qwen3-tts-1.7b-voicedesign"
+    monkeypatch.setattr(
+        runtime.engine_service.store,
+        "state_for",
+        lambda engine, variant: VariantState(
+            engine_id=engine.id,
+            variant_id=variant.id,
+            state="installed",
+            installed=True,
+            installed_path=str(tmp_path),
+        ),
+    )
     app = create_api_app(runtime, static_dir=tmp_path / "no_static")
     try:
         with TestClient(app) as client:
             headers = {"X-Abogen-Client": "1"}
-
-            # Reject bad repo format
-            bad_hf = client.post(
-                "/api/models/custom",
-                headers=headers,
-                json={"engine_id": "qwen3_tts", "name": "Bad Repo", "source": "huggingface", "repo_id": "invalid"},
-            )
-            assert bad_hf.status_code == 400
-
-            # Register custom HF repo
-            good_hf = client.post(
-                "/api/models/custom",
-                headers=headers,
-                json={
-                    "engine_id": "qwen3_tts",
-                    "name": "Community Qwen3",
-                    "source": "huggingface",
-                    "repo_id": "user/qwen3-community-finetune",
-                    "filename": "model.safetensors",
-                },
-            )
-            assert good_hf.status_code == 201
-            hf_id = good_hf.json()["model"]["id"]
-
-            # Register custom local weights file
-            good_local = client.post(
-                "/api/models/custom",
-                headers=headers,
-                json={
-                    "engine_id": "qwen3_tts",
-                    "name": "Local LoRA Weights",
-                    "source": "local",
-                    "local_path": str(local_weights),
-                },
-            )
-            assert good_local.status_code == 201
-            local_id = good_local.json()["model"]["id"]
-
-            # Activate local weights on qwen3_tts
             act = client.put(
                 "/api/models/engines/qwen3_tts/active",
                 headers=headers,
-                json={"model_id": local_id},
+                json={"model_id": chosen},
             )
             assert act.status_code == 200
-            assert act.json()["active_models"]["qwen3_tts"] == local_id
-            assert backing["engine_models"]["qwen3_tts"] == local_id
+            assert act.json()["active_models"]["qwen3_tts"] == chosen
+            assert backing["engine_models"]["qwen3_tts"] == chosen
 
             cat = client.get("/api/models/catalog").json()
-            assert cat["active_models"]["qwen3_tts"] == local_id
-            assert any(m["id"] == local_id and m["installed"] is True for m in cat["models"])
+            assert cat["active_models"]["qwen3_tts"] == chosen
+            assert any(
+                model["id"] == chosen and model["installed"] is True
+                for model in cat["models"]
+            )
 
-            # Removing custom local model unregisters without deleting user's file on disk
-            del_local = client.delete(f"/api/models/custom/{local_id}", headers=headers)
-            assert del_local.status_code == 200
-            assert local_weights.is_file()
-            assert "qwen3_tts" not in backing.get("engine_models", {})
-
-            assert client.delete(f"/api/models/custom/{hf_id}", headers=headers).status_code == 200
+            # The removed custom weights endpoints no longer exist.
+            assert (
+                client.post(
+                    "/api/models/custom", headers=headers, json={}
+                ).status_code
+                == 405
+            )
+            assert (
+                client.delete(
+                    f"/api/models/custom/{chosen}", headers=headers
+                ).status_code
+                in {404, 405}
+            )
     finally:
         runtime.close()
 

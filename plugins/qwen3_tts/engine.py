@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -79,6 +80,59 @@ def _accepts_keyword(func: Any, name: str) -> bool:
     )
 
 
+def _dtype_name(dtype: Any) -> str:
+    """Human readable name for a torch dtype (``float16``, ``bfloat16``, ...)."""
+    if dtype is None:
+        return ""
+    return str(dtype).replace("torch.", "").strip()
+
+
+def _model_dtype_name(model: Any) -> str:
+    """Best known dtype of a loaded model, or ``""`` when it cannot be read."""
+    try:
+        for _, parameter in model.named_parameters():
+            return _dtype_name(getattr(parameter, "dtype", None))
+    except Exception:
+        return ""
+    return ""
+
+
+def _cuda_dtype() -> Any:
+    """Pick a half-precision CUDA dtype.
+
+    ``float32`` is never used on CUDA: a 1.7B autoregressive model in float32
+    both exceeds a 6 GB card and generates far slower than the 300 s budget.
+    """
+    try:
+        import torch
+
+        if torch.cuda.is_bf16_supported():
+            return torch.bfloat16
+        return torch.float16
+    except Exception:
+        return None
+
+
+def _max_new_tokens_cap(text: str, parameters: Any) -> int:
+    """Bound the number of generated audio tokens for one synthesis.
+
+    An autoregressive TTS run without a cap can loop for minutes on a short
+    sentence. The cap grows with the text but always stays inside a small,
+    safe window.
+    """
+    explicit = None
+    try:
+        explicit = parameters.get("max_new_tokens")
+    except Exception:
+        explicit = None
+    if explicit is not None:
+        try:
+            return max(1, int(explicit))
+        except (TypeError, ValueError):
+            pass
+    return min(2048, max(256, len(text or "") * 18))
+
+
 def _dispose_qwen_runtime(runtime: Any) -> None:
     """Drop a released runtime's model references and free CUDA memory."""
     model = getattr(runtime, "model", None)
@@ -123,6 +177,7 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
         )
     target = _resolve_device(device)
     is_local = Path(model_path).expanduser().exists()
+    cuda_dtype: Any = None
     try:
         from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
@@ -132,13 +187,11 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
             "low_cpu_mem_usage": True,
         }
         if target.startswith("cuda"):
-            try:
-                import torch
-
-                if torch.cuda.is_bf16_supported():
-                    kwargs["dtype"] = torch.bfloat16
-            except Exception:
-                pass
+            # Never float32 on CUDA: bfloat16 when the card supports it, else
+            # float16, so the 1.7B model fits a 6 GB GPU and keeps generating.
+            cuda_dtype = _cuda_dtype()
+            if cuda_dtype is not None:
+                kwargs["dtype"] = cuda_dtype
         if not _accepts_keyword(Qwen3TTSModel.from_pretrained, "low_cpu_mem_usage"):
             kwargs.pop("low_cpu_mem_usage", None)
         try:
@@ -166,6 +219,12 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
                 runtime.device = getattr(model, "device", None) or torch.device(target)
             except Exception:
                 runtime.device = target
+        dtype_label = _model_dtype_name(model) or _dtype_name(cuda_dtype) or "auto"
+        print(
+            f"[qwen3_tts] Loaded on {target} (dtype={dtype_label})",
+            file=sys.stderr,
+            flush=True,
+        )
         return runtime
     except ModelLoadError:
         raise
@@ -283,6 +342,15 @@ class Qwen3TTSEngine(OptionalLocalEngine):
             extra["temperature"] = float(parameters["temperature"])
         if parameters.get("top_p") is not None:
             extra["top_p"] = float(parameters["top_p"])
+        max_new_tokens = _max_new_tokens_cap(text, parameters)
+
+        def _call_kwargs(method: Any) -> dict[str, Any]:
+            """Per-method kwargs, adding the generation cap when supported."""
+            kwargs = dict(extra)
+            if _accepts_keyword(method, "max_new_tokens"):
+                kwargs["max_new_tokens"] = max_new_tokens
+            return kwargs
+
         if clone_wav is not None:
             if not clone_transcript:
                 raise InvalidInputError(
@@ -294,7 +362,7 @@ class Qwen3TTSEngine(OptionalLocalEngine):
                     text=text,
                     language=qwen_lang,
                     voice_clone_prompt=prompt,
-                    **extra,
+                    **_call_kwargs(runtime.generate_voice_clone),
                 )
             else:
                 wavs, sr = runtime.generate_voice_clone(
@@ -302,24 +370,26 @@ class Qwen3TTSEngine(OptionalLocalEngine):
                     language=qwen_lang,
                     ref_audio=str(clone_wav),
                     ref_text=clone_transcript,
-                    **extra,
+                    **_call_kwargs(runtime.generate_voice_clone),
                 )
         elif voice_key.lower().startswith("design:") and callable(getattr(runtime, "generate_voice_design", None)):
-            wavs, sr = runtime.generate_voice_design(
+            design = runtime.generate_voice_design
+            wavs, sr = design(
                 text=text,
                 language=qwen_lang,
                 instruct=instruct or "Warm, clear audiobook narrator.",
-                **extra,
+                **_call_kwargs(design),
             )
         else:
             valid = {v.id for v in QWEN3_VOICES}
             speaker = voice_key if voice_key in valid else self.default_voice
-            wavs, sr = runtime.generate_custom_voice(
+            custom = runtime.generate_custom_voice
+            wavs, sr = custom(
                 text=text,
                 language=qwen_lang,
                 speaker=speaker,
                 instruct=instruct,
-                **extra,
+                **_call_kwargs(custom),
             )
         audio = wavs[0] if isinstance(wavs, (list, tuple)) else wavs
         return np.asarray(audio, dtype=np.float32), int(sr or QWEN3_SAMPLE_RATE)

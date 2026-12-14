@@ -368,6 +368,11 @@ class WorkerState:
         self.unload()
 
         _progress(stream, request_id, "loading_weights", 0.1)
+        print(
+            f"[{engine_id}] Loading {variant_id or model_path} on {device}...",
+            file=sys.stderr,
+            flush=True,
+        )
         module = importlib.import_module(f"plugins.{engine_id}")
         from abogen.tts_plugin.host_context import HostContext
         from abogen.tts_plugin.types import EngineConfig
@@ -396,6 +401,12 @@ class WorkerState:
         self.device = device
         self.language = language
         _progress(stream, request_id, "loading_weights", 1.0)
+        print(
+            f"[{engine_id}] Loaded {variant_id or model_path} on {device} "
+            f"(pid={os.getpid()})",
+            file=sys.stderr,
+            flush=True,
+        )
         return {
             "ok": True,
             "loaded": True,

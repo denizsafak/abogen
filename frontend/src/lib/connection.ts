@@ -100,7 +100,7 @@ async function probeOne(
  */
 export async function probeBackend(options: ProbeOptions = {}): Promise<ProbeOutcome> {
   const fetchFn = options.fetchFn ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 3000;
+  const timeoutMs = options.timeoutMs ?? 8000;
 
   const health = await probeOne(fetchFn, "/api/health", timeoutMs);
   if (health.kind !== "ok") return health;

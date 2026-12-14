@@ -152,3 +152,249 @@ def test_design_schema_reports_seed_and_anchor_support_per_engine() -> None:
     assert breeze["supports_seed"] is True
     assert breeze["supports_reference_anchor"] is True
     assert breeze["anchor_variant_id"] == "breeze-tts-2"
+
+
+def test_voice_design_generate_wav_routes_to_voice_design_not_preset(monkeypatch) -> None:
+    """Draft voice design takes must route to voice_design weights, never preset_voices."""
+    from abogen.application import voice_design_service, voice_preview
+
+    captured: dict = {}
+
+    def fake_preview(**kwargs):
+        captured.update(kwargs)
+        return b"RIFFfakewav"
+
+    monkeypatch.setattr(voice_preview, "generate_preview_wav", fake_preview)
+
+    out = voice_design_service._generate_wav(
+        engine_id="qwen3_tts",
+        instruct="Warm low-pitched British narrator",
+        text="Hello world.",
+        language="en-US",
+        speed=1.0,
+        use_gpu=False,
+        seed=42,
+        variant_id="qwen3-tts-1.7b-voicedesign",
+    )
+    assert out == b"RIFFfakewav"
+    assert captured["voice_spec"] == "design:__draft__"
+    assert captured["tts_model"] == "qwen3-tts-1.7b-voicedesign"
+    assert captured["provider_params"]["instruct"] == "Warm low-pitched British narrator"
+    assert captured["provider_params"]["design"] == "Warm low-pitched British narrator"
+
+
+def test_qwen_draft_design_voice_calls_generate_voice_design() -> None:
+    """OptionalLocalSession accepts design:__draft__ without looking up a saved record."""
+    import numpy as np
+
+    from abogen.tts_plugin.types import AudioFormat, ParameterValues, SynthesisRequest, VoiceSelection
+    from plugins.qwen3_tts.engine import Qwen3TTSEngine
+
+    calls: list[tuple[str, dict]] = []
+
+    class FakeDesignRuntime:
+        def generate_voice_design(self, **kwargs):
+            calls.append(("design", kwargs))
+            return [np.zeros(2400, dtype=np.float32)], 24000
+
+        def generate_custom_voice(self, **kwargs):
+            calls.append(("custom", kwargs))
+            return [np.zeros(2400, dtype=np.float32)], 24000
+
+    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakeDesignRuntime)
+    session = engine.createSession()
+    result = session.synthesize(
+        SynthesisRequest(
+            text="Testing voice design.",
+            voice=VoiceSelection(source="design", key="design:__draft__"),
+            format=AudioFormat(mime="audio/wav", extension="wav"),
+            parameters=ParameterValues(
+                values={
+                    "instruct": "Warm calm narrator",
+                    "design": "Warm calm narrator",
+                    "language": "en-US",
+                }
+            ),
+        )
+    )
+    assert result.data
+    assert len(calls) == 1
+    assert calls[0][0] == "design"
+    assert calls[0][1]["instruct"] == "Warm calm narrator"
+
+
+
+def test_qwen_generation_passes_a_max_new_tokens_cap() -> None:
+    """A short sample sentence can never generate for minutes unbounded."""
+    from abogen.tts_plugin.types import (
+        AudioFormat,
+        ParameterValues,
+        SynthesisRequest,
+        VoiceSelection,
+    )
+    from plugins.qwen3_tts.engine import Qwen3TTSEngine
+
+    seen: list[dict] = []
+
+    class FakeCapableRuntime:
+        def generate_custom_voice(self, **kwargs):
+            seen.append(kwargs)
+            return [np.zeros(2400, dtype=np.float32)], 24000
+
+    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakeCapableRuntime)
+    session = engine.createSession()
+    text = "A short demo line."
+    session.synthesize(
+        SynthesisRequest(
+            text=text,
+            voice=VoiceSelection(source="preset", key="Vivian"),
+            format=AudioFormat(mime="audio/wav", extension="wav"),
+            parameters=ParameterValues(values={"language": "en-US"}),
+        )
+    )
+
+    assert len(seen) == 1
+    assert seen[0]["max_new_tokens"] == min(2048, max(256, len(text) * 18))
+
+
+def test_qwen_generation_keeps_an_explicit_max_new_tokens() -> None:
+    from abogen.tts_plugin.types import (
+        AudioFormat,
+        ParameterValues,
+        SynthesisRequest,
+        VoiceSelection,
+    )
+    from plugins.qwen3_tts.engine import Qwen3TTSEngine
+
+    seen: list[dict] = []
+
+    class FakeCapableRuntime:
+        def generate_custom_voice(self, **kwargs):
+            seen.append(kwargs)
+            return [np.zeros(2400, dtype=np.float32)], 24000
+
+    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakeCapableRuntime)
+    session = engine.createSession()
+    session.synthesize(
+        SynthesisRequest(
+            text="Hello there.",
+            voice=VoiceSelection(source="preset", key="Vivian"),
+            format=AudioFormat(mime="audio/wav", extension="wav"),
+            parameters=ParameterValues(
+                values={"language": "en-US", "max_new_tokens": 777}
+            ),
+        )
+    )
+
+    assert seen[0]["max_new_tokens"] == 777
+
+
+def test_qwen_generation_skips_the_cap_when_unsupported() -> None:
+    """Runtimes whose method has no such keyword must not receive it."""
+    from abogen.tts_plugin.types import (
+        AudioFormat,
+        ParameterValues,
+        SynthesisRequest,
+        VoiceSelection,
+    )
+    from plugins.qwen3_tts.engine import Qwen3TTSEngine
+
+    seen: list[dict] = []
+
+    class FakePlainRuntime:
+        def generate_custom_voice(self, *, text, language, speaker, instruct):
+            seen.append(
+                {
+                    "text": text,
+                    "language": language,
+                    "speaker": speaker,
+                    "instruct": instruct,
+                }
+            )
+            return [np.zeros(2400, dtype=np.float32)], 24000
+
+    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakePlainRuntime)
+    session = engine.createSession()
+    session.synthesize(
+        SynthesisRequest(
+            text="Hello there.",
+            voice=VoiceSelection(source="preset", key="Vivian"),
+            format=AudioFormat(mime="audio/wav", extension="wav"),
+            parameters=ParameterValues(values={"language": "en-US"}),
+        )
+    )
+
+    assert len(seen) == 1
+    assert "max_new_tokens" not in seen[0]
+
+
+def test_generate_takes_stops_after_cancellation(monkeypatch) -> None:
+    """Closing the studio cancels the batch instead of generating every take."""
+    import threading
+
+    from abogen.application import voice_design_service as service
+    from abogen.application.engines import residency as residency_module
+
+    unloads: list[tuple[str, bool]] = []
+
+    class _Manager:
+        def unload(self, engine_id=None, variant_id=None, *, force: bool = False):
+            unloads.append((engine_id or "", force))
+            return 1
+
+    monkeypatch.setattr(
+        residency_module, "get_residency_manager", lambda: _Manager()
+    )
+    service.clear_take_cache()
+    generated: list[int] = []
+
+    def _fake_generate(**kwargs):
+        generated.append(kwargs["seed"])
+        assert isinstance(kwargs["cancel_event"], threading.Event)
+        # Simulate the user closing the modal while the first take runs.
+        assert service.cancel_designed_takes("qwen3_tts") is True
+        return _wav_bytes(seconds=1.0)
+
+    monkeypatch.setattr(service, "_generate_wav", _fake_generate)
+
+    takes = service.generate_takes(
+        "qwen3_tts",
+        "Warm calm narrator",
+        "Hello there.",
+        count=3,
+        use_gpu=False,
+    )
+
+    assert takes == []
+    assert generated == generated[:1]
+    assert unloads == [("qwen3_tts", True)]
+    # The finished batch must not stay registered as active.
+    assert service._active_takes == {}
+
+
+def test_generate_takes_registers_and_releases_the_cancel_flag(monkeypatch) -> None:
+    import threading
+
+    from abogen.application import voice_design_service as service
+
+    seen: list[threading.Event] = []
+
+    def _fake_generate(**kwargs):
+        seen.append(kwargs["cancel_event"])
+        return _wav_bytes(seconds=1.0)
+
+    monkeypatch.setattr(service, "_generate_wav", _fake_generate)
+
+    takes = service.generate_takes(
+        "qwen3_tts",
+        "Warm calm narrator",
+        "Hello there.",
+        count=2,
+        seeds=[1, 2],
+        use_gpu=False,
+    )
+
+    assert len(takes) == 2
+    assert len(seen) == 2
+    assert all(not event.is_set() for event in seen)
+    assert service._active_takes == {}

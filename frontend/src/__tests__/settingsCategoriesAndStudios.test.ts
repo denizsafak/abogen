@@ -99,7 +99,7 @@ test("model voice cloner and designer are model-fixed studio surfaces", () => {
   assert.ok(tags.includes('endsWith("/")'), "typing / opens the attribute list");
 });
 
-test("capabilities always list voice cloning, voice design, then preset voices", () => {
+test("capabilities keep their order and hardware chips name the runtime", () => {
   const list = readSrc("components/models/CapabilityList.tsx");
   const order = ["voice_cloning", "voice_design", "preset_voices"];
   let cursor = -1;
@@ -119,9 +119,17 @@ test("capabilities always list voice cloning, voice design, then preset voices",
     "engine details use the shared canonical pair order",
   );
 
-  const custom = readSrc("components/models/CustomWeightsModal.tsx");
-  const preset = custom.indexOf('preset_voices: "Preset voices"');
-  const cloning = custom.indexOf('voice_cloning: "Voice cloning"');
-  const design = custom.indexOf('voice_design: "Voice design"');
-  assert.ok(cloning < design && design < preset, "custom weight labels follow the same order");
+  const chip = readSrc("components/models/DeviceChip.tsx");
+  for (const label of ["CUDA", "AMD ROCm", "Intel XPU", "Apple MPS", "CPU"]) {
+    assert.ok(chip.includes(`"${label}"`), `DeviceChip formats ${label}`);
+  }
+  assert.equal(chip.includes("<svg"), false, "no trademarked brand SVG logos");
+  assert.ok(chip.includes("lucide-react"), "uses MIT-licensed Lucide icons");
+  assert.ok(chip.includes("title={routing.reason || label}"), "hovering explains the hardware route");
+  assert.ok(
+    chip.includes("inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--c-ink-3)]"),
+    "matches CapabilityList plain inline style without container or background",
+  );
+  assert.ok(chip.includes('status === "cpu_fallback"'), "fallback routes get a warning icon tint");
+  assert.ok(chip.includes('status === "unavailable"'), "unavailable routes get a danger icon tint");
 });

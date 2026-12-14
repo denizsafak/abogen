@@ -96,7 +96,7 @@ test("TagPromptInput supports choices-only mode, exclusive groups, an anchored p
   assert.ok(source.includes("{surpriseLabel}"), "the button renders the surprise label");
 });
 
-test("ModelVoiceDesignerModal shows takes, save and use, and saved take history", () => {
+test("ModelVoiceDesignerModal shows takes, save and use, saved take history, and cancels on close", () => {
   const source = readSrc("components/voices/ModelVoiceDesignerModal.tsx");
 
   assert.ok(source.includes('role="listbox"'), "takes are an accessible listbox");
@@ -106,12 +106,58 @@ test("ModelVoiceDesignerModal shows takes, save and use, and saved take history"
   assert.ok(source.includes("seed {take.seed}"), "each row shows its seed");
   assert.ok(source.includes("Saved takes"), "saved take history is shown");
   assert.ok(source.includes("handleSave"), "the voice is saved through one handler");
-  assert.ok(source.includes('"Save & use"'), "the primary action saves and uses the voice");
+  assert.ok(source.includes('"Save & use"'), "the footer offers save and use when allowed");
+  assert.ok(source.includes("Save voice"), "the footer offers a plain Save voice action");
   assert.ok(source.includes("duplicateDesignedVoice") === false, "duplication lives on the catalog rows");
+
+  // The new studio is two columns, not a scrolling three-step wizard.
+  assert.ok(source.includes('maxWidth="max-w-3xl"'), "the studio is a wide modal");
+  assert.ok(
+    source.includes("md:grid-cols-2"),
+    "setup and preview sit in two columns",
+  );
+  assert.equal(source.includes("DESIGN_STEPS"), false, "the step wizard is removed");
+
+  // Cancel and closing abort the request and stop the backend worker.
+  assert.ok(source.includes("abortControllerRef.current?.abort()"), "close aborts the request");
+  assert.ok(source.includes("api.cancelDesignedTakes"), "the worker cancel endpoint is called");
+  assert.ok(source.includes("generating ? ("), "Generate switches to Cancel while generating");
+  assert.ok(source.includes('variant="secondary"'), "the Cancel action uses the secondary button");
+  assert.ok(
+    source.includes("controller.signal.aborted || isAbortError(err)"),
+    "aborts do not surface a failure toast",
+  );
 
   assert.ok(
     !/Kokoro/i.test(source),
     "the designer never reuses the Kokoro mixer shell",
+  );
+});
+
+test("AppShell shows loaded models and GPU memory with a direct unload action", () => {
+  const shell = readSrc("components/layout/AppShell.tsx");
+
+  assert.ok(
+    shell.includes('queryKey: ["models-memory"]'),
+    "the sidebar shares the Models page memory query key",
+  );
+  assert.ok(shell.includes("staleTime: 5_000"), "memory reads stay fresh briefly");
+  assert.ok(shell.includes("refetchInterval: 10_000"), "memory refreshes on a calm interval");
+  assert.ok(shell.includes("loaded_models"), "loaded models come from memory status");
+  assert.ok(shell.includes("GPU memory"), "the panel names GPU memory");
+  assert.ok(shell.includes("handleSidebarUnload"), "the panel has a direct unload handler");
+  assert.ok(shell.includes("force: true"), "sidebar unload forces the model off");
+  assert.ok(
+    shell.includes('api.unloadModel({'),
+    "the sidebar calls the shared unload endpoint",
+  );
+  assert.ok(
+    shell.includes("toastSuccess(\"Model unloaded.\")"),
+    "a real unload toasts success",
+  );
+  assert.ok(
+    shell.includes("loadedCount > 0"),
+    "the panel only renders when something is loaded",
   );
 });
 
@@ -232,6 +278,15 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
   assert.ok(source.includes("gpu_used_by_abogen_bytes"), "used GPU memory is shown");
   assert.ok(source.includes("gpu_holders"), "active GPU holders are displayed");
   assert.ok(source.includes("loaded_models"), "loaded models can be unloaded from the popover");
+  assert.ok(source.includes("force: true"), "unload forces the model out of memory");
+  assert.ok(
+    source.includes('queryClient.invalidateQueries({ queryKey: ["models-memory"] })'),
+    "unloading invalidates the shared memory query immediately",
+  );
+  assert.ok(
+    source.includes('"No loaded model was found to unload."'),
+    "an empty unload does not claim success",
+  );
 
   assert.ok(
     source.includes('ariaLabel="Hugging Face access"'),
@@ -313,9 +368,14 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
   );
 
   const engineDialog = readSrc("components/models/EngineDialog.tsx");
-  assert.ok(
+  assert.equal(
     engineDialog.includes("Add weights"),
-    "Add weights lives inside each engine's variant list in EngineDialog",
+    false,
+    "custom weights are removed from EngineDialog",
+  );
+  assert.ok(
+    engineDialog.includes("DeviceChip"),
+    "EngineDialog names the hardware route with the shared chip",
   );
   const foldersCategory = readSrc("pages/settings/FoldersCategory.tsx");
   assert.ok(
@@ -337,9 +397,5 @@ test("EngineDialog uses a simple variant list without radio wizard steps or chec
   assert.ok(
     source.includes("onLicenseRequired"),
     "license acceptance is delegated to a separate modal after Install",
-  );
-  assert.ok(
-    source.includes("onClose()"),
-    "dialog closes when starting an installation",
   );
 });

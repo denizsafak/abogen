@@ -371,7 +371,6 @@ class _PendingInstall:
 
     variant_id: str
     activity_id: str
-    custom: bool = False
     target_folder: Optional[str] = None
 
 
@@ -671,7 +670,6 @@ class EngineService:
             variants: List[Dict[str, Any]] = []
             for variant in engine.variants:
                 state = self.store.state_for(engine, variant)
-                record = self.store.get_record(variant.id)
                 installed = bool(state.installed)
                 runtime_required = self._runtime_required(engine)
                 runtime_ready = runtime_status.installed or not runtime_required
@@ -694,16 +692,8 @@ class EngineService:
                         "verified_at": state.verified_at,
                         "legacy": state.legacy,
                         "storage_folder": state.storage_folder,
-                        "is_custom": bool(state.custom or (record and record.custom)),
-                        "custom_name": (record.custom_name if record else "") or "",
-                        "source": (record.source if record is not None else variant.source),
-                        "local_path": (
-                            record.installed_path
-                            if record is not None and record.source == "local"
-                            else ""
-                        ),
+                        "source": variant.source,
                         "is_default": variant.is_default,
-                        "is_manifest": not bool(state.custom or (record and record.custom)),
                         "supports_cloning": "voice_cloning" in variant.capabilities,
                         "capability_labels": [
                             CAPABILITY_LABELS.get(capability, capability)
@@ -724,60 +714,6 @@ class EngineService:
                         "compatibility_reasons": list(compatibility.reasons),
                         "compatibility_warnings": list(compatibility.warnings),
                         "active": active_models.get(engine.id) == variant.id,
-                    }
-                )
-                variants.append(item)
-                flat.append(item)
-
-            known_ids = {item["id"] for item in variants}
-            for record in self.store.list_records():
-                if record.engine_id != engine.id or record.variant_id in known_ids:
-                    continue
-                state = self.store.state_for_record(record)
-                template = engine.variant(record.variant_id) or self._default_variant_template(engine)
-                if template is None:
-                    continue
-                capabilities = order_capabilities(
-                    record.custom_capabilities or template.capabilities
-                )
-                item = template.to_dict()
-                item.update(
-                    {
-                        "id": record.variant_id,
-                        "name": record.custom_name or record.variant_id,
-                        "description": "Custom weights registered by you.",
-                        "capabilities": list(capabilities),
-                        "capability_labels": [
-                            CAPABILITY_LABELS.get(capability, capability)
-                            for capability in capabilities
-                        ],
-                        "engine_id": engine.id,
-                        "engine_name": engine.name,
-                        "state": state.state,
-                        "installed": bool(state.installed),
-                        "ready": bool(state.installed and runtime_status.installed),
-                        "broken_reason": state.broken_reason,
-                        "size_on_disk": state.size_on_disk,
-                        "size_on_disk_label": format_size_bytes(state.size_on_disk),
-                        "installed_at": state.installed_at,
-                        "verified_at": state.verified_at,
-                        "legacy": state.legacy,
-                        "storage_folder": state.storage_folder,
-                        "is_custom": True,
-                        "custom_name": record.custom_name,
-                        "source": record.source,
-                        "local_path": record.installed_path if record.source == "local" else "",
-                        "is_default": False,
-                        "is_manifest": False,
-                        "supports_cloning": "voice_cloning" in capabilities,
-                        "runtime_required": runtime_required,
-                        "runtime_installed": runtime_status.installed,
-                        "runtime_state": runtime_status.state,
-                        "dependency_installed": runtime_status.installed or not runtime_required,
-                        "compatible": compatibility.compatible,
-                        "compatibility_reasons": list(compatibility.reasons),
-                        "compatibility_warnings": list(compatibility.warnings),
-                        "active": active_models.get(engine.id) == record.variant_id,
                     }
                 )
                 variants.append(item)
@@ -862,13 +798,6 @@ class EngineService:
             or runtime.modules
             or runtime.requirements_files
         )
-
-    @staticmethod
-    def _default_variant_template(engine: EngineManifest) -> Optional[VariantManifest]:
-        for variant in engine.variants:
-            if variant.is_default:
-                return variant
-        return engine.variants[0] if engine.variants else None
 
     @staticmethod
     def _default_active_id(engine: EngineManifest, variants: List[Dict[str, Any]]) -> str:
@@ -1000,85 +929,12 @@ class EngineService:
         folder = str(target_folder).strip() if target_folder else ""
         pair = get_variant(variant_id)
         if pair is None:
-            record = self.store.get_record(variant_id)
-            if record is None:
-                return {
-                    "started": False,
-                    "message": f"Unknown model variant: {variant_id}",
-                }
-            engine = get_engine(record.engine_id)
-            if engine is None:
-                return {
-                    "started": False,
-                    "message": f"Unknown engine for custom weights: {record.engine_id}",
-                }
-            variant = engine.variant(variant_id)
-            if variant is None:
-                return self._start_custom_install(engine, record, folder)
+            return {
+                "started": False,
+                "message": f"Unknown model variant: {variant_id}",
+            }
         engine, variant = pair
         return self._start_install(engine, variant, folder)
-
-    def _start_custom_install(
-        self, engine: EngineManifest, record: Any, target_folder: str = ""
-    ) -> Dict[str, Any]:
-        with self._lock:
-            if engine.id in self._operations or self._pending.get(engine.id):
-                if self._variant_has_work(engine.id, record.variant_id):
-                    return {
-                        "started": False,
-                        "message": f"{record.custom_name or record.variant_id} is already queued.",
-                    }
-                return self._queue_install(
-                    engine,
-                    variant_id=record.variant_id,
-                    custom=True,
-                    kind="model_download",
-                    title=f"Installing {record.custom_name or record.variant_id}",
-                    subtitle=f"Preparing {engine.name}",
-                    metadata={
-                        "engine_id": engine.id,
-                        "variant_id": record.variant_id,
-                        "target_folder": target_folder,
-                    },
-                    target_folder=target_folder or None,
-                )
-            cancel = threading.Event()
-            activity_id = self._activity_start(
-                kind="model_download",
-                title=f"Installing {record.custom_name or record.variant_id}",
-                subtitle=f"Preparing {engine.name}",
-                engine_id=engine.id,
-                variant_id=record.variant_id,
-                metadata={
-                    "engine_id": engine.id,
-                    "variant_id": record.variant_id,
-                    "target_folder": target_folder,
-                },
-            )
-            thread = threading.Thread(
-                target=self._run_custom_install,
-                args=(engine, record, activity_id, cancel, target_folder or None),
-                name=f"abogen-install-{engine.id}",
-                daemon=True,
-            )
-            operation = _Operation(
-                engine_id=engine.id,
-                variant_id=record.variant_id,
-                activity_id=activity_id,
-                cancel=cancel,
-                thread=thread,
-                started_at=time.time(),
-            )
-            self._operations[engine.id] = operation
-            self._register_cancel(activity_id, engine.id, cancel)
-            thread.start()
-        return {
-            "started": True,
-            "engine_id": engine.id,
-            "variant_id": record.variant_id,
-            "activity_id": activity_id,
-            "message": f"Installing {record.custom_name or record.variant_id}.",
-        }
 
     def _start_install(
         self,
@@ -1118,7 +974,6 @@ class EngineService:
                 return self._queue_install(
                     engine,
                     variant_id=variant.id,
-                    custom=False,
                     kind="runtime_install" if needs_runtime else "model_download",
                     title=f"Installing {variant.name}",
                     subtitle=(
@@ -1191,7 +1046,6 @@ class EngineService:
         engine: EngineManifest,
         *,
         variant_id: str,
-        custom: bool,
         kind: str,
         title: str,
         subtitle: str,
@@ -1213,7 +1067,6 @@ class EngineService:
             _PendingInstall(
                 variant_id=variant_id,
                 activity_id=activity_id,
-                custom=custom,
                 target_folder=target_folder,
             )
         )
@@ -1290,55 +1143,30 @@ class EngineService:
                 if not queue:
                     self._pending.pop(engine_id, None)
                 cancel = threading.Event()
-                if item.custom:
-                    record = self.store.get_record(item.variant_id)
-                    if record is None or record.engine_id != engine.id:
-                        self._activity_update(
-                            item.activity_id,
-                            state="cancelled",
-                            message="The custom weights are no longer registered",
-                            actions=["dismiss", "open"],
-                        )
-                        continue
-                    thread = threading.Thread(
-                        target=self._run_custom_install,
-                        args=(
-                            engine,
-                            record,
-                            item.activity_id,
-                            cancel,
-                            item.target_folder,
-                        ),
-                        name=f"abogen-install-{engine.id}",
-                        daemon=True,
+                pair = get_variant(item.variant_id)
+                if pair is None or pair[0].id != engine.id:
+                    self._activity_update(
+                        item.activity_id,
+                        state="cancelled",
+                        message="The model is no longer available",
+                        actions=["dismiss", "open"],
                     )
-                    variant_id = record.variant_id
-                    title = record.custom_name or record.variant_id
-                else:
-                    pair = get_variant(item.variant_id)
-                    if pair is None or pair[0].id != engine.id:
-                        self._activity_update(
-                            item.activity_id,
-                            state="cancelled",
-                            message="The model is no longer available",
-                            actions=["dismiss", "open"],
-                        )
-                        continue
-                    variant = pair[1]
-                    thread = threading.Thread(
-                        target=self._run_install,
-                        args=(
-                            engine,
-                            variant,
-                            item.activity_id,
-                            cancel,
-                            item.target_folder,
-                        ),
-                        name=f"abogen-install-{engine.id}",
-                        daemon=True,
-                    )
-                    variant_id = variant.id
-                    title = variant.name
+                    continue
+                variant = pair[1]
+                thread = threading.Thread(
+                    target=self._run_install,
+                    args=(
+                        engine,
+                        variant,
+                        item.activity_id,
+                        cancel,
+                        item.target_folder,
+                    ),
+                    name=f"abogen-install-{engine.id}",
+                    daemon=True,
+                )
+                variant_id = variant.id
+                title = variant.name
                 self._activity_update(
                     item.activity_id,
                     state="running",
@@ -1518,152 +1346,6 @@ class EngineService:
             self._activity_fail(
                 activity_id,
                 message=f"Could not install {variant.name}",
-                error=f"{error}{log_hint}",
-                metadata=_steps_metadata(steps) if steps else None,
-            )
-        finally:
-            with self._lock:
-                current = self._operations.get(engine.id)
-                if current is not None and current.activity_id == activity_id:
-                    self._operations.pop(engine.id, None)
-            if self._activity is not None:
-                try:
-                    self._activity.unregister_cancel(activity_id)
-                except Exception:
-                    pass
-            self._start_next_install(engine.id)
-
-    def _run_custom_install(
-        self,
-        engine: EngineManifest,
-        record: Any,
-        activity_id: str,
-        cancel: threading.Event,
-        target_folder: Optional[str] = None,
-    ) -> None:
-        needs_runtime = False
-        stage = "preflight"
-        name = record.custom_name or record.variant_id
-        steps = _new_setup_steps(runtime_required=self._runtime_required(engine))
-        try:
-            self._step_update(
-                activity_id,
-                steps,
-                "preflight",
-                "running",
-                message=f"Checking this computer for {engine.name}",
-                progress=0.01,
-            )
-            runtime_status = self.runtime.status(engine.id)
-            needs_runtime = self._runtime_required(engine) and not runtime_status.installed
-            if not needs_runtime:
-                _set_setup_step(
-                    steps,
-                    "runtime",
-                    "skipped",
-                    "The engine runtime is already installed."
-                    if self._runtime_required(engine)
-                    else "Not required for this engine.",
-                )
-            self._step_update(
-                activity_id, steps, "preflight", "done", detail="Ready to install."
-            )
-            if needs_runtime:
-                stage = "runtime"
-                self._step_update(
-                    activity_id,
-                    steps,
-                    "runtime",
-                    "running",
-                    message=f"Creating the {engine.name} runtime",
-                    progress=0.02,
-                )
-                runtime_kwargs: Dict[str, Any] = {
-                    "progress": lambda ratio, message: self._activity_update(
-                        activity_id,
-                        progress=min(0.44, 0.01 + max(0.0, ratio) * 0.43),
-                        message=message,
-                    ),
-                    "cancel_event": cancel,
-                }
-                if target_folder:
-                    runtime_kwargs["target_folder"] = target_folder
-                self.runtime.install(engine.id, **runtime_kwargs)
-                self._step_update(
-                    activity_id,
-                    steps,
-                    "runtime",
-                    "done",
-                    detail=f"The {engine.name} runtime passed its self-test.",
-                )
-            stage = "weights"
-            self._step_update(
-                activity_id,
-                steps,
-                "weights",
-                "running",
-                message=f"Downloading {name}",
-                progress=0.45,
-            )
-            install_kwargs: Dict[str, Any] = {
-                "progress": lambda ratio, message: self._activity_update(
-                    activity_id,
-                    progress=0.45 + max(0.0, min(1.0, ratio)) * 0.54,
-                    message=message,
-                ),
-                "cancel_event": cancel,
-                "token": huggingface_token.read_token() or None,
-            }
-            if target_folder:
-                install_kwargs["target_folder"] = target_folder
-            state = self.store.install(record.variant_id, **install_kwargs)
-            self._step_update(
-                activity_id,
-                steps,
-                "weights",
-                "done",
-                detail=f"{name} is downloaded.",
-            )
-            stage = "verify"
-            self._step_update(
-                activity_id,
-                steps,
-                "verify",
-                "running",
-                message=f"Verifying {name}",
-                progress=0.99,
-            )
-            if state is not None and not getattr(state, "installed", True):
-                raise RuntimeError(
-                    state.broken_reason or "The weights failed verification."
-                )
-            self._step_update(
-                activity_id,
-                steps,
-                "verify",
-                "done",
-                detail="Files match the install record.",
-            )
-            self._activate_if_unset(engine.id, record.variant_id)
-            self._activity_finish(
-                activity_id,
-                message=f"{name} is ready",
-                result_summary="Custom weights are installed and verified.",
-                actions=["open", "dismiss"],
-            )
-        except (DownloadCancelled, RuntimeInstallCancelled):
-            self._activity_cancel(activity_id)
-        except Exception as exc:
-            error = str(exc) or type(exc).__name__
-            _fail_setup_steps(steps, stage, error)
-            log_hint = (
-                f"\n\nLog: {self.runtime.log_path(engine.id)}"
-                if needs_runtime
-                else ""
-            )
-            self._activity_fail(
-                activity_id,
-                message=f"Could not install {name}",
                 error=f"{error}{log_hint}",
                 metadata=_steps_metadata(steps) if steps else None,
             )
@@ -1949,7 +1631,7 @@ class EngineService:
         """
         pair = get_variant(variant_id)
         record = self.store.get_record(variant_id)
-        if pair is None and record is None:
+        if pair is None:
             return {
                 "ok": False,
                 "known": False,
@@ -1961,15 +1643,10 @@ class EngineService:
                 "verified_at": 0.0,
                 "message": f"Unknown model variant: {variant_id}",
             }
-        if pair is not None:
-            engine, variant = pair
-            engine_id = engine.id
-            name = variant.name
-            state = self.store.state_for(engine, variant)
-        else:
-            engine_id = record.engine_id
-            name = record.custom_name or record.variant_id
-            state = self.store.state_for_record(record)
+        engine, variant = pair
+        engine_id = engine.id
+        name = variant.name
+        state = self.store.state_for(engine, variant)
         if record is None or not record.installed_path:
             return {
                 "ok": False,
@@ -2017,24 +1694,16 @@ class EngineService:
             return {"ok": False, "message": f"Unknown engine: {engine_id}"}
         variant = engine.variant(variant_id)
         if variant is None:
-            record = self.store.get_record(variant_id)
-            if record is None or record.engine_id != engine.id:
-                return {
-                    "ok": False,
-                    "message": f"'{variant_id}' does not belong to {engine.name}.",
-                }
-            if not record.installed_path:
-                return {
-                    "ok": False,
-                    "message": "Install these custom weights before making them active.",
-                }
-        else:
-            state = self.store.state_for(engine, variant)
-            if not state.installed:
-                return {
-                    "ok": False,
-                    "message": f"Install {variant.name} before making it active.",
-                }
+            return {
+                "ok": False,
+                "message": f"'{variant_id}' does not belong to {engine.name}.",
+            }
+        state = self.store.state_for(engine, variant)
+        if not state.installed:
+            return {
+                "ok": False,
+                "message": f"Install {variant.name} before making it active.",
+            }
         active = self._active_models()
         active[engine.id] = variant_id
         self._update_settings({"engine_models": active})
@@ -2054,30 +1723,19 @@ class EngineService:
         engine = get_engine(engine_id)
         if engine is None:
             return {"ok": False, "message": f"Unknown engine: {engine_id}"}
-        record = self.store.get_record(variant_id)
         variant = engine.variant(variant_id)
         if variant is None:
-            if record is None or record.engine_id != engine.id:
-                return {
-                    "ok": False,
-                    "message": f"'{variant_id}' does not belong to {engine.name}.",
-                }
-            if capability not in tuple(record.custom_capabilities):
-                return {
-                    "ok": False,
-                    "message": f"{record.custom_name or variant_id} does not provide "
-                    f"{capability.replace('_', ' ')}.",
-                }
-            state = self.store.state_for_record(record)
-            display_name = record.custom_name or variant_id
-        else:
-            if capability not in variant.capabilities:
-                return {
-                    "ok": False,
-                    "message": f"{variant_id} does not provide {capability.replace('_', ' ')}.",
-                }
-            state = self.store.state_for(engine, variant)
-            display_name = variant.name
+            return {
+                "ok": False,
+                "message": f"'{variant_id}' does not belong to {engine.name}.",
+            }
+        if capability not in variant.capabilities:
+            return {
+                "ok": False,
+                "message": f"{variant_id} does not provide {capability.replace('_', ' ')}.",
+            }
+        state = self.store.state_for(engine, variant)
+        display_name = variant.name
         if not state.installed:
             return {
                 "ok": False,
