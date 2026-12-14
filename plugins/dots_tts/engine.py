@@ -12,6 +12,7 @@ from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.precision import cuda_precision_name
 from abogen.tts_plugin.seeding import apply_seed
 
 DOTS_VOICES: tuple[VoiceManifest, ...] = (
@@ -59,19 +60,17 @@ def _accepts_keyword(func: Any, name: str) -> bool:
 def _select_cuda_precision() -> str:
     """Pick the native CUDA precision for this GPU.
 
-    Turing and earlier cards (for example sm_75) do not support bfloat16, so
-    asking for it forces slow software emulation with extra memory overhead.
-    Use float16 there, and bfloat16 only where the hardware supports it.
+    Turing and earlier cards (for example sm_75) do not have native bfloat16
+    tensor cores, so asking for it forces slow software emulation with extra
+    memory overhead. Use float16 there, and bfloat16 only on Ampere or newer.
     """
     try:
         import torch  # type: ignore[import-not-found]
 
-        if bool(torch.cuda.is_bf16_supported()):
-            return "bfloat16"
+        return cuda_precision_name(torch)
     except Exception:
         # Unknown support: keep the previous default rather than guessing.
         return "bfloat16"
-    return "float16"
 
 
 def _is_runtime_mismatch(exc: BaseException) -> bool:

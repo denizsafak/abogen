@@ -642,6 +642,14 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                     "state": item.get("state"),
                     "size_label": item.get("size_label") or "",
                     "is_default": bool(item.get("is_default")),
+                    "clone_requires_transcript": bool(
+                        item.get("clone_requires_transcript")
+                    ),
+                    "clone_recommended_seconds": item.get("clone_recommended_seconds"),
+                    "watermark_note": item.get("watermark_note") or "",
+                    "supports_clone_direction": bool(
+                        item.get("supports_clone_direction")
+                    ),
                 }
                 for item in variants
             ]

@@ -60,21 +60,31 @@ test("ModelVoiceClonerModal derives requirements from the variant manifest", () 
 
   // The transcript explanation and its field exist only inside the manifest
   // requirement branch, so models that do not need text hide both.
+  // The transcript is auto-detected with Whisper, so the field explains the
+  // automatic detection instead of demanding typed text.
   const transcriptBranch = sliceBetween(
     source,
     "const transcriptField = requiresTranscript ? (",
     "const languageField =",
   );
   assert.ok(
+    transcriptBranch.includes("Transcript (auto-detected with Whisper)"),
+    "the transcript label names the automatic detection",
+  );
+  assert.ok(
     transcriptBranch.includes(
-      "This model needs the exact words spoken in your sample so it can align the voice.",
+      "Detected automatically from your clip with Whisper. You can edit it if needed,",
     ),
-    "one plain sentence explains the transcript requirement",
+    "the helper says the words are detected and stay editable",
+  );
+  assert.ok(
+    transcriptBranch.includes('"Detect speech"'),
+    "the field offers a Detect speech action",
   );
   assert.equal(
-    source.split("This model needs the exact words spoken in your sample").length - 1,
+    source.split("Detected automatically from your clip with Whisper").length - 1,
     1,
-    "the explanation is rendered once",
+    "the helper is rendered once",
   );
   assert.ok(
     transcriptBranch.includes('id="model-cloner-transcript"'),
@@ -336,6 +346,128 @@ test("ModelVoiceClonerModal exposes an optional Voice direction and forwards it"
   assert.ok(
     catalog.includes('v.id.startsWith("clone:") && v.instruct?.trim()'),
     "clone rows surface the saved direction",
+  );
+});
+
+test("ModelVoiceClonerModal never blocks preview or save on an empty transcript", () => {
+  const source = readSrc("components/voices/ModelVoiceClonerModal.tsx");
+
+  const preview = sliceBetween(source, "const canPreview =", "const handlePreview");
+  assert.equal(
+    preview.includes("transcript"),
+    false,
+    "preview only needs a clip; the backend detects blank transcripts",
+  );
+
+  const canGoNext = sliceBetween(source, "const canGoNext =", "const needsConsent");
+  assert.equal(
+    canGoNext.includes("transcript"),
+    false,
+    "the name step does not require a typed transcript",
+  );
+  assert.ok(
+    canGoNext.includes("const canGoNext ="),
+    "step navigation still exists",
+  );
+
+  const save = sliceBetween(source, "const handleSave = async", "const title =");
+  assert.equal(
+    save.includes("Add the exact words spoken in the sample before saving."),
+    false,
+    "saving no longer demands a typed transcript",
+  );
+  assert.equal(
+    save.includes("!transcript.trim()"),
+    false,
+    "no save guard inspects the transcript",
+  );
+});
+
+test("ModelVoiceClonerModal detects speech with Whisper and fills the transcript", () => {
+  const cloner = readSrc("components/voices/ModelVoiceClonerModal.tsx");
+  const client = readSrc("api/client.ts");
+
+  // The client exposes the local transcription endpoint with abort support.
+  assert.ok(
+    client.includes(
+      'transcribeClonedVoiceAudio: (form: FormData, signal?: AbortSignal)',
+    ),
+    "the API client declares a transcript helper with a signal",
+  );
+  assert.ok(
+    client.includes('"/api/voices/clones/transcribe"'),
+    "the helper posts to the transcribe endpoint",
+  );
+  assert.ok(
+    client.includes("text: string;"),
+    "the helper returns the detected text",
+  );
+  assert.ok(
+    client.includes("language_probability?: number;"),
+    "the helper returns the detection confidence",
+  );
+
+  // The pop-up owns the transcription state and cancels it when it closes.
+  assert.ok(
+    cloner.includes("const [transcribing, setTranscribing] = useState(false)"),
+    "transcribing state exists",
+  );
+  assert.ok(
+    cloner.includes(
+      "const [transcribeError, setTranscribeError] = useState<string | null>(null)",
+    ),
+    "transcription errors have their own state",
+  );
+  assert.ok(cloner.includes("new AbortController()"), "a request controller is created");
+  assert.ok(
+    cloner.includes("transcribeAbortRef.current?.abort()"),
+    "closing the pop-up cancels an in-flight transcription",
+  );
+  assert.ok(
+    cloner.includes('form.append("trim_start", String(trimStart))'),
+    "the trim start is forwarded",
+  );
+  assert.ok(
+    cloner.includes('form.append("trim_end", String(trimEnd))'),
+    "the trim end is forwarded for a cut clip",
+  );
+  assert.ok(
+    cloner.includes('if (language) form.append("language", language)'),
+    "the chosen language is forwarded when set",
+  );
+
+  // The action label flips to a spinner text while it runs.
+  assert.ok(cloner.includes('"Detect speech"'), "the manual action is labelled");
+  assert.ok(
+    cloner.includes('"Detecting speech..."'),
+    "the running state is labelled",
+  );
+  assert.ok(
+    cloner.includes("setTranscript(detected)"),
+    "detected words fill the transcript",
+  );
+
+  // Entering the name step auto-detects once per clip and trim window.
+  const autoEffect = sliceBetween(
+    cloner,
+    "// Entering the name step of a transcript engine detects the words once.",
+    "const toggleSelectionPreview =",
+  );
+  assert.ok(
+    autoEffect.includes("if (!open || initialVoice || step !== 2) return;"),
+    "auto-detection runs once the user reaches the name step",
+  );
+  assert.ok(
+    autoEffect.includes("if (transcript.trim() || transcribing) return;"),
+    "a typed transcript or a running detection is left alone",
+  );
+  assert.ok(
+    autoEffect.includes("if (autoTranscribedKeyRef.current === transcribeKey) return;"),
+    "the same clip and trim are not detected twice",
+  );
+  assert.ok(
+    autoEffect.includes("void handleAutoTranscribe();"),
+    "entering the step starts the detection",
   );
 });
 

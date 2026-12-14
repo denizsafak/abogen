@@ -67,6 +67,41 @@ def _empty_torch_cuda_cache() -> None:
         pass
 
 
+def _detect_clone_transcript(
+    plugin_id: str, clone_wav: Path, clone_id: str
+) -> str:
+    """Best-effort local transcript for a saved clone that has none.
+
+    Engines such as Breeze-TTS-2 and Qwen3-TTS base need the reference text.
+    Detecting it once and storing it on the saved voice keeps later previews
+    and syntheses instant. Any failure is ignored: the engine still receives
+    the empty transcript exactly as before.
+    """
+    try:
+        from abogen.application.whisper_transcribe import (
+            engine_requires_clone_transcript,
+            transcribe_audio_file,
+        )
+    except Exception:
+        return ""
+    try:
+        if not engine_requires_clone_transcript(plugin_id):
+            return ""
+        detected = transcribe_audio_file(clone_wav)
+        text = str((detected or {}).get("text") or "").strip()
+    except Exception:
+        return ""
+    if not text:
+        return ""
+    try:
+        from abogen.domain.cloned_voices import update_cloned_voice
+
+        update_cloned_voice(clone_id, transcript=text)
+    except Exception:
+        pass
+    return text
+
+
 def encode_wav_and_segment(
     samples: np.ndarray,
     sample_rate: int,
@@ -141,6 +176,10 @@ class OptionalLocalSession(EngineSession):
             record, clone_wav = resolved
             clone_transcript = record.transcript
             clone_instruct = str(record.instruct or "").strip()
+            if not str(clone_transcript or "").strip():
+                clone_transcript = _detect_clone_transcript(
+                    self._engine.plugin_id, clone_wav, record.id
+                )
         elif raw_voice.lower() in {"design:__draft__", "design:__preload__"}:
             design_instruct = (
                 str(req_params_early.get("instruct") or "").strip()

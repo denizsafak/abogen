@@ -429,18 +429,21 @@ def test_omnivoice_generate_fallback_keeps_cloning_offline(tmp_path) -> None:
 
 
 def test_dots_tts_selects_native_cuda_precision(monkeypatch) -> None:
-    """Turing (no bf16) gets float16; newer GPUs keep bfloat16."""
+    """Turing (no native bf16) gets float16; Ampere and newer keep bfloat16."""
     from plugins.dots_tts import engine as dots_engine
 
     torch = pytest.importorskip("torch")
 
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
+    # Turing reports bf16 through emulation in PyTorch 2.5+, but sm_75 has no
+    # native bf16 tensor cores, so the emulated path must not be selected.
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
     assert dots_engine._select_cuda_precision() == "float16"
 
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 6))
     assert dots_engine._select_cuda_precision() == "bfloat16"
 
-    def _unsupported_probe():
+    def _unsupported_probe(**kwargs):
         raise RuntimeError("CUDA probe failed")
 
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", _unsupported_probe)
@@ -471,16 +474,226 @@ def test_dots_tts_default_factory_uses_native_cuda_precision(monkeypatch) -> Non
     monkeypatch.setattr(dots_engine, "is_available", lambda: True)
     monkeypatch.setattr(dots_engine, "is_offline_mode", lambda: False)
 
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: False)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: False)
     dots_engine._default_runtime_factory("rednote-hilab/dots.tts-soar", "cuda")
     assert calls[-1]["precision"] == "float16"
 
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 6))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
     dots_engine._default_runtime_factory("rednote-hilab/dots.tts-soar", "cuda")
     assert calls[-1]["precision"] == "bfloat16"
 
     dots_engine._default_runtime_factory("rednote-hilab/dots.tts-soar", "cpu")
     assert calls[-1]["precision"] == "float32"
+
+
+def _install_fake_qwen3_tts(monkeypatch, calls: list[dict]) -> None:
+    """Install a stand-in ``qwen_tts`` module recording loader kwargs."""
+    import sys
+    import types
+
+    class _FakeQwen3TTSModel:
+        @staticmethod
+        def from_pretrained(model_path, **kwargs):
+            calls.append(dict(kwargs))
+            return SimpleNamespace(model=None, device="cpu")
+
+    module = types.ModuleType("qwen_tts")
+    module.Qwen3TTSModel = _FakeQwen3TTSModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "qwen_tts", module)
+
+
+def test_qwen3_tts_turing_uses_float16_not_emulated_bfloat16(monkeypatch) -> None:
+    """An RTX 2060 (sm_75) must load float16 even when the bf16 probe says yes."""
+    from plugins.qwen3_tts import engine as qwen_engine
+
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    # PyTorch 2.5+ counts software emulation, so the bare probe returns True.
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+
+    assert qwen_engine._cuda_supports_native_bf16(torch) is False
+    assert qwen_engine._cuda_dtype() is torch.float16
+    assert qwen_engine._select_dtype("cuda") is torch.float16
+
+    calls: list[dict] = []
+    _install_fake_qwen3_tts(monkeypatch, calls)
+    monkeypatch.setattr(qwen_engine, "is_available", lambda: True)
+    qwen_engine.load_qwen_runtime("org/qwen3-tts", "cuda")
+    assert calls[-1]["dtype"] is torch.float16
+
+
+def test_qwen3_tts_ampere_uses_native_bfloat16(monkeypatch) -> None:
+    """An RTX 30xx (sm_86) keeps bfloat16, probed with emulation excluded."""
+    from plugins.qwen3_tts import engine as qwen_engine
+
+    torch = pytest.importorskip("torch")
+    seen: list[bool] = []
+
+    def _probe(including_emulation: bool = True) -> bool:
+        seen.append(including_emulation)
+        return not including_emulation
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 6))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", _probe)
+
+    assert qwen_engine._cuda_supports_native_bf16(torch) is True
+    assert qwen_engine._cuda_dtype() is torch.bfloat16
+    assert qwen_engine._select_dtype("cuda") is torch.bfloat16
+    assert seen and seen[-1] is False
+
+    calls: list[dict] = []
+    _install_fake_qwen3_tts(monkeypatch, calls)
+    monkeypatch.setattr(qwen_engine, "is_available", lambda: True)
+    qwen_engine.load_qwen_runtime("org/qwen3-tts", "cuda")
+    assert calls[-1]["dtype"] is torch.bfloat16
+
+
+def test_qwen3_tts_old_torch_without_emulation_kwarg_uses_capability(monkeypatch) -> None:
+    """Older PyTorch without ``including_emulation`` still gets native bf16."""
+    from plugins.qwen3_tts import engine as qwen_engine
+
+    torch = pytest.importorskip("torch")
+
+    def _probe() -> bool:
+        return True
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", _probe)
+    assert qwen_engine._cuda_supports_native_bf16(torch) is True
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 0))
+    assert qwen_engine._cuda_supports_native_bf16(torch) is False
+
+
+def test_qwen3_tts_cpu_uses_float32(monkeypatch) -> None:
+    """CPU loads stay float32: no tensor cores, and bf16 there is slower."""
+    from plugins.qwen3_tts import engine as qwen_engine
+
+    torch = pytest.importorskip("torch")
+    assert qwen_engine._select_dtype("cpu") is torch.float32
+
+    calls: list[dict] = []
+    _install_fake_qwen3_tts(monkeypatch, calls)
+    monkeypatch.setattr(qwen_engine, "is_available", lambda: True)
+    qwen_engine.load_qwen_runtime("org/qwen3-tts", "cpu")
+    assert calls[-1]["dtype"] is torch.float32
+
+
+def test_qwen3_tts_requests_sdpa_when_flash_attention_missing(monkeypatch) -> None:
+    """Without flash-attention, the loader is asked for torch SDPA attention."""
+    import importlib.util
+
+    from plugins.qwen3_tts import engine as qwen_engine
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+
+    def _loader(model_path, attn_implementation=None):
+        return None
+
+    assert qwen_engine._attn_implementation(_loader) == "sdpa"
+
+    def _forwarding_loader(model_path, **kwargs):
+        return None
+
+    # Qwen3TTSModel.from_pretrained forwards **kwargs to AutoModel.from_pretrained.
+    assert qwen_engine._attn_implementation(_forwarding_loader) == "sdpa"
+
+    def _no_attn_loader(model_path, device_map=None):
+        return None
+
+    assert qwen_engine._attn_implementation(_no_attn_loader) == ""
+
+
+def test_qwen3_tts_generation_runs_without_autograd() -> None:
+    """Generation happens inside torch.inference_mode()."""
+    from plugins.qwen3_tts.engine import Qwen3TTSEngine
+
+    torch = pytest.importorskip("torch")
+    seen: dict[str, bool] = {}
+
+    def _generate(text, language, speaker, instruct, **kwargs):
+        seen["inference"] = torch.is_inference_mode_enabled()
+        return [np.zeros(240, dtype=np.float32)], 24000
+
+    runtime = SimpleNamespace(generate_custom_voice=_generate)
+    engine = Qwen3TTSEngine(runtime_factory=lambda: runtime)
+    audio, sr = engine.synthesize_with_runtime(
+        runtime,
+        text="Hi.",
+        voice_key="Vivian",
+        language="en-US",
+        speed=1.0,
+        clone_wav=None,
+        clone_transcript="",
+        parameters={"speed": 1.0},
+    )
+    engine.dispose()
+    assert seen["inference"] is True
+    assert sr == 24000
+    assert audio.dtype == np.float32
+
+
+def test_index_tts_disables_bf16_on_turing(monkeypatch) -> None:
+    """IndexTTS must not request emulated bf16 on an sm_75 card."""
+    from plugins.index_tts import engine as index_engine
+
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    assert index_engine._use_bf16("cuda") is False
+    assert index_engine._use_bf16("cpu") is False
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 6))
+    assert index_engine._use_bf16("cuda") is True
+
+
+def test_audio8_tts_loads_native_cuda_dtype(monkeypatch) -> None:
+    """Audio8 gets float16 on Turing and bfloat16 on Ampere or newer."""
+    import sys
+    import types
+
+    from plugins.audio8_tts import engine as audio8_engine
+
+    torch = pytest.importorskip("torch")
+    calls: list[dict] = []
+
+    class _FakeModel:
+        @classmethod
+        def from_pretrained(cls, target, **kwargs):
+            calls.append(dict(kwargs))
+            return cls()
+
+        def eval(self):
+            return self
+
+        def to(self, device):
+            return self
+
+    class _FakeProcessor:
+        @classmethod
+        def from_pretrained(cls, target, **kwargs):
+            return cls()
+
+    transformers = types.ModuleType("transformers")
+    transformers.AutoModel = _FakeModel  # type: ignore[attr-defined]
+    transformers.AutoProcessor = _FakeProcessor  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(audio8_engine, "is_available", lambda: True)
+    monkeypatch.setattr(audio8_engine, "is_offline_mode", lambda: False)
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    audio8_engine._default_runtime_factory("Edge0/Audio8-TTS-Preview-0.6b", "cuda")
+    assert calls[-1]["dtype"] is torch.float16
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 6))
+    audio8_engine._default_runtime_factory("Edge0/Audio8-TTS-Preview-0.6b", "cuda")
+    assert calls[-1]["dtype"] is torch.bfloat16
+
+    audio8_engine._default_runtime_factory("Edge0/Audio8-TTS-Preview-0.6b", "cpu")
+    assert calls[-1]["dtype"] is torch.float32
 
 
 def test_http_designed_voices_clone_update_provider_params_and_preview_instruct(tmp_path, monkeypatch) -> None:
@@ -875,7 +1088,7 @@ def _audiocpp_runtime(tmp_path):
 
 
 def test_breeze_audiocpp_voice_design_payload(tmp_path) -> None:
-    """Voice design sends instructions, no reference, guidance 4.0."""
+    """Voice design sends instructions, no reference, default guidance 1.0."""
     runtime = _audiocpp_runtime(tmp_path)
     opener = _RecordingOpener(_base64_wav_json())
     runtime._opener = opener
@@ -892,7 +1105,7 @@ def test_breeze_audiocpp_voice_design_payload(tmp_path) -> None:
         "input": "Read this warmly.",
         "response_format": "json",
         "instructions": "Warm narrator",
-        "guidance_scale": 4.0,
+        "guidance_scale": 1.0,
     }
     assert sample_rate == 24000
     assert audio.dtype == np.float32
@@ -956,7 +1169,7 @@ def test_breeze_audiocpp_voice_direction_payload(tmp_path) -> None:
 
 
 def test_breeze_audiocpp_reference_text_requires_reference_audio(tmp_path) -> None:
-    """A transcript alone must not be sent, and design defaults to 4.0."""
+    """A transcript alone must not be sent, and design defaults to 1.0."""
     runtime = _audiocpp_runtime(tmp_path)
     opener = _RecordingOpener(_base64_wav_json())
     runtime._opener = opener
@@ -966,7 +1179,7 @@ def test_breeze_audiocpp_reference_text_requires_reference_audio(tmp_path) -> No
     payload = opener.last_json()
     assert "voice_ref" not in payload
     assert "reference_text" not in payload
-    assert payload["guidance_scale"] == 4.0
+    assert payload["guidance_scale"] == 1.0
     runtime.close()
 
 

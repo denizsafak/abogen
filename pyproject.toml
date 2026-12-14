@@ -48,6 +48,7 @@ dependencies = [
   "num2words>=0.5.13",
   "httpx>=0.27.0",
   "rich>=13.0.0",
+  "faster-whisper>=1.1.0",
 ]
 
 classifiers = [

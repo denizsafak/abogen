@@ -61,13 +61,14 @@ PLUGIN_MANIFEST = PluginManifest(
                 id="guidance_scale",
                 name="Guidance Scale",
                 description=(
-                    "Prompt adherence strength (4.0 is used automatically for "
-                    "voice design, 1.0 when a reference clip is supplied)"
+                    "Prompt adherence strength (1.0 default for voice design and "
+                    "cloning; higher values increase prompt strength but can add "
+                    "artifacts)"
                 ),
                 type="float",
                 default=1.0,
                 min=0.5,
-                max=10.0,
+                max=4.0,
                 step=0.1,
                 group="Sampling",
             ),

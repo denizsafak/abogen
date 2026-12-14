@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -12,6 +14,7 @@ import numpy as np
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.precision import cuda_supports_native_bf16
 from abogen.tts_plugin.seeding import apply_seed
 
 QWEN3_VOICES: tuple[VoiceManifest, ...] = (
@@ -80,6 +83,47 @@ def _accepts_keyword(func: Any, name: str) -> bool:
     )
 
 
+def _declares_keyword(func: Any, name: str) -> bool:
+    """Return True only when a callable declares ``name`` explicitly.
+
+    Unlike :func:`_accepts_keyword` this ignores ``**kwargs``: a keyword the
+    loader only forwards blindly is not proof that it reaches the model.
+    """
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in parameters
+
+
+def _attn_implementation(loader: Any) -> str:
+    """Return the attention backend to request from the model loader.
+
+    Flash-attention is only requested when installed; otherwise PyTorch's
+    native scaled dot-product attention is used, which is far faster than the
+    eager fallback and needs no extra wheel. An empty string keeps the loader
+    default when the signature does not expose the keyword.
+    """
+    try:
+        if importlib.util.find_spec("flash_attn") is not None:
+            return ""
+    except Exception:
+        pass
+    if _accepts_keyword(loader, "attn_implementation"):
+        return "sdpa"
+    return ""
+
+
+def _inference_context() -> Any:
+    """Return ``torch.inference_mode()`` (no autograd) or a no-op context."""
+    try:
+        import torch
+
+        return torch.inference_mode()
+    except Exception:
+        return nullcontext()
+
+
 def _dtype_name(dtype: Any) -> str:
     """Human readable name for a torch dtype (``float16``, ``bfloat16``, ...)."""
     if dtype is None:
@@ -97,20 +141,64 @@ def _model_dtype_name(model: Any) -> str:
     return ""
 
 
+def _to_float32_audio(audio: Any) -> np.ndarray:
+    """Convert a generated tensor or array into mono float32 samples.
+
+    The conversion happens inside the inference context so nothing tries to
+    attach the result to an autograd graph.
+    """
+    if hasattr(audio, "detach"):
+        try:
+            audio = audio.detach().to("cpu").float().numpy()
+        except Exception:
+            audio = audio.detach().cpu()
+    return np.asarray(audio, dtype=np.float32).reshape(-1)
+
+
+def _cuda_supports_native_bf16(torch_mod: Any) -> bool:
+    """Return True only when the CUDA card has native bfloat16 tensor cores.
+
+    Turing (sm_75) and older cards emulate bfloat16 in software, which is far
+    slower than their native float16 tensor cores even though PyTorch 2.5+
+    reports bf16 as "supported" through emulation.
+    """
+    return cuda_supports_native_bf16(torch_mod)
+
+
 def _cuda_dtype() -> Any:
-    """Pick a half-precision CUDA dtype.
+    """Pick the native half-precision CUDA dtype for this card.
 
     ``float32`` is never used on CUDA: a 1.7B autoregressive model in float32
     both exceeds a 6 GB card and generates far slower than the 300 s budget.
+    Ampere and newer keep bfloat16; Turing, Volta and Pascal get float16,
+    which their tensor cores run natively instead of the 50x slower emulated
+    bfloat16 path.
     """
     try:
         import torch
 
-        if torch.cuda.is_bf16_supported():
+        if _cuda_supports_native_bf16(torch):
             return torch.bfloat16
         return torch.float16
     except Exception:
         return None
+
+
+def _select_dtype(device: str) -> Any:
+    """Return the load dtype for ``device``: float32 on CPU, half on CUDA."""
+    target = _resolve_device(device)
+    if target.startswith("cuda"):
+        return _cuda_dtype()
+    if target == "cpu":
+        # CPU has no tensor-core path, and bfloat16 there is slower than
+        # float32 on most CPUs.
+        try:
+            import torch
+
+            return torch.float32
+        except Exception:
+            return None
+    return None
 
 
 def _max_new_tokens_cap(text: str, parameters: Any) -> int:
@@ -177,21 +265,29 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
         )
     target = _resolve_device(device)
     is_local = Path(model_path).expanduser().exists()
-    cuda_dtype: Any = None
+    load_dtype: Any = None
     try:
         from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
+        # Load CUDA models directly onto the target GPU device (not "auto"
+        # sharding) so both the talker model and speech_tokenizer stay on GPU
+        # instead of leaving speech_tokenizer on CPU. Keep CPU/MPS loads on
+        # CPU first, then move explicitly.
+        cuda_device_map = ("cuda:0" if target == "cuda" else target) if target.startswith("cuda") else None
         kwargs: dict[str, Any] = {
-            "device_map": None,
+            "device_map": cuda_device_map,
             "local_files_only": is_local,
             "low_cpu_mem_usage": True,
         }
-        if target.startswith("cuda"):
-            # Never float32 on CUDA: bfloat16 when the card supports it, else
-            # float16, so the 1.7B model fits a 6 GB GPU and keeps generating.
-            cuda_dtype = _cuda_dtype()
-            if cuda_dtype is not None:
-                kwargs["dtype"] = cuda_dtype
+        # Never float32 on CUDA: bfloat16 on native cards (Ampere or newer),
+        # float16 on Turing and older, so the 1.7B model fits a 6 GB GPU and
+        # keeps generating. CPU loads stay float32.
+        load_dtype = _select_dtype(target)
+        if load_dtype is not None:
+            kwargs["dtype"] = load_dtype
+        attn_implementation = _attn_implementation(Qwen3TTSModel.from_pretrained)
+        if attn_implementation:
+            kwargs["attn_implementation"] = attn_implementation
         if not _accepts_keyword(Qwen3TTSModel.from_pretrained, "low_cpu_mem_usage"):
             kwargs.pop("low_cpu_mem_usage", None)
         try:
@@ -210,16 +306,30 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
                 "Qwen3-TTS runtime from Models, then try again."
             )
         if model is not None and target != "cpu" and hasattr(model, "to"):
-            model.to(target)
-            # Qwen3TTSModel caches self.device from CPU load time; update it so
-            # tokenized prompt tensors are created on the moved CUDA device.
+            if cuda_device_map is None:
+                model.to(target)
+            # Ensure speech_tokenizer is also on the target device (it is not
+            # always moved by model.to(target) when loaded with device_map=None).
+            speech_tok = getattr(model, "speech_tokenizer", None)
+            speech_tok_model = getattr(speech_tok, "model", None)
+            if speech_tok is not None and str(getattr(speech_tok, "device", "")) != target:
+                try:
+                    if speech_tok_model is not None and hasattr(speech_tok_model, "to"):
+                        speech_tok_model.to(target)
+                    import torch
+
+                    speech_tok.device = torch.device(target)
+                except Exception:
+                    pass
+            # Qwen3TTSModel caches self.device from load time; keep it aligned
+            # so tokenized prompt tensors are created on the active GPU device.
             try:
                 import torch
 
                 runtime.device = getattr(model, "device", None) or torch.device(target)
             except Exception:
                 runtime.device = target
-        dtype_label = _model_dtype_name(model) or _dtype_name(cuda_dtype) or "auto"
+        dtype_label = _model_dtype_name(model) or _dtype_name(load_dtype) or "auto"
         print(
             f"[qwen3_tts] Loaded on {target} (dtype={dtype_label})",
             file=sys.stderr,
@@ -351,45 +461,48 @@ class Qwen3TTSEngine(OptionalLocalEngine):
                 kwargs["max_new_tokens"] = max_new_tokens
             return kwargs
 
-        if clone_wav is not None:
-            if not clone_transcript:
-                raise InvalidInputError(
-                    "Qwen3-TTS voice cloning requires a reference transcript on the cloned voice."
-                )
-            prompt = self._voice_clone_prompt(runtime, clone_wav, clone_transcript)
-            if prompt is not None:
-                wavs, sr = runtime.generate_voice_clone(
+        # Generation runs with autograd disabled: a 1.7B autoregressive decode
+        # would otherwise build a graph for every step and waste VRAM/time.
+        with _inference_context():
+            if clone_wav is not None:
+                if not clone_transcript:
+                    raise InvalidInputError(
+                        "Qwen3-TTS voice cloning requires a reference transcript on the cloned voice."
+                    )
+                prompt = self._voice_clone_prompt(runtime, clone_wav, clone_transcript)
+                if prompt is not None:
+                    wavs, sr = runtime.generate_voice_clone(
+                        text=text,
+                        language=qwen_lang,
+                        voice_clone_prompt=prompt,
+                        **_call_kwargs(runtime.generate_voice_clone),
+                    )
+                else:
+                    wavs, sr = runtime.generate_voice_clone(
+                        text=text,
+                        language=qwen_lang,
+                        ref_audio=str(clone_wav),
+                        ref_text=clone_transcript,
+                        **_call_kwargs(runtime.generate_voice_clone),
+                    )
+            elif voice_key.lower().startswith("design:") and callable(getattr(runtime, "generate_voice_design", None)):
+                design = runtime.generate_voice_design
+                wavs, sr = design(
                     text=text,
                     language=qwen_lang,
-                    voice_clone_prompt=prompt,
-                    **_call_kwargs(runtime.generate_voice_clone),
+                    instruct=instruct or "Warm, clear audiobook narrator.",
+                    **_call_kwargs(design),
                 )
             else:
-                wavs, sr = runtime.generate_voice_clone(
+                valid = {v.id for v in QWEN3_VOICES}
+                speaker = voice_key if voice_key in valid else self.default_voice
+                custom = runtime.generate_custom_voice
+                wavs, sr = custom(
                     text=text,
                     language=qwen_lang,
-                    ref_audio=str(clone_wav),
-                    ref_text=clone_transcript,
-                    **_call_kwargs(runtime.generate_voice_clone),
+                    speaker=speaker,
+                    instruct=instruct,
+                    **_call_kwargs(custom),
                 )
-        elif voice_key.lower().startswith("design:") and callable(getattr(runtime, "generate_voice_design", None)):
-            design = runtime.generate_voice_design
-            wavs, sr = design(
-                text=text,
-                language=qwen_lang,
-                instruct=instruct or "Warm, clear audiobook narrator.",
-                **_call_kwargs(design),
-            )
-        else:
-            valid = {v.id for v in QWEN3_VOICES}
-            speaker = voice_key if voice_key in valid else self.default_voice
-            custom = runtime.generate_custom_voice
-            wavs, sr = custom(
-                text=text,
-                language=qwen_lang,
-                speaker=speaker,
-                instruct=instruct,
-                **_call_kwargs(custom),
-            )
-        audio = wavs[0] if isinstance(wavs, (list, tuple)) else wavs
-        return np.asarray(audio, dtype=np.float32), int(sr or QWEN3_SAMPLE_RATE)
+            audio = wavs[0] if isinstance(wavs, (list, tuple)) else wavs
+            return _to_float32_audio(audio), int(sr or QWEN3_SAMPLE_RATE)

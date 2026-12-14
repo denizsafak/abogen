@@ -14,6 +14,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from abogen.adapters.http.errors import map_tts_exception
 from abogen.adapters.http.runtime import AppRuntime
@@ -25,6 +26,7 @@ from abogen.adapters.http.schemas import (
     VoiceProfileReorderRequest,
     VoiceProfileSaveRequest,
 )
+from abogen.application import whisper_transcribe
 from abogen.application.storage import _parse_language
 from abogen.application.voice_design_service import (
     cancel_designed_takes,
@@ -443,7 +445,9 @@ async def analyze_cloned_voice_audio(file: UploadFile = File(...)) -> Any:
     if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
     try:
-        return analyze_audio_bytes(audio_bytes, filename=file.filename or "")
+        return await run_in_threadpool(
+            analyze_audio_bytes, audio_bytes, filename=file.filename or ""
+        )
     except Exception as exc:
         return _error_response(exc)
 
@@ -467,7 +471,8 @@ async def process_cloned_voice_audio(
     if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
     try:
-        wav_bytes, analysis = process_audio_bytes(
+        wav_bytes, analysis = await run_in_threadpool(
+            process_audio_bytes,
             audio_bytes,
             filename=file.filename or "",
             trim_start=trim_start,
@@ -491,6 +496,36 @@ async def process_cloned_voice_audio(
         "media_type": "audio/wav",
         "audio_base64": base64.b64encode(wav_bytes).decode("ascii"),
         "analysis": analysis,
+    }
+
+
+@router.post("/api/voices/clones/transcribe")
+async def transcribe_cloned_voice_audio(
+    file: UploadFile = File(...),
+    trim_start: float = Form(default=0.0),
+    trim_end: float = Form(default=0.0),
+    language: Optional[str] = Form(default=None),
+) -> Any:
+    """Detect the speech in a candidate recording without saving it."""
+    audio_bytes = await file.read()
+    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    try:
+        result = await run_in_threadpool(
+            whisper_transcribe.transcribe_audio_bytes,
+            audio_bytes,
+            filename=file.filename or "",
+            trim_start=trim_start,
+            trim_end=trim_end,
+            language=language,
+        )
+    except Exception as exc:
+        return _error_response(exc)
+    return {
+        "text": str(result.get("text") or ""),
+        "language": str(result.get("language") or ""),
+        "language_probability": result.get("language_probability", 0.0),
+        "model": str(result.get("model") or whisper_transcribe.WHISPER_MODEL_SIZE),
     }
 
 
@@ -542,7 +577,8 @@ async def preview_draft_cloned_voice(
 
     tmp_wav_path: Optional[Path] = None
     try:
-        processed_wav, _analysis = process_audio_bytes(
+        processed_wav, _analysis = await run_in_threadpool(
+            process_audio_bytes,
             audio_bytes,
             filename=file.filename or "",
             trim_start=trim_start,
@@ -557,8 +593,30 @@ async def preview_draft_cloned_voice(
         merged_extra["clone_audio_path"] = str(tmp_wav_path)
         if transcript.strip():
             merged_extra["clone_transcript"] = transcript.strip()
+        elif (
+            whisper_transcribe.engine_requires_clone_transcript(provider_id_clean)
+            and whisper_transcribe.is_whisper_available()
+        ):
+            # Engines such as Breeze-TTS-2 need the reference transcript; fill
+            # it from the clip instead of forcing the user to type it.
+            try:
+                detected = await run_in_threadpool(
+                    whisper_transcribe.transcribe_audio_file,
+                    tmp_wav_path,
+                    language=language,
+                )
+                detected_text = str(detected.get("text") or "").strip()
+                if detected_text:
+                    merged_extra["clone_transcript"] = detected_text
+            except Exception as exc:
+                _log.warning(
+                    "Automatic reference transcription failed (provider=%s): %s",
+                    provider_id_clean,
+                    exc,
+                )
 
-        preview_wav = generate_preview_wav(
+        preview_wav = await run_in_threadpool(
+            generate_preview_wav,
             text=text,
             voice_spec="clone:__draft__",
             language=parsed_language,
@@ -600,12 +658,38 @@ async def create_cloned_voice(
     audio_bytes = await file.read()
     if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    effective_transcript = transcript.strip()
+    engine_clean = (engine_id or "").strip().lower()
+    if (
+        not effective_transcript
+        and whisper_transcribe.engine_requires_clone_transcript(engine_clean)
+        and whisper_transcribe.is_whisper_available()
+    ):
+        # Save the detected transcript with the voice so later previews and
+        # syntheses never have to run speech detection again.
+        try:
+            detected = await run_in_threadpool(
+                whisper_transcribe.transcribe_audio_bytes,
+                audio_bytes,
+                filename=file.filename or "",
+                trim_start=trim_start,
+                trim_end=trim_end,
+                language=None,
+            )
+            effective_transcript = str(detected.get("text") or "").strip()
+        except Exception as exc:
+            _log.warning(
+                "Automatic reference transcription failed (engine=%s): %s",
+                engine_clean,
+                exc,
+            )
     try:
-        record = save_cloned_voice(
+        record = await run_in_threadpool(
+            save_cloned_voice,
             name=name,
             audio_bytes=audio_bytes,
             filename=file.filename or "reference.wav",
-            transcript=transcript,
+            transcript=effective_transcript,
             trim_start=trim_start,
             trim_end=trim_end if trim_end > 0 else None,
             consent_confirmed=consent_confirmed,
@@ -615,9 +699,10 @@ async def create_cloned_voice(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    voices = await run_in_threadpool(list_cloned_voices)
     return {
         "voice": record.to_dict(),
-        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+        "voices": [rec.to_dict() for rec in voices],
     }
 
 
@@ -662,7 +747,8 @@ async def replace_cloned_voice_audio_endpoint(
     if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
     try:
-        updated = replace_cloned_voice_audio(
+        updated = await run_in_threadpool(
+            replace_cloned_voice_audio,
             voice_id,
             audio_bytes,
             filename=file.filename or "",
@@ -673,9 +759,10 @@ async def replace_cloned_voice_audio_endpoint(
         return _error_response(exc)
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Cloned voice '{voice_id}' not found.")
+    voices = await run_in_threadpool(list_cloned_voices)
     return {
         "voice": updated.to_dict(),
-        "voices": [rec.to_dict() for rec in list_cloned_voices()],
+        "voices": [rec.to_dict() for rec in voices],
     }
 
 

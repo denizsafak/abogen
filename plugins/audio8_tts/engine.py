@@ -11,6 +11,7 @@ from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.precision import cuda_half_dtype
 from abogen.tts_plugin.seeding import apply_seed
 
 AUDIO8_VOICES: tuple[VoiceManifest, ...] = (
@@ -45,7 +46,12 @@ def _default_runtime_factory(
         import torch
         from transformers import AutoModel, AutoProcessor  # type: ignore[import-not-found]
 
-        dtype = torch.bfloat16 if str(device).startswith("cuda") else torch.float32
+        # Native half precision on CUDA: bfloat16 only on Ampere or newer,
+        # float16 on Turing and older (their bfloat16 is software emulation).
+        if str(device).startswith("cuda"):
+            dtype = cuda_half_dtype(torch) or torch.float16
+        else:
+            dtype = torch.float32
         processor = AutoProcessor.from_pretrained(
             target, trust_remote_code=True, local_files_only=is_local
         )

@@ -96,30 +96,38 @@ test("TagPromptInput supports choices-only mode, exclusive groups, an anchored p
   assert.ok(source.includes("{surpriseLabel}"), "the button renders the surprise label");
 });
 
-test("ModelVoiceDesignerModal shows one preview, save and use, and cancels on close", () => {
+test("ModelVoiceDesignerModal queues generations, saves the chosen preview, and cancels per item", () => {
   const source = readSrc("components/voices/ModelVoiceDesignerModal.tsx");
 
-  assert.ok(source.includes("previewTake"), "one generated preview is shown");
-  assert.ok(source.includes("Play preview"), "the preview can be played");
-  assert.ok(source.includes("{previewTake.seed}"), "the preview shows its seed");
+  assert.ok(source.includes("DesignQueueItem"), "generated previews live in a typed queue");
+  assert.ok(source.includes("Play preview"), "a ready preview can be played");
+  assert.ok(source.includes("{take.seed}"), "a ready preview shows its seed");
   assert.ok(source.includes("handleSave"), "the voice is saved through one handler");
-  assert.ok(source.includes('"Save & use"'), "the footer offers save and use when allowed");
-  assert.ok(source.includes("Save voice"), "the footer offers a plain Save voice action");
+  assert.ok(source.includes("handleSave(true)"), "Save also selects and uses the saved voice");
+  assert.equal(source.includes('"Save & use"'), false, "Save & use is removed in favor of Save");
   assert.ok(source.includes("duplicateDesignedVoice") === false, "duplication lives on the catalog rows");
 
-  // The new studio is two columns, not a scrolling three-step wizard.
-  assert.ok(source.includes('maxWidth="max-w-3xl"'), "the studio is a wide modal");
+  // Bigger, two-column studio: the queue shares the panel with setup.
+  assert.ok(source.includes('maxWidth="max-w-5xl"'), "the studio is a wide modal");
+  assert.ok(
+    source.includes('height="h-[90dvh] md:h-[min(46rem,90dvh)]"'),
+    "the studio is tall enough for the queue",
+  );
   assert.ok(
     source.includes("md:grid-cols-2"),
-    "setup and preview sit in two columns",
+    "setup and the queue sit in two columns",
   );
   assert.equal(source.includes("DESIGN_STEPS"), false, "the step wizard is removed");
+
+  // Generate enqueues and stays Generate; every job cancels itself.
+  assert.ok(source.includes("handleEnqueuePreview"), "Generate adds a job to the queue");
+  assert.equal(source.includes("generating ? ("), false, "Generate never flips to Cancel");
+  assert.ok(source.includes("cancelQueueItem"), "each queue item owns a cancel handler");
+  assert.ok(source.includes("cancelAllQueueItems"), "closing cancels every queued job");
 
   // Cancel and closing abort the request and stop the backend worker.
   assert.ok(source.includes("abortControllerRef.current?.abort()"), "close aborts the request");
   assert.ok(source.includes("api.cancelDesignedTakes"), "the worker cancel endpoint is called");
-  assert.ok(source.includes("generating ? ("), "Generate switches to Cancel while generating");
-  assert.ok(source.includes('variant="secondary"'), "the Cancel action uses the secondary button");
   assert.ok(
     source.includes("controller.signal.aborted || isAbortError(err)"),
     "aborts do not surface a failure toast",
@@ -129,6 +137,14 @@ test("ModelVoiceDesignerModal shows one preview, save and use, and cancels on cl
     !/Kokoro/i.test(source),
     "the designer never reuses the Kokoro mixer shell",
   );
+});
+
+test("Installed engines show Manage instead of Finish setup", () => {
+  const models = readSrc("pages/ModelsPage.tsx");
+
+  assert.equal(models.includes("Finish setup"), false, "the Finish setup label is gone");
+  assert.ok(models.includes('? "Manage"'), "engines with installed variants show Manage");
+  assert.ok(models.includes(': "Set up"'), "engines with no installed variant still show Set up");
 });
 
 test("AppShell shows loaded models and GPU memory with a direct unload action", () => {

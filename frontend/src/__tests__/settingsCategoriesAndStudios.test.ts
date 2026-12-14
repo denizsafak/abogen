@@ -79,7 +79,7 @@ test("model voice cloner and designer are model-fixed studio surfaces", () => {
     designer.includes('bodyLayout="fill"'),
     "designer is a standalone guided workspace, not the Kokoro mixer fill shell",
   );
-  assert.ok(designer.includes("Save & use"), "the chosen voice is saved and used");
+  assert.ok(designer.includes("handleSave(true)"), "the chosen voice is saved and used");
   assert.ok(designer.includes("TagPromptInput"), "the designer uses the shared editable tag prompt");
   assert.ok(designer.includes("generateDesignedTakes"), "designer generates takes");
   assert.equal(designer.includes("<Dropdown"), false, "the designer has no engine picker");

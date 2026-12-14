@@ -605,10 +605,10 @@ test("VoiceCatalog defaults all providers collapsed and wires Cloner & Designer 
   assert.ok(designer.includes("Voice description"), "the designer starts from the voice description");
   assert.ok(designer.includes("<TagPromptInput"), "the designer uses the shared tag prompt input");
   assert.ok(
-    designer.includes("Generate") && designer.includes("handleGeneratePreview"),
-    "the designer generates one preview",
+    designer.includes("Generate") && designer.includes("handleEnqueuePreview"),
+    "the designer enqueues a preview",
   );
-  assert.ok(designer.includes("Save & use"), "the chosen voice is saved and used");
+  assert.ok(designer.includes("handleSave(true)"), "the chosen voice is saved and used");
   assert.equal(designer.includes("<Dropdown"), false, "the model is fixed by the caller");
 });
 

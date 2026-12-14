@@ -1207,22 +1207,17 @@ export function ModelsPage({
             {engineGroups.map((engine) => {
             const provider = localProvidersById.get(engine.id);
             const engineLabel = provider ? formatProviderName(provider) : engine.name;
-            const allReady =
-              engine.variants.length > 0 &&
-              engine.ready_count === engine.variants.length;
             const live = findEngineActivityProgress({
               engine,
               activityItems,
               variantId: engine.busy_variant || undefined,
             });
             const rowBusy = Boolean(engine.busy || live);
-            const setupLabel = rowBusy
-              ? "Manage"
-              : allReady
-                ? "Manage"
-                : engine.ready_count > 0 || engine.installed_count > 0
-                  ? "Finish setup"
-                  : "Set up";
+            // Installed variants make the engine usable in the app; the other
+            // optional variants stay behind the same Manage dialog.
+            const isManaged =
+              rowBusy || engine.ready_count > 0 || engine.installed_count > 0;
+            const setupLabel = isManaged ? "Manage" : "Set up";
             const hasParameters =
               engine.id !== "kokoro" &&
               provider !== undefined &&
@@ -1320,7 +1315,7 @@ export function ModelsPage({
                   </IconButton>
                   <Button
                     size="sm"
-                    variant={allReady ? "ghost" : "secondary"}
+                    variant={isManaged ? "ghost" : "secondary"}
                     onClick={() => openEngineDialog(engine)}
                   >
                     {setupLabel}

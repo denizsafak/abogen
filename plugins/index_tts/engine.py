@@ -13,6 +13,7 @@ from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.precision import cuda_supports_native_bf16
 
 INDEX_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="default", name="Reference Voice Required", tags=("multilingual",)),
@@ -66,12 +67,17 @@ def _supported_kwargs(func: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _use_bf16(device: str) -> bool:
+    """Return True only when the CUDA card runs bfloat16 natively.
+
+    IndexTTS with bf16 on a Turing card (RTX 20xx) takes the software
+    emulation path; float16 keeps the native tensor cores instead.
+    """
     if not str(device or "").startswith("cuda"):
         return False
     try:
         import torch
 
-        return bool(torch.cuda.is_bf16_supported())
+        return cuda_supports_native_bf16(torch)
     except Exception:
         return False
 

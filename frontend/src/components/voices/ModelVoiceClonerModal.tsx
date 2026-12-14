@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
+  AudioLines,
   Check,
   FileAudio,
   Loader2,
@@ -169,6 +170,8 @@ export function ModelVoiceClonerModal({
   const [analysis, setAnalysis] = useState<ClonedVoiceAnalysis | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
+  const [transcribeError, setTranscribeError] = useState<string | null>(null);
   const [processing, setProcessing] = useState<null | "trim" | "normalize">(null);
   const [playingSelection, setPlayingSelection] = useState(false);
   const [selectionPlaybackTime, setSelectionPlaybackTime] = useState(0);
@@ -181,6 +184,8 @@ export function ModelVoiceClonerModal({
   const chunksRef = useRef<Blob[]>([]);
   const selectionAudioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRafRef = useRef<number | null>(null);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
+  const autoTranscribedKeyRef = useRef<string | null>(null);
 
   const appLanguage = String(settingValues.language || "en-US");
   const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
@@ -198,16 +203,27 @@ export function ModelVoiceClonerModal({
         id: string;
         name?: string;
         ready?: boolean;
+        capabilities?: string[];
         supports_clone_direction?: boolean;
       }>,
     [catalogEntry, provider],
   );
+  const cloneVariants = useMemo(
+    () =>
+      variants.filter(
+        (variant) =>
+          Array.isArray(variant.capabilities) &&
+          variant.capabilities.includes("voice_cloning"),
+      ),
+    [variants],
+  );
+  const candidateVariants = cloneVariants.length > 0 ? cloneVariants : variants;
   const activeVariantId =
     provider?.active_variant || catalogEntry?.active_variant || "";
   const activeVariant =
-    variants.find((variant) => variant.id === activeVariantId) ??
-    variants.find((variant) => variant.ready) ??
-    variants[0] ??
+    candidateVariants.find((variant) => variant.id === activeVariantId) ??
+    candidateVariants.find((variant) => variant.ready) ??
+    candidateVariants[0] ??
     null;
   const variantId = activeVariant?.id ?? "";
   const variantMeta = useMemo(() => readCloneVariantMeta(activeVariant), [activeVariant]);
@@ -305,6 +321,11 @@ export function ModelVoiceClonerModal({
     setTrimStart(0);
     setTrimEnd(0);
     setFormError(null);
+    setTranscribeError(null);
+    setTranscribing(false);
+    autoTranscribedKeyRef.current = null;
+    transcribeAbortRef.current?.abort();
+    transcribeAbortRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialVoice?.id, provider?.id]);
 
@@ -314,11 +335,18 @@ export function ModelVoiceClonerModal({
       stopSelectionPreview();
       stopPreview();
       setFormError(null);
+      transcribeAbortRef.current?.abort();
+      transcribeAbortRef.current = null;
+      autoTranscribedKeyRef.current = null;
+      setTranscribing(false);
+      setTranscribeError(null);
       return;
     }
     return () => {
       stopRecordingStream();
       stopSelectionPreview();
+      transcribeAbortRef.current?.abort();
+      transcribeAbortRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -480,6 +508,78 @@ export function ModelVoiceClonerModal({
       (analysis.silence_leading_sec > 0.15 || analysis.silence_trailing_sec > 0.15),
   );
 
+  /** Identify a clip and its trim window so auto-detection runs once per cut. */
+  const transcribeKey = audioFile
+    ? `${audioFile.name}:${audioFile.size}:${audioFile.lastModified}:${trimStart}:${
+        trimEnd > trimStart ? trimEnd : ""
+      }`
+    : "";
+
+  /**
+   * Detect the words spoken in the reference clip locally with Whisper.
+   * Failures stay quiet: the field remains editable and the backend can still
+   * detect the transcript when the user previews or saves.
+   */
+  const handleAutoTranscribe = async () => {
+    if (!audioFile) return;
+    transcribeAbortRef.current?.abort();
+    const controller = new AbortController();
+    transcribeAbortRef.current = controller;
+    autoTranscribedKeyRef.current = transcribeKey;
+    setTranscribing(true);
+    setTranscribeError(null);
+    try {
+      const form = new FormData();
+      form.append("file", audioFile);
+      form.append("trim_start", String(trimStart));
+      if (trimEnd > trimStart) form.append("trim_end", String(trimEnd));
+      if (language) form.append("language", language);
+      const result = await api.transcribeClonedVoiceAudio(form, controller.signal);
+      if (controller.signal.aborted) return;
+      const detected = (result.text || "").trim();
+      if (!detected) {
+        setTranscribeError(
+          "No speech was detected in this clip. You can still type the words, or leave it blank to detect again on preview.",
+        );
+        return;
+      }
+      setTranscript(detected);
+      if (result.language) {
+        setLanguage((current) => current || result.language || "");
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setTranscribeError(
+        err instanceof Error ? err.message : "Could not detect speech in this clip.",
+      );
+    } finally {
+      if (transcribeAbortRef.current === controller) {
+        transcribeAbortRef.current = null;
+        setTranscribing(false);
+      }
+    }
+  };
+
+  // Entering the name step of a transcript engine detects the words once.
+  useEffect(() => {
+    if (!open || initialVoice || step !== 2) return;
+    if (!requiresTranscript || !audioFile) return;
+    if (transcript.trim() || transcribing) return;
+    if (autoTranscribedKeyRef.current === transcribeKey) return;
+    autoTranscribedKeyRef.current = transcribeKey;
+    void handleAutoTranscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    open,
+    initialVoice,
+    step,
+    requiresTranscript,
+    audioFile,
+    transcript,
+    transcribing,
+    transcribeKey,
+  ]);
+
   const toggleSelectionPreview = () => {
     if (playingSelection) {
       stopSelectionPreview();
@@ -563,9 +663,8 @@ export function ModelVoiceClonerModal({
   const isAutoNamed = !name.trim();
 
   const previewKey = `model-cloner:${initialVoice?.id ?? "draft"}`;
-  const canPreview = Boolean(
-    (initialVoice || audioFile) && (!requiresTranscript || transcript.trim()),
-  );
+  // The transcript is never required up front: Whisper fills it in when blank.
+  const canPreview = Boolean(initialVoice || audioFile);
   const handlePreview = () => {
     if (!canPreview) return;
     if (audioFile) {
@@ -606,9 +705,7 @@ export function ModelVoiceClonerModal({
           !analyzing &&
           effectiveDuration >= CLONE_MIN_SECONDS &&
           effectiveDuration <= CLONE_MAX_SECONDS
-        : step === 2
-          ? !requiresTranscript || Boolean(transcript.trim())
-          : true;
+        : true;
 
   const needsConsent = !initialVoice || Boolean(audioFile);
 
@@ -616,10 +713,6 @@ export function ModelVoiceClonerModal({
     setFormError(null);
     if (!audioFile && !initialVoice) {
       setFormError("Add a sample recording or audio file first.");
-      return;
-    }
-    if (requiresTranscript && !transcript.trim()) {
-      setFormError("Add the exact words spoken in the sample before saving.");
       return;
     }
     if (needsConsent && !consentConfirmed) {
@@ -1084,22 +1177,45 @@ export function ModelVoiceClonerModal({
 
   const transcriptField = requiresTranscript ? (
     <div className="space-y-1.5">
-      <label
-        htmlFor="model-cloner-transcript"
-        className="block text-xs font-medium text-[var(--c-ink)]"
-      >
-        Exact words in the sample
-      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label
+          htmlFor="model-cloner-transcript"
+          className="block text-xs font-medium text-[var(--c-ink)]"
+        >
+          Transcript (auto-detected with Whisper)
+        </label>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={TOUCH_TARGET}
+          disabled={transcribing || !audioFile}
+          onClick={() => void handleAutoTranscribe()}
+        >
+          {transcribing ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {transcribing ? "Detecting speech..." : "Detect speech"}
+        </Button>
+      </div>
       <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
-        This model needs the exact words spoken in your sample so it can align the voice.
+        Detected automatically from your clip with Whisper. You can edit it if needed,
+        or leave it blank to detect on preview.
       </p>
       <Textarea
         id="model-cloner-transcript"
         rows={2}
         value={transcript}
-        onChange={(event) => setTranscript(event.target.value)}
-        placeholder="The exact words spoken in the sample..."
+        onChange={(event) => {
+          setTranscript(event.target.value);
+          setTranscribeError(null);
+        }}
+        placeholder="Leave blank to detect the words automatically..."
       />
+      {transcribeError && (
+        <p className="text-[11px] text-[var(--c-warning)]">{transcribeError}</p>
+      )}
     </div>
   ) : null;
 
@@ -1379,31 +1495,19 @@ export function ModelVoiceClonerModal({
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             ) : (
-              <>
-                {onUseVoice && (
-                  <Button
-                    variant="secondary"
-                    className={TOUCH_TARGET}
-                    disabled={saving}
-                    onClick={() => void handleSave(true)}
-                  >
-                    Save and use
-                  </Button>
+              <Button
+                variant="primary"
+                className={TOUCH_TARGET}
+                disabled={saving}
+                onClick={() => void handleSave(true)}
+              >
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <Button
-                  variant="primary"
-                  className={TOUCH_TARGET}
-                  disabled={saving}
-                  onClick={() => void handleSave(false)}
-                >
-                  {saving ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  {saving ? "Saving..." : "Save voice"}
-                </Button>
-              </>
+                {saving ? "Saving..." : "Save"}
+              </Button>
             )}
           </ModalFooter>
         )

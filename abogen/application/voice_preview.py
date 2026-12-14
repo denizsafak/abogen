@@ -947,10 +947,17 @@ def generate_preview_wav(
         audio_chunks: List[np.ndarray] = []
         accumulated = 0
         output_rate = 44100 if provider == "supertonic" else SAMPLE_RATE
+        rate_locked = False
         max_samples = int(max(1.0, max_seconds) * output_rate)
 
         for segment in segments:
             _ensure_preview_active(cancel_event)
+            if not rate_locked:
+                seg_rate = int(getattr(segment, "sample_rate", 0) or 0)
+                if seg_rate > 0:
+                    output_rate = seg_rate
+                    max_samples = int(max(1.0, max_seconds) * output_rate)
+                rate_locked = True
             graphemes = getattr(segment, "graphemes", "").strip()
             if not graphemes:
                 continue

@@ -367,14 +367,25 @@ def _activity_start(registry: Any, title: str, metadata: Optional[Dict[str, Any]
         return None
 
 
-def _activity_finish(registry: Any, activity_id: Optional[str], *, error: str = "") -> None:
+def _activity_finish(
+    registry: Any,
+    activity_id: Optional[str],
+    *,
+    error: str = "",
+    cancelled: bool = False,
+) -> None:
     if registry is None or not activity_id:
         return
     try:
-        if error:
+        if cancelled:
+            if hasattr(registry, "cancel"):
+                registry.cancel(activity_id)
+            else:
+                registry.complete(activity_id, message="Cancelled")
+        elif error:
             registry.fail(activity_id, message=error)
         else:
-            registry.complete(activity_id, message="Takes ready")
+            registry.complete(activity_id, message="Preview ready")
     except Exception:
         pass
 
@@ -489,12 +500,15 @@ def generate_takes(
                 }
             )
     except Exception as exc:
-        _activity_finish(activity_registry, activity_id, error=str(exc)[:300])
-        raise
+        if cancel_event.is_set():
+            cancelled = True
+        else:
+            _activity_finish(activity_registry, activity_id, error=str(exc)[:300])
+            raise
     finally:
         _unregister_take_cancel(engine.id, cancel_event)
     if cancelled:
-        _activity_finish(activity_registry, activity_id, error="Takes cancelled")
+        _activity_finish(activity_registry, activity_id, cancelled=True)
         return takes
     _activity_finish(activity_registry, activity_id)
     return takes

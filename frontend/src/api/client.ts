@@ -686,6 +686,17 @@ export const api = {
       method: "POST",
       body: form,
     }),
+  transcribeClonedVoiceAudio: (form: FormData, signal?: AbortSignal) =>
+    apiFetch<{
+      text: string;
+      language?: string;
+      language_probability?: number;
+      model?: string;
+    }>("/api/voices/clones/transcribe", {
+      method: "POST",
+      body: form,
+      signal,
+    }),
   previewDraftClonedVoice: (form: FormData, signal?: AbortSignal) =>
     apiBlob("/api/voices/clones/preview", {
       method: "POST",

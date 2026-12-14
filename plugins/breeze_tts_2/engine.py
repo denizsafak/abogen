@@ -32,17 +32,17 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from abogen.tts_plugin.errors import ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine
 
 BREEZE_SAMPLE_RATE = 24000
 BREEZE_DEFAULT_MODEL = "BreezeBlue/breeze-tts-2"
 BREEZE_ENGINE_ID = "breeze_tts_2"
 
-#: Guidance used when the caller does not set one. Voice design (instructions
-#: only) needs real guidance to follow the prompt; cloning and voice direction
-#: carry a reference clip and want the reference to dominate.
-BREEZE_DESIGN_GUIDANCE = 4.0
+#: Default guidance passed when the caller does not override it. audio.cpp's
+#: Breeze-TTS-2 backend uses 1.0 by default for both voice design and cloning;
+#: higher values (such as 4.0) over-saturate and distort the generated audio.
+BREEZE_DESIGN_GUIDANCE = 1.0
 BREEZE_CLONE_GUIDANCE = 1.0
 
 #: GGUF file names the model store publishes for the three shipped variants,
@@ -1016,6 +1016,11 @@ class BreezeTTS2Engine(OptionalLocalEngine):
         parameters: Any,
     ) -> Tuple[np.ndarray, int]:
         del voice_key, language, speed
+        if clone_wav is not None and not str(clone_transcript or "").strip():
+            raise InvalidInputError(
+                "Breeze-TTS-2 voice cloning requires a transcript of the reference clip. "
+                "Edit this cloned voice and add the spoken text from the audio sample."
+            )
         generate = getattr(runtime, "generate", None)
         if not callable(generate):
             raise ModelLoadError(

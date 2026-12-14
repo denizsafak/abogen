@@ -105,25 +105,49 @@ test("The Voices page and Voice Designer share compact presets and the language 
   assert.ok(source.includes('id="designer-language"'), "the language trigger keeps its id");
 });
 
-test("A single generated preview shows play, duration, and seed without a takes list", () => {
+test("The generation queue keeps Generate, shows each job's parameters, and cancels per item", () => {
   const source = readSrc(modalPath);
 
-  assert.ok(source.includes("previewTake"), "one generated preview is held in state");
-  assert.ok(
-    source.includes("DesignedTakeItem | null"),
-    "the preview is a single take or empty",
-  );
-  assert.ok(source.includes("count: 1"), "generation asks for exactly one preview");
-  assert.ok(source.includes("Play preview"), "the preview has a labelled play action");
+  assert.ok(source.includes("interface DesignQueueItem"), "queued jobs use one typed queue item");
+  for (const field of [
+    "prompt: string",
+    "language: string",
+    "requestedSeed: number | null",
+    "sampleText: string",
+    "take: DesignedTakeItem | null",
+  ]) {
+    assert.ok(source.includes(field), `a queue item keeps ${field}`);
+  }
+  assert.ok(source.includes('status: "queued" as const'), "Generate snapshots a queued job");
+  assert.ok(source.includes('status: "generating" as const'), "a job moves to generating");
+  assert.ok(source.includes('status: "canceled" as const'), "a job can be canceled on its own");
+  assert.ok(source.includes('status: "failed" as const'), "a failed job stays visible");
+  assert.ok(source.includes("count: 1"), "each job asks for exactly one preview");
+  assert.ok(source.includes("Play preview"), "a ready job has a labelled play action");
   assert.ok(source.includes("Pause preview"), "the play action becomes pause while playing");
-  assert.ok(source.includes("duration_seconds.toFixed(1)"), "the preview shows its duration");
-  assert.ok(source.includes("previewTake.seed"), "the preview shows its seed");
-  assert.ok(source.includes("Seed"), "the seed is clearly labelled in the preview");
+  assert.ok(source.includes("duration_seconds.toFixed(1)"), "a ready job shows its duration");
+  assert.ok(source.includes("Seed"), "a ready job shows its seed");
+  assert.ok(source.includes("Queued"), "a waiting job shows its status");
+  assert.ok(source.includes("Generating..."), "a running job shows its status");
+  assert.ok(source.includes("item.elapsedSec"), "a running job counts elapsed seconds");
+  assert.ok(source.includes('role="progressbar"'), "a running job has a progress indicator");
+  assert.ok(
+    source.includes("cancelQueueItem(item.id)"),
+    "every queued and generating job has its own Cancel button",
+  );
+  assert.ok(
+    source.indexOf("Generate") < source.indexOf("Generation queue"),
+    "the queue renders under the Generate button",
+  );
 
   assert.equal(source.includes('role="listbox"'), false, "no take listbox remains");
   assert.equal(source.includes('role="option"'), false, "no take options remain");
-  assert.equal(source.includes("takes.map"), false, "takes are not listed");
-  assert.equal(source.includes("selectedTakeId"), false, "no selected take state remains");
+  assert.equal(source.includes("selectedTakeId"), false, "no single take selection remains");
+  assert.equal(
+    source.includes("generating ? ("),
+    false,
+    "Generate never turns into a single global Cancel",
+  );
 });
 
 test("Every field has a visible label, tied validation, and a polite live region", () => {
@@ -232,11 +256,11 @@ test("ModelVoiceDesignerModal supports seeds, reference anchors, and anchor upgr
   assert.ok(source.includes("seedInput"), "the seed is editable");
   assert.ok(source.includes('id="designer-seed"'), "the seed field has an id");
   assert.ok(
-    source.includes("seeds: parsedSeed !== null ? [parsedSeed] : undefined"),
+    source.includes("seeds: item.requestedSeed !== null ? [item.requestedSeed] : undefined"),
     "a typed seed is passed to take generation",
   );
-  assert.ok(source.includes("seed: parsedSeed"), "the saved voice keeps the chosen seed");
-  assert.ok(source.includes("{previewTake.seed}"), "the preview displays its seed");
+  assert.ok(source.includes("seed: saveSeed"), "the saved voice keeps the chosen seed");
+  assert.ok(source.includes("{take.seed}"), "a ready preview displays its seed");
 
   assert.ok(source.includes("anchor_upgrade_available"), "the lock response is inspected");
   assert.ok(source.includes("setAnchorUpgrade"), "the anchor upgrade notice is stored");
@@ -291,15 +315,20 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
 
   // A calm, non-scrolling two-column studio with a fixed footer.
   assert.ok(
-    source.includes('maxWidth="max-w-3xl"'),
+    source.includes('maxWidth="max-w-5xl"'),
     "the designer is a wide two-column studio",
   );
   assert.ok(
+    source.includes('height="h-[90dvh] md:h-[min(46rem,90dvh)]"'),
+    "the designer is noticeably taller than before",
+  );
+  assert.ok(
     source.includes("grid grid-cols-1 gap-5 md:grid-cols-2"),
-    "the studio lays setup and preview side by side on desktop",
+    "the studio lays setup and queue side by side on desktop",
   );
   assert.ok(source.includes('variant="accent"'), "the primary CTA uses the accent button");
-  assert.ok(source.includes("Save voice"), "the footer offers Save voice");
+  assert.ok(source.includes('"Save"'), "the footer offers Save");
+  assert.equal(source.includes("Save & use"), false, "Save & use is consolidated into Save");
   assert.ok(source.includes('"Save changes"'), "edit mode offers Save changes");
   assert.equal(source.includes("Step {step + 1} of"), false, "there is no step counter");
   assert.equal(

@@ -33,7 +33,6 @@ const DEFAULT_SAMPLE_TEXT =
   "Chapter One. A gentle breeze moved across the harbor as dawn broke.";
 
 const TOUCH_TARGET = "min-h-[44px] sm:min-h-0";
-const SAVE_AND_USE_LABEL = "Save & use";
 
 const OMNIVOICE_GROUP_LABELS: Record<string, string> = {
   gender: "Gender",
@@ -55,6 +54,41 @@ interface DraftBaseline {
   name: string;
   instruct: string;
   seed: string;
+}
+
+type DesignQueueStatus = "queued" | "generating" | "ready" | "canceled" | "failed";
+
+/**
+ * One generation request. The parameters are snapshotted when the user
+ * presses Generate, so editing the form afterwards never mutates a job that
+ * is already waiting in the queue.
+ */
+interface DesignQueueItem {
+  id: string;
+  prompt: string;
+  language: string;
+  requestedSeed: number | null;
+  sampleText: string;
+  variantId: string;
+  status: DesignQueueStatus;
+  take: DesignedTakeItem | null;
+  error?: string;
+  startedAt?: number;
+  elapsedSec?: number;
+}
+
+const DESIGN_QUEUE_STATUS_LABELS: Record<DesignQueueStatus, string> = {
+  queued: "Queued",
+  generating: "Generating...",
+  ready: "Ready",
+  canceled: "Canceled",
+  failed: "Failed",
+};
+
+let designQueueCounter = 0;
+function nextDesignQueueId(): string {
+  designQueueCounter += 1;
+  return `design-${Date.now()}-${designQueueCounter}`;
 }
 
 /** Map the prompt's attribute tokens back to their schema groups. */
@@ -106,14 +140,20 @@ export interface ModelVoiceDesignerModalProps {
  * The engine is fixed by the caller, so this surface only asks for what that
  * engine needs: a closed attribute set for OmniVoice, or free prose with
  * presets for Qwen3, VoxCPM 2 and Breeze. It is a calm two-column studio
- * (setup on the left, the generated preview on the right) instead of a
+ * (setup on the left, the generation queue on the right) instead of a
  * scrolling wizard, and the footer always holds Close and Save.
+ *
+ * Generate never turns into Cancel: every press snapshots the current
+ * parameters and adds a job to a sequential queue, so the user can keep
+ * tweaking the description, seed, language and sample line while earlier
+ * previews render. Each queued or generating job carries its own Cancel
+ * button, and the latest ready preview is offered to Save.
  *
  * Accessibility is built in: visible labels, a focus-trapped picker, tied
  * validation messages, a polite live region, 44px mobile targets, and
- * reduced-motion friendly transitions. Generating the preview can be
- * cancelled from the studio or by closing it, which aborts the HTTP
- * request and asks the backend to stop its worker.
+ * reduced-motion friendly transitions. Closing the studio cancels every
+ * waiting and active job, aborts the HTTP request, and asks the backend to
+ * stop its worker.
  */
 export function ModelVoiceDesignerModal({
   open,
@@ -142,13 +182,17 @@ export function ModelVoiceDesignerModal({
   const [seedInput, setSeedInput] = useState(
     initialVoice?.seed != null ? String(initialVoice.seed) : "",
   );
-  const [previewTake, setPreviewTake] = useState<DesignedTakeItem | null>(null);
-  const [playingPreview, setPlayingPreview] = useState(false);
+  const [queue, setQueue] = useState<DesignQueueItem[]>([]);
+  // Bumped whenever the active job settles so the runner effect re-checks
+  // the queue even if React committed the queue update before the `finally`
+  // block cleared the active marker.
+  const [runnerTick, setRunnerTick] = useState(0);
+  const [selectedQueueId, setSelectedQueueId] = useState<string | null>(null);
+  const [playingTakeId, setPlayingTakeId] = useState<string | null>(null);
   const [variantId, setVariantId] = useState("");
   const [savedVoiceId, setSavedVoiceId] = useState<string | undefined>(
     initialVoice?.id ?? undefined,
   );
-  const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -165,6 +209,15 @@ export function ModelVoiceDesignerModal({
 
   const takeAudioRef = useRef<HTMLAudioElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const queueRef = useRef<DesignQueueItem[]>([]);
+  const activeQueueIdRef = useRef<string | null>(null);
+  // Hold the runner in a ref so queue effects always call the latest closure
+  // without re-subscribing on every render.
+  const runQueueItemRef = useRef<(item: DesignQueueItem) => void>(() => undefined);
+
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
 
   const { data: schemaData } = useQuery({
     queryKey: ["designed-voices-schema"],
@@ -236,21 +289,35 @@ export function ModelVoiceDesignerModal({
 
   useEffect(() => {
     if (!open) {
+      // The studio is closed: stop playback and make sure no worker keeps
+      // rendering a job the user can no longer see.
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+        activeQueueIdRef.current = null;
+        void api.cancelDesignedTakes(provider?.id ?? "").catch(() => undefined);
+      }
       stopTakeAudio();
       return;
     }
     const nextName = initialVoice?.name ?? "";
     const nextInstruct = initialVoice?.instruct ?? "";
     const nextSeed = initialVoice?.seed != null ? String(initialVoice.seed) : "";
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      activeQueueIdRef.current = null;
+      void api.cancelDesignedTakes(provider?.id ?? "").catch(() => undefined);
+    }
     setName(nextName);
     setPromptText(nextInstruct);
     setSeedInput(nextSeed);
     setOmniLang(initialVoice?.language_mode === "zh" ? "zh" : "en");
     setLanguage(defaultLanguage);
     setSampleText(DEFAULT_SAMPLE_TEXT);
-    setPreviewTake(null);
-    setPlayingPreview(false);
-    setGenerating(false);
+    setQueue([]);
+    setSelectedQueueId(null);
+    stopTakeAudio();
     setSaving(false);
     setStatusMessage("");
     setErrors({});
@@ -267,6 +334,7 @@ export function ModelVoiceDesignerModal({
     return () => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
+      activeQueueIdRef.current = null;
       stopTakeAudio();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -314,14 +382,39 @@ export function ModelVoiceDesignerModal({
   const parsedSeed = /^\d+$/.test(seedInput.trim()) ? Number(seedInput.trim()) : null;
   const noInstalledDesignModel =
     Boolean(schemaData && engineSpec) && designVariants.length === 0;
+
+  /** The ready preview that Save will persist and activate. */
+  const selectedQueueItem =
+    queue.find((item) => item.id === selectedQueueId && item.status === "ready" && item.take) ??
+    null;
+  const selectedTake = selectedQueueItem?.take ?? null;
+  const savePrompt = selectedQueueItem ? selectedQueueItem.prompt : builtInstruct;
+  const saveSeed = selectedTake ? selectedTake.seed : parsedSeed;
+  const saveLanguage = selectedQueueItem
+    ? selectedQueueItem.language
+    : language || appLanguage;
+
+  const activeQueueCount = queue.filter(
+    (item) => item.status === "queued" || item.status === "generating",
+  ).length;
   const dirty =
-    previewTake !== null ||
+    queue.length > 0 ||
     name !== baseline.name ||
     promptText !== baseline.instruct ||
     seedInput !== baseline.seed;
 
   const isEditing = Boolean(initialVoice);
-  const canSave = Boolean(name.trim() && builtInstruct && engineSpec && variantId);
+  const resolvedName =
+    name.trim() ||
+    savePrompt
+      .split(/[,.\n]+/)[0]
+      .trim()
+      .split(/\s+/)
+      .slice(0, 4)
+      .join(" ")
+      .slice(0, 48) ||
+    `${provider?.name ?? "Designed"} voice`;
+  const canSave = Boolean(savePrompt && engineSpec && variantId);
   const canGenerate = Boolean(builtInstruct && engineSpec && variantId);
 
   const stopTakeAudio = () => {
@@ -332,24 +425,11 @@ export function ModelVoiceDesignerModal({
       audio.load();
       takeAudioRef.current = null;
     }
-    setPlayingPreview(false);
+    setPlayingTakeId(null);
   };
 
-  /** Abort the in-flight preview request and stop the backend worker. */
-  const cancelActiveGeneration = (notifyServer: boolean) => {
-    const controller = abortControllerRef.current;
-    if (!controller) return;
-    abortControllerRef.current = null;
-    controller.abort();
-    setGenerating(false);
-    setStatusMessage("Preview generation cancelled");
-    if (notifyServer) {
-      void api.cancelDesignedTakes(provider?.id ?? "").catch(() => undefined);
-    }
-  };
-
-  const togglePreviewAudio = (take: DesignedTakeItem) => {
-    if (playingPreview) {
+  const toggleTakeAudio = (take: DesignedTakeItem) => {
+    if (playingTakeId === take.take_id) {
       stopTakeAudio();
       return;
     }
@@ -368,16 +448,200 @@ export function ModelVoiceDesignerModal({
       }
     };
     void audio.play().then(
-      () => setPlayingPreview(true),
+      () => setPlayingTakeId(take.take_id),
       () => undefined,
     );
   };
 
+  /** Abort the in-flight preview request and stop the backend worker. */
+  const cancelActiveGeneration = (notifyServer: boolean) => {
+    const controller = abortControllerRef.current;
+    activeQueueIdRef.current = null;
+    if (!controller) return;
+    abortControllerRef.current = null;
+    controller.abort();
+    setStatusMessage("Preview generation cancelled");
+    if (notifyServer) {
+      void api.cancelDesignedTakes(provider?.id ?? "").catch(() => undefined);
+    }
+  };
+
+  /** Cancel one job without disturbing any other queued or active job. */
+  const cancelQueueItem = (id: string) => {
+    const target = queueRef.current.find((item) => item.id === id);
+    if (!target) return;
+    if (target.status === "queued") {
+      setQueue((prev) =>
+        prev.map((item) =>
+          item.id === id && item.status === "queued"
+            ? { ...item, status: "canceled" as const }
+            : item,
+        ),
+      );
+      setStatusMessage("Queued preview canceled");
+      return;
+    }
+    if (target.status !== "generating") return;
+    cancelActiveGeneration(true);
+    setQueue((prev) =>
+      prev.map((item) => {
+        if (item.id !== id || item.status !== "generating") return item;
+        return {
+          ...item,
+          status: "canceled" as const,
+          elapsedSec: Math.max(
+            0,
+            Math.round((Date.now() - (item.startedAt ?? Date.now())) / 1000),
+          ),
+        };
+      }),
+    );
+  };
+
+  /** Cancel every waiting and active job, for closing the studio. */
+  const cancelAllQueueItems = () => {
+    const hasLiveJobs = queueRef.current.some(
+      (item) => item.status === "queued" || item.status === "generating",
+    );
+    if (!hasLiveJobs) return;
+    cancelActiveGeneration(true);
+    setQueue((prev) =>
+      prev.map((item) => {
+        if (item.status !== "queued" && item.status !== "generating") return item;
+        return { ...item, status: "canceled" as const };
+      }),
+    );
+  };
+
+  const runQueueItem = async (item: DesignQueueItem) => {
+    if (activeQueueIdRef.current) return;
+    activeQueueIdRef.current = item.id;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setQueue((prev) =>
+      prev.map((entry) =>
+        entry.id === item.id && entry.status === "queued"
+          ? {
+              ...entry,
+              status: "generating" as const,
+              startedAt: Date.now(),
+              elapsedSec: 0,
+              error: undefined,
+            }
+          : entry,
+      ),
+    );
+    setStatusMessage("Generating preview...");
+    try {
+      const res = await api.generateDesignedTakes(
+        {
+          text: item.sampleText.trim() || DEFAULT_SAMPLE_TEXT,
+          instruct: item.prompt,
+          engine_id: provider!.id,
+          variant_id: item.variantId || undefined,
+          language: item.language || appLanguage,
+          speed: appSpeed,
+          count: 1,
+          seeds: item.requestedSeed !== null ? [item.requestedSeed] : undefined,
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      const take = res.takes[0] ?? null;
+      setQueue((prev) =>
+        prev.map((entry) => {
+          if (entry.id !== item.id || entry.status !== "generating") return entry;
+          const elapsedSec = Math.max(
+            1,
+            Math.round((Date.now() - (entry.startedAt ?? Date.now())) / 1000),
+          );
+          return take
+            ? { ...entry, status: "ready" as const, take, elapsedSec }
+            : {
+                ...entry,
+                status: "failed" as const,
+                take: null,
+                error: "No preview was returned.",
+                elapsedSec,
+              };
+        }),
+      );
+      setErrors((prev) => ({ ...prev, seed: undefined }));
+      setStatusMessage(take ? "Preview ready" : "No preview returned");
+    } catch (err) {
+      // Closing the studio or pressing Cancel is not a failure; stay quiet.
+      if (controller.signal.aborted || isAbortError(err)) return;
+      const message = err instanceof Error ? err.message : "Could not generate the preview";
+      setQueue((prev) =>
+        prev.map((entry) =>
+          entry.id === item.id && entry.status === "generating"
+            ? { ...entry, status: "failed" as const, error: message }
+            : entry,
+        ),
+      );
+      setErrors({ general: message });
+      setStatusMessage(`Preview generation failed: ${message}`);
+      toastError("Could not generate the preview", { description: message });
+    } finally {
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      if (activeQueueIdRef.current === item.id) activeQueueIdRef.current = null;
+      setRunnerTick((tick) => tick + 1);
+    }
+  };
+  runQueueItemRef.current = (item) => {
+    void runQueueItem(item);
+  };
+
+  // Sequential runner: whenever the queue settles, start the oldest waiting
+  // job if nothing is currently generating.
+  useEffect(() => {
+    if (!open) return;
+    if (activeQueueIdRef.current) return;
+    const next = [...queue].reverse().find((item) => item.status === "queued");
+    if (!next) return;
+    runQueueItemRef.current(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, queue, runnerTick]);
+
+  // Lightweight elapsed timer for the generating card.
+  const generatingQueueId =
+    queue.find((item) => item.status === "generating")?.id ?? null;
+  useEffect(() => {
+    if (!generatingQueueId) return;
+    const tick = () => {
+      setQueue((prev) =>
+        prev.map((entry) => {
+          if (entry.id !== generatingQueueId || entry.status !== "generating") return entry;
+          return {
+            ...entry,
+            elapsedSec: Math.max(
+              0,
+              Math.round((Date.now() - (entry.startedAt ?? Date.now())) / 1000),
+            ),
+          };
+        }),
+      );
+    };
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [generatingQueueId]);
+
+  // Keep a ready preview selected: the newest one wins until the user picks
+  // another card for Save.
+  useEffect(() => {
+    const ready = queue.filter((item) => item.status === "ready" && item.take);
+    if (ready.length === 0) {
+      setSelectedQueueId((prev) => (prev === null ? prev : null));
+      return;
+    }
+    setSelectedQueueId((prev) =>
+      prev && ready.some((item) => item.id === prev) ? prev : ready[0].id,
+    );
+  }, [queue]);
+
   const handleLanguageChange = (next: string) => {
     setOmniLang(next === "zh" ? "zh" : "en");
     setPromptText("");
-    setPreviewTake(null);
-    stopTakeAudio();
     setStatusMessage("");
     setErrors((prev) => ({ ...prev, prompt: undefined }));
   };
@@ -386,19 +650,11 @@ export function ModelVoiceDesignerModal({
     setPromptText(next);
     setErrors((prev) => ({ ...prev, prompt: undefined }));
     setStatusMessage("");
-    if (previewTake) {
-      setPreviewTake(null);
-      stopTakeAudio();
-    }
   };
 
   const handleSampleTextChange = (next: string) => {
     setSampleText(next);
     setStatusMessage("");
-    if (previewTake) {
-      setPreviewTake(null);
-      stopTakeAudio();
-    }
   };
 
   const surpriseMe = () => {
@@ -412,7 +668,8 @@ export function ModelVoiceDesignerModal({
     if (!name.trim()) setName("Designed voice");
   };
 
-  const handleGeneratePreview = async () => {
+  /** Snapshot the current parameters into a new queued job. */
+  const handleEnqueuePreview = () => {
     const problems: FieldErrors = {};
     if (!builtInstruct) {
       problems.prompt = choicesOnly
@@ -433,57 +690,35 @@ export function ModelVoiceDesignerModal({
       return;
     }
 
+    const resolvedSeed =
+      parsedSeed !== null
+        ? parsedSeed
+        : Math.floor(100000 + Math.random() * 899999999);
     setErrors({});
-    setGenerating(true);
-    setStatusMessage("Generating preview...");
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    try {
-      const res = await api.generateDesignedTakes(
-        {
-          text: sampleText.trim() || DEFAULT_SAMPLE_TEXT,
-          instruct: builtInstruct,
-          engine_id: provider!.id,
-          variant_id: variantId || undefined,
-          language: language || appLanguage,
-          speed: appSpeed,
-          count: 1,
-          seeds: parsedSeed !== null ? [parsedSeed] : undefined,
-        },
-        { signal: controller.signal },
-      );
-      if (controller.signal.aborted) return;
-      const take = res.takes[0] ?? null;
-      setPreviewTake(take);
-      if (take) {
-        setSeedInput(String(take.seed));
-        setErrors((prev) => ({ ...prev, seed: undefined }));
-      }
-      setStatusMessage(take ? "Preview ready" : "No preview returned");
-    } catch (err) {
-      // Closing the studio or pressing Cancel is not a failure; stay quiet.
-      if (controller.signal.aborted || isAbortError(err)) return;
-      const message = err instanceof Error ? err.message : "Could not generate the preview";
-      setErrors({ general: message });
-      setStatusMessage(`Preview generation failed: ${message}`);
-      toastError("Could not generate the preview", { description: message });
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-        setGenerating(false);
-      }
-    }
+    setQueue((prev) => [
+      {
+        id: nextDesignQueueId(),
+        prompt: builtInstruct,
+        language: language || appLanguage,
+        requestedSeed: resolvedSeed,
+        sampleText: sampleText.trim() || DEFAULT_SAMPLE_TEXT,
+        variantId,
+        status: "queued" as const,
+        take: null,
+      },
+      ...prev,
+    ]);
+    setStatusMessage("Preview queued");
   };
 
   const handleSave = async (useAfter: boolean) => {
     const problems: FieldErrors = {};
-    if (!name.trim()) problems.name = "Enter a name for this voice.";
-    if (!builtInstruct) {
+    if (!savePrompt) {
       problems.prompt = choicesOnly
         ? "Add at least one attribute before saving."
         : "Describe the voice before saving.";
     }
-    if (seedInput.trim() && parsedSeed === null) {
+    if (!selectedQueueItem && seedInput.trim() && parsedSeed === null) {
       problems.seed = "Use a whole number of 0 or higher, or leave the seed empty.";
     }
     if (!engineSpec) {
@@ -511,25 +746,25 @@ export function ModelVoiceDesignerModal({
     setStatusMessage("Saving voice...");
     try {
       const res = await api.lockDesignedVoice({
-        name: name.trim(),
-        instruct: builtInstruct,
+        name: resolvedName,
+        instruct: savePrompt,
         engine_id: provider!.id,
-        seed: parsedSeed,
+        seed: saveSeed,
         language_mode: choicesOnly ? attributeLangKey : "en",
         attributes: choicesOnly
-          ? attributesFromPrompt(promptText, attributeGroups, separator)
+          ? attributesFromPrompt(savePrompt, attributeGroups, separator)
           : undefined,
         voice_id: savedVoiceId,
         variant_id: variantId || undefined,
-        language: language || appLanguage,
+        language: saveLanguage,
         speed: appSpeed,
-        takes_history: previewTake
+        takes_history: selectedTake
           ? [
               {
-                take_id: previewTake.take_id,
-                seed: previewTake.seed,
-                duration_seconds: previewTake.duration_seconds,
-                variant_id: previewTake.variant_id,
+                take_id: selectedTake.take_id,
+                seed: selectedTake.seed,
+                duration_seconds: selectedTake.duration_seconds,
+                variant_id: selectedTake.variant_id,
                 index: 1,
                 created_at: new Date().toISOString(),
               },
@@ -545,9 +780,8 @@ export function ModelVoiceDesignerModal({
       setBaseline({
         name: res.voice.name,
         instruct: res.voice.instruct,
-        seed: parsedSeed !== null ? String(parsedSeed) : "",
+        seed: saveSeed !== null ? String(saveSeed) : "",
       });
-      setPreviewTake(null);
       stopTakeAudio();
       setAnchorUpgrade(res.anchor_upgrade_available ?? null);
       setStatusMessage("Voice saved");
@@ -555,6 +789,8 @@ export function ModelVoiceDesignerModal({
       onSaved?.(res.voice);
       if (useAfter && onUseVoice) {
         onUseVoice(`design:${res.voice.id}`, res.voice.name);
+      }
+      if (useAfter) {
         onClose();
       }
     } catch (err) {
@@ -568,25 +804,33 @@ export function ModelVoiceDesignerModal({
   };
 
   const requestClose = async () => {
-    // Closing while a preview is generating must stop the worker right away.
-    if (abortControllerRef.current) cancelActiveGeneration(true);
-    if (!dirty) {
+    const hasLiveJobs = queueRef.current.some(
+      (item) => item.status === "queued" || item.status === "generating",
+    );
+    if (!dirty && !hasLiveJobs) {
       stopTakeAudio();
       onClose();
       return;
     }
     const ok = await confirm({
       title: "Discard this voice draft?",
-      description: "The current description and preview will be lost.",
+      description: hasLiveJobs
+        ? "Active preview generations will be cancelled and the current draft will be lost."
+        : "The current description and previews will be lost.",
       confirmLabel: "Discard",
       destructive: true,
     });
     if (!ok) return;
+    // Cancel active/queued generations only after the user confirms Discard.
+    cancelAllQueueItems();
     stopTakeAudio();
     onClose();
   };
 
   if (!provider) return null;
+
+  const languageLabel = (code: string) =>
+    languageOptions.find((option) => option.value === code)?.label ?? code;
 
   const leftColumn = (
     <div className="space-y-4">
@@ -763,7 +1007,7 @@ export function ModelVoiceDesignerModal({
   );
 
   const rightColumn = (
-    <div className="space-y-3">
+    <div className="flex h-full min-h-0 flex-col gap-3">
       <section aria-labelledby="designer-preview-label" className="space-y-2">
         <div className="flex items-baseline justify-between gap-2">
           <h4
@@ -794,26 +1038,17 @@ export function ModelVoiceDesignerModal({
           />
         </div>
 
-        {generating ? (
-          <Button
-            variant="secondary"
-            onClick={() => cancelActiveGeneration(true)}
-            className={cn("w-full", TOUCH_TARGET)}
-          >
-            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            Cancel
-          </Button>
-        ) : (
-          <Button
-            variant="accent"
-            disabled={!canGenerate}
-            onClick={() => void handleGeneratePreview()}
-            className={cn("w-full", TOUCH_TARGET)}
-          >
-            <Wand2 className="h-4 w-4" aria-hidden="true" />
-            Generate
-          </Button>
-        )}
+        {/* Generate stays Generate: every press adds a job instead of
+            flipping the button into a single global Cancel. */}
+        <Button
+          variant="accent"
+          disabled={!canGenerate}
+          onClick={handleEnqueuePreview}
+          className={cn("w-full", TOUCH_TARGET)}
+        >
+          <Wand2 className="h-4 w-4" aria-hidden="true" />
+          Generate
+        </Button>
 
         <p
           role="status"
@@ -829,45 +1064,142 @@ export function ModelVoiceDesignerModal({
             {errors.general}
           </p>
         )}
+      </section>
 
-        {previewTake ? (
-          <div className="flex items-center gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/40 px-2.5 py-2">
-            <IconButton
-              title={playingPreview ? "Pause preview" : "Play preview"}
-              aria-label={playingPreview ? "Pause preview" : "Play preview"}
-              onClick={() => togglePreviewAudio(previewTake)}
-              className="min-h-[44px] min-w-[44px] shrink-0 rounded-full border border-[var(--c-border)] ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
-            >
-              {playingPreview ? (
-                <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
-              ) : (
-                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-              )}
-            </IconButton>
-            <span className="min-w-0 flex-1">
-              <span className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-[12.5px] font-medium text-[var(--c-ink)]">
-                  Generated preview
-                </span>
-                <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                  {previewTake.duration_seconds.toFixed(1)}s
-                </span>
-              </span>
-              <span className="mt-0.5 block text-[10.5px] text-[var(--c-ink-3)]">
-                Seed{" "}
-                <span className="font-mono text-[var(--c-ink-2)]">{previewTake.seed}</span>
-              </span>
-            </span>
-          </div>
-        ) : (
+      <section
+        aria-labelledby="designer-queue-label"
+        className="flex min-h-0 flex-1 flex-col gap-2"
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <h4 id="designer-queue-label" className="text-xs font-medium text-[var(--c-ink)]">
+            Generation queue
+          </h4>
+          <span className="truncate text-[10px] text-[var(--c-ink-3)]">
+            {activeQueueCount > 0
+              ? `${activeQueueCount} in progress`
+              : selectedQueueItem
+                ? "Latest preview selected for save"
+                : "Change the details and generate again"}
+          </span>
+        </div>
+
+        {queue.length === 0 ? (
           <p className="rounded-md border border-dashed border-[var(--c-border)] px-3 py-4 text-center text-[11px] leading-relaxed text-[var(--c-ink-3)]">
             {isEditing
               ? "Keep your existing voice parameters, or generate a new preview to re-audition."
               : "No preview yet. Generate one to hear this voice."}
           </p>
+        ) : (
+          <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+            {queue.map((item) => {
+              const take = item.take;
+              const isGeneratingItem = item.status === "generating";
+              const isSelected = Boolean(selectedQueueItem && selectedQueueItem.id === item.id);
+              const isPlaying = Boolean(take && playingTakeId === take.take_id);
+              return (
+                <li
+                  key={item.id}
+                  className={cn(
+                    "rounded-md border px-2.5 py-2",
+                    isSelected
+                      ? "border-[var(--c-focus-border)] bg-[var(--c-elevated)]/40"
+                      : "border-[var(--c-border)] bg-[var(--c-elevated)]/20",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--c-ink-2)]">
+                        {isGeneratingItem && (
+                          <Loader2
+                            className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {DESIGN_QUEUE_STATUS_LABELS[item.status]}
+                        {isGeneratingItem ? ` ${item.elapsedSec ?? 0}s` : ""}
+                      </span>
+                      <p
+                        className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--c-ink)]"
+                        title={item.prompt}
+                      >
+                        {item.prompt}
+                      </p>
+                      <p className="mt-0.5 truncate text-[10.5px] text-[var(--c-ink-3)]">
+                        {languageLabel(item.language)} · Seed{" "}
+                        {take ? take.seed : item.requestedSeed}
+                      </p>
+                      {isGeneratingItem && (
+                        <div
+                          className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--c-elevated)]"
+                          role="progressbar"
+                          aria-label="Preview generation in progress"
+                        >
+                          <div className="h-full w-1/2 animate-pulse rounded-full bg-[var(--c-accent)] motion-reduce:animate-none" />
+                        </div>
+                      )}
+                      {item.status === "failed" && item.error && (
+                        <p className="mt-1 text-[10.5px] leading-relaxed text-[var(--c-danger)]">
+                          {item.error}
+                        </p>
+                      )}
+                    </div>
+                    {(item.status === "queued" || isGeneratingItem) && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className={TOUCH_TARGET}
+                        aria-label={
+                          item.status === "queued"
+                            ? "Cancel queued preview"
+                            : "Cancel generating preview"
+                        }
+                        onClick={() => cancelQueueItem(item.id)}
+                      >
+                        <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                        Cancel
+                      </Button>
+                    )}
+                  </div>
+
+                  {take && item.status === "ready" && (
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <IconButton
+                        title={isPlaying ? "Pause preview" : "Play preview"}
+                        aria-label={isPlaying ? "Pause preview" : "Play preview"}
+                        onClick={() => toggleTakeAudio(take)}
+                        className="min-h-[44px] min-w-[44px] shrink-0 rounded-full border border-[var(--c-border)] ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
+                      >
+                        {isPlaying ? (
+                          <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        )}
+                      </IconButton>
+                      <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                        {take.duration_seconds.toFixed(1)}s
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[10.5px] text-[var(--c-ink-3)]">
+                        Seed{" "}
+                        <span className="font-mono text-[var(--c-ink-2)]">{take.seed}</span>
+                      </span>
+                      <Button
+                        size="sm"
+                        variant={isSelected ? "secondary" : "ghost"}
+                        aria-pressed={isSelected}
+                        className={TOUCH_TARGET}
+                        onClick={() => setSelectedQueueId(item.id)}
+                      >
+                        {isSelected ? "Selected for save" : "Use for save"}
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         )}
 
-        {supportsAnchor && (previewTake || isEditing) && (
+        {supportsAnchor && (selectedTake || isEditing) && (
           <div className="flex items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2 text-[10.5px]">
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--c-ink-2)]">
               <Anchor className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -902,7 +1234,6 @@ export function ModelVoiceDesignerModal({
             </Button>
           </div>
         )}
-
       </section>
     </div>
   );
@@ -917,9 +1248,9 @@ export function ModelVoiceDesignerModal({
           : `Design a voice for ${provider.name}`
       }
       subtitle={`Voices saved here work only with ${provider.name}.`}
-      maxWidth="max-w-3xl"
+      maxWidth="max-w-5xl"
       bodyLayout="fill"
-      height="h-[90dvh] md:h-[min(34rem,90dvh)]"
+      height="h-[90dvh] md:h-[min(46rem,90dvh)]"
       footer={
         <ModalFooter>
           <Button
@@ -930,21 +1261,11 @@ export function ModelVoiceDesignerModal({
           >
             Close
           </Button>
-          {onUseVoice && (
-            <Button
-              variant="secondary"
-              disabled={saving || !canSave}
-              className={TOUCH_TARGET}
-              onClick={() => void handleSave(true)}
-            >
-              {SAVE_AND_USE_LABEL}
-            </Button>
-          )}
           <Button
             variant="accent"
             disabled={saving || !canSave}
             className={TOUCH_TARGET}
-            onClick={() => void handleSave(false)}
+            onClick={() => void handleSave(true)}
           >
             {saving && (
               <Loader2
@@ -952,7 +1273,7 @@ export function ModelVoiceDesignerModal({
                 aria-hidden="true"
               />
             )}
-            {saving ? "Saving..." : isEditing ? "Save changes" : "Save voice"}
+            {saving ? "Saving..." : isEditing ? "Save changes" : "Save"}
           </Button>
         </ModalFooter>
       }
@@ -983,7 +1304,7 @@ export function ModelVoiceDesignerModal({
             <div className="min-w-0 border-b border-[var(--c-border)] pb-5 md:border-b-0 md:border-r md:pb-0 md:pr-5">
               {leftColumn}
             </div>
-            <div className="min-w-0">{rightColumn}</div>
+            <div className="min-w-0 md:h-full">{rightColumn}</div>
           </div>
         )}
       </div>
