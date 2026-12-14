@@ -7,6 +7,7 @@ no real model weights are involved.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 from collections import namedtuple
@@ -33,7 +34,13 @@ from abogen.application.engines.runtime_manager import (
 from abogen.application.engines.service import LOCK_REASON, EngineService
 from abogen.application.settings_service import SettingsService
 from abogen.domain.engine_manifest import get_engine, get_variant
-from abogen.domain.model_paths import format_size_bytes, validate_model_folder
+from abogen.domain.model_paths import (
+    format_size_bytes,
+    resolve_hf_home,
+    resolve_models_dir,
+    resolve_runtimes_dir,
+    validate_model_folder,
+)
 
 VARIANT_ID = "pocket-tts-b6369a24"
 TOKEN = "storage-test-token-0123456789abcdef"
@@ -640,3 +647,242 @@ def test_remove_deletes_legacy_supertonic_cache_outside_models_dir(
     assert not legacy_dir.exists()
     assert store.get_record("supertonic-3") is None
     assert store.state_for(engine, variant).state == INSTALL_STATE_NOT_INSTALLED
+
+
+def _write_active_folder(settings: Path, folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    _write_settings_config(
+        settings,
+        model_folders=[str(folder)],
+        active_model_folder=str(folder),
+        model_storage_configured=True,
+    )
+
+
+def _cache_downloader(cache_dirs: List[Path], envs: List[Dict[str, str]]) -> Any:
+    """Fake HF downloader that writes a snapshot inside the given cache dir."""
+
+    def downloader(
+        repo_id: str,
+        revision: Any,
+        patterns: Any,
+        token: Any,
+        cache_dir: Path,
+        progress: Any,
+        cancel: Any,
+    ) -> Path:
+        del revision, patterns, token, cancel
+        cache_dirs.append(Path(cache_dir))
+        envs.append(
+            {
+                "HF_HOME": os.environ.get("HF_HOME", ""),
+                "HF_HUB_CACHE": os.environ.get("HF_HUB_CACHE", ""),
+                "TMPDIR": os.environ.get("TMPDIR", ""),
+            }
+        )
+        repo = Path(cache_dir) / f"models--{repo_id.replace('/', '--')}"
+        snapshot = repo / "snapshots" / "rev1"
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / "model.safetensors").write_bytes(b"active folder weights")
+        if progress is not None:
+            progress(0.5, "Downloading")
+        return snapshot
+
+    return downloader
+
+
+def test_install_without_target_writes_into_the_active_folder(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    active = tmp_path / "external-drive"
+    _write_active_folder(isolated_storage, active)
+    cache_dirs: List[Path] = []
+    envs: List[Dict[str, str]] = []
+    store = ModelStore(downloader=_cache_downloader(cache_dirs, envs))
+
+    state = store.install(VARIANT_ID)
+
+    assert state.installed is True
+    assert state.state == INSTALL_STATE_INSTALLED
+    assert cache_dirs == [active / "huggingface" / "hub"]
+    assert envs[0]["HF_HOME"] == str(active / "huggingface")
+    assert envs[0]["HF_HUB_CACHE"] == str(active / "huggingface" / "hub")
+    assert envs[0]["TMPDIR"] == str(active / "tmp")
+    record = store.get_record(VARIANT_ID)
+    assert record is not None
+    assert Path(record.installed_path).is_relative_to(
+        active / "huggingface" / "hub"
+    )
+    # Downloads must not leak into the settings folder.
+    assert not (isolated_storage / "huggingface").exists()
+
+
+def test_remove_deletes_files_and_state_does_not_resurrect(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    active = tmp_path / "external-drive"
+    _write_active_folder(isolated_storage, active)
+    cache_dirs: List[Path] = []
+    envs: List[Dict[str, str]] = []
+    store = ModelStore(downloader=_cache_downloader(cache_dirs, envs))
+    assert store.install(VARIANT_ID).installed is True
+    engine = get_engine("pocket_tts")
+    variant = get_variant(VARIANT_ID)[1]  # type: ignore[index]
+    record = store.get_record(VARIANT_ID)
+    assert record is not None
+    snapshot = Path(record.installed_path)
+    repo = active / "huggingface" / "hub" / "models--kyutai--pocket-tts"
+
+    report = store.remove_variant(VARIANT_ID)
+
+    assert report["removed"] is True
+    assert report["freed_bytes"] > 0
+    assert not snapshot.exists()
+    assert not repo.exists()
+    # No catalog refresh may find the deleted weights again.
+    assert store.state_for(engine, variant).installed is False  # type: ignore[arg-type]
+    assert store.state_for(engine, variant).state == "not_installed"  # type: ignore[arg-type]
+
+
+def test_stray_voice_snapshot_is_not_an_installed_kokoro(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    active = tmp_path / "external-drive"
+    _write_active_folder(isolated_storage, active)
+    variant = get_variant("kokoro-82m")[1]  # type: ignore[index]
+    snapshot = (
+        active
+        / "huggingface"
+        / "hub"
+        / "models--hexgrad--Kokoro-82M"
+        / "snapshots"
+        / (variant.revision or "rev1")
+    )
+    (snapshot / "voices").mkdir(parents=True)
+    (snapshot / "voices" / "af_heart.pt").write_bytes(b"one stray voice")
+    store = ModelStore()
+
+    engine = get_engine("kokoro")
+    assert engine is not None
+    assert store.state_for(engine, variant).installed is False
+
+    # A complete snapshot is still detected.
+    (snapshot / "config.json").write_bytes(b"{}")
+    (snapshot / "kokoro-v1_0.pth").write_bytes(b"weights")
+    assert store.state_for(engine, variant).installed is True
+
+
+def test_model_paths_never_resolve_into_the_config_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    settings = home / ".config" / "abogen"
+    settings.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    for key in (
+        "ABOGEN_SETTINGS_DIR",
+        "ABOGEN_HF_HOME",
+        "HF_HOME",
+        "ABOGEN_HF_HOME_AUTO",
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "ABOGEN_RUNTIMES_DIR",
+        "ABOGEN_DATA",
+        "ABOGEN_DATA_DIR",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    for resolved in (resolve_hf_home(), resolve_runtimes_dir(), resolve_models_dir()):
+        assert ".config" not in str(resolved)
+    assert resolve_hf_home() == tmp_path / "cache" / "abogen" / "huggingface"
+    assert resolve_runtimes_dir() == tmp_path / "cache" / "abogen" / "runtimes"
+    assert resolve_models_dir() == tmp_path / "cache" / "abogen" / "models"
+
+
+def test_model_paths_follow_active_model_folder_without_a_folder_list(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    active = tmp_path / "external-drive"
+    active.mkdir()
+    _write_settings_config(
+        isolated_storage,
+        active_model_folder=str(active),
+        model_storage_configured=True,
+    )
+
+    assert resolve_hf_home() == active / "huggingface"
+    assert resolve_runtimes_dir() == active / "runtimes"
+    assert resolve_models_dir() == active
+
+
+def test_storage_endpoint_reports_availability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.model_store import reset_model_store
+    from abogen.application.engines.runtime_manager import reset_runtime_manager
+
+    reset_model_store()
+    reset_runtime_manager()
+    runtime, _backing = _make_remote_runtime(tmp_path)
+    app = create_api_app(runtime, static_dir=tmp_path / "no_static")
+    healthy = tmp_path / "uploads" / "models"
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            client.cookies.set("abogen_session", derive_session_value(TOKEN))
+            headers = {"X-Abogen-Client": "1"}
+            chosen = client.put(
+                "/api/models/storage/active",
+                json={"path": str(healthy)},
+                headers=headers,
+            )
+            assert chosen.status_code == 200
+
+            listed = client.get("/api/models/storage")
+            assert listed.status_code == 200
+            folder = listed.json()["folder"]
+            assert folder["available"] is True
+            assert folder["model_count"] == 0
+            assert folder["used_bytes"] == 0
+            assert folder["used_label"]
+
+            shutil.rmtree(healthy)
+            missing = client.get("/api/models/storage")
+            assert missing.status_code == 200
+            assert missing.json()["folder"]["available"] is False
+    finally:
+        runtime.close()
+        reset_model_store()
+        reset_runtime_manager()
+
+
+def test_healthy_and_missing_folder_payloads(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    healthy = tmp_path / "healthy-drive"
+    healthy.mkdir()
+    store = _store(tmp_path)
+    runtime = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=store.models_dir,
+        hardware=_hardware(tmp_path),
+    )
+    values: Dict[str, Any] = {}
+    service = EngineService(
+        model_store=store,
+        runtime_manager=runtime,
+        settings_provider=lambda: dict(values),
+        settings_updater=lambda patch: values.update(patch),
+    )
+
+    assert validate_model_folder(str(healthy), create=False)["available"] is True
+    assert service.set_active_storage_folder(str(healthy))["ok"] is True
+    listed = service.list_storage_folders()
+    assert listed["folder"]["available"] is True
+    assert listed["folder"]["writable"] is True
+
+    shutil.rmtree(healthy)
+    missing = service.list_storage_folders()
+    assert missing["folder"]["available"] is False
+    assert missing["folder"]["writable"] is False

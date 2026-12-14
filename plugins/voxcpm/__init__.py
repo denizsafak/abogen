@@ -22,9 +22,9 @@ from .engine import VOXCPM_VOICES, VoxCPMEngine, is_available
 PLUGIN_MANIFEST = PluginManifest(
     id="voxcpm",
     name="VoxCPM",
-    version="1.5.0",
+    version="2.0.3",
     api_version="1.0",
-    description="OpenBMB VoxCPM 1.5 (Apache-2.0, EN/ZH cloning & voice design)",
+    description="OpenBMB VoxCPM 2 (Apache-2.0, 48 kHz EN/ZH cloning & voice design)",
     author="OpenBMB",
     capabilities=("voice_list", "voice_cloning", "voice_design"),
     requires=RequirementManifest(internet=False),
@@ -64,13 +64,6 @@ PLUGIN_MANIFEST = PluginManifest(
                 max=30,
                 step=1,
             ),
-            ParameterManifest(
-                id="denoise",
-                name="Reference Denoise",
-                description="Clean background noise on reference prompts before cloning",
-                type="boolean",
-                default=False,
-            ),
         ),
         audioFormats=(AudioFormatManifest(mime="audio/wav", extension="wav"),),
     ),
@@ -78,7 +71,7 @@ PLUGIN_MANIFEST = PluginManifest(
 )
 
 MODEL_REQUIREMENTS: list[ModelManifest] = [
-    ModelManifest(id="voxcpm-1.5", name="VoxCPM 1.5", size="1.8GB"),
+    ModelManifest(id="voxcpm-2", name="VoxCPM 2", size="4.0GB"),
 ]
 
 
@@ -90,7 +83,11 @@ def create_engine(
     """Create a VoxCPMEngine instance with lazy runtime loading."""
     del context
     target = str(config.model or "").strip() if model_path is None else ""
-    return VoxCPMEngine(model_id=target or "openbmb/VoxCPM1.5", model_path=model_path)
+    return VoxCPMEngine(
+        model_id=target or "openbmb/VoxCPM2",
+        model_path=model_path,
+        device=config.device,
+    )
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

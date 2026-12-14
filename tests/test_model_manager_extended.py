@@ -169,12 +169,12 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
                 "supertonic-3",
                 "pocket-tts-b6369a24",
                 "chatterbox-turbo",
-                "breeze-tts-2-q8",
+                "breeze-tts-2",
                 "omnivoice-0.6b",
             }.issubset(ids)
 
             # License gate blocks downloading gated / non-commercial models before acceptance
-            for gated_id in ("pocket-tts-b6369a24", "breeze-tts-2-q8", "omnivoice-0.6b"):
+            for gated_id in ("pocket-tts-b6369a24", "breeze-tts-2", "omnivoice-0.6b"):
                 blocked = client.post(f"/api/models/{gated_id}/download", headers=headers)
                 assert blocked.status_code == 409
 
@@ -247,7 +247,12 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
 
             # Delete cached HF repo inside shared PyQt/Web cache after the store
             # has recorded the existing snapshot in place.
-            repo_dir = hf_cache / "models--kyutai--pocket-tts" / "snapshots" / "rev1"
+            repo_dir = (
+                hf_cache
+                / "models--kyutai--pocket-tts"
+                / "snapshots"
+                / "39592ff23c9ef80098bb74895d104c26275fe2c9"
+            )
             repo_dir.mkdir(parents=True)
             (repo_dir / "model.safetensors").write_bytes(b"weights")
             runtime.engine_service.store.state_for(
@@ -445,7 +450,7 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
         "qwen3-tts-1.7b-base",
         "chatterbox-multilingual",
         "chatterbox-original",
-        "breeze-tts-2-q4",
+        "breeze-tts-2",
         "kitten-tts-micro-0.8",
         "kitten-tts-nano-0.8",
     }.issubset(spec_ids)
@@ -460,8 +465,8 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
         "chatterbox-multilingual",
         None,
     )
-    assert resolve_model_target("breeze_tts_2", "breeze-tts-2-q4") == (
-        "HoppouAI/Breeze-TTS-2.cpp::breeze-tts-2-q4_k_m.gguf",
+    assert resolve_model_target("breeze_tts_2", "breeze-tts-2") == (
+        "BreezeBlue/breeze-tts-2",
         None,
     )
     assert resolve_model_target("qwen3_tts", "custom-qwen3_tts-my-qwen") == (
@@ -469,17 +474,14 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
         (drop_dir / "weights.safetensors").resolve(),
     )
 
-    # Deleting one quantized file on a shared HF repo preserves sibling variants
-    snap_dir = hf_cache / "models--HoppouAI--Breeze-TTS-2.cpp" / "snapshots" / "main"
+    # Deleting a dedicated HF repo removes the cached snapshot.
+    snap_dir = hf_cache / "models--BreezeBlue--breeze-tts-2" / "snapshots" / "main"
     snap_dir.mkdir(parents=True)
-    q4_file = snap_dir / "breeze-tts-2-q4_k_m.gguf"
-    q8_file = snap_dir / "breeze-tts-2-q8_0.gguf"
-    q4_file.write_bytes(b"q4")
-    q8_file.write_bytes(b"q8")
+    weights_file = snap_dir / "model.safetensors"
+    weights_file.write_bytes(b"breeze")
     mgr = ModelManager(EventBus())
-    assert mgr.delete_model("breeze-tts-2-q4") is True
-    assert not q4_file.exists()
-    assert q8_file.exists()
+    assert mgr.delete_model("breeze-tts-2") is True
+    assert not (hf_cache / "models--BreezeBlue--breeze-tts-2").exists()
 
     # Plugins honor EngineConfig.model & model_path
     ctx = HostContext(config_dir=tmp_path, logger=__import__("logging").getLogger("test"), http_client=None)
@@ -492,7 +494,7 @@ def test_curated_multi_variants_custom_weights_and_active_switching(tmp_path, mo
 
     assert qwen_factory(ctx, None, EngineConfig(device="cpu", model="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")).model_id == "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
     assert chat_factory(ctx, None, EngineConfig(device="cpu", model="chatterbox-multilingual")).variant == "chatterbox-multilingual"
-    assert breeze_factory(ctx, None, EngineConfig(device="cpu", model="HoppouAI/Breeze-TTS-2.cpp::breeze-tts-2-q4_k_m.gguf")).model_id.endswith("q4_k_m.gguf")
+    assert breeze_factory(ctx, None, EngineConfig(device="cpu", model="BreezeBlue/breeze-tts-2")).model_id == "BreezeBlue/breeze-tts-2"
     assert kitten_factory(ctx, None, EngineConfig(device="cpu", model="KittenML/kitten-tts-nano-0.8")).model_id == "KittenML/kitten-tts-nano-0.8"
     assert omni_factory(ctx, None, EngineConfig(device="cpu", model="custom/omni")).model_id == "custom/omni"
     assert vox_factory(ctx, None, EngineConfig(device="cpu", model="custom/vox")).model_id == "custom/vox"
@@ -592,7 +594,7 @@ def test_chatterbox_mit_needs_no_license_acceptance() -> None:
     for gated_id in (
         "supertonic-3",
         "pocket-tts-b6369a24",
-        "breeze-tts-2-q8",
+        "breeze-tts-2",
         "omnivoice-0.6b",
     ):
         spec = next(item for item in MODEL_CATALOG_SPECS if item.id == gated_id)

@@ -18,8 +18,10 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
+import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -28,7 +30,6 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from abogen.domain.engine_manifest import EngineManifest, RuntimeManifest, get_engine
 from abogen.domain.model_paths import (
     format_size_bytes,
-    has_configured_model_folder,
     load_configured_model_folders,
     resolve_active_model_folder,
     resolve_hf_home,
@@ -71,6 +72,7 @@ class HardwareReport:
     cuda_driver_version: str = ""
     cuda_vram_gb: float = 0.0
     apple_silicon: bool = False
+    rocm_available: bool = False
     uv_available: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
@@ -183,6 +185,12 @@ def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
             pass
 
     apple = system == "darwin" and machine in {"arm64", "aarch64"}
+    # AMD's ROCm stack ships ``rocm-smi`` alongside the driver; a plain
+    # ``/opt/rocm`` install is also enough to know the machine is ROCm-capable.
+    # Only Linux can use it, so other systems skip both probes.
+    rocm = False
+    if system == "linux":
+        rocm = shutil.which("rocm-smi") is not None or Path("/opt/rocm").is_dir()
     return HardwareReport(
         system=system,
         machine=machine,
@@ -195,6 +203,7 @@ def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
         cuda_driver_version=driver,
         cuda_vram_gb=vram,
         apple_silicon=apple,
+        rocm_available=rocm,
         uv_available=shutil.which("uv") is not None,
     )
 
@@ -204,6 +213,95 @@ def _driver_major(version: str) -> int:
         return int(str(version).split(".")[0])
     except (TypeError, ValueError):
         return 0
+
+
+def _torch_version_tuple(torch_version: str) -> Tuple[int, int]:
+    """Return ``(major, minor)`` for a pinned torch version, or ``(0, 0)``."""
+    text = str(torch_version or "").strip()
+    if not text:
+        return (0, 0)
+    # Local builds look like ``2.6.0+cu126``; the tag after ``+`` is not part
+    # of the version comparison.
+    head = text.split("+", 1)[0]
+    numbers: List[int] = []
+    for part in head.split(".")[:2]:
+        digits = "".join(ch for ch in part if ch.isdigit())
+        numbers.append(int(digits) if digits else 0)
+    while len(numbers) < 2:
+        numbers.append(0)
+    return (numbers[0], numbers[1])
+
+
+def _interpreter_usable(path: Path) -> bool:
+    """True when an interpreter exists and is not an empty placeholder."""
+    try:
+        return Path(path).is_file() and Path(path).stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _extract_tarball_safely(archive_path: Path, destination: Path) -> None:
+    """Extract a source archive into ``destination`` without trusting it.
+
+    Git host tarballs wrap the tree in a single top-level folder, which is
+    stripped so ``source/requirements.txt`` is where the manifest expects it.
+    Absolute member paths, ``..`` traversal, symlinks, hardlinks and device
+    entries are all refused: a runtime install must never write outside the
+    temporary runtime directory.
+    """
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive_path, "r:*") as bundle:
+        members = bundle.getmembers()
+        for member in members:
+            name = member.name.replace("\\", "/")
+            if name.startswith("/") or (len(name) > 1 and name[1] == ":"):
+                raise RuntimeError(
+                    f"Refusing an absolute path in {Path(archive_path).name}: {member.name}"
+                )
+            parts = Path(name).parts
+            if ".." in parts:
+                raise RuntimeError(
+                    f"Refusing a path traversal in {Path(archive_path).name}: {member.name}"
+                )
+            if member.issym() or member.islnk():
+                raise RuntimeError(
+                    f"Refusing a link in {Path(archive_path).name}: {member.name}"
+                )
+            if member.isdev():
+                raise RuntimeError(
+                    f"Refusing a device entry in {Path(archive_path).name}: {member.name}"
+                )
+        roots = {
+            Path(member.name.replace("\\", "/")).parts[0]
+            for member in members
+            if member.name.strip("./")
+        }
+        extract_args: Dict[str, Any] = {"members": members, "path": destination}
+        try:
+            # Python 3.12+ applies the standard data filter as a second guard.
+            bundle.extractall(**extract_args, filter="data")
+        except TypeError:
+            # Older tarfile has no extraction filter; the checks above remain.
+            bundle.extractall(**extract_args)
+
+    if len(roots) != 1:
+        return
+    wrapper = destination / next(iter(roots))
+    if not wrapper.is_dir():
+        return
+    for child in list(wrapper.iterdir()):
+        target = destination / child.name
+        if target.exists():
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target, ignore_errors=True)
+            else:
+                target.unlink(missing_ok=True)
+        os.replace(child, target)
+    try:
+        wrapper.rmdir()
+    except OSError:
+        pass
 
 
 def _discover_host_spacy_models() -> Dict[str, str]:
@@ -282,6 +380,7 @@ class RuntimeManager:
         env = os.environ.get("ABOGEN_RUNTIMES_DIR", "").strip()
         if env:
             candidates.append(Path(env).expanduser())
+        candidates.append(self.runtimes_dir)
         try:
             for folder in load_configured_model_folders():
                 candidates.append(Path(folder).expanduser() / "runtimes")
@@ -410,14 +509,14 @@ class RuntimeManager:
                 reason=f"Runtime marker is unreadable: {exc}",
             )
         python_path = Path(str(data.get("python_path") or ""))
-        if not python_path.is_file():
+        if not _interpreter_usable(python_path):
             return RuntimeStatus(
                 engine_id=engine.id,
                 state=RUNTIME_STATE_BROKEN,
                 installed=False,
                 python_path=str(python_path),
                 log_path=str(log) if log.is_file() else "",
-                reason="Runtime interpreter is missing. Use Repair.",
+                reason="Runtime interpreter is missing or empty. Use Repair.",
             )
         if str(data.get("engine_version") or "") != engine.version:
             return RuntimeStatus(
@@ -449,17 +548,38 @@ class RuntimeManager:
 
     # -- compatibility -------------------------------------------------
 
-    def _torch_index(self, hardware: HardwareReport) -> Tuple[str, str]:
-        """Return ``(index_url, label)`` for the matching PyTorch build."""
+    def _torch_index(
+        self, hardware: HardwareReport, torch_version: str = ""
+    ) -> Tuple[str, str]:
+        """Return ``(index_url, label)`` for the matching PyTorch build.
+
+        The CUDA wheel tag must match the pinned torch version. torch 2.6 has
+        no ``cu128`` wheels, so asking for cu128 made the isolated Chatterbox
+        install fail on Linux + NVIDIA before the engine ever ran. Linux uses
+        ``cu126`` up to torch 2.6 and ``cu128`` from 2.7 on. Windows keeps
+        ``cu126`` (which covers 2.6 through 2.9) and moves to ``cu128`` from
+        2.11 on. An empty version keeps the historical default for each OS.
+        """
         if hardware.apple_silicon:
             return "", "Apple Silicon (default wheel)"
+        version = _torch_version_tuple(torch_version)
+        has_version = bool(str(torch_version or "").strip())
         if hardware.cuda_available:
             major = _driver_major(hardware.cuda_driver_version)
             if major and major < 525:
                 return "", "CPU (NVIDIA driver is too old)"
             if hardware.system == "win32":
+                if has_version and version >= (2, 11):
+                    return "https://download.pytorch.org/whl/cu128", "CUDA 12.8"
+                return "https://download.pytorch.org/whl/cu126", "CUDA 12.6"
+            if has_version and version < (2, 7):
                 return "https://download.pytorch.org/whl/cu126", "CUDA 12.6"
             return "https://download.pytorch.org/whl/cu128", "CUDA 12.8"
+        if hardware.rocm_available and hardware.system == "linux":
+            # ROCm wheels are not CUDA builds; newer torch needs a newer ROCm.
+            if has_version and version >= (2, 7):
+                return "https://download.pytorch.org/whl/rocm6.3", "AMD ROCm 6.3"
+            return "https://download.pytorch.org/whl/rocm6.2", "AMD ROCm 6.2"
         if hardware.system == "linux" or hardware.system == "win32":
             return "https://download.pytorch.org/whl/cpu", "CPU"
         return "", "CPU"
@@ -476,7 +596,7 @@ class RuntimeManager:
         hardware = self.hardware(refresh=True)
         reasons: List[str] = []
         warnings: List[str] = []
-        index_url, torch_label = self._torch_index(hardware)
+        index_url, torch_label = self._torch_index(hardware, engine.runtime.torch)
 
         if runtime.platforms and hardware.system not in runtime.platforms:
             reasons.append(
@@ -594,10 +714,40 @@ class RuntimeManager:
                     if cancel_event is not None and cancel_event.is_set():
                         self._terminate(proc)
                         raise RuntimeInstallCancelled("Runtime install cancelled.")
-            return int(proc.wait(timeout=1800))
+            try:
+                return int(proc.wait(timeout=1800))
+            except subprocess.TimeoutExpired as exc:
+                # A timed-out installer must not survive its deleted temporary
+                # directory, so terminate the whole process group and reap it
+                # before reporting the failure.
+                self._terminate(proc)
+                self._reap(proc)
+                raise RuntimeError(
+                    f"An installation step for {engine_id} timed out after "
+                    "30 minutes and was terminated. See the installation log."
+                ) from exc
         finally:
             with self._lock:
                 self._processes.pop(engine_id, None)
+
+    @staticmethod
+    def _reap(proc: subprocess.Popen[str], *, timeout: float = 10.0) -> None:
+        """Wait for a terminated process, escalating to kill if it hangs."""
+        try:
+            proc.wait(timeout=timeout)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        except Exception:
+            return
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=timeout)
+        except Exception:
+            pass
 
     def _terminate(self, proc: subprocess.Popen[str]) -> None:
         try:
@@ -632,6 +782,9 @@ class RuntimeManager:
         span: float,
     ) -> Path:
         uv = self._uv()
+        # Never let a host pyproject.toml / uv config leak constraints into an
+        # isolated engine environment; the manifest pins are authoritative.
+        env = {**env, "UV_NO_CONFIG": "1"}
         requested = engine.runtime.python
         if uv:
             args = [uv, "venv", "--python", requested or f"{sys.version_info.major}.{sys.version_info.minor}", str(root)]
@@ -676,7 +829,7 @@ class RuntimeManager:
                     "See the installation log."
                 )
         python_path = self._venv_python(root)
-        if not python_path.is_file():
+        if not _interpreter_usable(python_path):
             raise RuntimeError("The new virtual environment has no Python interpreter.")
         return python_path
 
@@ -698,6 +851,8 @@ class RuntimeManager:
     ) -> None:
         if not packages:
             return
+        # See _create_venv: the isolated environment must ignore host config.
+        env = {**env, "UV_NO_CONFIG": "1"}
         uv = self._uv()
         if uv:
             # uv has no ``--progress-bar`` flag (pip does); it spells the same
@@ -724,12 +879,20 @@ class RuntimeManager:
                     args.extend(["--extra-index-url", "https://pypi.org/simple"])
         if constraints is not None:
             args.extend(["-c", str(constraints)])
+        # Optional installer flags declared by the manifest (for example
+        # ``--only-binary kaldifst`` when no wheel-less build can succeed).
+        for extra in getattr(engine.runtime, "pip_args", ()) or ():
+            text = str(extra).strip()
+            if text:
+                args.append(text)
         for package in packages:
-            # Requirement-file entries are stored as "-r <path>"; pip needs the
-            # flag and the path as separate arguments.
+            # Requirement-file and editable entries are stored as "-r <path>"
+            # and "-e <path>"; pip needs the flag and path as separate args.
             text = str(package).strip()
             if text.startswith("-r "):
                 args.extend(["-r", text[3:].strip()])
+            elif text.startswith("-e "):
+                args.extend(["-e", text[3:].strip()])
             else:
                 args.append(text)
         rc = self._run(
@@ -748,6 +911,252 @@ class RuntimeManager:
                 f"Installing the pinned packages for {engine.name} failed "
                 f"(exit code {rc}). See the installation log."
             )
+
+    def _source_option(self, engine: EngineManifest, name: str, default: Any) -> Any:
+        """Read an optional runtime field that older manifest code lacks."""
+        return getattr(engine.runtime, name, default)
+
+    def _checkout_revision(
+        self,
+        engine: EngineManifest,
+        source_dir: Path,
+        revision: str,
+        *,
+        env: Dict[str, str],
+        log_handle: Any,
+        progress: Callable[[float, str], None],
+        cancel_event: Optional[threading.Event],
+    ) -> None:
+        """Check out the exact pinned commit, fetching when it is unknown."""
+        git = shutil.which("git")
+        if not git:
+            raise RuntimeError(
+                f"Git is required to install {engine.name}, but git was not found."
+            )
+        rc = self._run(
+            engine.id,
+            [git, "-C", str(source_dir), "checkout", "--quiet", revision],
+            cwd=None,
+            env=env,
+            log_handle=log_handle,
+            progress=progress,
+            cancel_event=cancel_event,
+            start=0.50,
+            span=0.03,
+        )
+        if rc != 0:
+            # A full clone normally knows the commit; fetching covers a tag or
+            # a commit that only exists on a remote branch.
+            self._run(
+                engine.id,
+                [git, "-C", str(source_dir), "fetch", "--quiet", "origin"],
+                cwd=None,
+                env=env,
+                log_handle=log_handle,
+                progress=progress,
+                cancel_event=cancel_event,
+                start=0.52,
+                span=0.02,
+            )
+            rc = self._run(
+                engine.id,
+                [git, "-C", str(source_dir), "checkout", "--quiet", revision],
+                cwd=None,
+                env=env,
+                log_handle=log_handle,
+                progress=progress,
+                cancel_event=cancel_event,
+                start=0.53,
+                span=0.02,
+            )
+        if rc != 0:
+            raise RuntimeError(
+                f"Could not check out the pinned revision {revision[:12]} of "
+                f"{engine.name}. See the installation log."
+            )
+
+    def _download_tarball(
+        self,
+        engine: EngineManifest,
+        url: str,
+        archive: Path,
+        *,
+        progress: Callable[[float, str], None],
+        cancel_event: Optional[threading.Event],
+    ) -> Path:
+        """Stream a source archive to ``archive``, honouring cancellation."""
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        progress(0.47, f"Downloading {engine.name} source archive")
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, open(
+                archive, "wb"
+            ) as handle:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeInstallCancelled("Runtime install cancelled.")
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+        except RuntimeInstallCancelled:
+            archive.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            archive.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"Could not download the {engine.name} source archive {url}: {exc}"
+            ) from exc
+        if not archive.is_file() or archive.stat().st_size <= 0:
+            archive.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"The {engine.name} source archive {url} was empty."
+            )
+        return archive
+
+    def _clone_source(
+        self,
+        engine: EngineManifest,
+        source_dir: Path,
+        *,
+        env: Dict[str, str],
+        log_handle: Any,
+        progress: Callable[[float, str], None],
+        cancel_event: Optional[threading.Event],
+    ) -> None:
+        """Fetch the engine sources by git, or from a tarball as a fallback."""
+        git = shutil.which("git")
+        branch = str(self._source_option(engine, "git_branch", "") or "").strip()
+        revision = str(self._source_option(engine, "git_revision", "") or "").strip()
+        tarball_url = str(self._source_option(engine, "tarball_url", "") or "").strip()
+        cloned = False
+        if git:
+            args = [git, "clone"]
+            if branch:
+                args.extend(["--branch", branch])
+            # A shallow clone cannot resolve an arbitrary pinned commit, so a
+            # revision forces the full history.
+            if not revision:
+                args.extend(["--depth", "1"])
+            args.extend([engine.runtime.git_url, str(source_dir)])
+            rc = self._run(
+                engine.id,
+                args,
+                cwd=None,
+                env=env,
+                log_handle=log_handle,
+                progress=progress,
+                cancel_event=cancel_event,
+                start=0.45,
+                span=0.05,
+            )
+            cloned = rc == 0
+            if cloned and revision:
+                self._checkout_revision(
+                    engine,
+                    source_dir,
+                    revision,
+                    env=env,
+                    log_handle=log_handle,
+                    progress=progress,
+                    cancel_event=cancel_event,
+                )
+        if cloned:
+            return
+        if not tarball_url:
+            if not git:
+                raise RuntimeError(
+                    f"Git is required to install {engine.name}, but git was not found."
+                )
+            raise RuntimeError(
+                f"Could not download {engine.name} from {engine.runtime.git_url}."
+            )
+        shutil.rmtree(source_dir, ignore_errors=True)
+        archive = source_dir.parent / "source-archive.tar.gz"
+        self._download_tarball(
+            engine,
+            tarball_url,
+            archive,
+            progress=progress,
+            cancel_event=cancel_event,
+        )
+        progress(0.50, f"Extracting {engine.name} source archive")
+        try:
+            _extract_tarball_safely(archive, source_dir)
+        except Exception as exc:
+            shutil.rmtree(source_dir, ignore_errors=True)
+            raise RuntimeError(
+                f"Could not extract the {engine.name} source archive: {exc}"
+            ) from exc
+        finally:
+            archive.unlink(missing_ok=True)
+
+    def _fetch_extra_sources(
+        self,
+        engine: EngineManifest,
+        source_dir: Path,
+        temp_dir: Path,
+        *,
+        progress: Callable[[float, str], None],
+        cancel_event: Optional[threading.Event],
+    ) -> None:
+        """Fetch submodule source tarballs the engine's code needs at run time."""
+        extras = self._source_option(engine, "extra_sources", ()) or ()
+        for index, item in enumerate(extras):
+            if isinstance(item, dict):
+                relative = str(item.get("path") or "").strip()
+                url = str(item.get("tarball_url") or "").strip()
+                required = str(item.get("required_path") or "").strip()
+            else:
+                relative = str(getattr(item, "path", "") or "").strip()
+                url = str(getattr(item, "tarball_url", "") or "").strip()
+                required = str(getattr(item, "required_path", "") or "").strip()
+            if not url:
+                continue
+            if relative:
+                relative_path = Path(relative)
+                if relative_path.is_absolute() or ".." in relative_path.parts:
+                    raise RuntimeError(
+                        f"Refusing the support source path {relative!r} for {engine.name}."
+                    )
+            target = source_dir / relative if relative else source_dir
+            if required and (target / required).exists():
+                continue
+            progress(0.55, f"Downloading {engine.name} support sources")
+            archive = temp_dir / f"source-part-{index}.tar.gz"
+            self._download_tarball(
+                engine,
+                url,
+                archive,
+                progress=progress,
+                cancel_event=cancel_event,
+            )
+            staging = temp_dir / f"source-part-{index}"
+            shutil.rmtree(staging, ignore_errors=True)
+            try:
+                _extract_tarball_safely(archive, staging)
+                if _same_runtime_path(target, source_dir):
+                    # Merging into the main checkout keeps its top-level files.
+                    for child in list(staging.iterdir()):
+                        destination = source_dir / child.name
+                        if destination.exists():
+                            if destination.is_dir():
+                                shutil.rmtree(destination, ignore_errors=True)
+                            else:
+                                destination.unlink(missing_ok=True)
+                        os.replace(child, destination)
+                else:
+                    if target.exists():
+                        shutil.rmtree(target, ignore_errors=True)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(staging, target)
+            except Exception as exc:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise RuntimeError(
+                    f"Could not extract the {engine.name} support archive {url}: {exc}"
+                ) from exc
+            finally:
+                archive.unlink(missing_ok=True)
+                shutil.rmtree(staging, ignore_errors=True)
 
     def install(
         self,
@@ -775,15 +1184,31 @@ class RuntimeManager:
             if target_folder is not None
             else None
         )
+        # The active model folder owns every large or temporary artifact: the
+        # runtime itself, the Hugging Face cache, the uv/pip cache and temp
+        # files. A runtime install must never write into ``~/.config/abogen``.
         if target is not None:
             final_dir = target / "runtimes" / "".join(
                 ch for ch in engine.id if ch.isalnum() or ch in "_-"
             )
+            storage_folder = target
             temp_root = target / "tmp"
             self._extra_runtime_roots.add(target / "runtimes")
         else:
             final_dir = self.runtime_dir(engine.id)
-            temp_root = self.runtimes_dir
+            runtime_root = final_dir.parent
+            if self._models_dir is not None:
+                storage_folder = Path(self._models_dir).expanduser()
+                temp_root = storage_folder / "tmp"
+            elif runtime_root.name == "runtimes":
+                # ``<folder>/runtimes`` keeps caches and temp files in <folder>.
+                storage_folder = runtime_root.parent
+                temp_root = storage_folder / "tmp"
+            else:
+                storage_folder = Path(resolve_active_model_folder()).expanduser()
+                # An explicit runtimes folder on another drive keeps its temp
+                # files beside it so the final atomic move stays on one device.
+                temp_root = runtime_root / ".tmp"
         temp_dir = temp_root / f".{engine.id}.tmp-{uuid.uuid4().hex[:8]}"
         final_dir.mkdir(parents=True, exist_ok=True)
         log_path = final_dir / "logs" / "install.log"
@@ -792,31 +1217,24 @@ class RuntimeManager:
         env.setdefault("PIP_DISABLE_PIP_VERSION_CHECK", "1")
         env.setdefault("UV_LINK_MODE", "copy")
         env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-        if target is not None:
-            # Nothing large may land on the system drive when a removable or
-            # secondary drive was chosen for model storage.
-            try:
-                temp_root.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                pass
-            env["UV_CACHE_DIR"] = str(target / "uv-cache")
-            env["PIP_CACHE_DIR"] = str(target / "uv-cache")
-            env["TMPDIR"] = str(temp_root)
-            env["TEMP"] = str(temp_root)
-            env["TMP"] = str(temp_root)
-            hf_home = target / "huggingface"
-            hf_hub_cache = hf_home / "hub"
-        else:
-            if has_configured_model_folder():
-                uv_cache = resolve_active_model_folder() / "uv-cache"
-                env["UV_CACHE_DIR"] = str(uv_cache)
-                env["PIP_CACHE_DIR"] = str(uv_cache)
-            hf_home = resolve_hf_home()
-            hf_hub_cache = resolve_hf_hub_cache()
+        try:
+            temp_root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        uv_cache = storage_folder / "cache" / "uv"
+        hf_home = storage_folder / "huggingface"
+        hf_hub_cache = hf_home / "hub"
+        env["UV_CACHE_DIR"] = str(uv_cache)
+        env["PIP_CACHE_DIR"] = str(uv_cache)
+        env["TMPDIR"] = str(temp_root)
+        env["TEMP"] = str(temp_root)
+        env["TMP"] = str(temp_root)
         env["HF_HOME"] = str(hf_home)
         env["HF_HUB_CACHE"] = str(hf_hub_cache)
         env["HUGGINGFACE_HUB_CACHE"] = str(hf_hub_cache)
         env["TRANSFORMERS_CACHE"] = str(hf_hub_cache)
+        # A host pyproject.toml must never constrain an isolated engine venv.
+        env["UV_NO_CONFIG"] = "1"
         try:
             with open(log_path, "a", encoding="utf-8") as log_handle:
                 log_handle.write(
@@ -864,28 +1282,23 @@ class RuntimeManager:
 
                 source_dir: Optional[Path] = None
                 if engine.runtime.git_url:
-                    git = shutil.which("git")
-                    if not git:
-                        raise RuntimeError(
-                            f"Git is required to install {engine.name}, but git was not found."
-                        )
                     source_dir = temp_dir / "source"
                     reporter(0.45, f"Downloading {engine.name} inference code")
-                    rc = self._run(
-                        engine.id,
-                        [git, "clone", "--depth", "1", engine.runtime.git_url, str(source_dir)],
-                        cwd=None,
+                    self._clone_source(
+                        engine,
+                        source_dir,
                         env=env,
                         log_handle=log_handle,
                         progress=reporter,
                         cancel_event=cancel_event,
-                        start=0.45,
-                        span=0.10,
                     )
-                    if rc != 0:
-                        raise RuntimeError(
-                            f"Could not download {engine.name} from {engine.runtime.git_url}."
-                        )
+                    self._fetch_extra_sources(
+                        engine,
+                        source_dir,
+                        temp_dir,
+                        progress=reporter,
+                        cancel_event=cancel_event,
+                    )
 
                 packages = list(engine.runtime.packages)
                 for requirements in engine.runtime.requirements_files:
@@ -894,7 +1307,15 @@ class RuntimeManager:
                     requirement_path = source_dir / requirements
                     if requirement_path.is_file():
                         packages.append(f"-r {requirement_path}")
-                if source_dir is not None and not engine.runtime.packages and not engine.runtime.requirements_files:
+                if source_dir is not None and bool(
+                    self._source_option(engine, "editable_install", False)
+                ):
+                    packages.append(f"-e {source_dir}")
+                elif (
+                    source_dir is not None
+                    and not engine.runtime.packages
+                    and not engine.runtime.requirements_files
+                ):
                     packages.append(str(source_dir))
                 if packages:
                     reporter(0.58, f"Installing pinned packages for {engine.name}")
@@ -934,6 +1355,9 @@ class RuntimeManager:
                 )
 
             # Activate atomically. The weights folder is never touched here.
+            # Any resident worker still has files mapped from the old runtime,
+            # so unload it before the directory is replaced.
+            self._release_engine_workers(engine.id)
             backup = final_dir.with_name(f".{engine.id}.old-{uuid.uuid4().hex[:6]}")
             if final_dir.exists():
                 os.replace(final_dir, backup)
@@ -968,6 +1392,13 @@ class RuntimeManager:
         log_handle: Any,
     ) -> None:
         """Import the pinned modules and run a tiny operation in the runtime."""
+        if not _interpreter_usable(Path(python_path)):
+            # A zero-byte interpreter would fail with a confusing OSError from
+            # the OS; report the real problem instead.
+            raise RuntimeError(
+                f"The Python interpreter for {engine.name} is missing or empty. "
+                "Repair the runtime."
+            )
         test_env = dict(env)
         test_env["PYTHONPATH"] = self._python_path(root, test_env)
         args = [str(python_path), "-m", "abogen.tts_plugin.worker", "--self-test", "--engine", engine.id]
@@ -1053,12 +1484,44 @@ class RuntimeManager:
         """Reinstall the runtime without touching downloaded weights."""
         return self.install(engine_id, progress=progress, cancel_event=cancel_event)
 
+    @staticmethod
+    def _release_engine_workers(engine_id: str) -> bool:
+        """Unload resident models for ``engine_id`` before touching its files.
+
+        A worker keeps the runtime's modules mapped, so replacing or deleting
+        the directory under it leaves a live process running from a deleted
+        tree. Residency is optional (unit tests install runtimes without it),
+        so any import or inspection failure counts as nothing to unload.
+        Returns False only when a loaded entry is still held by an active
+        lease, which is the caller's signal to refuse a removal.
+        """
+        try:
+            from abogen.application.engines.residency import get_residency_manager
+
+            manager = get_residency_manager()
+            manager.unload(engine_id=engine_id)
+            status = manager.status()
+        except Exception:
+            return True
+        entries = status.get("loaded_models") if isinstance(status, dict) else None
+        for entry in entries or ():
+            if isinstance(entry, dict):
+                entry_engine = entry.get("engine_id")
+            else:
+                entry_engine = getattr(entry, "engine_id", "")
+            if str(entry_engine or "") == engine_id:
+                return False
+        return True
+
     def remove(self, engine_id: str) -> bool:
         """Remove only the runtime directory; weights stay installed."""
         with self._lock:
             proc = self._processes.get(engine_id)
             if proc is not None:
                 self._terminate(proc)
+        if not self._release_engine_workers(engine_id):
+            # A model is still in use; deleting the runtime would break it.
+            return False
         targets: List[Path] = []
         located = self.locate_runtime_dir(engine_id)
         if located is not None:

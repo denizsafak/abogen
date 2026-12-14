@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -35,6 +37,40 @@ _PRESET_INSTRUCTS: dict[str, str] = {
 
 OMNIVOICE_DEFAULT_MODEL = "k2-fsa/OmniVoice"
 OMNIVOICE_SAMPLE_RATE = 24000
+
+#: Speaker conditioning tensors are large; keep only the most recent clones.
+_CLONE_PROMPT_CACHE_SIZE = 16
+
+
+def _generation_config(cfg_fields: Dict[str, Any]) -> Any:
+    """Build a generation config without breaking on upstream field renames.
+
+    Only fields the installed runtime actually declares are forwarded, and a
+    runtime that renamed them simply receives the plain defaults instead of
+    raising in the middle of synthesis.
+    """
+    try:
+        from omnivoice.models.omnivoice import (  # type: ignore[import-not-found]
+            OmniVoiceGenerationConfig,
+        )
+    except (ImportError, AttributeError):
+        return None
+    builder = getattr(OmniVoiceGenerationConfig, "from_dict", None)
+    if callable(builder):
+        try:
+            return builder(cfg_fields)
+        except (TypeError, ValueError):
+            pass
+    if not is_dataclass(OmniVoiceGenerationConfig):
+        return None
+    valid = {item.name for item in fields(OmniVoiceGenerationConfig)}
+    filtered = {key: value for key, value in cfg_fields.items() if key in valid}
+    if not filtered:
+        return None
+    try:
+        return OmniVoiceGenerationConfig(**filtered)
+    except TypeError:
+        return None
 
 
 def _resolve_device_map(requested: str) -> str:
@@ -115,7 +151,7 @@ class OmniVoiceEngine(OptionalLocalEngine):
         self.device = _resolve_device_map(device)
         self.model_id = model_id
         self.model_path = model_path
-        self._clone_prompt_cache: Dict[Tuple[str, str], Any] = {}
+        self._clone_prompt_cache: "OrderedDict[Tuple[str, str], Any]" = OrderedDict()
         self._clone_prompt_runtime: Any = None
         super().__init__(
             voices=OMNIVOICE_VOICES,
@@ -142,8 +178,10 @@ class OmniVoiceEngine(OptionalLocalEngine):
                 self._clone_prompt_cache.clear()
                 self._clone_prompt_runtime = runtime
             key = (str(clone_wav), (clone_transcript or "").strip())
-            if key in self._clone_prompt_cache:
-                return self._clone_prompt_cache[key]
+            cached = self._clone_prompt_cache.get(key)
+            if cached is not None:
+                self._clone_prompt_cache.move_to_end(key)
+                return cached
         # An empty transcript (never None) tells OmniVoice to clone straight
         # from the audio tokens. None makes it download Whisper ASR to
         # transcribe the reference, which fails in offline workers.
@@ -152,6 +190,11 @@ class OmniVoiceEngine(OptionalLocalEngine):
         )
         with self._lock:
             self._clone_prompt_cache[key] = prompt
+            self._clone_prompt_cache.move_to_end(key)
+            # One cached prompt per reference clip; cap the LRU so a library of
+            # cloned voices cannot grow conditioning tensors without bound.
+            while len(self._clone_prompt_cache) > _CLONE_PROMPT_CACHE_SIZE:
+                self._clone_prompt_cache.popitem(last=False)
         return prompt
 
     def synthesize_with_runtime(
@@ -200,14 +243,9 @@ class OmniVoiceEngine(OptionalLocalEngine):
             if key in parameters and parameters[key] is not None:
                 cfg_fields[key] = parameters[key]
         if cfg_fields:
-            try:
-                from omnivoice.models.omnivoice import (  # type: ignore[import-not-found]
-                    OmniVoiceGenerationConfig,
-                )
-
-                kwargs["generation_config"] = OmniVoiceGenerationConfig.from_dict(cfg_fields)
-            except ImportError:
-                pass
+            generation_config = _generation_config(cfg_fields)
+            if generation_config is not None:
+                kwargs["generation_config"] = generation_config
 
         if callable(getattr(runtime, "generate", None)):
             result = runtime.generate(**kwargs)
@@ -218,7 +256,15 @@ class OmniVoiceEngine(OptionalLocalEngine):
                 audio = tensor.detach().cpu().numpy()
             else:
                 audio = np.asarray(tensor)
-            sr = int(getattr(runtime, "sample_rate", OMNIVOICE_SAMPLE_RATE) or OMNIVOICE_SAMPLE_RATE)
+            sample_rate = getattr(runtime, "sampling_rate", None) or getattr(
+                runtime, "sample_rate", None
+            )
+            sr = int(sample_rate or OMNIVOICE_SAMPLE_RATE)
             return np.asarray(audio, dtype=np.float32), sr
 
         raise ModelLoadError("OmniVoice runtime does not expose a generate() entry point.")
+
+    def dispose(self) -> None:
+        super().dispose()
+        with self._lock:
+            self._clone_prompt_cache.clear()

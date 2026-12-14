@@ -777,3 +777,112 @@ test("backend setup steps come from the live or failed activity", () => {
     null,
   );
 });
+
+test("engine about pop-up shows long notes inline without a More details toggle", () => {
+  const about = readSrc("../components/models/EngineAboutModal.tsx");
+
+  assert.equal(about.includes("More details"), false, "no disclosure button remains");
+  assert.equal(about.includes("Hide details"), false);
+  assert.equal(about.includes("aria-expanded"), false, "nothing collapses");
+  assert.equal(about.includes("useState"), false, "the pop-up holds no expand state");
+
+  assert.ok(about.includes("engine.help_text"), "the engine help text renders inline");
+  for (const note of ["qualityNotes", "watermarkNotes", "runtimeNotes"]) {
+    assert.ok(about.includes(note), `${note} renders inline`);
+  }
+  assert.ok(
+    about.includes("detailNotes.map"),
+    "the long notes render as plain stacked paragraphs",
+  );
+  assert.ok(
+    about.includes("text-[12px] leading-relaxed text-[var(--c-ink-3)]"),
+    "the detail paragraphs stay calm and muted",
+  );
+
+  const detailsIndex = about.indexOf("{detailNotes.length > 0");
+  const tableIndex = about.indexOf("<dl");
+  assert.ok(detailsIndex > -1, "the detail block exists");
+  assert.ok(
+    detailsIndex < tableIndex,
+    "the detail paragraphs sit before the metadata table",
+  );
+});
+
+test("engine setup keeps one badge, one action per row and no step checklist", () => {
+  const dialog = readSrc("../components/models/EngineDialog.tsx");
+
+  assert.equal(dialog.includes("backendSteps"), false, "no 4-step checklist table");
+  assert.equal(dialog.includes("SetupStepRecord"), false);
+  assert.equal(dialog.includes("SETUP_STEP"), false);
+  assert.ok(dialog.includes("variantBadge("), "one shared badge helper per row");
+  assert.ok(dialog.includes("Use for:"), "the optional role selector is present");
+  assert.ok(dialog.includes("Choose..."), "the one-time folder bar offers a picker");
+  assert.ok(dialog.includes("Use this folder"), "the one-time folder bar confirms the choice");
+  assert.ok(dialog.includes("Runtime: Python"), "the utility row names the runtime");
+  assert.ok(dialog.includes("Installs with first model"), "waiting runtime copy stays plain");
+  assert.ok(dialog.includes('"Built-in"'), "engines without a runtime say so");
+
+  // Reading order: summary, folder, alert, progress, variant list, utility.
+  const folderIndex = dialog.indexOf("{needsStorageChoice &&");
+  const alertIndex = dialog.indexOf("{installFailure ?");
+  const progressIndex = dialog.indexOf("{engine.busy &&");
+  const listIndex = dialog.indexOf("divide-y divide-[var(--c-border)]");
+  const utilityIndex = dialog.indexOf("border-t border-[var(--c-border)] pt-2.5");
+  assert.ok(folderIndex > -1 && folderIndex < alertIndex, "folder bar precedes the alert");
+  assert.ok(alertIndex < progressIndex, "the single alert precedes progress");
+  assert.ok(progressIndex < listIndex, "progress precedes the model list");
+  assert.ok(listIndex < utilityIndex, "the runtime utility row closes the body");
+
+  // Removal keeps local state in sync while the caller refreshes the catalog.
+  assert.ok(dialog.includes("removingId"), "a removal is tracked locally");
+  assert.ok(dialog.includes("await onRemove(variant)"), "removal is awaited before resetting");
+  assert.ok(dialog.includes("Removing ${variant.name}"), "the row shows a removal spinner");
+});
+
+test("removing a model checks the response and refreshes every model query", () => {
+  const page = readSrc("../pages/ModelsPage.tsx");
+
+  assert.ok(
+    page.includes("const res = await api.removeVariant(entry.id)"),
+    "the removal response is inspected",
+  );
+  assert.ok(
+    page.includes("res?.removed === false"),
+    "a refused removal does not toast success",
+  );
+  assert.ok(
+    page.includes("toastError(`Could not remove ${entry.name}.`)"),
+    "a refused removal reports the failure",
+  );
+  assert.ok(page.includes("onRemove={handleRemoveVariant}"), "the dialog uses the shared handler");
+  for (const queryKey of [
+    "models-catalog",
+    "providers",
+    "model-storage",
+    "models-memory",
+  ]) {
+    assert.ok(
+      page.includes(`queryKey: ["${queryKey}"]`),
+      `${queryKey} is invalidated after removal`,
+    );
+  }
+  assert.ok(
+    page.includes("await refreshModels();"),
+    "the page waits for the refresh before finishing",
+  );
+});
+
+test("folder availability warns only when the backend says it is unavailable", () => {
+  const control = readSrc("../components/models/ModelFoldersControl.tsx");
+
+  assert.equal(
+    control.includes("!folder.available"),
+    false,
+    "a missing available field never triggers the warning",
+  );
+  assert.ok(
+    control.includes("folder?.available === false"),
+    "the warning requires an explicit false",
+  );
+  assert.ok(control.includes("Drive unavailable"), "the warning still renders when false");
+});

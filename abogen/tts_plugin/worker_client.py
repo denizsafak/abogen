@@ -17,6 +17,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -141,6 +142,10 @@ class WorkerProcess:
         self._cancel_target: Optional[int] = None
         self._cancel_event = threading.Event()
         self._last_memory_stats: Dict[str, int] = {"vram_bytes": 0, "rss_bytes": 0}
+        # Every spawn gets a generation; reader threads tag their events with
+        # it so a message from a previous process can never be mistaken for
+        # the current worker's startup or exit.
+        self._generation = 0
 
     @property
     def alive(self) -> bool:
@@ -184,6 +189,12 @@ class WorkerProcess:
                 # Hide every CUDA device from a CPU worker: some engines call
                 # torch.cuda.is_available() and would otherwise initialise CUDA.
                 env["CUDA_VISIBLE_DEVICES"] = ""
+            # A previous process may have left an "exit" event behind. Drain it
+            # before the new generation starts so it cannot masquerade as a
+            # failed startup.
+            self._drain_responses()
+            self._generation += 1
+            generation = self._generation
             cmd = [status.python_path, "-m", "abogen.tts_plugin.worker"]
             self._proc = subprocess.Popen(
                 cmd,
@@ -198,6 +209,7 @@ class WorkerProcess:
             self._closed = False
             self._reader = threading.Thread(
                 target=self._read_stdout,
+                args=(generation, self._proc),
                 name=f"abogen-worker-out-{self.engine_id}",
                 daemon=True,
             )
@@ -208,27 +220,59 @@ class WorkerProcess:
                 daemon=True,
             )
             self._stderr.start()
-            # Wait for the ready event.
-            try:
-                ready = self._responses.get(timeout=45)
-            except queue.Empty as exc:
-                self.stop()
-                raise ModelLoadError(
-                    "The engine worker did not start. Open the runtime log from Models "
-                    "and repair the runtime."
-                ) from exc
-            if ready.get("event") != "ready":
-                self._responses.put(ready)
-                self.stop()
-                raise ModelLoadError(
-                    "The engine worker returned an unexpected startup message. Repair the runtime."
-                )
+            # Wait for the ready event. Stray items (a stale exit, a late
+            # response from an older process) are ignored instead of failing
+            # startup; only a real "ready" counts.
+            deadline = time.monotonic() + 45.0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.stop()
+                    raise ModelLoadError(
+                        "The engine worker did not start. Open the runtime log from Models "
+                        "and repair the runtime."
+                    )
+                try:
+                    event = self._responses.get(timeout=min(0.25, remaining))
+                except queue.Empty:
+                    proc = self._proc
+                    if proc is not None and proc.poll() is not None:
+                        self.stop()
+                        raise ModelLoadError(
+                            "The engine worker exited before it was ready. Open the "
+                            "runtime log from Models and repair the runtime."
+                        )
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                event_generation = event.get("_gen")
+                if event_generation is not None and event_generation != generation:
+                    # Left over from a process this call replaced.
+                    continue
+                kind = event.get("event")
+                if kind == "ready":
+                    return
+                if kind == "exit":
+                    self.stop()
+                    raise ModelLoadError(
+                        "The engine worker exited before it was ready. Open the "
+                        "runtime log from Models and repair the runtime."
+                    )
+                # Anything else is not a startup signal; keep waiting.
 
-    def _read_stdout(self) -> None:
-        proc = self._proc
-        if proc is None or proc.stdout is None:
+    def _drain_responses(self) -> None:
+        """Discard every queued message from a previous worker process."""
+        while True:
+            try:
+                self._responses.get_nowait()
+            except queue.Empty:
+                return
+
+    def _read_stdout(self, generation: Optional[int] = None, proc: Any = None) -> None:
+        target = proc if proc is not None else self._proc
+        if target is None or target.stdout is None:
             return
-        for line in proc.stdout:
+        for line in target.stdout:
             line = line.strip()
             if not line:
                 continue
@@ -240,8 +284,18 @@ class WorkerProcess:
                 if not _is_harmless(line):
                     _log.debug("[%s worker] %s", self.engine_id, line[:300])
                 continue
+            if not isinstance(payload, dict):
+                continue
+            if generation is not None:
+                payload.setdefault("_gen", generation)
             self._responses.put(payload)
-        self._responses.put({"event": "exit", "returncode": proc.poll()})
+        self._responses.put(
+            {
+                "event": "exit",
+                "returncode": target.poll(),
+                "_gen": generation,
+            }
+        )
 
     def _read_stderr(self) -> None:
         proc = self._proc
@@ -343,6 +397,13 @@ class WorkerProcess:
                 ) from exc
             waited = 0.0
             if response.get("event") == "exit":
+                response_generation = response.get("_gen")
+                if (
+                    response_generation is not None
+                    and response_generation != self._generation
+                ):
+                    # A process this client already replaced. Ignore it.
+                    continue
                 tail = " ".join(self._stderr_tail[-3:]).strip()
                 raise ModelLoadError(
                     f"The {self.engine_id} worker exited unexpectedly. "
@@ -377,8 +438,12 @@ class WorkerProcess:
                 kind = str(error.get("type") or "")
                 if kind == "ModelNotFoundError":
                     raise ModelNotFoundError(message)
-                if kind in {"ModelLoadError", "ValueError"}:
+                if kind == "ModelLoadError":
                     raise ModelLoadError(message)
+                if kind == "ValueError":
+                    # Bad input, voice or language is not a broken runtime:
+                    # keep it a ValueError so callers do not offer a repair.
+                    raise ValueError(message)
                 if kind == "InvalidInputError":
                     from abogen.tts_plugin.errors import InvalidInputError
 
@@ -594,6 +659,7 @@ class WorkerEngine(Engine):
         self._loaded_variant = ""
         self._loaded_capability = ""
         self._loaded_language = ""
+        self._loaded_model_path = ""
         self._lock = threading.RLock()
         self._disposed = False
 
@@ -605,11 +671,15 @@ class WorkerEngine(Engine):
         language: str = "",
     ) -> None:
         effective_language = str(language or self.default_language or "en-US")
+        effective_path = str(model_path) if model_path is not None else ""
+        effective_capability = str(capability or "")
         with self._lock:
             if self._disposed:
                 raise EngineError("Engine has been disposed")
             if (
                 self._loaded_variant == variant_id
+                and self._loaded_model_path == effective_path
+                and self._loaded_capability == effective_capability
                 and self._loaded_language == effective_language
                 and self.worker.alive
             ):
@@ -619,17 +689,18 @@ class WorkerEngine(Engine):
                 {
                     "op": "load",
                     "engine": self.engine_id,
-                    "model_path": str(model_path),
+                    "model_path": effective_path,
                     "variant_id": variant_id,
-                    "capability": capability,
+                    "capability": effective_capability,
                     "device": self.device,
                     "language": effective_language,
                 },
                 timeout=1800.0,
             )
             self._loaded_variant = variant_id
-            self._loaded_capability = capability
+            self._loaded_capability = effective_capability
             self._loaded_language = effective_language
+            self._loaded_model_path = effective_path
 
     def resolve_voice(self, voice_spec: str, language: str = "") -> str:
         """Validate and warm a voice formula inside the worker.
@@ -688,6 +759,7 @@ class WorkerEngine(Engine):
             self._loaded_variant = ""
             self._loaded_capability = ""
             self._loaded_language = ""
+            self._loaded_model_path = ""
 
     def flush_cuda(self) -> None:
         if self._disposed:

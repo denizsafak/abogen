@@ -15,8 +15,10 @@ probe.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -190,8 +192,19 @@ def _read_ram() -> Tuple[int, int, int]:
 
 
 def memory_probe() -> MemorySnapshot:
-    """Default memory probe: NVIDIA GPU through nvidia-smi, RAM through psutil."""
+    """Default memory probe: NVIDIA GPU through nvidia-smi, RAM through psutil.
+
+    ``nvidia-smi`` only exists for NVIDIA drivers. AMD ROCm and some container
+    images expose a usable CUDA device without it, so a torch reading that is
+    already available (torch lives in the worker, never imported here) is used
+    as a fallback instead of reporting the GPU as missing.
+    """
     available, name, total, free, used = _read_gpu()
+    if not available:
+        torch_reading = _read_torch_gpu()
+        if torch_reading is not None:
+            available = True
+            name, total, free, used = torch_reading
     ram_total, ram_free, ram_used = _read_ram()
     return MemorySnapshot(
         gpu_total_bytes=total,
@@ -205,6 +218,40 @@ def memory_probe() -> MemorySnapshot:
     )
 
 
+def _read_torch_gpu() -> Optional[Tuple[str, int, int, int]]:
+    """Read the current CUDA device through torch when it is already loaded.
+
+    Never imports torch: the host process must stay light, and the worker owns
+    the engine packages. Returns ``(name, total, free, used)`` or ``None``.
+    """
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return None
+    try:
+        cuda = getattr(torch, "cuda", None)
+        if cuda is None or not cuda.is_available():
+            return None
+        free, total = cuda.mem_get_info()
+        free = int(free)
+        total = int(total)
+        name = ""
+        try:
+            name = str(cuda.get_device_name(0) or "")
+        except Exception:
+            name = ""
+    except Exception:
+        return None
+    return name, total, free, max(0, total - free)
+
+
+def _torch_gpu_free_bytes() -> Optional[int]:
+    """Free bytes reported by torch, or ``None`` when torch cannot tell."""
+    reading = _read_torch_gpu()
+    if reading is None:
+        return None
+    return int(reading[2])
+
+
 #: Bound at import time so a constructor parameter named ``memory_probe``
 #: cannot shadow the module-level probe.
 _DEFAULT_MEMORY_PROBE = memory_probe
@@ -213,6 +260,11 @@ _DEFAULT_MEMORY_PROBE = memory_probe
 def _is_gpu_device(device: str) -> bool:
     target = (device or "cpu").strip().lower()
     return target.startswith(("cuda", "gpu", "mps", "xpu"))
+
+
+def _is_mps_device(device: str) -> bool:
+    """True for Apple Silicon Metal, which shares system RAM as its VRAM."""
+    return (device or "").strip().lower().startswith("mps")
 
 
 def _device_family(device: str) -> str:
@@ -256,6 +308,10 @@ class LoadedModelEntry:
     engine: Any = None
     state: str = "loading"
     loading_since: float = 0.0
+    #: Language the warm engine was loaded for. Kokoro and Supertonic build
+    #: their G2P from it, so reusing the entry for a different language would
+    #: synthesize with the wrong pronunciation rules.
+    language: str = ""
     #: Set by the loading thread when the load failed, so callers waiting on
     #: this entry can raise the real error instead of a generic message.
     load_error: Optional[BaseException] = None
@@ -278,6 +334,7 @@ class LoadedModelEntry:
             "priority": int(self.priority),
             "worker_pid": int(self.worker_pid),
             "state": self.state,
+            "language": self.language,
         }
 
 
@@ -386,6 +443,9 @@ class ModelResidencyManager:
             self._snapshot_cache = None
 
     def _free_bytes(self, device: str, reading: MemorySnapshot) -> int:
+        if _is_mps_device(device):
+            # Apple Silicon uses unified memory, so the GPU shares system RAM.
+            return int(reading.ram_free_bytes)
         if _is_gpu_device(device):
             return int(reading.gpu_free_bytes) if reading.gpu_available else 0
         return int(reading.ram_free_bytes)
@@ -401,15 +461,39 @@ class ModelResidencyManager:
     def _fits_locked(
         self, device: str, needed: int, reading: MemorySnapshot
     ) -> bool:
-        free = self._free_bytes(device, reading)
-        if _is_gpu_device(device) and not reading.gpu_available:
-            return False
-        if not _is_gpu_device(device) and int(reading.ram_total_bytes) <= 0:
+        margin = GPU_SAFETY_MARGIN_BYTES if _is_gpu_device(device) else 0
+        if _is_mps_device(device):
+            # Apple Silicon has no separate VRAM and no nvidia-smi: unified
+            # memory is judged by the RAM actually available right now.
+            if int(reading.ram_total_bytes) <= 0:
+                return True
+            available = (
+                int(reading.ram_free_bytes)
+                - margin
+                - self._reserved_bytes_locked(device)
+            )
+            return available >= max(0, int(needed))
+        if _is_gpu_device(device):
+            free = int(reading.gpu_free_bytes)
+            if not reading.gpu_available:
+                # nvidia-smi is absent on AMD ROCm and in some containers while
+                # CUDA itself still works. Ask torch when it is already loaded;
+                # with no reading at all, admit and let the engine report the
+                # real allocation failure instead of refusing a usable device.
+                torch_free = _torch_gpu_free_bytes()
+                if torch_free is None:
+                    return True
+                free = int(torch_free)
+            available = free - margin - self._reserved_bytes_locked(device)
+            return available >= max(0, int(needed))
+        if int(reading.ram_total_bytes) <= 0:
             # Without any RAM telemetry, refusing every CPU load would be
             # worse than letting the engine fail on its own allocation.
             return True
-        margin = GPU_SAFETY_MARGIN_BYTES if _is_gpu_device(device) else 0
-        available = free - margin - self._reserved_bytes_locked(device)
+        available = (
+            self._free_bytes(device, reading)
+            - self._reserved_bytes_locked(device)
+        )
         return available >= max(0, int(needed))
 
     def _device_entries_locked(self, device: str) -> List[LoadedModelEntry]:
@@ -536,12 +620,21 @@ class ModelResidencyManager:
         variant_name: str,
         needed: int,
         reading: MemorySnapshot,
+        device: str = "",
     ) -> OutOfMemoryError:
         label = variant_name or variant_id or engine_id
-        if not reading.gpu_available:
+        if _is_mps_device(device):
             message = (
-                f"{label} needs a CUDA GPU, but none is available right now. "
-                "Switch this engine to the CPU or connect the GPU again."
+                f"{label} needs about {self._gb(needed):.1f} GB of unified "
+                f"memory, but only {self._gb(reading.ram_free_bytes):.1f} GB of "
+                "system RAM is free. Close other apps or choose a smaller "
+                "variant."
+            )
+        elif not reading.gpu_available:
+            message = (
+                f"{label} needs about {self._gb(needed):.1f} GB of GPU memory, "
+                "but this computer's GPU memory could not be measured. Close "
+                "other GPU apps or choose a smaller variant / the CPU."
             )
         else:
             message = (
@@ -584,12 +677,8 @@ class ModelResidencyManager:
 
     # -- entry lifecycle ------------------------------------------------
 
-    def _dispose_entry_locked(self, entry: LoadedModelEntry) -> None:
-        """Stop one engine and drop it from the registry (lock held)."""
-        self._entries.pop(entry.key, None)
-        engine = entry.engine
-        entry.engine = None
-        entry.state = "unloaded"
+    def _dispose_engine(self, engine: Any) -> None:
+        """Release one engine (and its worker) without touching the registry."""
         if engine is None:
             return
         unload = getattr(engine, "unload", None)
@@ -604,6 +693,14 @@ class ModelResidencyManager:
                 dispose()
             except Exception:
                 pass
+
+    def _dispose_entry_locked(self, entry: LoadedModelEntry) -> None:
+        """Stop one engine and drop it from the registry (lock held)."""
+        self._entries.pop(entry.key, None)
+        engine = entry.engine
+        entry.engine = None
+        entry.state = "unloaded"
+        self._dispose_engine(engine)
 
     def _evict_idle_locked(self, device: str) -> int:
         removed = 0
@@ -766,6 +863,7 @@ class ModelResidencyManager:
                     variant_name=variant_name,
                     needed=needed,
                     reading=reading,
+                    device=device,
                 )
 
             # Job priority: wait for lower-priority leases to finish.
@@ -779,6 +877,7 @@ class ModelResidencyManager:
                     variant_name=variant_name,
                     needed=needed,
                     reading=reading,
+                    device=device,
                 )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -880,6 +979,78 @@ class ModelResidencyManager:
 
     # -- loading --------------------------------------------------------
 
+    @staticmethod
+    def _engine_accepts_language(engine: Any) -> bool:
+        """True when the engine's ``ensure_loaded`` takes a ``language``."""
+        ensure_loaded = getattr(engine, "ensure_loaded", None)
+        if not callable(ensure_loaded):
+            return False
+        try:
+            signature = inspect.signature(ensure_loaded)
+        except (TypeError, ValueError):
+            return False
+        parameters = signature.parameters
+        if "language" in parameters:
+            return True
+        return any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        )
+
+    def _ensure_loaded_engine(
+        self,
+        engine: Any,
+        variant_id: str,
+        model_path: Any,
+        capability: str,
+        language: str,
+    ) -> None:
+        """Call ``ensure_loaded`` with the language when the engine accepts it."""
+        ensure_loaded = getattr(engine, "ensure_loaded", None)
+        if not callable(ensure_loaded):
+            return
+        path = Path(str(model_path)) if model_path else Path("")
+        if self._engine_accepts_language(engine):
+            ensure_loaded(variant_id, path, capability, language)
+        else:
+            ensure_loaded(variant_id, path, capability)
+
+    def _ensure_entry_language_locked(
+        self,
+        entry: LoadedModelEntry,
+        *,
+        model_path: Any,
+        capability: str,
+        language: str,
+    ) -> None:
+        """Reload a warm engine whose G2P was built for another language.
+
+        Kokoro and Supertonic derive their grapheme-to-phoneme rules from the
+        load language, so an English warm worker must never answer a Spanish
+        request. Lock held so a second caller cannot race the reload.
+        """
+        if not language:
+            return
+        engine = entry.engine
+        if engine is None:
+            return
+        if entry.language == language:
+            return
+        if not self._engine_accepts_language(engine):
+            entry.language = language
+            return
+        _log.info(
+            "Reloading %s/%s for language %s (was %s)",
+            entry.engine_id,
+            entry.variant_id,
+            language,
+            entry.language or "unknown",
+        )
+        self._ensure_loaded_engine(
+            engine, entry.variant_id, model_path, capability, language
+        )
+        entry.language = language
+
     def _load_engine(
         self,
         entry: LoadedModelEntry,
@@ -901,9 +1072,10 @@ class ModelResidencyManager:
                     setter(progress_cb)
                 except Exception:
                     pass
-        ensure_loaded = getattr(engine, "ensure_loaded", None)
-        if callable(ensure_loaded):
-            ensure_loaded(entry.variant_id, model_path, capability)
+        self._ensure_loaded_engine(
+            engine, entry.variant_id, model_path, capability, language
+        )
+        entry.language = str(language or "")
         pid = getattr(engine, "pid", 0)
         try:
             entry.worker_pid = int(pid or 0)
@@ -995,6 +1167,19 @@ class ModelResidencyManager:
                 existing.active_leases += 1
                 existing.priority = max(existing.priority, rank)
                 existing.last_used_at = self._clock()
+                # Kokoro/Supertonic build their G2P for the load language, so a
+                # warm English worker must never answer a Spanish request.
+                try:
+                    self._ensure_entry_language_locked(
+                        existing,
+                        model_path=model_path,
+                        capability=capability,
+                        language=language,
+                    )
+                except BaseException:
+                    existing.active_leases = max(0, existing.active_leases - 1)
+                    self._condition.notify_all()
+                    raise
                 return existing
 
         variant = get_variant(variant_id) if variant_id else None
@@ -1035,6 +1220,14 @@ class ModelResidencyManager:
                             break
                         self._condition.wait(timeout=0.05)
                     if existing.state == "loaded" and existing.engine is not None:
+                        # The loader may have finished for another language;
+                        # switch the warm worker before handing out the lease.
+                        self._ensure_entry_language_locked(
+                            existing,
+                            model_path=model_path,
+                            capability=capability,
+                            language=language,
+                        )
                         return existing
                 except BaseException:
                     existing.active_leases = max(0, existing.active_leases - 1)
@@ -1101,6 +1294,12 @@ class ModelResidencyManager:
                         self._evict_all_idle_except_locked(key)
                         self._flush_cuda_locked()
                         self._invalidate_snapshot()
+                        # The failed worker still owns its (partial) VRAM. Stop
+                        # it BEFORE the retry allocates again, otherwise two
+                        # workers hold memory at once on a tight GPU.
+                        failed_engine = entry.engine
+                        entry.engine = None
+                    self._dispose_engine(failed_engine)
                     try:
                         self._load_engine(
                             entry, path, capability, language, progress_cb, cancel_event

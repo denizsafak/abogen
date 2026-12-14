@@ -117,10 +117,28 @@ def _legacy_active_variant(engine_id: str) -> str:
 
 
 def _record_path(variant_id: str) -> Optional[Path]:
-    from .model_store import get_model_store
+    """Return the recorded path only when the record still verifies.
 
-    record = get_model_store().get_record(variant_id)
+    A broken or unavailable record must never hand a path to a loader: the
+    recorded path may exist while files are missing, truncated or on an
+    unplugged drive. Returning ``None`` lets resolution raise the structured
+    error instead of loading a half-broken checkpoint.
+    """
+    from .model_store import (
+        INSTALL_STATE_BROKEN,
+        INSTALL_STATE_UNAVAILABLE,
+        get_model_store,
+    )
+
+    store = get_model_store()
+    record = store.get_record(variant_id)
     if record is None:
+        return None
+    state = store.state_for_record(record)
+    if (
+        state.state in {INSTALL_STATE_BROKEN, INSTALL_STATE_UNAVAILABLE}
+        or not state.installed
+    ):
         return None
     path = Path(record.installed_path)
     return path if path.exists() else None
@@ -475,7 +493,7 @@ def ensure_local_weights(
             )
         pair = get_variant(raw)
         if pair is not None and pair[0].id == engine.id:
-            path = _record_path(pair[1].id) or _installed_variant(engine, pair[1])
+            path = resolve_variant_path(engine.id, pair[1].id)
             if path is None:
                 raise CapabilityUnavailableError(
                     engine_id=engine.id,
@@ -490,7 +508,7 @@ def ensure_local_weights(
                 None,
             )
             if match is not None:
-                path = _record_path(match.id) or _installed_variant(engine, match)
+                path = resolve_variant_path(engine.id, match.id)
                 if path is None:
                     raise CapabilityUnavailableError(
                         engine_id=engine.id,
@@ -519,7 +537,14 @@ def ensure_local_weights(
 
 
 def resolve_variant_path(engine_id: str, variant_id: str) -> Optional[Path]:
-    """Return the local path of a specific variant, if installed."""
+    """Return the local path of a specific variant, if installed.
+
+    Raises:
+        BrokenVariantError: the variant is recorded but fails verification, so
+            the caller must reinstall instead of loading a broken checkpoint.
+    """
+    from .model_store import INSTALL_STATE_BROKEN, BrokenVariantError, get_model_store
+
     pair = get_variant(variant_id)
     if pair is None:
         record_path = _record_path(variant_id)
@@ -527,7 +552,20 @@ def resolve_variant_path(engine_id: str, variant_id: str) -> Optional[Path]:
     engine, variant = pair
     if engine.id != (engine_id or "").strip().lower():
         return None
-    return _record_path(variant.id) or _installed_variant(engine, variant)
+    path = _record_path(variant.id)
+    if path is not None:
+        return path
+    store = get_model_store()
+    record = store.get_record(variant.id)
+    if record is not None:
+        state = store.state_for_record(record)
+        if state.state == INSTALL_STATE_BROKEN:
+            raise BrokenVariantError(
+                engine_id=engine.id,
+                variant_id=variant.id,
+                reason=state.broken_reason,
+            )
+    return _installed_variant(engine, variant)
 
 
 def preferred_variant_for_engine(engine_id: str, capability: str) -> Optional[str]:

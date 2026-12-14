@@ -276,6 +276,7 @@ class WorkerState:
         self.engine_id: str = ""
         self.variant_id: str = ""
         self.model_path: str = ""
+        self.capability: str = ""
         self.device: str = "cpu"
         self.language = "en-US"
         self._temp_paths: list[Path] = []
@@ -312,6 +313,7 @@ class WorkerState:
         self.engine_id = ""
         self.variant_id = ""
         self.model_path = ""
+        self.capability = ""
         self._resolved_voices.clear()
         self._cleanup_temp_paths()
         with contextlib.suppress(Exception):
@@ -348,6 +350,8 @@ class WorkerState:
         if (
             self.engine_id == engine_id
             and self.variant_id == variant_id
+            and self.model_path == model_path
+            and self.capability == capability
             and self.device == device
             and self.language == language
             and self.engine is not None
@@ -388,6 +392,7 @@ class WorkerState:
         self.engine_id = engine_id
         self.variant_id = variant_id
         self.model_path = model_path
+        self.capability = capability
         self.device = device
         self.language = language
         _progress(stream, request_id, "loading_weights", 1.0)

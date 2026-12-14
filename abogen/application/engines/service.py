@@ -355,6 +355,16 @@ def _same_folder(first: str, second: str) -> bool:
         return str(first) == str(second)
 
 
+def _path_within(path: Path, folder: Path) -> bool:
+    """True when ``path`` is ``folder`` or lives inside it."""
+    try:
+        resolved = Path(path).expanduser().resolve()
+        base = Path(folder).expanduser().resolve()
+    except OSError:
+        return False
+    return resolved == base or resolved.is_relative_to(base)
+
+
 @dataclass
 class _PendingInstall:
     """One selected model waiting for the engine's current install to finish."""
@@ -500,15 +510,45 @@ class EngineService:
         info = validate_model_folder(folder, create=False)
         return int(info.get("free_bytes") or 0)
 
+    def _folder_usage(self, folder: str) -> Tuple[int, int]:
+        """Return ``(used_bytes, model_count)`` for installs inside ``folder``."""
+        used = 0
+        count = 0
+        if not folder:
+            return used, count
+        base = Path(folder).expanduser()
+        try:
+            records = self.store.list_records()
+        except Exception:
+            return used, count
+        for record in records:
+            raw = str(record.installed_path or "").strip()
+            if not raw or not _path_within(Path(raw), base):
+                continue
+            try:
+                state = self.store.state_for_record(record)
+            except Exception:
+                continue
+            if not state.installed:
+                continue
+            used += max(0, int(state.size_on_disk or 0))
+            count += 1
+        return used, count
+
     def _folder_payload(self, folder: str) -> Dict[str, Any]:
         info = validate_model_folder(folder, create=False)
+        used_bytes, model_count = self._folder_usage(folder)
         return {
             "path": info["path"] or folder,
             "configured_path": folder,
+            "available": bool(info.get("ok")),
             "exists": bool(info["writable"]) or Path(folder).expanduser().is_dir(),
             "writable": bool(info["writable"]),
             "free_bytes": int(info["free_bytes"]),
             "free_label": format_size_bytes(int(info["free_bytes"])),
+            "used_bytes": used_bytes,
+            "used_label": format_size_bytes(used_bytes),
+            "model_count": model_count,
             "warning": info["warning"],
             "error": info["error"],
             "active": True,
@@ -1862,7 +1902,8 @@ class EngineService:
                 "removed": False,
                 "message": "Cancel the running install before removing this model.",
             }
-        removed = self.store.remove(variant_id)
+        report = self.store.remove_variant(variant_id)
+        removed = bool(report.get("removed"))
         if removed:
             active = self._active_models()
             if active.get(engine_id) == variant_id:
@@ -1874,12 +1915,18 @@ class EngineService:
                 clear_preview_pipelines()
             except Exception:
                 pass
-        return {
+        response = {
             "removed": removed,
             "deleted": removed,
             "model_id": variant_id,
             "engine_id": engine_id,
+            "freed_bytes": int(report.get("freed_bytes") or 0),
+            "shared": bool(report.get("shared")),
         }
+        message = str(report.get("message") or "").strip()
+        if message:
+            response["message"] = message
+        return response
 
     def remove_runtime(self, engine_id: str) -> Dict[str, Any]:
         if self.is_busy(engine_id):

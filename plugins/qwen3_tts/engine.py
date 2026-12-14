@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -65,6 +66,48 @@ def _has_meta_parameters(module: Any) -> bool:
     return False
 
 
+def _accepts_keyword(func: Any, name: str) -> bool:
+    """Return True when a callable declares ``name`` (or takes ``**kwargs``)."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return True
+    if name in parameters:
+        return True
+    return any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+    )
+
+
+def _dispose_qwen_runtime(runtime: Any) -> None:
+    """Drop a released runtime's model references and free CUDA memory."""
+    model = getattr(runtime, "model", None)
+    if model is not None:
+        try:
+            runtime.model = None
+        except Exception:
+            pass
+    for attr in ("processor", "tokenizer", "feature_extractor", "text_tokenizer"):
+        if hasattr(runtime, attr):
+            try:
+                setattr(runtime, attr, None)
+            except Exception:
+                pass
+    try:
+        prompts = getattr(runtime, "voice_clone_prompt_cache", None)
+        if hasattr(prompts, "clear"):
+            prompts.clear()
+    except Exception:
+        pass
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def load_qwen_runtime(model_path: str, device: str) -> Any:
     """Load Qwen3-TTS without the meta-tensor device-map trap.
 
@@ -96,9 +139,15 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
                     kwargs["dtype"] = torch.bfloat16
             except Exception:
                 pass
+        if not _accepts_keyword(Qwen3TTSModel.from_pretrained, "low_cpu_mem_usage"):
+            kwargs.pop("low_cpu_mem_usage", None)
         try:
             runtime = Qwen3TTSModel.from_pretrained(model_path, **kwargs)
-        except TypeError:
+        except TypeError as exc:
+            # Only retry when the failure is the argument this runtime does not
+            # declare; a TypeError from tokenizer or config loading must surface.
+            if "low_cpu_mem_usage" not in str(exc) or "low_cpu_mem_usage" not in kwargs:
+                raise
             kwargs.pop("low_cpu_mem_usage", None)
             runtime = Qwen3TTSModel.from_pretrained(model_path, **kwargs)
         model = getattr(runtime, "model", None)
@@ -154,7 +203,7 @@ class Qwen3TTSEngine(OptionalLocalEngine):
             super().__init__(
                 voices=QWEN3_VOICES,
                 runtime_selector=self._select_runtime_for_voice,
-                dispose_runtime=lambda runtime: getattr(runtime, "model", runtime),
+                dispose_runtime=_dispose_qwen_runtime,
             )
 
     def _select_runtime_for_voice(self, voice_key: str) -> Tuple[Any, str]:
@@ -170,7 +219,16 @@ class Qwen3TTSEngine(OptionalLocalEngine):
         )
 
         capability = voice_capability(voice_key)
-        selection = resolve_variant_for_capability("qwen3_tts", capability)
+        # An explicitly chosen variant (for example 0.6B CustomVoice instead of
+        # the larger default) wins whenever it supports the requested
+        # capability; otherwise the shared resolver picks the right weights
+        # from installed variants.
+        preferences: Optional[dict[str, dict[str, str]]] = None
+        if self.variant_id:
+            preferences = {"qwen3_tts": {capability: self.variant_id}}
+        selection = resolve_variant_for_capability(
+            "qwen3_tts", capability, preferences=preferences
+        )
         if selection.variant.id == self.variant_id and self._runtime is not None:
             return self._runtime, selection.variant.id
         runtime = load_qwen_runtime(str(selection.path), self.device)

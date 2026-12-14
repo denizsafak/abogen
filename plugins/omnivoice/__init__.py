@@ -22,7 +22,7 @@ from .engine import OMNIVOICE_VOICES, OmniVoiceEngine, is_available
 PLUGIN_MANIFEST = PluginManifest(
     id="omnivoice",
     name="OmniVoice Local",
-    version="0.6.0",
+    version="0.2.1",
     api_version="1.0",
     description="k2-fsa 0.6B 600+ language zero-shot cloning & voice design (Non-Commercial CC-BY-NC weights)",
     author="k2-fsa / Next-gen Kaldi",

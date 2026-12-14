@@ -403,6 +403,58 @@ def test_second_identical_preview_hits_memory_and_writes_no_files(
     assert after == before
 
 
+def test_preview_cache_distinguishes_engine_parameters(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    """Changing any synthesis knob must invalidate the cached preview WAV."""
+    _install_variant(model_store, tmp_path, _QWEN_CUSTOM)
+    monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: False)
+    pipeline = _RecordingPipeline()
+    voice_preview._other_preview_pipelines[("qwen3_tts", "cpu", "")] = pipeline
+
+    def _generate(**provider_params):
+        return voice_preview.generate_preview_wav(
+            "Slider check",
+            "Vivian",
+            Language.EN_US,
+            use_gpu=False,
+            tts_provider="qwen3_tts",
+            provider_params=provider_params,
+        )
+
+    _generate(temperature=0.5)
+    _generate(temperature=0.9)
+    _generate(temperature=0.9, top_p=0.6)
+    _generate(temperature=0.9, top_p=0.6, exaggeration=1.2)
+
+    assert len(pipeline.calls) == 4
+    temperatures = [call.get("temperature") for call in pipeline.calls]
+    assert temperatures == [0.5, 0.9, 0.9, 0.9]
+    assert pipeline.calls[3]["exaggeration"] == 1.2
+
+    # The last combination is a cache hit: no fifth synthesis call.
+    _generate(temperature=0.9, top_p=0.6, exaggeration=1.2)
+    assert len(pipeline.calls) == 4
+
+
+def test_preview_cache_key_accepts_unhashable_parameters() -> None:
+    from abogen.application.voice_preview import _synth_params_cache_key
+
+    first = _synth_params_cache_key(
+        {"temperature": 0.5, "speakers": {"a": ["x", "y"]}}
+    )
+    second = _synth_params_cache_key(
+        {"speakers": {"a": ["x", "y"]}, "temperature": 0.5}
+    )
+    third = _synth_params_cache_key(
+        {"temperature": 0.5, "speakers": {"a": ["x", "z"]}}
+    )
+
+    assert first == second
+    assert first != third
+    hash(first)
+
+
 # ---------------------------------------------------------------------------
 # worker environment and log noise
 # ---------------------------------------------------------------------------

@@ -589,7 +589,7 @@ API_PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         ],
     },
     "custom": {
-        "id": "custom_api",
+        "id": "custom",
         "name": "Custom OpenAI-Compatible",
         "description": "Any OpenAI-compatible /v1/audio/speech endpoint",
         "base_url": "",
@@ -619,6 +619,26 @@ ADAPTER_IDS = (
     "replicate",
     "breeze-api",
 )
+
+#: Legacy preset ids that resolve to a current preset key.
+_PRESET_ALIASES = {"custom_api": "custom"}
+
+
+def resolve_preset_id(preset: str) -> str:
+    """Normalize a preset id to its dictionary key (legacy ids included)."""
+    key = (preset or "").strip().lower()
+    return _PRESET_ALIASES.get(key, key)
+
+
+def get_api_provider_preset(preset: str) -> Optional[Dict[str, Any]]:
+    """Return the preset entry for ``preset``, resolving legacy ids.
+
+    Presets are keyed by their own id. Older saved providers used
+    ``custom_api`` for the entry keyed ``custom``; that lookup still
+    resolves so the metadata is never lost.
+    """
+    entry = API_PROVIDER_PRESETS.get(resolve_preset_id(preset))
+    return entry if isinstance(entry, dict) else None
 
 
 _log = logging.getLogger("abogen.tts_plugin.api_providers")
@@ -786,6 +806,28 @@ class ApiModelEntry:
         return None
 
 
+def _fallback_models_for_config(cfg: "ApiProviderConfig") -> List[Dict[str, str]]:
+    """Configured models, else the preset catalogue, as discovery fallback.
+
+    Used when a server has no ``/v1/models`` endpoint. The preset list is
+    preferred for known presets because it carries friendly names; a
+    custom provider falls back to its own configured model.
+    """
+    preset = get_api_provider_preset(cfg.preset)
+    if cfg.models:
+        return [entry.to_dict() for entry in cfg.models]
+    preset_models = preset.get("models") if preset else None
+    if isinstance(preset_models, list) and preset_models:
+        out: List[Dict[str, str]] = []
+        for raw in preset_models:
+            entry = ApiModelEntry.from_any(raw)
+            if entry is not None:
+                out.append(entry.to_dict())
+        if out:
+            return out
+    return [entry.to_dict() for entry in cfg.resolved_models()]
+
+
 @dataclass
 class ApiProviderConfig:
     """Configuration for a user-configured OpenAI-compatible TTS API provider."""
@@ -806,12 +848,13 @@ class ApiProviderConfig:
     preset: str = ""
     adapter: str = ""
     max_chars: int = 0
+    provider_params: Dict[str, Any] = field(default_factory=dict)
 
     def adapter_id(self) -> str:
         """Resolve the adapter id: explicit adapter, preset default, kind, else OpenAI-compatible."""
         if self.adapter.strip():
             return self.adapter.strip().lower()
-        preset = API_PROVIDER_PRESETS.get(self.preset.strip())
+        preset = get_api_provider_preset(self.preset)
         if preset and preset.get("adapter"):
             return str(preset["adapter"]).lower()
         kind = (self.kind or "").strip().lower()
@@ -854,6 +897,7 @@ class ApiProviderConfig:
             "preset": self.preset,
             "adapter": self.adapter_id(),
             "max_chars": self.max_chars,
+            "provider_params": dict(self.provider_params),
         }
 
     def to_public_dict(self) -> Dict[str, Any]:
@@ -919,6 +963,23 @@ class ApiProviderConfig:
             timeout = 60.0
         timeout = max(2.0, min(600.0, timeout))
 
+        raw_preset = str(data.get("preset") or "").strip()
+        preset_id = resolve_preset_id(raw_preset)
+        preset_entry = API_PROVIDER_PRESETS.get(preset_id) or {}
+        # Presets own the safe per-request limit (for example Groq
+        # Orpheus allows 200 characters). Configurations that omit it
+        # must inherit it instead of the adapter's 3800-char default.
+        max_chars = _coerce_max_chars(data.get("max_chars"))
+        if max_chars <= 0:
+            max_chars = _coerce_max_chars(preset_entry.get("max_chars"))
+
+        raw_provider_params = data.get("provider_params")
+        provider_params: Dict[str, Any] = {}
+        if isinstance(raw_provider_params, Mapping):
+            provider_params = {
+                str(k): v for k, v in raw_provider_params.items() if str(k).strip()
+            }
+
         return cls(
             id=pid,
             name=str(data.get("name") or pid).strip(),
@@ -933,9 +994,10 @@ class ApiProviderConfig:
             headers=headers,
             timeout=timeout,
             enabled=bool(data.get("enabled", True)),
-            preset=str(data.get("preset") or "").strip(),
+            preset=preset_id,
             adapter=str(data.get("adapter") or "").strip().lower(),
-            max_chars=_coerce_max_chars(data.get("max_chars")),
+            max_chars=max_chars,
+            provider_params=provider_params,
         )
 
 
@@ -1052,6 +1114,12 @@ class ApiProviderStore:
                     ):
                         merged_headers[str(h_name)] = stored
                 config.headers = merged_headers
+            # Public payloads do not expose provider parameters, so an
+            # update that omits them must keep the stored values.
+            if not config.provider_params:
+                prev_params = prev.get("provider_params")
+                if isinstance(prev_params, Mapping):
+                    config.provider_params = dict(prev_params)
         providers[config.id] = config.to_storage_dict()
         self._write_raw({"version": 1, "providers": providers})
         return config
@@ -1308,6 +1376,14 @@ class ApiAdapter:
     id = "openai-compatible"
     default_max_chars = 3800
     uses_byte_limit = False
+    #: True when the request supports a style/instructions prompt.
+    supports_instructions = False
+    #: True when adjacent chunks can be announced (previous_text/next_text).
+    supports_continuity = False
+    #: True when the adapter accepts per-request voice_settings extras.
+    supports_voice_settings = False
+    #: Human note from the last discover() call (for supported-fallback cases).
+    last_discovery_note = ""
 
     def chunk_limit(self, cfg: "ApiProviderConfig", model_id: str = "") -> int:
         del model_id
@@ -1353,8 +1429,20 @@ class OpenAICompatibleAdapter(ApiAdapter):
     """Any ``/v1/audio/speech`` endpoint (OpenAI, Kokoro-FastAPI, Speaches, Groq, custom)."""
 
     id = "openai-compatible"
+    supports_instructions = True
 
-    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+    def synthesize_chunk(
+        self,
+        client,
+        cfg,
+        *,
+        model_id,
+        voice_id,
+        text,
+        speed,
+        is_cancelled=None,
+        instructions: str = "",
+    ):
         url = _build_url(cfg.base_url, "v1/audio/speech")
         headers = _build_headers(cfg.api_key, cfg.headers)
         payload = {
@@ -1364,6 +1452,11 @@ class OpenAICompatibleAdapter(ApiAdapter):
             "speed": speed,
             "response_format": "wav",
         }
+        prompt = (instructions or "").strip()
+        if prompt:
+            # gpt-4o-mini-tts steers delivery through this field; servers
+            # that do not understand it simply ignore the extra key.
+            payload["instructions"] = prompt
         resp = _request_with_retries(
             lambda: client.post(url, headers=headers, json=payload),
             is_cancelled=is_cancelled,
@@ -1376,32 +1469,43 @@ class OpenAICompatibleAdapter(ApiAdapter):
         url = _build_url(cfg.base_url, "v1/models")
         headers = _build_headers(cfg.api_key, cfg.headers)
         resp = client.get(url, headers=headers, timeout=timeout)
-        if resp.status_code >= 400:
+        models: List[Dict[str, str]] = []
+        if resp.status_code in (404, 405):
+            # Many self-hosted OpenAI-compatible speech servers expose
+            # /v1/audio/speech only. A missing model list is not an auth
+            # failure: fall back to the configured/preset catalogue and
+            # let the connection test pass with an explanatory note.
+            models = _fallback_models_for_config(cfg)
+            self.last_discovery_note = (
+                f"{cfg.name or 'Provider'}: model discovery is unsupported by this server "
+                "(no /v1/models endpoint); using the configured model list."
+            )
+        elif resp.status_code >= 400:
             raise ApiDiscoveryError(
                 resp.status_code,
                 _friendly_http_error(cfg.name or "Provider", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
             )
-        try:
-            payload = resp.json()
-        except Exception as exc:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                f"{cfg.name or 'Provider'}: unexpected response format from {url} (expected JSON model list)",
-            ) from exc
-        models: List[Dict[str, str]] = []
-        data = payload.get("data") if isinstance(payload, Mapping) else None
-        if isinstance(data, list):
-            for entry in data:
-                if isinstance(entry, Mapping):
-                    mid = str(entry.get("id") or "").strip()
-                    if mid:
-                        models.append(
-                            {
-                                "id": mid,
-                                "name": str(entry.get("name") or mid).strip(),
-                                "description": str(entry.get("description") or "").strip(),
-                            }
-                        )
+        else:
+            try:
+                payload = resp.json()
+            except Exception as exc:
+                raise ApiDiscoveryError(
+                    resp.status_code,
+                    f"{cfg.name or 'Provider'}: unexpected response format from {url} (expected JSON model list)",
+                ) from exc
+            data = payload.get("data") if isinstance(payload, Mapping) else None
+            if isinstance(data, list):
+                for entry in data:
+                    if isinstance(entry, Mapping):
+                        mid = str(entry.get("id") or "").strip()
+                        if mid:
+                            models.append(
+                                {
+                                    "id": mid,
+                                    "name": str(entry.get("name") or mid).strip(),
+                                    "description": str(entry.get("description") or "").strip(),
+                                }
+                            )
         voices: List[str] = []
         try:
             voices_url = _build_url(cfg.base_url, "v1/audio/voices")
@@ -1426,6 +1530,8 @@ class ElevenLabsAdapter(ApiAdapter):
     speed_range = (0.7, 1.2)
     id = "elevenlabs"
     default_max_chars = 4500
+    supports_continuity = True
+    supports_voice_settings = True
 
     # Documented per-model request limits (elevenlabs.io/docs/overview/models).
     _MODEL_LIMITS = {
@@ -1458,16 +1564,45 @@ class ElevenLabsAdapter(ApiAdapter):
     def _root(self, cfg) -> str:
         return _strip_path_suffix(cfg.base_url, ("/v1",))
 
-    def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
+    def synthesize_chunk(
+        self,
+        client,
+        cfg,
+        *,
+        model_id,
+        voice_id,
+        text,
+        speed,
+        is_cancelled=None,
+        previous_text: str = "",
+        next_text: str = "",
+        voice_settings: Optional[Mapping[str, Any]] = None,
+        language_code: str = "",
+    ):
         url = (
             f"{self._root(cfg)}/v1/text-to-speech/{parse.quote(voice_id, safe='')}"
             "?output_format=wav_24000"
         )
-        payload = {
+        settings: Dict[str, Any] = {"speed": max(0.7, min(1.2, speed))}
+        for key in ("stability", "similarity_boost", "style", "use_speaker_boost"):
+            if isinstance(voice_settings, Mapping) and voice_settings.get(key) is not None:
+                settings[key] = voice_settings[key]
+        payload: Dict[str, Any] = {
             "text": text,
             "model_id": model_id,
-            "voice_settings": {"speed": max(0.7, min(1.2, speed))},
+            "voice_settings": settings,
         }
+        # Continuity hints keep prosody and voice identity stable across
+        # the chunked long-form requests this adapter makes.
+        prev = (previous_text or "").strip()
+        if prev:
+            payload["previous_text"] = prev[-500:]
+        nxt = (next_text or "").strip()
+        if nxt:
+            payload["next_text"] = nxt[:500]
+        lang = (language_code or "").strip()
+        if lang:
+            payload["language_code"] = lang
         resp = _request_with_retries(
             lambda: client.post(url, headers=self._headers(cfg), json=payload),
             is_cancelled=is_cancelled,
@@ -2077,7 +2212,7 @@ class ReplicateAdapter(ApiAdapter):
                 resp.status_code,
                 _friendly_http_error(cfg.name or "Replicate", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
             )
-        preset = API_PROVIDER_PRESETS.get(cfg.preset or "replicate_kokoro", API_PROVIDER_PRESETS["replicate_kokoro"])
+        preset = get_api_provider_preset(cfg.preset or "replicate_kokoro") or API_PROVIDER_PRESETS["replicate_kokoro"]
         voices = [str(v) for v in preset.get("voices", []) if v]
         models = [
             {
@@ -2178,16 +2313,18 @@ def get_adapter(cfg_or_id: Any) -> ApiAdapter:
         raw = cfg_or_id.strip().lower()
         if raw in _ADAPTERS:
             adapter_id = raw
-        elif raw in API_PROVIDER_PRESETS:
-            adapter_id = str(API_PROVIDER_PRESETS[raw].get("adapter") or "openai-compatible")
+        else:
+            preset = get_api_provider_preset(raw)
+            if preset:
+                adapter_id = str(preset.get("adapter") or "openai-compatible")
     return _ADAPTERS.get(adapter_id, _ADAPTERS["openai-compatible"])
 
 
 def _infer_adapter_id(base_url: str, preset: str = "") -> str:
     """Infer the adapter for a connection test from preset or base-URL host."""
-    preset_key = (preset or "").strip().lower()
-    if preset_key in API_PROVIDER_PRESETS:
-        return str(API_PROVIDER_PRESETS[preset_key].get("adapter") or "openai-compatible")
+    preset_entry = get_api_provider_preset(preset)
+    if preset_entry:
+        return str(preset_entry.get("adapter") or "openai-compatible")
     host = parse.urlparse(base_url or "").netloc.lower()
     if "elevenlabs.io" in host:
         return "elevenlabs"
@@ -2300,7 +2437,7 @@ def test_api_provider(
         resolved_adapter_id = _infer_adapter_id(base_url, preset)
     adapter = _ADAPTERS[resolved_adapter_id]
     name = provider_name.strip() or "Provider"
-    preset_entry = API_PROVIDER_PRESETS.get(preset.strip()) or {}
+    preset_entry = get_api_provider_preset(preset) or {}
     probe_cfg = ApiProviderConfig(
         id="connection_test",
         name=name,
@@ -2309,12 +2446,13 @@ def test_api_provider(
         kind=resolved_adapter_id,
         headers=dict(headers or {}),
         timeout=timeout,
-        preset=preset.strip(),
+        preset=resolve_preset_id(preset),
         adapter=resolved_adapter_id,
         default_voice=default_voice.strip()
         or str(preset_entry.get("default_voice") or "").strip(),
     )
 
+    adapter.last_discovery_note = ""
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             discovered_models, discovered_voices = adapter.discover(
@@ -2363,6 +2501,9 @@ def test_api_provider(
     if discovered_voices:
         msg += f", {len(discovered_voices)} voices discovered"
     msg += ")."
+    note = str(getattr(adapter, "last_discovery_note", "") or "").strip()
+    if note:
+        msg += f" {note}"
     return {
         "ok": True,
         "message": msg,
@@ -2412,6 +2553,51 @@ def _split_api_text(text: str, split_pattern: Optional[str], max_chars: int = 38
         if buf:
             chunks.append(buf)
     return chunks
+
+
+def _resample_audio(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
+    """Resample mono float32 audio with anti-aliasing.
+
+    Cloud providers return 44.1/48 kHz audio. Linear interpolation folds
+    content above the new Nyquist frequency back into the audible band,
+    so prefer ``scipy.signal.resample_poly`` (a polyphase FIR resampler)
+    and fall back to a windowed-sinc low-pass plus interpolation when
+    scipy is unavailable.
+    """
+    samples = np.asarray(audio, dtype=np.float32)
+    if samples.size == 0 or src_rate == dst_rate:
+        return samples
+    if src_rate <= 0 or dst_rate <= 0:
+        return samples
+
+    try:
+        from scipy.signal import resample_poly
+
+        common = int(np.gcd(int(src_rate), int(dst_rate)))
+        up = int(dst_rate) // common
+        down = int(src_rate) // common
+        resampled = resample_poly(samples, up, down)
+        return np.ascontiguousarray(resampled, dtype=np.float32)
+    except Exception:
+        pass
+
+    ratio = float(dst_rate) / float(src_rate)
+    filtered = samples
+    if ratio < 1.0:
+        # Windowed-sinc low-pass at 95% of the destination Nyquist,
+        # expressed in cycles per source sample.
+        taps = 63
+        cutoff = 0.5 * ratio * 0.95
+        offsets = np.arange(taps, dtype=np.float64) - (taps - 1) / 2.0
+        kernel = np.sinc(2.0 * cutoff * offsets) * np.hamming(taps)
+        kernel_sum = float(kernel.sum())
+        if kernel_sum:
+            kernel = (kernel / kernel_sum).astype(np.float32)
+            filtered = np.convolve(samples, kernel, mode="same")
+    target_len = max(1, int(round(samples.shape[0] * ratio)))
+    old_idx = np.linspace(0.0, 1.0, num=samples.shape[0], endpoint=False)
+    new_idx = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+    return np.interp(new_idx, old_idx, filtered).astype(np.float32)
 
 
 def _decode_audio_to_24k_mono(raw_bytes: bytes) -> np.ndarray:
@@ -2467,12 +2653,40 @@ def _decode_audio_to_24k_mono(raw_bytes: bytes) -> np.ndarray:
         audio = audio.astype(np.float32)
 
     if sr != SAMPLE_RATE and audio.size > 0:
-        target_len = max(1, int(round(audio.shape[0] * (SAMPLE_RATE / float(sr)))))
-        old_idx = np.linspace(0.0, 1.0, num=audio.shape[0], endpoint=False)
-        new_idx = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-        audio = np.interp(new_idx, old_idx, audio).astype(np.float32)
+        audio = _resample_audio(audio, sr, SAMPLE_RATE)
 
     return np.ascontiguousarray(audio, dtype=np.float32)
+
+
+def _extract_voice_settings(extra: Mapping[str, Any]) -> Dict[str, Any]:
+    """Optional ElevenLabs voice settings from provider/extra parameters.
+
+    Only documented keys are forwarded, values are clamped to their
+    documented 0..1 range, and malformed values are ignored rather than
+    failing the whole synthesis request.
+    """
+    settings: Dict[str, Any] = {}
+    for key in ("stability", "similarity_boost", "style"):
+        raw = extra.get(key)
+        if raw is None or not str(raw).strip():
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        settings[key] = max(0.0, min(1.0, value))
+    raw_boost = extra.get("use_speaker_boost")
+    if raw_boost is not None:
+        if isinstance(raw_boost, str):
+            settings["use_speaker_boost"] = raw_boost.strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+        else:
+            settings["use_speaker_boost"] = bool(raw_boost)
+    return settings
 
 
 class ApiProviderSession(EngineSession):
@@ -2505,7 +2719,30 @@ class ApiProviderSession(EngineSession):
         )
         self._adapter = adapter or get_adapter(config)
         self._default_model = (default_model or config.default_model or config.resolved_models()[0].id).strip()
+        self._provider_params = self._load_provider_params(config)
         self._client = httpx.Client(timeout=config.timeout, follow_redirects=True)
+
+    @staticmethod
+    def _load_provider_params(config: ApiProviderConfig) -> Dict[str, Any]:
+        """Merge saved provider parameters with those stored on the config.
+
+        ``provider_params`` is the shared per-provider settings map
+        (``provider_params[provider_id]`` in config.json). Request
+        parameters are layered on top in :meth:`synthesize`.
+        """
+        merged: Dict[str, Any] = {}
+        try:
+            from abogen.utils import load_config
+
+            saved_all = (load_config() or {}).get("provider_params")
+            if isinstance(saved_all, Mapping):
+                saved_engine = saved_all.get(config.id)
+                if isinstance(saved_engine, Mapping):
+                    merged.update(saved_engine)
+        except Exception:
+            pass
+        merged.update(dict(config.provider_params or {}))
+        return merged
 
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
         params = request.parameters.values
@@ -2520,6 +2757,19 @@ class ApiProviderSession(EngineSession):
         is_cancelled = params.get("is_cancelled")
         if not callable(is_cancelled):
             is_cancelled = None
+
+        # Provider settings and request parameters share one namespace;
+        # request values win. This feeds the OpenAI instructions prompt
+        # and the ElevenLabs voice settings without adapter-specific
+        # plumbing in the engine layer.
+        extra_params: Dict[str, Any] = dict(self._provider_params)
+        if isinstance(params, Mapping):
+            extra_params.update(params)
+        instructions = str(
+            extra_params.get("instruct") or extra_params.get("instructions") or ""
+        ).strip()
+        voice_settings = _extract_voice_settings(extra_params)
+        language_code = str(extra_params.get("language_code") or "").strip()
 
         chunks = self._adapter.chunk_text(
             self._config, request.text, split_pattern, model_id=model_id
@@ -2536,8 +2786,21 @@ class ApiProviderSession(EngineSession):
         audio_parts: List[np.ndarray] = []
         total_seconds = 0.0
 
-        for chunk_text in chunks:
+        for index, chunk_text in enumerate(chunks):
             _check_not_cancelled(is_cancelled)
+            chunk_kwargs: Dict[str, Any] = {}
+            if self._adapter.supports_instructions:
+                chunk_kwargs["instructions"] = instructions
+            if self._adapter.supports_continuity:
+                chunk_kwargs["previous_text"] = (
+                    chunks[index - 1][-500:] if index > 0 else ""
+                )
+                chunk_kwargs["next_text"] = (
+                    chunks[index + 1][:500] if index + 1 < len(chunks) else ""
+                )
+            if self._adapter.supports_voice_settings:
+                chunk_kwargs["voice_settings"] = voice_settings
+                chunk_kwargs["language_code"] = language_code
             try:
                 raw_audio = self._adapter.synthesize_chunk(
                     self._client,
@@ -2547,6 +2810,7 @@ class ApiProviderSession(EngineSession):
                     text=chunk_text,
                     speed=speed,
                     is_cancelled=is_cancelled,
+                    **chunk_kwargs,
                 )
             except EngineError:
                 raise
@@ -2779,7 +3043,9 @@ def build_api_provider_manifest(cfg: ApiProviderConfig) -> PluginManifest:
             ),
             # Speed is the one global setting; engines declare no speed parameter.
             parameters=(),
-            audioFormats=(AudioFormatManifest(mime="audio/wav", extension="wav"),),
+            # Sessions always return 24 kHz mono float32 PCM, so the
+            # manifest advertises the same format supportedFormats() does.
+            audioFormats=(AudioFormatManifest(mime="audio/pcm", extension="pcm"),),
         ),
         voices=voices,
     )
@@ -2822,7 +3088,9 @@ __all__ = [
     "build_api_provider_factory",
     "build_api_provider_manifest",
     "get_adapter",
+    "get_api_provider_preset",
     "get_api_providers_path",
+    "resolve_preset_id",
     "voice_gender_tag",
     "voice_language_tag",
     "voice_models_for",

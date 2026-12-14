@@ -1,17 +1,14 @@
-"""Breeze-TTS-2 Local optional engine (PyTorch package or GGUF CLI runtime)."""
+"""Breeze-TTS-2 Local optional engine (PyTorch ``breeze_infer`` runtime)."""
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-import tempfile
+import inspect
 from pathlib import Path
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
-import soundfile as sf
 
-from abogen.domain.model_paths import find_cached_hf_file, resolve_models_dir
+from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
@@ -22,102 +19,172 @@ BREEZE_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="narrator_clear", name="Breeze Crisp Documentary", tags=("en", "zh", "clear")),
 )
 
-BREEZE_GGUF_REPO = "HoppouAI/Breeze-TTS-2.cpp"
-BREEZE_GGUF_FILE = "breeze-tts-2-q8_0.gguf"
 BREEZE_SAMPLE_RATE = 24000
-
-
-def _find_gguf_cli() -> Optional[str]:
-    for candidate in ("breeze-tts-2-cli", "breeze-tts-2"):
-        found = shutil.which(candidate)
-        if found:
-            return found
-    models_dir = resolve_models_dir()
-    for candidate in ("breeze-tts-2-cli", "breeze-tts-2", "breeze-tts-2-cli.exe"):
-        local_bin = models_dir / "bin" / candidate
-        if local_bin.is_file():
-            return str(local_bin)
-    return None
+BREEZE_DEFAULT_MODEL = "BreezeBlue/breeze-tts-2"
 
 
 def is_available() -> bool:
-    """Return True when PyTorch ``breeze_tts`` or the GGUF CLI is installed."""
-    return (
-        (is_package_installed("breeze_tts") and is_package_installed("torch"))
-        or (_find_gguf_cli() is not None)
+    """Return True when the official ``breeze_infer`` runtime is installed."""
+    return is_package_installed("breeze_infer") and is_package_installed("torch")
+
+
+def _accepts_keyword(func: Any, name: str) -> bool:
+    """Return True when a callable declares ``name`` (or takes ``**kwargs``)."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return True
+    if name in parameters:
+        return True
+    return any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
     )
 
 
-class _GgufCliRuntime:
-    """Subprocess adapter invoking ``breeze-tts-2-cli`` cleanly per utterance."""
+def _supported_kwargs(func: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop keyword arguments a callable does not declare."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return dict(kwargs)
+    if any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+    ):
+        return dict(kwargs)
+    return {key: value for key, value in kwargs.items() if key in parameters}
 
-    def __init__(self, cli_path: str, model_path: Path) -> None:
-        self.cli_path = cli_path
-        self.model_path = model_path
+
+def _instruction_keyword(func: Any) -> str:
+    """Match the runtime's own spelling for the voice-design instruction."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return "instruct"
+    if "instruct" in parameters and "instruction" not in parameters:
+        return "instruct"
+    if "instruction" in parameters:
+        return "instruction"
+    return "instruct"
+
+
+class _BreezeInferRuntime:
+    """Adapter exposing ``generate()`` over the official inference package.
+
+    ``breeze_infer`` ships inference code rather than a ready-made pipeline:
+    ``load_runtime()`` returns a tokenizer, the model and the bundled audio
+    tokenizer, and prompts are assembled with ``prepare_inputs()``. This thin
+    wrapper keeps that knowledge inside the plugin and gives the engine the
+    same ``generate()`` contract every other local plugin uses.
+    """
+
+    def __init__(self, target: str, device: str) -> None:
+        from breeze_infer.runtime import load_runtime  # type: ignore[import-not-found]
+
+        self.device = device or "cpu"
+        tokenizer, model, audio_tokenizer = load_runtime(
+            Path(target),
+            device=self.device,
+            attn_implementation="eager",
+        )
+        self.tokenizer = tokenizer
+        self.model = model
+        self.audio_tokenizer = audio_tokenizer
+        self.sample_rate = int(
+            getattr(getattr(model, "config", None), "codec_sample_rate", None)
+            or BREEZE_SAMPLE_RATE
+        )
 
     def generate(
         self,
         *,
         text: str,
+        instruction: Optional[str] = None,
+        cfg_scale: float = 1.0,
+        seed: Optional[int] = None,
         ref_audio: Optional[str] = None,
         ref_text: str = "",
-    ) -> Tuple[np.ndarray, int]:
-        with tempfile.TemporaryDirectory(prefix="abogen_breeze_") as tmp_dir:
-            out_wav = Path(tmp_dir) / "out.wav"
-            cmd = [
-                self.cli_path,
-                "-m",
-                str(self.model_path),
-                "-t",
-                text,
-                "-o",
-                str(out_wav),
-            ]
-            if ref_audio:
-                cmd.extend(["--ref-audio", ref_audio])
-            if ref_text:
-                cmd.extend(["--ref-text", ref_text])
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
-            if proc.returncode != 0 or not out_wav.is_file():
-                msg = (proc.stderr or proc.stdout or "breeze-tts-2-cli failed").strip()
-                raise ModelLoadError(f"Breeze-TTS-2 GGUF synthesis failed: {msg}")
-            audio, sr = sf.read(str(out_wav), dtype="float32")
-            if getattr(audio, "ndim", 1) > 1:
-                audio = np.mean(audio, axis=1)
-            return np.asarray(audio, dtype=np.float32), int(sr)
+    ) -> np.ndarray:
+        from breeze_infer.runtime import set_all_seeds  # type: ignore[import-not-found]
+        from breeze_infer.templates import (  # type: ignore[import-not-found]
+            get_template,
+            prepare_inputs,
+            select_template_name,
+        )
+
+        request: Dict[str, Any] = {"id": "abogen", "text": text, "speaker": "S0"}
+        if instruction:
+            request["instruction"] = str(instruction)
+        if ref_audio:
+            request["ref_audio_path"] = str(ref_audio)
+            request["ref_text"] = str(ref_text or "")
+        if seed is not None:
+            set_all_seeds(int(seed))
+        inputs = prepare_inputs(
+            self.tokenizer,
+            self.audio_tokenizer,
+            self.model,
+            [request],
+            get_template(select_template_name(request)),
+            guidance_scale=float(cfg_scale or 1.0),
+            guidance_scale_ref=None,
+            guidance_scale_ins=None,
+        )
+        import torch
+
+        with torch.inference_mode():
+            audio = self.model.generate(
+                **inputs,
+                output_audio=True,
+                audio_tokenizer=self.audio_tokenizer,
+            )
+        if hasattr(audio, "detach"):
+            audio = audio.detach().cpu().numpy()
+        return np.asarray(audio, dtype=np.float32)
 
 
-def _resolve_breeze_gguf(model_id: str, model_path: Optional[Path]) -> Optional[Path]:
-    if model_path is not None and model_path.is_file():
-        return model_path
-    if "::" in model_id:
-        repo, _, fname = model_id.partition("::")
-        return find_cached_hf_file(repo.strip(), fname.strip())
-    return find_cached_hf_file(model_id or BREEZE_GGUF_REPO, BREEZE_GGUF_FILE)
+def _resolve_model_dir(model_id: str, model_path: Optional[Path]) -> str:
+    """Return a local checkpoint directory for the inference package."""
+    if model_path is not None:
+        if model_path.is_dir():
+            return str(model_path)
+        raise ModelNotFoundError(
+            f"Breeze-TTS-2 checkpoint folder was not found: {model_path}. "
+            "Install the model from Models."
+        )
+    target = (model_id or BREEZE_DEFAULT_MODEL).partition("::")[0].strip()
+    candidate = Path(target).expanduser()
+    if candidate.is_dir():
+        return str(candidate)
+    if is_offline_mode():
+        raise ModelNotFoundError(
+            "Breeze-TTS-2 weights are not installed. Install them from Models; "
+            "Strict Offline Mode stops model downloads."
+        )
+    try:
+        from huggingface_hub import snapshot_download
+
+        return snapshot_download(repo_id=target)
+    except Exception as exc:
+        raise ModelLoadError(f"Failed to fetch Breeze-TTS-2 '{target}': {exc}") from exc
 
 
-def _default_runtime_factory(model_id: str, model_path: Optional[Path] = None) -> Any:
-    cli_path = _find_gguf_cli()
-    if cli_path is not None:
-        gguf = _resolve_breeze_gguf(model_id, model_path)
-        if gguf is not None and gguf.is_file():
-            return _GgufCliRuntime(cli_path, gguf)
-
-    if is_package_installed("breeze_tts") and is_package_installed("torch"):
-        try:
-            import breeze_tts  # type: ignore[import-not-found]
-
-            target = str(model_path) if model_path is not None else model_id.partition("::")[0]
-            loader = getattr(breeze_tts, "BreezeTTSModel", None) or getattr(breeze_tts, "load_model", None)
-            if callable(loader):
-                return loader(target)
-        except Exception as exc:
-            raise ModelLoadError(f"Failed to load Breeze-TTS-2 runtime: {exc}") from exc
-
-    raise ModelNotFoundError(
-        "Breeze-TTS-2 runtime is not installed. Install it from Models in the sidebar "
-        "and accept its Personal / Non-Commercial license."
-    )
+def _default_runtime_factory(
+    model_id: str,
+    model_path: Optional[Path] = None,
+    device: str = "cpu",
+) -> Any:
+    if not is_available():
+        raise ModelNotFoundError(
+            "Breeze-TTS-2 runtime is not installed. Install it from Models in the sidebar "
+            "and accept its Personal / Non-Commercial license."
+        )
+    try:
+        target = _resolve_model_dir(model_id, model_path)
+        return _BreezeInferRuntime(target, device)
+    except ModelNotFoundError:
+        raise
+    except Exception as exc:
+        raise ModelLoadError(f"Failed to load Breeze-TTS-2 runtime: {exc}") from exc
 
 
 class BreezeTTS2Engine(OptionalLocalEngine):
@@ -131,15 +198,22 @@ class BreezeTTS2Engine(OptionalLocalEngine):
     def __init__(
         self,
         *,
-        model_id: str = BREEZE_GGUF_REPO,
+        model_id: str = BREEZE_DEFAULT_MODEL,
         model_path: Optional[Path] = None,
+        device: str = "cpu",
         runtime_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.model_id = model_id
         self.model_path = model_path
+        self.device = device or "cpu"
         super().__init__(
             voices=BREEZE_VOICES,
-            runtime_factory=runtime_factory or (lambda: _default_runtime_factory(self.model_id, self.model_path)),
+            runtime_factory=runtime_factory
+            or (
+                lambda: _default_runtime_factory(
+                    self.model_id, self.model_path, self.device
+                )
+            ),
         )
 
     def synthesize_with_runtime(
@@ -154,17 +228,32 @@ class BreezeTTS2Engine(OptionalLocalEngine):
         clone_transcript: str,
         parameters: Any,
     ) -> Tuple[np.ndarray, int]:
-        del language, speed, parameters
-        if callable(getattr(runtime, "generate", None)):
-            result = runtime.generate(
-                text=text,
-                voice=voice_key,
-                ref_audio=str(clone_wav) if clone_wav is not None else None,
-                ref_text=clone_transcript,
-            )
-            if isinstance(result, tuple) and len(result) == 2:
-                return np.asarray(result[0], dtype=np.float32), int(result[1])
-            return np.asarray(result, dtype=np.float32), int(
-                getattr(runtime, "sample_rate", BREEZE_SAMPLE_RATE) or BREEZE_SAMPLE_RATE
-            )
-        raise ModelLoadError("Breeze-TTS-2 runtime does not expose a generate() entry point.")
+        del voice_key, language, speed
+        generate = getattr(runtime, "generate", None)
+        if not callable(generate):
+            raise ModelLoadError("Breeze-TTS-2 runtime does not expose a generate() entry point.")
+        instruct = str(parameters.get("instruct") or "").strip()
+        cfg_scale = parameters.get("cfg_scale")
+        seed = parameters.get("seed")
+        kwargs: Dict[str, Any] = {
+            "text": text,
+            _instruction_keyword(generate): instruct or None,
+            "cfg_scale": float(cfg_scale) if cfg_scale is not None else None,
+            "seed": int(seed) if seed is not None else None,
+            "ref_audio": str(clone_wav) if clone_wav is not None else None,
+            "ref_text": str(clone_transcript or ""),
+        }
+        kwargs = {
+            key: value
+            for key, value in _supported_kwargs(generate, kwargs).items()
+            if value is not None
+        }
+        result = generate(**kwargs)
+        if isinstance(result, tuple) and len(result) == 2:
+            first, second = result
+            if isinstance(first, (int, float)) and not isinstance(first, bool):
+                return np.asarray(second, dtype=np.float32), int(first)
+            return np.asarray(first, dtype=np.float32), int(second)
+        return np.asarray(result, dtype=np.float32), int(
+            getattr(runtime, "sample_rate", BREEZE_SAMPLE_RATE) or BREEZE_SAMPLE_RATE
+        )

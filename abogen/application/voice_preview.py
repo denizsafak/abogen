@@ -123,6 +123,39 @@ _preview_cancel_event = threading.Event()
 _preview_active_id = ""
 
 
+def _freeze_cache_value(value: Any) -> Any:
+    """Turn one provider parameter into a hashable, comparable value."""
+    if isinstance(value, Mapping):
+        return tuple(
+            sorted(
+                (str(key), _freeze_cache_value(item))
+                for key, item in value.items()
+            )
+        )
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return tuple(_freeze_cache_value(item) for item in value)
+    try:
+        hash(value)
+    except TypeError:
+        return repr(value)
+    return value
+
+
+def _synth_params_cache_key(params: Mapping[str, Any]) -> Tuple[Any, ...]:
+    """Fingerprint every engine knob that changes synthesized audio.
+
+    Temperature, exaggeration, cfg_weight, num_step, guidance_scale, top_p and
+    friends must all invalidate a cached preview: a slider change that still
+    returns the previous WAV looks like a broken control.
+    """
+    return tuple(
+        sorted(
+            (str(key), _freeze_cache_value(value))
+            for key, value in params.items()
+        )
+    )
+
+
 def clear_preview_cache() -> None:
     """Drop every cached preview WAV kept in memory."""
     _preview_cache.clear()
@@ -643,7 +676,8 @@ def generate_preview_wav(
         round(float(speed), 3),
         language_value,
         seed,
-        str(extra_params.get("instruct") or ""),
+        int(supertonic_total_steps),
+        _synth_params_cache_key(extra_params),
     )
     cached = _preview_cache.get(cache_key)
     if cached is not None:

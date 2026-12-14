@@ -92,6 +92,24 @@ def resolve_settings_dir() -> Path:
     return path.resolve()
 
 
+def _cache_data_dir() -> Path:
+    """Return a cache/data root for models, never a settings/config folder.
+
+    Model weights and engine runtimes are large, rebuildable payloads. When the
+    user has not chosen a storage folder they belong in the user cache area,
+    not in ``~/.config/abogen`` where settings live.
+    """
+    try:
+        from platformdirs import user_cache_dir
+
+        return Path(user_cache_dir("abogen", appauthor=False, ensure_exists=True))
+    except Exception:
+        xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+        if xdg_cache:
+            return Path(xdg_cache).expanduser() / "abogen"
+        return _user_home_dir() / ".cache" / "abogen"
+
+
 def _explicit_hf_home_override() -> Optional[Path]:
     """Return a user-set Hugging Face home override, if one exists.
 
@@ -118,10 +136,13 @@ def _explicit_hf_home_override() -> Optional[Path]:
 def resolve_hf_home(settings_dir: Optional[Path] = None) -> Path:
     """Return the canonical Hugging Face home directory for Abogen.
 
-    A configured models folder wins when no explicit Hugging Face override is
-    present, so downloads and caches land on the drive the user chose. Passing
-    ``settings_dir`` explicitly keeps the historical ``<settings>/huggingface``
-    location for callers that need the settings-local cache.
+    A configured models folder (including a persisted ``active_model_folder``)
+    always wins when no explicit Hugging Face override is present, so downloads
+    and caches land on the drive the user chose. Without a chosen folder the
+    cache area is used, never ``~/.config/abogen``: model weights are
+    rebuildable data, not settings. Passing ``settings_dir`` explicitly keeps
+    the historical ``<settings>/huggingface`` location for callers that need
+    the settings-local cache.
     """
     override = _explicit_hf_home_override()
     if override is not None:
@@ -146,7 +167,7 @@ def resolve_hf_home(settings_dir: Optional[Path] = None) -> Path:
     if data_root:
         return Path(data_root).expanduser() / "settings" / "huggingface"
 
-    return _user_home_dir() / ".config" / "abogen" / "huggingface"
+    return _cache_data_dir() / "huggingface"
 
 
 def resolve_hf_hub_cache(settings_dir: Optional[Path] = None) -> Path:
@@ -178,21 +199,32 @@ def _standard_user_hf_hub_dirs() -> List[Path]:
     return candidates
 
 
+def standard_hf_hub_cache_dirs() -> List[Path]:
+    """Return the standard user Hugging Face cache dirs (never ``.config``)."""
+    return _dedupe_paths(_standard_user_hf_hub_dirs())
+
+
 def iter_hf_hub_cache_dirs(settings_dir: Optional[Path] = None) -> List[Path]:
-    """Return ordered candidate Hugging Face Hub cache directories (canonical + legacy)."""
-    canonical_hub = resolve_hf_hub_cache(settings_dir)
-    hf_home = resolve_hf_home(settings_dir)
-    candidates: List[Path] = []
+    """Return ordered candidate Hugging Face Hub cache directories (canonical + legacy).
+
+    When the user configured a models folder, only that folder's
+    ``huggingface/hub`` is scanned. Caches elsewhere (the standard Hugging Face
+    home, ``~/.cache/abogen``, ``~/.config/abogen``) must never resurface a
+    model as installed in the user's chosen folder. Without a configured folder
+    the canonical cache directory and the standard legacy user caches are
+    scanned so existing installs keep loading.
+    """
     folder = configured_model_folder()
     if folder is not None:
-        candidates.append(folder / "huggingface" / "hub")
-    candidates.extend(
-        [
-            canonical_hub,
-            hf_home / "hub",
-            *_standard_user_hf_hub_dirs(),
-        ]
-    )
+        return _dedupe_paths([folder / "huggingface" / "hub"])
+
+    canonical_hub = resolve_hf_hub_cache(settings_dir)
+    hf_home = resolve_hf_home(settings_dir)
+    candidates = [
+        canonical_hub,
+        hf_home / "hub",
+        *_standard_user_hf_hub_dirs(),
+    ]
     # Also include <settings_dir>/huggingface/hub explicitly even when HF_HOME was overridden
     if settings_dir is not None:
         candidates.append(Path(settings_dir).expanduser() / "huggingface" / "hub")
@@ -360,12 +392,24 @@ def resolve_supertonic_cache_dir(settings_dir: Optional[Path] = None) -> Path:
 
 
 def resolve_models_dir(settings_dir: Optional[Path] = None) -> Path:
-    """Return the unified models root shared by Web UI, CLI, and legacy PyQt."""
+    """Return the unified models root shared by Web UI, CLI, and legacy PyQt.
+
+    The configured model folder and an explicit Hugging Face home win. Without
+    either, the cache/data home is used (``<cache>/abogen/models``), never
+    ``~/.config/abogen``. An explicit settings directory keeps the historical
+    ``<settings>/huggingface`` root so existing settings-local installs keep
+    loading.
+    """
     if settings_dir is None:
         folder = configured_model_folder()
         if folder is not None:
             return folder
-    return resolve_hf_home(settings_dir)
+    resolved = resolve_hf_home(settings_dir)
+    if settings_dir is None and _explicit_hf_home_override() is None:
+        cache_root = _cache_data_dir()
+        if resolved == cache_root / "huggingface":
+            return cache_root / "models"
+    return resolved
 
 
 def sync_hf_env_for_active_folder() -> Path:
@@ -499,18 +543,29 @@ def resolve_runtimes_dir() -> Path:
     """Return the primary folder for engine runtimes.
 
     An explicit ``ABOGEN_RUNTIMES_DIR`` always wins. When the user configured a
-    model storage folder, runtimes live in ``<folder>/runtimes`` so a large
+    model storage folder (including a persisted ``active_model_folder`` with an
+    empty folder list), runtimes live in ``<folder>/runtimes`` so a large
     installation does not have to share the settings drive. Without a
-    configured folder the legacy ``<settings>/runtimes`` location is kept, so
-    existing runtimes keep working without a re-download.
+    configured folder the user cache area is used, never ``~/.config/abogen``:
+    a runtime is rebuildable data and must not live beside settings.
     """
     env = os.environ.get("ABOGEN_RUNTIMES_DIR", "").strip()
     if env:
         return Path(env).expanduser()
-    config = _read_model_storage_config()
-    if _configured_folder_paths(config):
-        return resolve_active_model_folder() / "runtimes"
-    return resolve_settings_dir() / "runtimes"
+    folder = configured_model_folder()
+    if folder is not None:
+        return folder / "runtimes"
+    env_settings = os.environ.get("ABOGEN_SETTINGS_DIR", "").strip()
+    if env_settings:
+        return Path(env_settings).expanduser() / "runtimes"
+    data_root = (
+        os.environ.get("ABOGEN_DATA")
+        or os.environ.get("ABOGEN_DATA_DIR")
+        or ""
+    ).strip()
+    if data_root:
+        return Path(data_root).expanduser() / "settings" / "runtimes"
+    return _cache_data_dir() / "runtimes"
 
 
 def _existing_ancestor(path: Path) -> Path:
@@ -576,6 +631,7 @@ def validate_model_folder(
     """
     result: Dict[str, Any] = {
         "ok": False,
+        "available": False,
         "path": "",
         "writable": False,
         "free_bytes": 0,
@@ -692,6 +748,7 @@ def validate_model_folder(
 
     result["warning"] = " ".join(warnings)
     result["ok"] = True
+    result["available"] = True
     return result
 
 
@@ -725,6 +782,7 @@ __all__ = [
     "resolve_models_dir",
     "resolve_runtimes_dir",
     "resolve_supertonic_cache_dir",
+    "standard_hf_hub_cache_dirs",
     "sync_hf_env_for_active_folder",
     "validate_model_folder",
 ]

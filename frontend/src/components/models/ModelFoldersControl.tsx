@@ -146,18 +146,18 @@ export function ModelFoldersControl({
                 Locked
               </Badge>
             )}
-            {folder && !folder.available && (
+            {folder?.available === false && (
               <Badge tone="warning">Drive unavailable</Badge>
             )}
           </div>
 
-          {folder && !folder.available && (
+          {folder?.available === false && (
             <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
               {folder.error ||
                 "This drive is not connected. Reconnect it to use the installed models."}
             </p>
           )}
-          {folder && folder.available && !folder.writable && (
+          {folder?.available === true && !folder.writable && (
             <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
               This folder is read only. Model installs need a writable folder.
             </p>

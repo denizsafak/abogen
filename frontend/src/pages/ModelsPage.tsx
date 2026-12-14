@@ -495,7 +495,7 @@ export function ModelsPage({
     void executeUnifiedInstall(entry);
   };
 
-  const handleDeleteModel = async (entry: ModelCatalogEntry) => {
+  const handleRemoveVariant = async (entry: EngineVariantEntry) => {
     const isLocalCustom = entry.is_custom && entry.source === "local";
     const ok = await confirm({
       title: isLocalCustom ? `Unregister "${entry.name}"?` : `Remove "${entry.name}"?`,
@@ -511,9 +511,16 @@ export function ModelsPage({
       if (entry.is_custom) {
         await api.deleteCustomModel(entry.id);
       } else {
-        await api.removeVariant(entry.id);
+        const res = await api.removeVariant(entry.id);
+        if (res?.removed === false) {
+          toastError(`Could not remove ${entry.name}.`);
+          return;
+        }
       }
       success(isLocalCustom ? `Unregistered ${entry.name}.` : `Removed ${entry.name}.`);
+      // Refresh the dialog and the Models page together: the catalog, the
+      // provider list, the folder's free space and the loaded model memory
+      // all change when weights disappear.
       await refreshModels();
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (err) {
@@ -1671,7 +1678,7 @@ export function ModelsPage({
             void handleSelectEngineVariant(dialogEngine.id, variant.id);
           }
         }}
-        onRemove={handleDeleteModel}
+        onRemove={handleRemoveVariant}
         onCancel={(engine) => void handleCancelEngine(engine)}
         onAddWeights={(engine) => {
           setEngineDialogId(null);

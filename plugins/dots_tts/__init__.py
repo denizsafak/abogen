@@ -21,7 +21,7 @@ from .engine import DOTS_VOICES, DotsTTSEngine, is_available
 PLUGIN_MANIFEST = PluginManifest(
     id="dots_tts",
     name="Dot.TTS",
-    version="1.0.0",
+    version="0.3.1",
     api_version="1.0",
     description="Dot.TTS 2B 48 kHz zero-shot voice cloning (Apache-2.0, CUDA recommended)",
     author="studio-dots-ai",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -125,6 +126,186 @@ def test_providers_api_default_and_scaffold(
         runtime.close()
         reset_plugin_manager()
         get_plugin_manager().discover()
+
+
+class _StubPluginManager:
+    """Plugin manager double for one isolated engine plugin."""
+
+    def __init__(self, plugin_id: str, module, path: Path) -> None:
+        self._plugin_id = plugin_id
+        self._module = module
+        self._path = path
+        self.manifest = SimpleNamespace(
+            id=plugin_id,
+            name="Isolated Engine",
+            version="1.0.0",
+            description="Installed in its own runtime",
+            author="Test",
+            capabilities=("voice_list",),
+            requires=None,
+            voices=(),
+            engine=SimpleNamespace(parameters=()),
+        )
+
+    def list_plugins(self):
+        return [self.manifest]
+
+    def get_plugin_source(self, plugin_id: str) -> str:
+        return "builtin"
+
+    def get_plugin(self, plugin_id: str):
+        return {"module": self._module}
+
+    def get_plugin_path(self, plugin_id: str) -> str:
+        return str(self._path)
+
+    def list_load_errors(self):
+        return []
+
+
+def _stub_engine_entry(
+    *,
+    ready_count: int = 0,
+    runtime_installed: bool = True,
+    enabled: bool = True,
+    variants: list | None = None,
+) -> dict:
+    variant_list = variants
+    if variant_list is None:
+        variant_list = [
+            {
+                "id": "qwen3-tts-1.7b-customvoice",
+                "name": "CustomVoice",
+                "capabilities": ["preset_voices"],
+                "installed": ready_count > 0,
+                "ready": ready_count > 0,
+                "state": "installed" if ready_count > 0 else "not_installed",
+                "size_label": "4.5 GB",
+                "is_default": True,
+            }
+        ]
+    return {
+        "id": "qwen3_tts",
+        "enabled": enabled,
+        "ready_count": ready_count,
+        "variants": variant_list,
+        "capabilities": ["preset_voices", "voice_cloning"],
+        "active_variant": variant_list[0]["id"],
+        "runtime": {"installed": runtime_installed, "state": "installed"},
+    }
+
+
+def _build_payload_for_isolated_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    host_available: bool,
+    engine_entry: dict,
+):
+    from abogen.adapters.http.routers import providers as providers_router
+
+    module = SimpleNamespace(is_available=lambda: host_available)
+    plugin_path = tmp_path / "plugins"
+    plugin_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        providers_router,
+        "get_plugin_manager",
+        lambda: _StubPluginManager("qwen3_tts", module, plugin_path),
+    )
+    runtime = SimpleNamespace(
+        settings_service=SimpleNamespace(get_all=lambda: {}),
+        engine_service=SimpleNamespace(
+            catalog=lambda: {"engines": [engine_entry]}
+        ),
+    )
+    payload = providers_router.build_providers_payload(runtime)
+    return next(item for item in payload["providers"] if item["id"] == "qwen3_tts")
+
+
+def test_isolated_engine_with_installed_runtime_is_available(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The host cannot import the engine (isolated venv), so is_available()
+    # reports False even though its runtime is installed and usable.
+    entry = _build_payload_for_isolated_engine(
+        monkeypatch,
+        tmp_path,
+        host_available=False,
+        engine_entry=_stub_engine_entry(runtime_installed=True, ready_count=0),
+    )
+
+    assert entry["available"] is True
+    assert entry["enabled"] is True
+
+
+def test_isolated_engine_without_runtime_or_weights_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entry = _build_payload_for_isolated_engine(
+        monkeypatch,
+        tmp_path,
+        host_available=False,
+        engine_entry=_stub_engine_entry(runtime_installed=False, ready_count=0),
+    )
+
+    assert entry["available"] is False
+    assert entry["enabled"] is False
+
+
+def test_ready_variants_publish_installed_capabilities(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    variants = [
+        {
+            "id": "qwen3-tts-1.7b-customvoice",
+            "name": "CustomVoice",
+            "capabilities": ["preset_voices"],
+            "installed": True,
+            "ready": True,
+            "state": "installed",
+            "size_label": "4.5 GB",
+            "is_default": True,
+        },
+        {
+            "id": "qwen3-tts-1.7b-base",
+            "name": "Base",
+            "capabilities": ["voice_cloning"],
+            "installed": True,
+            "ready": True,
+            "state": "installed",
+            "size_label": "4.5 GB",
+            "is_default": False,
+        },
+        {
+            "id": "qwen3-tts-1.7b-voicedesign",
+            "name": "VoiceDesign",
+            "capabilities": ["voice_design"],
+            "installed": False,
+            "ready": False,
+            "state": "not_installed",
+            "size_label": "4.5 GB",
+            "is_default": False,
+        },
+    ]
+    entry = _build_payload_for_isolated_engine(
+        monkeypatch,
+        tmp_path,
+        host_available=False,
+        engine_entry=_stub_engine_entry(
+            runtime_installed=True, ready_count=2, variants=variants
+        ),
+    )
+
+    assert entry["available"] is True
+    assert entry["enabled"] is True
+    assert entry["installed_capabilities"] == ["preset_voices", "voice_cloning"]
+    # VoiceDesign is not installed, so its capability must stay out of the
+    # ready list even though the engine family supports it.
+    assert "voice_design" not in entry["installed_capabilities"]
+    assert entry["all_capabilities"] == ["preset_voices", "voice_cloning"]
+    assert entry["active_capabilities"] == ["preset_voices"]
+    assert "voice_cloning" in entry["capabilities"]
+    assert "voice_design" not in entry["capabilities"]
 
 
 def test_draft_cover_upload_and_serve(tmp_path: Path) -> None:

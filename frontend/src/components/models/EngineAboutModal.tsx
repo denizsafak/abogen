@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { EngineCatalogEntry, EngineVariantEntry } from "../../api/types";
 import { Button, Modal, ModalFooter } from "../ui";
 import { orderedCapabilityPairs } from "./CapabilityList";
@@ -8,9 +8,9 @@ import { orderedCapabilityPairs } from "./CapabilityList";
  *
  * It reads only the catalogue entry (and an optional variant) so the Models
  * page, the setup dialog and any future surface describe engines the same
- * way. The body stays short: one description, a handful of plain rows and
- * text links. Long help, quality, watermark and runtime notes live behind a
- * single "More details" toggle instead of crowding the pop-up.
+ * way. The body stays short: one description, the longer help and quality
+ * notes as plain stacked paragraphs, then a handful of quiet metadata rows
+ * and text links. Nothing is hidden behind a disclosure toggle.
  */
 export interface EngineAboutModalProps {
   open: boolean;
@@ -103,12 +103,6 @@ export function EngineAboutModal({
   onClose,
   onSetup,
 }: EngineAboutModalProps) {
-  const [expanded, setExpanded] = useState(false);
-
-  useEffect(() => {
-    setExpanded(false);
-  }, [open, engine?.id, variant?.id]);
-
   if (!engine) return null;
 
   const current = variant ?? null;
@@ -165,11 +159,13 @@ export function EngineAboutModal({
       ].filter(Boolean),
     ),
   );
-  const hasDetails =
-    Boolean(engine.help_text) ||
-    Boolean(qualityNotes) ||
-    watermarkNotes.length > 0 ||
-    runtimeNotes.length > 0;
+  const detailNotes = Array.from(
+    new Set(
+      [engine.help_text, qualityNotes, ...watermarkNotes, ...runtimeNotes]
+        .map((note) => (note ?? "").trim())
+        .filter(Boolean),
+    ),
+  );
 
   return (
     <Modal
@@ -200,6 +196,14 @@ export function EngineAboutModal({
           {description}
         </p>
 
+        {detailNotes.length > 0 && (
+          <div className="space-y-2 text-[12px] leading-relaxed text-[var(--c-ink-3)]">
+            {detailNotes.map((note, index) => (
+              <p key={`${index}-${note.slice(0, 24)}`}>{note}</p>
+            ))}
+          </div>
+        )}
+
         <dl className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
           <AboutRow label="Version">{engine.version}</AboutRow>
           <AboutRow label="License">
@@ -221,31 +225,6 @@ export function EngineAboutModal({
             </AboutRow>
           )}
         </dl>
-
-        {hasDetails && (
-          <div className="space-y-2">
-            <button
-              type="button"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((value) => !value)}
-              className="ds-focus cursor-pointer text-[11.5px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)]"
-            >
-              {expanded ? "Hide details" : "More details"}
-            </button>
-            {expanded && (
-              <div className="space-y-2 rounded-lg bg-[var(--c-elevated)] p-3 text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
-                {engine.help_text && <p>{engine.help_text}</p>}
-                {qualityNotes && <p>{qualityNotes}</p>}
-                {watermarkNotes.map((note) => (
-                  <p key={note}>{note}</p>
-                ))}
-                {runtimeNotes.map((note) => (
-                  <p key={note}>{note}</p>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </Modal>
   );

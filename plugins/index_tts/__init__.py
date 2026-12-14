@@ -1,4 +1,4 @@
-"""IndexTTS 2/2.5 optional plugin (Apache-2.0, multilingual cloning + emotion control)."""
+"""IndexTTS 2.5 optional plugin (Bilibili Model Use License Agreement, multilingual cloning)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ PLUGIN_MANIFEST = PluginManifest(
     name="IndexTTS 2.5",
     version="2.5.0",
     api_version="1.0",
-    description="Bilibili IndexTTS 2.5 (Apache-2.0, multilingual voice cloning & emotion strength)",
+    description="Bilibili IndexTTS 2.5 (Bilibili Model Use License Agreement, multilingual voice cloning & emotion strength)",
     author="IndexTTS Team",
     capabilities=("voice_list", "voice_cloning"),
     requires=RequirementManifest(internet=False),

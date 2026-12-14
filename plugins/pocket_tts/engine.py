@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
+import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Optional, Set, Tuple
 
 import numpy as np
 
@@ -37,6 +39,21 @@ _TOKENIZER_CANDIDATES = (
     "tokenizer.json",
 )
 _EMBEDDING_DIRS = ("embeddings_v3", "embeddings_v2", "embeddings", "languages/english/embeddings")
+
+#: Staging directories written for local snapshots. They are removed when the
+#: engine is disposed, and as a last resort when the process exits, so a
+#: crashed or abandoned run does not leak temporary configuration folders.
+_STAGING_DIRS: Set[Path] = set()
+
+
+def _cleanup_staging_dirs() -> None:
+    """Remove every staged Pocket TTS configuration directory."""
+    for path in list(_STAGING_DIRS):
+        _STAGING_DIRS.discard(path)
+        shutil.rmtree(path, ignore_errors=True)
+
+
+atexit.register(_cleanup_staging_dirs)
 
 
 def is_available() -> bool:
@@ -79,6 +96,7 @@ def _write_local_config(model_path: Path) -> Path:
         lookup = config.get("flow_lm", {}).get("lookup_table", {})
         lookup["tokenizer_path"] = str(tokenizer)
     temp_dir = Path(tempfile.mkdtemp(prefix="abogen-pocket-"))
+    _STAGING_DIRS.add(temp_dir)
     config_path = temp_dir / "english.yaml"
     try:
         config_path.write_text(
@@ -86,11 +104,17 @@ def _write_local_config(model_path: Path) -> Path:
             encoding="utf-8",
         )
     except Exception as exc:
+        _STAGING_DIRS.discard(temp_dir)
+        shutil.rmtree(temp_dir, ignore_errors=True)
         raise ModelLoadError(f"Failed to stage the Pocket TTS configuration: {exc}") from exc
     return config_path
 
 
-def _default_runtime_factory(model_path: Optional[Path] = None) -> Any:
+def _default_runtime_factory(
+    model_path: Optional[Path] = None,
+    lsd_decode_steps: Optional[int] = None,
+    temp: Optional[float] = None,
+) -> Any:
     if not is_available():
         raise ModelNotFoundError(
             "Pocket TTS runtime is not installed. Install it from Settings > Providers & Models."
@@ -100,12 +124,21 @@ def _default_runtime_factory(model_path: Optional[Path] = None) -> Any:
             "Pocket TTS weights are not installed. Install them from Models; "
             "Strict Offline Mode stops model downloads."
         )
+    # Decode steps and sampling temperature are load-time settings in
+    # pocket-tts 4.x; generate_audio() rejects them.
+    generation: dict[str, Any] = {}
+    if lsd_decode_steps is not None:
+        generation["sampler_decode_steps"] = int(lsd_decode_steps)
+    if temp is not None:
+        generation["temp"] = float(temp)
     try:
         from pocket_tts import TTSModel  # type: ignore[import-not-found]
 
         if model_path is not None:
-            return TTSModel.load_model(config=_write_local_config(model_path))
-        return TTSModel.load_model(language="english")
+            return TTSModel.load_model(
+                config=_write_local_config(model_path), **generation
+            )
+        return TTSModel.load_model(language="english", **generation)
     except ModelNotFoundError:
         raise
     except Exception as exc:
@@ -130,10 +163,18 @@ class PocketTTSEngine(OptionalLocalEngine):
         self.variant = variant
         self.model_path = model_path
         self._state_cache: dict[str, Any] = {}
+        # Settings the current runtime was loaded with. Requests change them at
+        # synthesis time, so they are tracked and applied (or reloaded) there.
+        self._loaded_settings: Tuple[Optional[int], Optional[float]] = (None, None)
+        self._custom_runtime_factory = runtime_factory is not None
         super().__init__(
             voices=POCKET_VOICES,
             runtime_factory=runtime_factory
-            or (lambda: _default_runtime_factory(self.model_path)),
+            or (
+                lambda: _default_runtime_factory(
+                    self.model_path, self._loaded_settings[0], self._loaded_settings[1]
+                )
+            ),
         )
 
     def _local_embedding(self, voice_key: str) -> Optional[Path]:
@@ -163,6 +204,61 @@ class PocketTTSEngine(OptionalLocalEngine):
         self._state_cache[cache_key] = state
         return state
 
+    def _requested_settings(
+        self, parameters: Any
+    ) -> Tuple[Optional[int], Optional[float]]:
+        """Read the load-time decode settings from request parameters."""
+        steps = parameters.get("lsd_decode_steps") if hasattr(parameters, "get") else None
+        temp = parameters.get("temperature") if hasattr(parameters, "get") else None
+        return (
+            int(steps) if steps is not None else None,
+            float(temp) if temp is not None else None,
+        )
+
+    def _apply_generation_settings(
+        self,
+        runtime: Any,
+        settings: Tuple[Optional[int], Optional[float]],
+    ) -> Any:
+        """Apply decode settings, reloading the runtime when they changed.
+
+        A real ``TTSModel`` keeps both values as plain attributes, so updating
+        them in place is enough. Runtimes that do not expose them (older
+        builds or test doubles) are reloaded through the configured factory,
+        which passes the values to ``load_model()`` where they belong.
+        """
+        steps, temp = settings
+        if steps is None and temp is None:
+            # Nothing was requested: keep what the runtime was loaded with.
+            return runtime
+        if settings == self._loaded_settings:
+            return runtime
+        if hasattr(runtime, "sampler_decode_steps") or hasattr(runtime, "temp"):
+            with self._lock:
+                try:
+                    if steps is not None:
+                        runtime.sampler_decode_steps = steps
+                    if temp is not None:
+                        runtime.temp = temp
+                    self._loaded_settings = (
+                        getattr(runtime, "sampler_decode_steps", steps),
+                        getattr(runtime, "temp", temp),
+                    )
+                    return runtime
+                except Exception:
+                    pass
+        if self._custom_runtime_factory:
+            # The injected factory decides how its runtime is built; there is
+            # nothing to reload and generate_audio accepts no such kwargs.
+            self._loaded_settings = settings
+            return runtime
+        with self._lock:
+            self._loaded_settings = settings
+            # Voice states embed the previous model instance's prompt tensors.
+            self._state_cache.clear()
+            self._dispose_current_runtime_locked()
+            return self.ensure_runtime()
+
     def synthesize_with_runtime(
         self,
         runtime: Any,
@@ -176,19 +272,19 @@ class PocketTTSEngine(OptionalLocalEngine):
         parameters: Any,
     ) -> Tuple[np.ndarray, int]:
         del language, speed, clone_transcript
+        runtime = self._apply_generation_settings(
+            runtime, self._requested_settings(parameters)
+        )
         state = self._voice_state(runtime, voice_key, clone_wav)
-        kwargs: dict[str, Any] = {}
-        if parameters.get("lsd_decode_steps") is not None:
-            kwargs["lsd_decode_steps"] = int(parameters["lsd_decode_steps"])
-        if parameters.get("temperature") is not None:
-            kwargs["temp"] = float(parameters["temperature"])
-        try:
-            tensor = runtime.generate_audio(state, text, **kwargs)
-        except TypeError:
-            tensor = runtime.generate_audio(state, text)
+        tensor = runtime.generate_audio(state, text)
         if hasattr(tensor, "detach"):
             audio = tensor.detach().cpu().numpy()
         else:
             audio = np.asarray(tensor)
         sr = int(getattr(runtime, "sample_rate", POCKET_SAMPLE_RATE) or POCKET_SAMPLE_RATE)
         return np.asarray(audio, dtype=np.float32), sr
+
+    def dispose(self) -> None:
+        super().dispose()
+        self._state_cache.clear()
+        _cleanup_staging_dirs()

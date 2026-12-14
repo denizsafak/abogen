@@ -8,7 +8,6 @@ from typing import Any, Callable, Optional, Tuple
 import numpy as np
 
 from abogen.domain.model_paths import resolve_hf_home
-from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
@@ -29,49 +28,13 @@ KITTEN_SAMPLE_RATE = 24000
 
 
 def is_available() -> bool:
-    """Return True when the vendor package is installed.
+    """Return True when the ``kittenml`` runtime is installed.
 
-    ``kittenml`` is the current package and understands local model
-    directories directly. ``kittentts`` is the older 0.8 wheel kept as a
-    fallback for existing in-process installs.
+    The older ``kittentts`` package name is not a usable fallback: its 0.1.3
+    wheel is a 2 KB stub with no usable ONNX runtime, so silently accepting it
+    only produced a confusing failure during synthesis.
     """
-    return is_package_installed("kittenml") or is_package_installed("kittentts")
-
-
-def _load_local_model(model_path: Path) -> Any:
-    """Load a verified local KittenTTS snapshot without touching the network."""
-    import json
-
-    config_path = model_path / "config.json"
-    if not config_path.is_file():
-        raise ModelNotFoundError(
-            f"KittenTTS config.json is missing from {model_path}. Reinstall the model from Models."
-        )
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise ModelLoadError(f"Unreadable KittenTTS config.json: {exc}") from exc
-    model_file = model_path / str(config.get("model_file") or "")
-    voices_file = model_path / str(config.get("voices") or "")
-    if not model_file.is_file():
-        raise ModelNotFoundError(
-            f"KittenTTS weights are missing from {model_path}. Reinstall the model from Models."
-        )
-    if not voices_file.is_file():
-        raise ModelNotFoundError(
-            f"KittenTTS voice data is missing from {model_path}. Reinstall the model from Models."
-        )
-    try:
-        from kittentts.onnx_model import KittenTTS_1_Onnx  # type: ignore[import-not-found]
-
-        return KittenTTS_1_Onnx(
-            model_path=str(model_file),
-            voices_path=str(voices_file),
-            speed_priors=config.get("speed_priors", {}),
-            voice_aliases=config.get("voice_aliases", {}),
-        )
-    except Exception as exc:
-        raise ModelLoadError(f"Failed to load KittenTTS from {model_path}: {exc}") from exc
+    return is_package_installed("kittenml")
 
 
 def _default_runtime_factory(
@@ -83,28 +46,14 @@ def _default_runtime_factory(
         raise ModelNotFoundError(
             "KittenTTS runtime is not installed. Install it from Settings > Providers & Models."
         )
-    if is_package_installed("kittenml"):
-        try:
-            from kittenml import KittenTTS  # type: ignore[import-not-found]
-
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            target = str(model_path) if model_path is not None else model_id
-            return KittenTTS(target, cache_dir=str(cache_dir))
-        except Exception as exc:
-            raise ModelLoadError(f"Failed to load KittenTTS '{model_id}': {exc}") from exc
-    if model_path is not None:
-        return _load_local_model(model_path)
-    if is_offline_mode() and not any(cache_dir.glob("**/*")):
-        raise ModelNotFoundError(
-            "KittenTTS model is not cached and Strict Offline Mode is enabled."
-        )
     try:
-        from kittentts import KittenTTS  # type: ignore[import-not-found]
+        from kittenml import KittenTTS  # type: ignore[import-not-found]
 
         cache_dir.mkdir(parents=True, exist_ok=True)
-        return KittenTTS(model_id, cache_dir=str(cache_dir))
+        target = str(model_path) if model_path is not None else model_id
+        return KittenTTS(target, cache_dir=str(cache_dir))
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load KittenTTS model '{model_id}': {exc}") from exc
+        raise ModelLoadError(f"Failed to load KittenTTS '{model_id}': {exc}") from exc
 
 
 class KittenTTSEngine(OptionalLocalEngine):

@@ -1,7 +1,8 @@
-"""VoxCPM optional engine implementation (Apache-2.0, EN/ZH voice cloning)."""
+"""VoxCPM 2 optional engine implementation (Apache-2.0, EN/ZH cloning & voice design)."""
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -16,8 +17,8 @@ from abogen.tts_plugin.seeding import apply_seed
 VOXCPM_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="default", name="Default Narrator", tags=("en", "zh")),
 )
-VOXCPM_DEFAULT_MODEL = "openbmb/VoxCPM1.5"
-VOXCPM_SAMPLE_RATE = 44100
+VOXCPM_DEFAULT_MODEL = "openbmb/VoxCPM2"
+VOXCPM_SAMPLE_RATE = 48000
 
 
 def is_available() -> bool:
@@ -25,7 +26,24 @@ def is_available() -> bool:
     return is_package_installed("voxcpm") and is_package_installed("torch")
 
 
-def _default_runtime_factory(model_id: str, model_path: Optional[Path] = None) -> Any:
+def _accepts_keyword(func: Any, name: str) -> bool:
+    """Return True when a callable declares ``name`` (or takes ``**kwargs``)."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return True
+    if name in parameters:
+        return True
+    return any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+    )
+
+
+def _default_runtime_factory(
+    model_id: str,
+    model_path: Optional[Path] = None,
+    device: str = "cpu",
+) -> Any:
     if not is_available():
         raise ModelNotFoundError(
             "VoxCPM runtime is not installed. Install it from Settings > Providers & Models."
@@ -40,17 +58,21 @@ def _default_runtime_factory(model_id: str, model_path: Optional[Path] = None) -
     try:
         from voxcpm import VoxCPM  # type: ignore[import-not-found]
 
-        return VoxCPM.from_pretrained(
-            target,
-            load_denoiser=False,
-            local_files_only=is_local or is_offline_mode(),
-        )
+        loader = VoxCPM.from_pretrained
+        kwargs: dict[str, Any] = {
+            "load_denoiser": False,
+            "optimize": False,
+            "local_files_only": is_local or is_offline_mode(),
+        }
+        if device and _accepts_keyword(loader, "device"):
+            kwargs["device"] = str(device)
+        return loader(target, **kwargs)
     except Exception as exc:
         raise ModelLoadError(f"Failed to load VoxCPM '{target}': {exc}") from exc
 
 
 class VoxCPMEngine(OptionalLocalEngine):
-    """OpenBMB VoxCPM optional local engine."""
+    """OpenBMB VoxCPM 2 optional local engine."""
 
     plugin_id = "voxcpm"
     default_voice = "default"
@@ -62,14 +84,20 @@ class VoxCPMEngine(OptionalLocalEngine):
         *,
         model_id: str = VOXCPM_DEFAULT_MODEL,
         model_path: Optional[Path] = None,
+        device: str = "cpu",
         runtime_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.model_id = model_id
         self.model_path = model_path
+        self.device = device or "cpu"
         super().__init__(
             voices=VOXCPM_VOICES,
             runtime_factory=runtime_factory
-            or (lambda: _default_runtime_factory(self.model_id, self.model_path)),
+            or (
+                lambda: _default_runtime_factory(
+                    self.model_id, self.model_path, self.device
+                )
+            ),
         )
 
     def synthesize_with_runtime(
@@ -89,21 +117,47 @@ class VoxCPMEngine(OptionalLocalEngine):
             parameters.get("seed"),
             str(getattr(runtime, "device", "cpu") or "cpu"),
         )
-        prompt_text = text
-        design_instruct = str(parameters.get("instruct") or "").strip()
-        if clone_wav is None and design_instruct:
-            prompt_text = f"({design_instruct}) {text}"
+        control = str(parameters.get("instruct") or "").strip()
+        prompt_text = f"({control}){text}" if control else text
+        reference = str(clone_wav) if clone_wav is not None else None
+        ref_text = (clone_transcript or "").strip()
+
         kwargs: dict[str, Any] = {"text": prompt_text}
-        if clone_wav is not None:
-            kwargs["prompt_wav_path"] = str(clone_wav)
-            if clone_transcript:
-                kwargs["prompt_text"] = clone_transcript
-        if parameters.get("cfg_value") is not None:
-            kwargs["cfg_value"] = float(parameters["cfg_value"])
-        if parameters.get("inference_timesteps") is not None:
-            kwargs["inference_timesteps"] = int(parameters["inference_timesteps"])
-        if parameters.get("denoise") is not None:
-            kwargs["denoise"] = bool(parameters["denoise"])
+        if clone_wav is None:
+            # Voice design: the description in the text is the only condition.
+            kwargs["reference_wav_path"] = None
+            kwargs["prompt_wav_path"] = None
+            kwargs["prompt_text"] = None
+        elif control:
+            # Controllable cloning: keep the speaker but follow the direction.
+            kwargs["reference_wav_path"] = reference
+            kwargs["prompt_wav_path"] = None
+            kwargs["prompt_text"] = None
+        elif ref_text:
+            # Continuation cloning: the reference transcript guides prosody.
+            kwargs["reference_wav_path"] = reference
+            kwargs["prompt_wav_path"] = reference
+            kwargs["prompt_text"] = ref_text
+        else:
+            # Reference-only cloning: timbre from the reference clip alone.
+            kwargs["reference_wav_path"] = reference
+            kwargs["prompt_wav_path"] = None
+            kwargs["prompt_text"] = None
+
+        cfg_value = parameters.get("cfg_value")
+        kwargs["cfg_value"] = float(cfg_value) if cfg_value is not None else 2.0
+        timesteps = parameters.get("inference_timesteps")
+        kwargs["inference_timesteps"] = int(timesteps) if timesteps is not None else 10
+        max_len = parameters.get("max_len")
+        kwargs["max_len"] = (
+            max(2, min(4096, int(max_len))) if max_len is not None else 4096
+        )
+        kwargs["retry_badcase"] = False
+
         audio = runtime.generate(**kwargs)
-        sr = int(getattr(getattr(runtime, "tts_model", None), "sample_rate", VOXCPM_SAMPLE_RATE) or VOXCPM_SAMPLE_RATE)
-        return np.asarray(audio, dtype=np.float32), sr
+        sample_rate = getattr(runtime, "sample_rate", None) or getattr(
+            getattr(runtime, "tts_model", None), "sample_rate", None
+        )
+        return np.asarray(audio, dtype=np.float32), int(
+            sample_rate or VOXCPM_SAMPLE_RATE
+        )

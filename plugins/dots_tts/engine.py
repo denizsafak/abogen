@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -39,6 +40,19 @@ def is_available() -> bool:
 def _is_cpu_device(device: str) -> bool:
     return not str(device or "").strip().lower().startswith(
         ("cuda", "gpu", "mps", "xpu")
+    )
+
+
+def _accepts_keyword(func: Any, name: str) -> bool:
+    """Return True when a callable declares ``name`` (or takes ``**kwargs``)."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return True
+    if name in parameters:
+        return True
+    return any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
     )
 
 
@@ -153,16 +167,12 @@ def _default_runtime_factory(
         from dots_tts.runtime import DotsTtsRuntime  # type: ignore[import-not-found]
 
         kwargs: dict[str, Any] = {"precision": precision}
-        if is_local:
+        if is_local and _accepts_keyword(
+            DotsTtsRuntime.from_pretrained, "local_files_only"
+        ):
             # Keep the Hub out of the load path for a recorded local snapshot.
             kwargs["local_files_only"] = True
-        try:
-            runtime = DotsTtsRuntime.from_pretrained(target, **kwargs)
-        except TypeError:
-            # Older runtime releases do not declare local_files_only.
-            if not kwargs.pop("local_files_only", None):
-                raise
-            runtime = DotsTtsRuntime.from_pretrained(target, **kwargs)
+        runtime = DotsTtsRuntime.from_pretrained(target, **kwargs)
     except Exception as exc:
         raise _load_error(target, exc)
 

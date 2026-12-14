@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -17,6 +20,11 @@ CHATTERBOX_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="default", name="Default Narrator", tags=("en", "multilingual")),
 )
 CHATTERBOX_SAMPLE_RATE = 24000
+
+#: Prepared speaker conditionals are large tensors. Keeping a handful makes an
+#: audiobook with one cloned narrator pay the reference encoding only once,
+#: without letting a library of voices grow without bound.
+_CONDITIONALS_CACHE_SIZE = 16
 
 
 def is_available() -> bool:
@@ -101,10 +109,62 @@ class ChatterboxEngine(OptionalLocalEngine):
         self.device = device or "cpu"
         self.variant = variant
         self.model_path = model_path
+        self._conditionals_cache: "OrderedDict[tuple, Any]" = OrderedDict()
+        self._conditionals_lock = threading.Lock()
         super().__init__(
             voices=CHATTERBOX_VOICES,
             runtime_factory=runtime_factory or (lambda: _default_runtime_factory(self.device, self.variant, self.model_path)),
         )
+
+    def _conditionals_key(
+        self, runtime: Any, prompt: Path, exaggeration: float
+    ) -> Optional[tuple]:
+        try:
+            stat = prompt.stat()
+        except OSError:
+            return None
+        return (
+            id(runtime),
+            os.path.abspath(str(prompt)),
+            stat.st_mtime_ns,
+            stat.st_size,
+            round(float(exaggeration), 4),
+        )
+
+    def _prepare_conditionals(
+        self,
+        runtime: Any,
+        prompt: Path,
+        exaggeration: float,
+    ) -> Any:
+        """Return cached speaker conditionals for a reference clip, or None.
+
+        Re-encoding the same reference for every line of an audiobook is the
+        slow part of cloning; caching turns that 10-50x repetition into one
+        encode. The cache is keyed by the clip's absolute path, mtime, size and
+        exaggeration, so editing or replacing the clip invalidates it.
+        """
+        prepare = getattr(runtime, "prepare_conditionals", None)
+        if not callable(prepare):
+            return None
+        key = self._conditionals_key(runtime, prompt, exaggeration)
+        if key is None:
+            return None
+        with self._conditionals_lock:
+            cached = self._conditionals_cache.get(key)
+            if cached is not None:
+                self._conditionals_cache.move_to_end(key)
+                return cached
+        prepare(str(prompt), exaggeration=exaggeration)
+        conditionals = getattr(runtime, "conds", None)
+        if conditionals is None:
+            return None
+        with self._conditionals_lock:
+            self._conditionals_cache[key] = conditionals
+            self._conditionals_cache.move_to_end(key)
+            while len(self._conditionals_cache) > _CONDITIONALS_CACHE_SIZE:
+                self._conditionals_cache.popitem(last=False)
+        return conditionals
 
     def synthesize_with_runtime(
         self,
@@ -121,11 +181,22 @@ class ChatterboxEngine(OptionalLocalEngine):
         del voice_key, speed, clone_transcript
         apply_seed(parameters.get("seed"), self.device)
         kwargs: dict[str, Any] = {}
-        if clone_wav is not None:
-            kwargs["audio_prompt_path"] = str(clone_wav)
         if self.variant == "chatterbox-multilingual":
             kwargs["language_id"] = language.split("-")[0].lower()
         exaggeration = parameters.get("exaggeration")
+        exaggeration_value = (
+            float(exaggeration) if exaggeration is not None else 0.5
+        )
+        if clone_wav is not None:
+            conditionals = self._prepare_conditionals(
+                runtime, Path(clone_wav).expanduser(), exaggeration_value
+            )
+            if conditionals is not None:
+                # The encoded speaker prompt now lives on the runtime, so the
+                # next generate() call must not ask for the reference again.
+                runtime.conds = conditionals
+            else:
+                kwargs["audio_prompt_path"] = str(clone_wav)
         if exaggeration is not None and self.variant != "chatterbox-turbo":
             kwargs["exaggeration"] = float(exaggeration)
         cfg_weight = parameters.get("cfg_weight")
@@ -134,10 +205,15 @@ class ChatterboxEngine(OptionalLocalEngine):
         temperature = parameters.get("temperature")
         if temperature is not None:
             kwargs["temperature"] = float(temperature)
-        tensor = runtime.generate(text, **kwargs)
+        tensor = runtime.generate(text=text, **kwargs)
         if hasattr(tensor, "detach"):
             audio = tensor.detach().cpu().numpy()
         else:
             audio = np.asarray(tensor)
         sr = int(getattr(runtime, "sr", CHATTERBOX_SAMPLE_RATE) or CHATTERBOX_SAMPLE_RATE)
         return np.asarray(audio, dtype=np.float32), sr
+
+    def dispose(self) -> None:
+        super().dispose()
+        with self._conditionals_lock:
+            self._conditionals_cache.clear()

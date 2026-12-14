@@ -137,10 +137,22 @@ class Audio8TTSEngine(OptionalLocalEngine):
                 return_tensors="pt",
             )
             inputs = {name: value.to(device) for name, value in inputs.items()}
+            # 1024 tokens truncated long passages at roughly 47 seconds of
+            # audio. The cap is configurable and clamped to the model's range.
+            requested_tokens = (
+                parameters.get("max_new_tokens")
+                if hasattr(parameters, "get")
+                else None
+            )
+            try:
+                max_new_tokens = int(requested_tokens or 2048)
+            except (TypeError, ValueError):
+                max_new_tokens = 2048
+            max_new_tokens = max(256, min(4096, max_new_tokens))
             with torch.inference_mode():
                 output = model.generate(
                     **inputs,
-                    max_new_tokens=1024,
+                    max_new_tokens=max_new_tokens,
                     temperature=0.8,
                     top_p=0.95,
                     top_k=50,

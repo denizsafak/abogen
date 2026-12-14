@@ -8,8 +8,10 @@ heavy ML wheels into Abogen's default installation.
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import io
+import sys
 import threading
 import wave
 from pathlib import Path
@@ -38,6 +40,31 @@ def is_package_installed(module_name: str) -> bool:
         return importlib.util.find_spec(module_name) is not None
     except Exception:
         return False
+
+
+def _voice_kind(voice_key: str) -> str:
+    """Weight family a voice key needs (preset, clone, design or blend)."""
+    raw = str(voice_key or "").strip().lower()
+    if raw.startswith("clone:"):
+        return "clone"
+    if raw.startswith("design:"):
+        return "design"
+    if "*" in raw or "+" in raw:
+        return "blend"
+    return "preset"
+
+
+def _empty_torch_cuda_cache() -> None:
+    """Drop the CUDA cache without importing torch into the main process."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+    try:
+        cuda = getattr(torch, "cuda", None)
+        if cuda is not None and cuda.is_available():
+            cuda.empty_cache()
+    except Exception:
+        pass
 
 
 def encode_wav_and_segment(
@@ -192,13 +219,21 @@ class OptionalLocalEngine(Engine, VoiceLister):
         runtime_factory: Optional[Callable[[], Any]] = None,
         runtime_selector: Optional[Callable[[str], Any]] = None,
         dispose_runtime: Optional[Callable[[Any], None]] = None,
+        runtime_key_for_voice: Optional[Callable[[str], str]] = None,
     ) -> None:
         self._voices = tuple(voices)
         self._runtime_factory = runtime_factory
         self._runtime_selector = runtime_selector
         self._dispose_runtime = dispose_runtime
+        #: Optional key predictor for engines whose selector returns
+        #: ``(runtime, key)`` and has to load before it can answer. When it is
+        #: provided, OptionalLocalEngine resolves the key first, so a switch to
+        #: a different variant frees the old runtime BEFORE the new one loads.
+        self._runtime_key_for_voice = runtime_key_for_voice
         self._runtime: Any = None
         self._runtime_key: str = ""
+        self._runtime_voice_key: str = ""
+        self._runtime_voice_kind: str = ""
         self._lock = threading.RLock()
         self._disposed = False
 
@@ -217,7 +252,35 @@ class OptionalLocalEngine(Engine, VoiceLister):
                     )
                 self._runtime = self._runtime_factory()
                 self._runtime_key = ""
+                self._runtime_voice_key = ""
+                self._runtime_voice_kind = ""
             return self._runtime
+
+    def _release_runtime(self, runtime: Any) -> None:
+        """Free one runtime's weights and drop any cached CUDA memory."""
+        if runtime is None:
+            return
+        dispose = self._dispose_runtime
+        if dispose is not None:
+            try:
+                dispose(runtime)
+            except Exception:
+                pass
+        try:
+            gc.collect()
+        except Exception:
+            pass
+        _empty_torch_cuda_cache()
+
+    def _dispose_current_runtime_locked(self) -> None:
+        """Dispose the warm runtime while the lock is held."""
+        previous = self._runtime
+        self._runtime = None
+        self._runtime_key = ""
+        self._runtime_voice_key = ""
+        self._runtime_voice_kind = ""
+        if previous is not None:
+            self._release_runtime(previous)
 
     def ensure_runtime_for_voice(self, voice_key: str) -> Any:
         """Load the runtime matching a voice, switching variants when needed.
@@ -225,28 +288,65 @@ class OptionalLocalEngine(Engine, VoiceLister):
         Engines with several weight sets (Qwen3-TTS) override the selector so
         a cloned voice always loads the cloning weights and a designed voice
         always loads the design weights. Only one heavy runtime is kept loaded
-        by default.
+        by default, and the previous one is released BEFORE the selector can
+        load another variant: holding both at once doubles VRAM and OOMs on
+        8 GB cards during a variant switch.
+
+        A selector that must load before it knows the key can declare
+        ``runtime_key_for_voice``; without it the engine reuses the warm
+        runtime for the same voice and for the same weight family (preset,
+        clone, design) and only pre-releases when the family changes.
         """
         selector = self._runtime_selector
         if selector is None:
             return self.ensure_runtime()
+        key_text = str(voice_key or "")
+        kind = _voice_kind(key_text)
         with self._lock:
             if self._disposed:
                 raise EngineError(f"{self.plugin_id} engine has been disposed")
+            predictor = self._runtime_key_for_voice
+            wanted_key = ""
+            if predictor is not None:
+                try:
+                    wanted_key = str(predictor(voice_key) or "")
+                except Exception:
+                    wanted_key = ""
+            if self._runtime is not None:
+                if wanted_key:
+                    if wanted_key == self._runtime_key:
+                        self._runtime_voice_key = key_text
+                        self._runtime_voice_kind = kind
+                        return self._runtime
+                    dispose_first = True
+                elif self._runtime_voice_key and self._runtime_voice_key == key_text:
+                    # The same request again: the warm runtime already matches,
+                    # no need to ask a selector that would reload it.
+                    self._runtime_voice_kind = kind
+                    return self._runtime
+                else:
+                    # Unknown key: a different weight family is the only switch
+                    # we can prove, so release only then. Same-family voices
+                    # share one variant and the selector reuses it.
+                    dispose_first = bool(
+                        self._runtime_voice_kind
+                        and self._runtime_voice_kind != kind
+                    )
+                if dispose_first:
+                    self._dispose_current_runtime_locked()
             runtime, key = selector(voice_key)
-        with self._lock:
-            if self._runtime is not None and key and key != self._runtime_key:
-                previous = self._runtime
+            resolved_key = str(key or "")
+            previous = self._runtime
+            if previous is not None and runtime is not previous:
+                # A selector that ignored the cleared slot returned new weights
+                # anyway; release the old runtime so only one stays loaded.
                 self._runtime = None
                 self._runtime_key = ""
-                dispose = self._dispose_runtime
-                if dispose is not None:
-                    try:
-                        dispose(previous)
-                    except Exception:
-                        pass
+                self._release_runtime(previous)
             self._runtime = runtime
-            self._runtime_key = key
+            self._runtime_key = resolved_key
+            self._runtime_voice_key = key_text
+            self._runtime_voice_kind = kind
             return self._runtime
 
     def synthesize_with_runtime(
@@ -276,11 +376,10 @@ class OptionalLocalEngine(Engine, VoiceLister):
             self._disposed = True
             rt = self._runtime
             self._runtime = None
-        if rt is not None and self._dispose_runtime is not None:
-            try:
-                self._dispose_runtime(rt)
-            except Exception:
-                pass
+            self._runtime_key = ""
+            self._runtime_voice_key = ""
+            self._runtime_voice_kind = ""
+        self._release_runtime(rt)
 
 
 __all__ = [

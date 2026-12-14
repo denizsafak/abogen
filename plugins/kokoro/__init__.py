@@ -239,13 +239,18 @@ def create_engine(
             try:
                 from huggingface_hub import hf_hub_download
 
-                from abogen.domain.model_paths import KOKORO_REPO_REVISION
+                from abogen.domain.model_paths import (
+                    KOKORO_REPO_REVISION,
+                    resolve_hf_hub_cache,
+                )
 
+                hub_cache = str(resolve_hf_hub_cache())
                 for _fname in ("config.json", "kokoro-v1_0.pth"):
                     hf_hub_download(
                         repo_id=repo_id,
                         filename=_fname,
                         revision=KOKORO_REPO_REVISION,
+                        cache_dir=hub_cache,
                     )
             except Exception:
                 pass  # KPipeline below surfaces the real load error
@@ -270,6 +275,14 @@ def create_engine(
                 config=str(local_dir / "config.json"),
                 model=str(local_dir / "kokoro-v1_0.pth"),
             )
+            # KPipeline.__init__ keeps a pre-built KModel where it was created,
+            # and KModel always loads on the CPU. Move the weights before the
+            # pipeline is built so GPU inference and batching actually engage
+            # on the normal ModelStore install path.
+            device = str(config.device or "").strip()
+            if device and hasattr(model, "to"):
+                model = model.to(device)
+                model.eval()
             pipeline = _LocalVoicePipeline(
                 lang_code=kokoro_code,
                 repo_id="hexgrad/Kokoro-82M",

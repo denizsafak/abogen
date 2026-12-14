@@ -25,7 +25,7 @@ PLUGIN_MANIFEST = PluginManifest(
     api_version="1.0",
     description="Expressive EN/ZH speech & voice cloning (Research & Non-Commercial local weights)",
     author="BreezeBlue / Resonia",
-    capabilities=("voice_list", "voice_cloning"),
+    capabilities=("voice_list", "voice_cloning", "voice_design"),
     requires=RequirementManifest(internet=False),
     engine=EngineManifest(
         voiceSources=(
@@ -49,7 +49,7 @@ PLUGIN_MANIFEST = PluginManifest(
 )
 
 MODEL_REQUIREMENTS: list[ModelManifest] = [
-    ModelManifest(id="breeze-tts-2-q8", name="Breeze-TTS-2 Q8_0 GGUF", size="3.3GB"),
+    ModelManifest(id="breeze-tts-2", name="Breeze-TTS-2", size="9.5GB"),
 ]
 
 
@@ -62,8 +62,12 @@ def create_engine(
     del context
     target = str(model_path or config.model or "").strip()
     if target or model_path is not None:
-        return BreezeTTS2Engine(model_id=target or "HoppouAI/Breeze-TTS-2.cpp", model_path=model_path)
-    return BreezeTTS2Engine()
+        return BreezeTTS2Engine(
+            model_id=target or "BreezeBlue/breeze-tts-2",
+            model_path=model_path,
+            device=config.device,
+        )
+    return BreezeTTS2Engine(device=config.device)
 
 
 __all__ = ["MODEL_REQUIREMENTS", "PLUGIN_MANIFEST", "create_engine", "is_available"]

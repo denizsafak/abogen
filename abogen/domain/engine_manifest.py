@@ -81,6 +81,13 @@ class RuntimeManifest:
         min_vram_gb: Recommended GPU memory.
         min_ram_gb: Recommended system memory.
         optional_packages: Optional accelerators. Failure never fails install.
+        git_branch: Optional branch cloned before checking out ``git_revision``.
+        git_revision: Exact commit pinned in the cloned checkout.
+        tarball_url: Source archive used when git is unavailable.
+        extra_sources: Support source archives, each a dict with ``path``,
+            ``tarball_url``, ``revision`` and ``required_path``.
+        pip_args: Extra installer flags such as ``--only-binary``.
+        editable_install: Install the cloned checkout itself in editable mode.
         notes: Plain-language compatibility note shown on the card.
     """
 
@@ -96,6 +103,12 @@ class RuntimeManifest:
     min_ram_gb: float = 0.0
     optional_packages: Tuple[str, ...] = ()
     notes: str = ""
+    git_branch: str = ""
+    git_revision: str = ""
+    tarball_url: str = ""
+    extra_sources: Tuple[Dict[str, str], ...] = ()
+    pip_args: Tuple[str, ...] = ()
+    editable_install: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -111,6 +124,12 @@ class RuntimeManifest:
             "min_ram_gb": self.min_ram_gb,
             "optional_packages": list(self.optional_packages),
             "notes": self.notes,
+            "git_branch": self.git_branch,
+            "git_revision": self.git_revision,
+            "tarball_url": self.tarball_url,
+            "extra_sources": [dict(item) for item in self.extra_sources],
+            "pip_args": list(self.pip_args),
+            "editable_install": self.editable_install,
         }
 
 
@@ -178,6 +197,7 @@ class VariantManifest:
         requires_license_acceptance: Must the user accept terms before install.
         acceptance_key: Settings key recording acceptance.
         languages: Supported language labels.
+        sample_rate: Native output sample rate in Hz, or 0 when varied.
         voice_ids: Built-in speaker ids for preset-voice variants.
         min_vram_gb: Recommended GPU memory for these weights.
         min_ram_gb: Recommended system memory.
@@ -213,6 +233,7 @@ class VariantManifest:
     requires_license_acceptance: bool = False
     acceptance_key: str = ""
     languages: Tuple[str, ...] = ()
+    sample_rate: int = 0
     voice_ids: Tuple[str, ...] = ()
     min_vram_gb: float = 0.0
     min_ram_gb: float = 0.0
@@ -270,6 +291,7 @@ class VariantManifest:
             "requires_license_acceptance": self.requires_license_acceptance,
             "acceptance_key": self.acceptance_key,
             "languages": list(self.languages),
+            "sample_rate": self.sample_rate,
             "voice_ids": list(self.voice_ids),
             "voice_count": len(self.voice_ids),
             "min_vram_gb": self.min_vram_gb,
@@ -419,6 +441,39 @@ QWEN_LANGUAGES: Tuple[str, ...] = (
     "it",
 )
 
+VOXCPM_LANGUAGES: Tuple[str, ...] = (
+    "ar",
+    "my",
+    "zh",
+    "da",
+    "nl",
+    "en",
+    "fi",
+    "fr",
+    "de",
+    "el",
+    "he",
+    "hi",
+    "id",
+    "it",
+    "ja",
+    "km",
+    "ko",
+    "lo",
+    "ms",
+    "no",
+    "pl",
+    "pt",
+    "ru",
+    "es",
+    "sw",
+    "sv",
+    "tl",
+    "th",
+    "tr",
+    "vi",
+)
+
 #: OmniVoice voice design accepts only its published attribute tokens, and at
 #: most one token per group. The token lists mirror
 #: ``omnivoice.utils.voice_design`` so the UI never offers an invalid value.
@@ -541,6 +596,45 @@ QWEN3_DESIGN_SPEC = VoiceDesignSpec(
     ),
 )
 
+#: VoxCPM 2 voice design takes free-form prose. VoxCPM renders the
+#: description inside parentheses at the start of the text.
+VOXCPM2_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    attribute_groups={
+        "en": {
+            "timbre": ("warm", "crisp", "bright", "deep", "breathy"),
+            "age": ("young adult", "middle-aged", "elderly"),
+            "pacing": ("measured pace", "steady narration", "lively pacing"),
+            "tone": ("calm", "cheerful", "authoritative", "intimate", "expressive"),
+        },
+    },
+    group_labels={
+        "timbre": "Timbre",
+        "age": "Age",
+        "pacing": "Pacing",
+        "tone": "Tone",
+    },
+    separators={"en": ", ", "zh": "\uff0c"},
+    mutually_exclusive_groups=False,
+    presets=(
+        {
+            "id": "warm_narrator",
+            "label": "Warm Audiobook Narrator",
+            "prompt": "A warm, steady narrator with crisp diction and gentle pacing.",
+        },
+        {
+            "id": "documentary_clear",
+            "label": "Documentary & Non-Fiction",
+            "prompt": "A clear, authoritative documentary voice with calm pacing.",
+        },
+        {
+            "id": "dramatic_fiction",
+            "label": "Dramatic Fiction",
+            "prompt": "An expressive storyteller with dynamic cadence and rich emotion.",
+        },
+    ),
+)
+
 #: Breeze-TTS-2 voice design is also free-form prose.
 BREEZE_DESIGN_SPEC = VoiceDesignSpec(
     mode="free_text",
@@ -602,7 +696,12 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         runtime=RuntimeManifest(
             python="3.12",
             torch="2.8.0",
-            packages=("kokoro==0.9.4", "misaki[zh]==0.9.4"),
+            packages=(
+                "kokoro==0.9.4",
+                "misaki[zh]==0.9.4",
+                "misaki[ja]==0.9.4",
+                "transformers>=4.46,<5",
+            ),
             modules=("kokoro", "misaki", "torch"),
             notes="Runs on CPU, NVIDIA CUDA and Apple Silicon.",
         ),
@@ -633,7 +732,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         id="supertonic",
         name="Supertonic 3",
         version="3.0.0",
-        description="44.1 kHz multilingual ONNX engine; crisp on CPU and GPU.",
+        description="44.1 kHz multilingual ONNX engine; crisp and fast on CPU.",
         author="Supertone",
         model_card_url="https://huggingface.co/supertone-oss-archive/supertonic-3",
         source_url="https://github.com/supertone-oss-archive/supertonic",
@@ -650,7 +749,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
             python="3.12",
             packages=("supertonic==1.3.1",),
             modules=("supertonic", "onnxruntime"),
-            notes="ONNX runtime; CPU or GPU via ONNX providers.",
+            notes="CPU ONNX Runtime by default; GPU providers are optional.",
         ),
         variants=(
             VariantManifest(
@@ -658,8 +757,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 name="Supertonic 3 ONNX",
                 description="Preset multilingual voices.",
                 capabilities=(CAPABILITY_PRESET_VOICES,),
-                size_bytes=280_000_000,
+                size_bytes=410 * 1024 * 1024,
                 repo_id="supertone-oss-archive/supertonic-3",
+                revision="aafc6e32416a594460b32413efc49d7fe4ce6d46",
                 license_name="BigScience OpenRAIL-M / MIT (SDK)",
                 license_url="https://huggingface.co/supertone-oss-archive/supertonic-3/raw/main/LICENSE",
                 license_commercial=True,
@@ -707,15 +807,33 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                     CAPABILITY_PRESET_VOICES,
                     CAPABILITY_VOICE_CLONING,
                 ),
-                size_bytes=250_000_000,
+                size_bytes=420 * 1024 * 1024,
                 repo_id="kyutai/pocket-tts",
+                revision="39592ff23c9ef80098bb74895d104c26275fe2c9",
+                download_patterns=(
+                    "languages/english/*",
+                    "embeddings_v3/*",
+                    "*.json",
+                    "*.yaml",
+                    "*.yml",
+                    "tokenizer*",
+                ),
                 license_name="MIT (code) / CC-BY-4.0 (weights) + AUP",
                 license_url="https://huggingface.co/kyutai/pocket-tts",
                 license_commercial=True,
                 requires_license_acceptance=True,
                 acceptance_key="pocket_tts:cc-by-4.0-aup-2026",
                 languages=("en",),
-                voice_ids=("alba", "bart", "cora", "dora", "emma"),
+                voice_ids=(
+                    "alba",
+                    "marius",
+                    "javert",
+                    "jean",
+                    "fantine",
+                    "cosette",
+                    "eponine",
+                    "azelma",
+                ),
                 min_ram_gb=2.0,
                 is_default=True,
                 estimated_vram_bytes=1_500_000_000,
@@ -760,6 +878,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 capabilities=(CAPABILITY_PRESET_VOICES,),
                 size_bytes=85_000_000,
                 repo_id="KittenML/kitten-tts-mini-0.8",
+                revision="c02725660cea441db4c383af69f1f26f5cd00947",
                 license_name="Apache-2.0",
                 license_url="https://github.com/KittenML/KittenTTS",
                 license_commercial=True,
@@ -838,7 +957,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                     CAPABILITY_PRESET_VOICES,
                     CAPABILITY_VOICE_CLONING,
                 ),
-                size_bytes=1_550_000_000,
+                size_bytes=4_100_000_000,
                 repo_id="ResembleAI/chatterbox-turbo",
                 license_name="MIT (PerTh watermarked)",
                 license_url="https://github.com/resemble-ai/chatterbox",
@@ -863,8 +982,17 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                     CAPABILITY_PRESET_VOICES,
                     CAPABILITY_VOICE_CLONING,
                 ),
-                size_bytes=2_100_000_000,
+                size_bytes=5_500_000_000,
                 repo_id="ResembleAI/chatterbox",
+                download_patterns=(
+                    "*mtl*",
+                    "s3gen*",
+                    "ve*",
+                    "conds*",
+                    "*.json",
+                    "*.txt",
+                    "grapheme_mtl_merged_expanded_v1.json",
+                ),
                 license_name="MIT (PerTh watermarked)",
                 license_url="https://github.com/resemble-ai/chatterbox",
                 license_commercial=True,
@@ -887,8 +1015,16 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                     CAPABILITY_PRESET_VOICES,
                     CAPABILITY_VOICE_CLONING,
                 ),
-                size_bytes=2_100_000_000,
+                size_bytes=4_200_000_000,
                 repo_id="ResembleAI/chatterbox",
+                download_patterns=(
+                    "t3_cfg*",
+                    "s3gen*",
+                    "ve*",
+                    "conds*",
+                    "tokenizer.json",
+                    "*.json",
+                ),
                 license_name="MIT (PerTh watermarked)",
                 license_url="https://github.com/resemble-ai/chatterbox",
                 license_commercial=True,
@@ -1012,44 +1148,58 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
     ),
     EngineManifest(
         id="voxcpm",
-        name="VoxCPM 1.5",
-        version="1.5.0",
-        description="Bilingual English/Chinese zero-shot cloning.",
+        name="VoxCPM 2",
+        version="2.0.3",
+        description="30-language 48 kHz cloning and voice design from a natural-language prompt.",
         author="OpenBMB",
-        model_card_url="https://huggingface.co/openbmb/VoxCPM1.5",
+        model_card_url="https://huggingface.co/openbmb/VoxCPM2",
         source_url="https://github.com/OpenBMB/VoxCPM",
         docs_url="https://voxcpm.readthedocs.io/en/latest/",
         license_name="Apache-2.0",
         license_url="https://github.com/OpenBMB/VoxCPM",
-        languages=("en", "zh"),
+        languages=VOXCPM_LANGUAGES,
         plugin_id="voxcpm",
-        help_text="VoxCPM is a cloning engine for English and Chinese. A reference voice is required.",
+        design_spec=VOXCPM2_DESIGN_SPEC,
+        help_text=(
+            "VoxCPM 2 clones a reference voice or designs one from a written "
+            "description in 30 languages, and outputs 48 kHz audio."
+        ),
         runtime=RuntimeManifest(
-            python="3.12",
-            torch="2.8.0",
-            packages=("voxcpm==1.5.0",),
-            modules=("voxcpm", "torch"),
-            notes="About 6 GB CUDA VRAM recommended.",
+            python="3.11",
+            torch="2.11.0",
+            packages=("voxcpm==2.0.3", "kaldifst==1.9.0"),
+            pip_args=("--only-binary", "kaldifst"),
+            modules=("voxcpm", "torch", "torchaudio"),
+            notes="About 8 GB CUDA VRAM recommended; kaldifst installs from a wheel only.",
         ),
         variants=(
             VariantManifest(
-                id="voxcpm-1.5",
-                name="VoxCPM 1.5",
-                description="Clone a reference voice for English and Chinese.",
-                capabilities=(CAPABILITY_VOICE_CLONING,),
-                size_bytes=1_850_000_000,
-                repo_id="openbmb/VoxCPM1.5",
+                id="voxcpm-2",
+                name="VoxCPM 2",
+                description="Clone a reference voice or design one from a written description.",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                ),
+                size_bytes=5_000_000_000,
+                repo_id="openbmb/VoxCPM2",
+                revision="7936080b41163874f38610f46f438e2c0757f9fd",
                 license_name="Apache-2.0",
                 license_url="https://github.com/OpenBMB/VoxCPM",
                 license_commercial=True,
-                languages=("en", "zh"),
-                min_vram_gb=6.0,
-                min_ram_gb=8.0,
+                languages=VOXCPM_LANGUAGES,
+                sample_rate=48000,
+                min_vram_gb=8.0,
+                min_ram_gb=12.0,
                 is_default=True,
-                estimated_vram_bytes=6_500_000_000,
-                estimated_ram_bytes=9_000_000_000,
+                estimated_vram_bytes=8_500_000_000,
+                estimated_ram_bytes=12_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
-                quality_notes="Requires a reference voice. English and Chinese only.",
+                clone_requires_transcript=False,
+                quality_notes=(
+                    "Basic cloning needs no transcript; the optional ultimate "
+                    "clone uses a reference transcript for higher fidelity."
+                ),
             ),
         ),
     ),
@@ -1083,7 +1233,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 name="Audio8 TTS 0.6B",
                 description="Zero-shot cloning with an exact reference transcript.",
                 capabilities=(CAPABILITY_VOICE_CLONING,),
-                size_bytes=1_450_000_000,
+                size_bytes=2_600_000_000,
                 repo_id="Edge0/Audio8-TTS-Preview-0.6b",
                 license_name="Apache-2.0",
                 license_url="https://github.com/Edge0-AI/Audio8_TTS",
@@ -1108,7 +1258,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         version="0.3.1",
         description="2B 48 kHz voice cloning engine.",
         author="Studio Dots",
-        model_card_url="https://huggingface.co/rednote-hilab/dots.tts-soar",
+        model_card_url="https://huggingface.co/dots-studio/dots.tts-soar",
         source_url="https://github.com/studio-dots-ai/dots.tts",
         docs_url="https://github.com/studio-dots-ai/dots.tts#usage",
         license_name="Apache-2.0",
@@ -1124,7 +1274,12 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
             torch="2.8.0",
             packages=("dots-tts==0.3.1",),
             modules=("dots_tts", "torch", "torchaudio"),
-            notes="torch and torchaudio are installed as one matching pair.",
+            platforms=("linux", "darwin"),
+            notes=(
+                "torch and torchaudio are installed as one matching pair. "
+                "Windows is unsupported because the dependency stack needs "
+                "pynini and OpenFst."
+            ),
         ),
         variants=(
             VariantManifest(
@@ -1132,17 +1287,17 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 name="Dot.TTS Soar",
                 description="48 kHz cloning from a reference recording.",
                 capabilities=(CAPABILITY_VOICE_CLONING,),
-                size_bytes=4_200_000_000,
-                repo_id="rednote-hilab/dots.tts-soar",
+                size_bytes=5_200_000_000,
+                repo_id="dots-studio/dots.tts-soar",
                 license_name="Apache-2.0",
                 license_url="https://github.com/studio-dots-ai/dots.tts",
                 license_commercial=True,
                 languages=("multilingual",),
-                min_vram_gb=6.0,
-                min_ram_gb=8.0,
+                min_vram_gb=10.0,
+                min_ram_gb=16.0,
                 is_default=True,
-                estimated_vram_bytes=5_000_000_000,
-                estimated_ram_bytes=7_500_000_000,
+                estimated_vram_bytes=11_000_000_000,
+                estimated_ram_bytes=16_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
                 quality_notes="Needs a strong GPU for 48 kHz output from a cloned voice.",
             ),
@@ -1157,7 +1312,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         model_card_url="https://huggingface.co/IndexTeam/IndexTTS-2.5",
         source_url="https://github.com/index-tts/index-tts",
         docs_url="https://index-tts.github.io/",
-        license_name="bilibili Model Use License",
+        license_name="Bilibili Model Use License Agreement",
         license_url="https://github.com/index-tts/index-tts/blob/main/LICENSE",
         languages=("en", "zh", "ja", "es", "ar"),
         plugin_id="index_tts",
@@ -1170,8 +1325,15 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
             torch="2.8.0",
             packages=(),
             git_url="https://github.com/index-tts/index-tts.git",
+            git_branch="indextts-2.5",
+            git_revision="bf2e967fac7933197143b017a60820b1ad40c448",
+            tarball_url=(
+                "https://github.com/index-tts/index-tts/archive/"
+                "bf2e967fac7933197143b017a60820b1ad40c448.tar.gz"
+            ),
             requirements_files=(),
-            modules=("indextts", "torch"),
+            modules=("indextts.infer_v2_5",),
+            editable_install=True,
             notes=(
                 "The official project requires Python 3.10 or 3.11. Abogen uses "
                 "uv to provide Python 3.11 inside this runtime only."
@@ -1183,12 +1345,16 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 name="IndexTTS 2.5",
                 description="Clone a reference voice with emotion guidance.",
                 capabilities=(CAPABILITY_VOICE_CLONING,),
-                size_bytes=3_500_000_000,
+                size_bytes=5_500_000_000,
                 repo_id="IndexTeam/IndexTTS-2.5",
-                license_name="bilibili Model Use License",
+                revision="d0aa86e75bb6f3437f3831e95056fa72842d89ef",
+                license_name="Bilibili Model Use License Agreement",
                 license_url="https://github.com/index-tts/index-tts/blob/main/LICENSE",
                 license_commercial=False,
+                requires_license_acceptance=True,
+                acceptance_key="index_tts:bilibili-model-use-license",
                 languages=("en", "zh", "ja", "es", "ar"),
+                sample_rate=24000,
                 min_vram_gb=8.0,
                 min_ram_gb=16.0,
                 is_default=True,
@@ -1196,7 +1362,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 estimated_ram_bytes=18_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
                 quality_notes=(
-                    "Emotion guidance is optional. The bilibili license restricts "
+                    "Emotion guidance is optional. The Bilibili license restricts "
                     "commercial use."
                 ),
             ),
@@ -1264,26 +1430,8 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 anchor_variant_id="breeze-tts-2",
                 recommended_anchor_seconds=15.0,
                 recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=True,
                 quality_notes="Non-commercial weights. Requires Linux and a CUDA GPU.",
-            ),
-            VariantManifest(
-                id="breeze-tts-2-q8",
-                name="Breeze-TTS-2 Q8 (community GGUF)",
-                description="Community 8-bit conversion. Not the official runtime.",
-                capabilities=(CAPABILITY_VOICE_CLONING,),
-                size_bytes=3_550_000_000,
-                repo_id="HoppouAI/Breeze-TTS-2.cpp",
-                license_name="Research & Non-Commercial License v1.1",
-                license_url="https://huggingface.co/BreezeBlue/Breeze-TTS-2",
-                license_commercial=False,
-                requires_license_acceptance=True,
-                acceptance_key="breeze_tts_2:non-commercial-v1.1",
-                languages=("en", "zh"),
-                min_vram_gb=6.0,
-                min_ram_gb=12.0,
-                is_default=False,
-                requires_gpu=True,
-                quality_notes="Community conversion; the official runtime is preferred.",
             ),
         ),
     ),
@@ -1325,6 +1473,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 ),
                 size_bytes=3_510_000_000,
                 repo_id="k2-fsa/OmniVoice",
+                revision="c5fdb5ccb189668d56333f77ba2629f4cd7535f4",
                 license_name="Apache-2.0 (code) / CC-BY-NC-4.0 (weights)",
                 license_url="https://huggingface.co/k2-fsa/OmniVoice",
                 license_commercial=False,
@@ -1344,6 +1493,189 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=False,
                 quality_notes="Non-commercial weights. Design is most stable in English and Chinese.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="cosyvoice",
+        name="CosyVoice 3",
+        version="3.0.0",
+        description="Multilingual preset voices and zero-shot cloning on a compact 0.5B model.",
+        author="FunAudioLLM",
+        model_card_url="https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+        source_url="https://github.com/FunAudioLLM/CosyVoice",
+        docs_url="https://github.com/FunAudioLLM/CosyVoice#usage",
+        license_name="Apache-2.0",
+        license_url="https://github.com/FunAudioLLM/CosyVoice",
+        languages=("en", "zh", "ja", "ko", "de", "es", "fr", "it", "ru"),
+        plugin_id="cosyvoice",
+        help_text=(
+            "CosyVoice 3 provides preset multilingual voices and short-sample "
+            "voice cloning. The official project is cloned into an isolated "
+            "Python 3.10 runtime."
+        ),
+        runtime=RuntimeManifest(
+            python="3.10",
+            torch="2.7.0",
+            packages=(
+                "conformer==0.3.2",
+                "diffusers==0.29.0",
+                "hydra-core==1.3.2",
+                "HyperPyYAML==1.2.3",
+                "inflect==7.3.1",
+                "librosa==0.10.2",
+                "modelscope==1.20.0",
+                "networkx==3.1",
+                "numpy==1.26.4",
+                "omegaconf==2.3.0",
+                "onnxruntime==1.18.0",
+                "openai-whisper==20231117",
+                "protobuf==4.25",
+                "pyarrow==18.1.0",
+                "pyworld==0.3.4",
+                "soundfile==0.12.1",
+                "transformers==4.51.3",
+                "x-transformers==2.11.24",
+                "wetext==0.0.4",
+            ),
+            git_url="https://github.com/FunAudioLLM/CosyVoice.git",
+            git_revision="074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc",
+            tarball_url=(
+                "https://github.com/FunAudioLLM/CosyVoice/archive/"
+                "074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc.tar.gz"
+            ),
+            extra_sources=(
+                {
+                    "path": "third_party/Matcha-TTS",
+                    "tarball_url": (
+                        "https://github.com/shivammehta25/Matcha-TTS/archive/"
+                        "dd9105b34bf2be2230f4aa1e4769fb586a3c824e.tar.gz"
+                    ),
+                    "revision": "dd9105b34bf2be2230f4aa1e4769fb586a3c824e",
+                    "required_path": "matcha/__init__.py",
+                },
+                {
+                    "path": "third_party/PyWorld",
+                    "tarball_url": (
+                        "https://github.com/JeremyCCHsu/"
+                        "Python-Wrapper-for-World-Vocoder/archive/"
+                        "f31ad88d543fdaebbda2d0c9a5e4d4f991ae0b6c.tar.gz"
+                    ),
+                    "revision": "f31ad88d543fdaebbda2d0c9a5e4d4f991ae0b6c",
+                    "required_path": "pyworld/__init__.py",
+                },
+                {
+                    "path": "third_party/PyWorld/lib/World",
+                    "tarball_url": (
+                        "https://github.com/mmorise/World/archive/"
+                        "d625e7608ca23a870018f01e7c562ac683d9847f.tar.gz"
+                    ),
+                    "revision": "d625e7608ca23a870018f01e7c562ac683d9847f",
+                    "required_path": "src",
+                },
+            ),
+            modules=("cosyvoice.cli.cosyvoice",),
+            notes=(
+                "The requirements files inside the clone pin their own torch, so "
+                "the runtime installs the compatibility packages directly. The "
+                "cloned CosyVoice tree is added to PYTHONPATH."
+            ),
+        ),
+        variants=(
+            VariantManifest(
+                id="cosyvoice3-0.5b",
+                name="CosyVoice 3 0.5B",
+                description="Preset multilingual voices plus short-sample cloning.",
+                capabilities=(
+                    CAPABILITY_PRESET_VOICES,
+                    CAPABILITY_VOICE_CLONING,
+                ),
+                size_bytes=5_500_000_000,
+                repo_id="FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
+                revision="29e01c4e8d000f4bcd70751be16fa94bf3d85a18",
+                download_patterns=(
+                    "cosyvoice3.yaml",
+                    "config.json",
+                    "configuration.json",
+                    "campplus.onnx",
+                    "speech_tokenizer_v3.onnx",
+                    "llm.pt",
+                    "flow.pt",
+                    "hift.pt",
+                    "CosyVoice-BlankEN/*",
+                ),
+                license_name="Apache-2.0",
+                license_url="https://github.com/FunAudioLLM/CosyVoice",
+                license_commercial=True,
+                languages=("en", "zh", "ja", "ko", "de", "es", "fr", "it", "ru"),
+                sample_rate=24000,
+                min_vram_gb=6.0,
+                min_ram_gb=12.0,
+                is_default=True,
+                estimated_vram_bytes=6_500_000_000,
+                estimated_ram_bytes=10_000_000_000,
+                recommended_clone_seconds=(5.0, 25.0),
+                clone_requires_transcript=False,
+                quality_notes="Preset voices and short-sample cloning in nine languages.",
+            ),
+        ),
+    ),
+    EngineManifest(
+        id="moss_tts_nano",
+        name="MOSS-TTS-Nano",
+        version="1.0.0",
+        description="Compact 100M multilingual speech model with preset voices and cloning.",
+        author="OpenMOSS",
+        model_card_url="https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M",
+        source_url="https://github.com/OpenMOSS/MOSS-TTS-Nano",
+        docs_url="https://github.com/OpenMOSS/MOSS-TTS-Nano#usage",
+        license_name="Apache-2.0",
+        license_url="https://github.com/OpenMOSS/MOSS-TTS-Nano",
+        languages=("en", "zh", "ja", "ko", "de", "es", "fr", "it", "pt", "ru"),
+        plugin_id="moss_tts_nano",
+        help_text=(
+            "MOSS-TTS-Nano is a small multilingual model with preset voices and "
+            "zero-shot cloning. It runs in an isolated Python 3.11 runtime."
+        ),
+        runtime=RuntimeManifest(
+            python="3.11",
+            torch="2.7.0",
+            packages=("soundfile",),
+            git_url="https://github.com/OpenMOSS/MOSS-TTS-Nano.git",
+            git_revision="8b7bcc9341b3b4ef3a3a58ba1338a7d85ff133eb",
+            tarball_url=(
+                "https://github.com/OpenMOSS/MOSS-TTS-Nano/archive/"
+                "8b7bcc9341b3b4ef3a3a58ba1338a7d85ff133eb.tar.gz"
+            ),
+            modules=("moss_tts_nano_runtime",),
+            editable_install=True,
+            notes="Compact model; the cloned project is installed in editable mode.",
+        ),
+        variants=(
+            VariantManifest(
+                id="moss-tts-nano-100m",
+                name="MOSS-TTS-Nano 100M",
+                description="Preset multilingual voices plus zero-shot cloning.",
+                capabilities=(
+                    CAPABILITY_PRESET_VOICES,
+                    CAPABILITY_VOICE_CLONING,
+                ),
+                size_bytes=420_000_000,
+                repo_id="OpenMOSS-Team/MOSS-TTS-Nano-100M",
+                revision="44502f80dbf9743528fa921cc544d662c685ebec",
+                license_name="Apache-2.0",
+                license_url="https://github.com/OpenMOSS/MOSS-TTS-Nano",
+                license_commercial=True,
+                languages=("en", "zh", "ja", "ko", "de", "es", "fr", "it", "pt", "ru"),
+                sample_rate=48000,
+                min_vram_gb=2.0,
+                min_ram_gb=4.0,
+                is_default=True,
+                estimated_vram_bytes=2_500_000_000,
+                estimated_ram_bytes=4_000_000_000,
+                recommended_clone_seconds=(3.0, 15.0),
+                clone_requires_transcript=False,
+                quality_notes="Small multilingual model with preset voices and cloning.",
             ),
         ),
     ),
@@ -1421,6 +1753,7 @@ __all__ = [
     "LEGACY_CORE_ENGINES",
     "OMNIVOICE_DESIGN_SPEC",
     "QWEN3_DESIGN_SPEC",
+    "VOXCPM2_DESIGN_SPEC",
     "BREEZE_DESIGN_SPEC",
     "RuntimeManifest",
     "VariantManifest",

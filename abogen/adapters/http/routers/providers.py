@@ -554,6 +554,25 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                 provider_default_model = models[0]["id"] if models else manifest.id
             provider_default_voice = voices[0]["id"] if voices else ""
 
+        # Optional engines live in their own isolated runtime, so the host
+        # process cannot import them and ``is_available()`` always reports
+        # False. The engine catalogue is the source of truth there: installed
+        # weights or an installed runtime mean the provider really works.
+        catalog_entry = engine_catalog.get(manifest.id) if source != "api" else None
+        catalog_available = False
+        if catalog_entry is not None:
+            runtime_info = catalog_entry.get("runtime") or {}
+            try:
+                ready_count = int(catalog_entry.get("ready_count") or 0)
+            except (TypeError, ValueError):
+                ready_count = 0
+            catalog_available = bool(ready_count > 0 or runtime_info.get("installed"))
+        available = bool(is_avail or catalog_available)
+        if catalog_entry is not None:
+            enabled = bool(catalog_entry.get("enabled", True)) and available
+        else:
+            enabled = available
+
         entry: Dict[str, Any] = {
             "id": manifest.id,
             "name": manifest.name,
@@ -571,10 +590,10 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             "voices": voices,
             "default_voice": provider_default_voice,
             "supported_languages": _provider_supported_languages(manifest.id, kokoro_catalog),
-            "available": is_avail,
-            "enabled": is_avail,
+            "available": available,
+            "enabled": enabled,
         }
-        engine_entry = engine_catalog.get(manifest.id)
+        engine_entry = catalog_entry
         if engine_entry is not None:
             variants = list(engine_entry.get("variants") or [])
             active_id = str(engine_entry.get("active_variant") or "")
@@ -601,10 +620,32 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             entry["active_capabilities"] = list(
                 (active_variant or {}).get("capabilities") or []
             )
+            # Only ``ready`` weights can run, so the union of their
+            # capabilities describes what the Voices UI can actually offer.
+            # This matters when several variants are installed across
+            # different capabilities (CustomVoice presets plus Base cloning).
+            installed_capabilities: List[str] = []
+            for item in variants:
+                if not item.get("ready"):
+                    continue
+                for capability in item.get("capabilities") or ():
+                    if capability not in installed_capabilities:
+                        installed_capabilities.append(capability)
+            entry["installed_capabilities"] = installed_capabilities
             # Capability is a property of the selected weights, not the engine
-            # family. A preset-only Qwen3 checkpoint must not offer design.
-            if active_variant is not None:
-                entry["capabilities"] = list(active_variant.get("capabilities") or [])
+            # family. A preset-only Qwen3 checkpoint must not offer design, but
+            # a really installed sibling variant keeps its capability listed.
+            active_capabilities = list(
+                (active_variant or {}).get("capabilities") or []
+            )
+            if active_capabilities:
+                merged_capabilities = list(active_capabilities)
+                for capability in installed_capabilities:
+                    if capability not in merged_capabilities:
+                        merged_capabilities.append(capability)
+                entry["capabilities"] = merged_capabilities
+            elif installed_capabilities:
+                entry["capabilities"] = list(installed_capabilities)
             entry["runtime"] = engine_entry.get("runtime")
             entry["runtime_required"] = bool(engine_entry.get("runtime_required"))
             entry["compatibility"] = engine_entry.get("compatibility")

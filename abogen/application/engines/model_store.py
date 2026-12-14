@@ -34,6 +34,7 @@ from abogen.domain.engine_manifest import (
     iter_variants,
 )
 from abogen.domain.model_paths import (
+    KOKORO_REPO_ID,
     find_cached_hf_file,
     find_cached_supertonic_dir,
     format_size_bytes,
@@ -41,9 +42,9 @@ from abogen.domain.model_paths import (
     iter_supertonic_cache_dirs,
     load_configured_model_folders,
     resolve_active_model_folder,
-    resolve_hf_hub_cache,
     resolve_models_dir,
     resolve_supertonic_cache_dir,
+    standard_hf_hub_cache_dirs,
     validate_model_folder,
 )
 
@@ -57,6 +58,11 @@ INSTALL_STATE_UNAVAILABLE = "unavailable"
 UNAVAILABLE_FOLDER_REASON = (
     "Storage folder is unavailable. Reconnect the drive to use this model."
 )
+
+# ``os.environ`` is process-global, so two concurrent downloads must not
+# interleave their cache/temp overrides. Downloads hold this lock while the
+# override context is active.
+_DOWNLOAD_ENV_LOCK = threading.RLock()
 
 
 class DownloadCancelled(RuntimeError):
@@ -302,8 +308,57 @@ def _copy_tree_dereferenced(source: Path, destination: Path) -> None:
             shutil.copy2(real, child)
 
 
-def _find_hf_snapshot(repo_id: str, revision: Optional[str]) -> Optional[Path]:
-    """Return an existing Hugging Face snapshot directory without network."""
+#: Core weight files that must exist in a snapshot before it counts as an
+#: install. A lone voice sample or an empty repository shell must never make a
+#: model look installed again after the user removed it.
+_MANIFEST_CORE_FILES: Dict[str, Tuple[str, ...]] = {
+    KOKORO_REPO_ID: ("config.json", "kokoro-v1_0.pth"),
+}
+
+
+def _manifest_expected_files(variant: VariantManifest) -> Tuple[str, ...]:
+    """Return manifest-declared filenames that an install must contain.
+
+    ``download_patterns`` is the manifest allow-list; wildcard patterns cannot
+    be checked as exact files and are skipped. A manifest may also expose an
+    explicit ``files`` tuple.
+    """
+    declared = getattr(variant, "files", None) or variant.download_patterns or ()
+    files: List[str] = []
+    for item in declared:
+        text = str(item or "").strip().replace("\\", "/")
+        if not text or any(char in text for char in "*?["):
+            continue
+        parts = Path(text).parts
+        if text.startswith("/") or ".." in parts:
+            continue
+        files.append(text)
+    if files:
+        return tuple(files)
+    return _MANIFEST_CORE_FILES.get(variant.repo_id, ())
+
+
+def _find_hf_snapshot(
+    repo_id: str,
+    revision: Optional[str],
+    *,
+    required_files: Iterable[str] = (),
+) -> Optional[Path]:
+    """Return an existing Hugging Face snapshot directory without network.
+
+    A pinned revision is honored exactly: only ``snapshots/<revision>`` (and
+    the matching ``refs/<revision>`` value for a branch or tag) is accepted.
+    Falling back to an arbitrary snapshot would silently load different
+    weights than the manifest requested, so the latest-snapshot fallback is
+    used only when no revision is given.
+
+    When ``required_files`` is non-empty, every listed file must exist in the
+    snapshot. Without a manifest list, a snapshot must at least contain a
+    top-level file outside ``voices/``; a single stray voice sample is not an
+    installation.
+    """
+    required = tuple(str(item) for item in required_files if str(item or "").strip())
+    pinned = str(revision or "").strip()
     for cache in iter_hf_hub_cache_dirs():
         repo_dir = cache / f"models--{repo_id.replace('/', '--')}"
         if not repo_dir.is_dir():
@@ -312,21 +367,44 @@ def _find_hf_snapshot(repo_id: str, revision: Optional[str]) -> Optional[Path]:
         if not snapshots.is_dir():
             continue
         candidates: List[Path] = []
-        if revision:
-            candidates.append(snapshots / revision)
-        ref = repo_dir / "refs" / "main"
-        if ref.is_file():
-            try:
-                candidates.append(snapshots / ref.read_text(encoding="utf-8").strip())
-            except OSError:
-                pass
-        candidates.extend(sorted((p for p in snapshots.iterdir() if p.is_dir()), reverse=True))
+        if pinned:
+            candidates.append(snapshots / pinned)
+            ref = repo_dir / "refs" / pinned
+            if ref.is_file():
+                try:
+                    resolved = ref.read_text(encoding="utf-8").strip()
+                except OSError:
+                    resolved = ""
+                if resolved:
+                    candidates.append(snapshots / resolved)
+        else:
+            ref = repo_dir / "refs" / "main"
+            if ref.is_file():
+                try:
+                    resolved = ref.read_text(encoding="utf-8").strip()
+                except OSError:
+                    resolved = ""
+                if resolved:
+                    candidates.append(snapshots / resolved)
+            candidates.extend(
+                sorted((p for p in snapshots.iterdir() if p.is_dir()), reverse=True)
+            )
         for candidate in candidates:
             try:
-                if candidate.is_dir() and any(candidate.iterdir()):
-                    # Refuse empty snapshot shells that Hugging Face leaves behind.
-                    if any(child.is_file() for child in candidate.rglob("*") if child.is_file()):
-                        return candidate
+                if not candidate.is_dir():
+                    continue
+                if required:
+                    if not all((candidate / name).is_file() for name in required):
+                        continue
+                    return candidate
+                # Refuse empty snapshot shells that Hugging Face leaves behind,
+                # and repositories that only hold a voice sample directory.
+                if any(
+                    child.is_file()
+                    for child in candidate.iterdir()
+                    if child.name != "voices"
+                ):
+                    return candidate
             except OSError:
                 continue
     return None
@@ -701,7 +779,11 @@ class ModelStore:
             if cached is not None and cached.is_file():
                 return cached
             return None
-        snapshot = _find_hf_snapshot(variant.repo_id, variant.revision)
+        snapshot = _find_hf_snapshot(
+            variant.repo_id,
+            variant.revision,
+            required_files=_manifest_expected_files(variant),
+        )
         if snapshot is not None:
             return snapshot
         # Legacy Supertonic installations can live outside the HF cache.
@@ -970,7 +1052,12 @@ class ModelStore:
 
     @contextmanager
     def _download_env(self, folder: Optional[Path]) -> Iterator[None]:
-        """Point caches and temp files at a storage folder during a download."""
+        """Point caches and temp files at a storage folder during a download.
+
+        The change touches process-global environment variables, so the lock is
+        held for the whole download: a second thread cannot restore its own
+        values over this one and leave the first download writing elsewhere.
+        """
         if folder is None:
             yield
             return
@@ -989,16 +1076,17 @@ class ModelStore:
             "TEMP": str(tmp),
             "TMP": str(tmp),
         }
-        saved: Dict[str, Optional[str]] = {key: os.environ.get(key) for key in values}
-        os.environ.update(values)
-        try:
-            yield
-        finally:
-            for key, previous in saved.items():
-                if previous is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = previous
+        with _DOWNLOAD_ENV_LOCK:
+            saved: Dict[str, Optional[str]] = {key: os.environ.get(key) for key in values}
+            os.environ.update(values)
+            try:
+                yield
+            finally:
+                for key, previous in saved.items():
+                    if previous is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = previous
 
     def _place_download(
         self,
@@ -1100,6 +1188,11 @@ class ModelStore:
         """Shared Hugging Face download and verification path."""
         if not repo_id:
             raise ValueError(f"{name} has no download source configured.")
+        # The manifest is authoritative for the file allow-list: a variant that
+        # declares download patterns must never pull the whole repository.
+        pair = get_variant(variant_id)
+        if pair is not None and pair[1].download_patterns:
+            patterns = tuple(pair[1].download_patterns)
         total = max(1, int(size_bytes))
         reporter = progress or (lambda ratio, message: None)
         reporter(0.01, f"Preparing {name}")
@@ -1119,11 +1212,11 @@ class ModelStore:
         folder = Path(validation["path"])
 
         downloader = self._downloader or self._default_downloader
-        cache_dir = (
-            folder / "huggingface" / "hub"
-            if target_folder is not None
-            else resolve_hf_hub_cache()
-        )
+        # Always keep downloads inside the selected storage folder. Resolving
+        # the cache from ``HF_HUB_CACHE`` here would point an install at
+        # ``~/.config/abogen`` or ``~/.cache/huggingface`` whenever the folder
+        # changed after ``huggingface_hub`` was imported.
+        cache_dir = folder / "huggingface" / "hub"
         try:
             cache_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -1135,7 +1228,7 @@ class ModelStore:
         )
         reporter(0.03, "Starting download")
         try:
-            with self._download_env(folder if target_folder is not None else None):
+            with self._download_env(folder):
                 if self._downloader is None and target_folder is not None:
                     downloaded = Path(
                         self._default_downloader(
@@ -1477,6 +1570,115 @@ class ModelStore:
             shutil.rmtree(staging_root, ignore_errors=True)
             raise
 
+    @staticmethod
+    def _tree_size(path: Path) -> int:
+        """Bytes that deleting ``path`` reclaims (0 when unreadable)."""
+        try:
+            root = Path(path).expanduser()
+            if root.is_file():
+                return int(root.stat().st_size)
+            if not root.is_dir():
+                return 0
+            total = 0
+            for child in root.rglob("*"):
+                try:
+                    if child.is_file():
+                        total += int(child.stat().st_size)
+                except OSError:
+                    continue
+            return total
+        except OSError:
+            return 0
+
+    @staticmethod
+    def _snapshot_repo_root(path: Path) -> Path:
+        """Return the repository folder that owns a snapshot or weights path."""
+        root = Path(path).expanduser()
+        if "snapshots" in root.parts:
+            while root.name != "snapshots" and root.parent != root:
+                root = root.parent
+            return root.parent
+        return root
+
+    def _repo_is_shared(self, repo_root: Path, *, exclude_variant_id: str) -> bool:
+        """True when another record still points inside ``repo_root``."""
+        for other in self._load_records().values():
+            if other.variant_id == exclude_variant_id:
+                continue
+            candidates = [str(other.installed_path or "").strip()]
+            candidates.extend(
+                str(item.get("path") or "").strip() for item in other.extra_repos
+            )
+            for candidate in candidates:
+                if candidate and _path_is_inside(Path(candidate), repo_root):
+                    return True
+        return False
+
+    def _removal_roots(self, record: Optional[InstallRecord]) -> List[Path]:
+        """Return every folder removal is allowed to delete from.
+
+        A record can point at the storage folder's ``huggingface/hub`` cache,
+        at an app-owned ``weights`` folder, or at a cache recorded by an older
+        release (including the standard Hugging Face home). Legacy records also
+        allow the standard Hub caches so a migrated install can actually be
+        deleted instead of resurrecting on the next catalogue refresh.
+        """
+        base: List[Path] = [self.models_dir]
+        if record is not None:
+            base.append(self._record_root(record))
+        base.extend(self._known_roots)
+        expanded: List[Path] = []
+        for root in base:
+            expanded.append(Path(root).expanduser())
+            expanded.append(Path(root).expanduser() / "huggingface" / "hub")
+        if record is None or record.legacy:
+            expanded.extend(iter_hf_hub_cache_dirs())
+            expanded.extend(standard_hf_hub_cache_dirs())
+        if record is not None and (
+            record.source == "supertonic" or record.engine_id == "supertonic"
+        ):
+            expanded.extend(iter_supertonic_cache_dirs())
+        result: List[Path] = []
+        seen: set[str] = set()
+        for root in expanded:
+            try:
+                key = str(root.resolve())
+            except OSError:
+                key = str(root)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(root)
+        return result
+
+    @staticmethod
+    def _unload_variant_worker(record: InstallRecord) -> None:
+        """Release a resident worker so its mapped weight files can be deleted.
+
+        Best effort only: a missing residency manager or a worker that never
+        loaded these weights must not block removal.
+        """
+        try:
+            from abogen.application.engines.residency import get_residency_manager
+
+            get_residency_manager().unload(
+                engine_id=record.engine_id, variant_id=record.variant_id
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _delete_install_tree(path: Path) -> Optional[str]:
+        """Delete a file or directory tree, returning an error message on failure."""
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            elif path.exists() or path.is_symlink():
+                path.unlink()
+        except OSError as exc:
+            return str(exc)
+        return None
+
     def remove(self, variant_id: str) -> bool:
         """Remove Abogen's install record and app-owned files.
 
@@ -1485,68 +1687,99 @@ class ModelStore:
         directories are also removed when owned by a Supertonic variant. Local
         user folders are never deleted, only unregistered.
         """
+        return bool(self.remove_variant(variant_id)["removed"])
+
+    def remove_variant(self, variant_id: str) -> Dict[str, Any]:
+        """Remove a variant and report what was actually freed.
+
+        Returns:
+            ``{"removed": bool, "freed_bytes": int, "shared": bool}``. When two
+            variants share one snapshot repository, ``shared`` is True and no
+            files are deleted: the sibling variant must keep working. When the
+            files cannot be deleted because they sit outside every allowed
+            storage root, ``removed`` is False with a ``message`` and the
+            record is kept, so the model is never silently resurrected.
+        """
+        report: Dict[str, Any] = {"removed": False, "freed_bytes": 0, "shared": False}
         record = self.get_record(variant_id)
         pair = get_variant(variant_id)
         if record is None:
             if pair is None:
-                return False
+                return report
             engine, variant = pair
             existing = self.detect_existing(engine, variant)
             if existing is None or variant.source == "local":
-                return False
-            roots = [self.models_dir, *self._known_roots]
-            if variant.source == "supertonic" or engine.id == "supertonic":
-                roots.extend(iter_supertonic_cache_dirs())
+                return report
+            roots = self._removal_roots(None)
             if not any(_path_is_inside(existing, root) for root in roots):
-                return False
-            repo_root = existing
-            if "snapshots" in existing.parts:
-                while repo_root.name != "snapshots" and repo_root.parent != repo_root:
-                    repo_root = repo_root.parent
-                repo_root = repo_root.parent
-            if repo_root.is_dir():
-                shutil.rmtree(repo_root, ignore_errors=True)
-            elif repo_root.is_file():
-                repo_root.unlink(missing_ok=True)
-            return True
+                report["message"] = (
+                    f"Could not remove {variant_id}: its files are outside the "
+                    "configured model storage folder."
+                )
+                return report
+            repo_root = self._snapshot_repo_root(existing)
+            report["shared"] = self._repo_is_shared(
+                repo_root, exclude_variant_id=variant_id
+            )
+            if not report["shared"]:
+                try:
+                    from abogen.application.engines.residency import (
+                        get_residency_manager,
+                    )
+
+                    get_residency_manager().unload(
+                        engine_id=engine.id, variant_id=variant_id
+                    )
+                except Exception:
+                    pass
+                report["freed_bytes"] = self._tree_size(repo_root)
+                error = self._delete_install_tree(repo_root)
+                if error:
+                    report["freed_bytes"] = 0
+                    report["message"] = (
+                        f"Could not delete {repo_root}: {error}"
+                    )
+                    return report
+            report["removed"] = True
+            return report
 
         if not record.installed_path.strip():
             # Registered but never downloaded: only the registration is removed.
             with self._lock:
                 self._load_records().pop(variant_id, None)
                 self._write_records()
-            return True
+            report["removed"] = True
+            return report
         path = Path(record.installed_path).expanduser()
-        roots = [self.models_dir, self._record_root(record), *self._known_roots]
-        is_supertonic = record.source == "supertonic" or record.engine_id == "supertonic"
-        if is_supertonic:
-            roots.extend(iter_supertonic_cache_dirs())
-        inside_models = any(_path_is_inside(path, root) for root in roots)
+        roots = self._removal_roots(record)
         if record.source == "local":
             with self._lock:
                 self._load_records().pop(variant_id, None)
                 self._write_records()
-            return True
-        if inside_models:
-            # HF cache repository folder or app-owned directory.
-            repo_root = path
-            if "snapshots" in path.parts:
-                repo_root = path
-                while repo_root.name != "snapshots" and repo_root.parent != repo_root:
-                    repo_root = repo_root.parent
-                repo_root = repo_root.parent
-            if repo_root.is_dir():
-                shared = any(
-                    other.variant_id != variant_id
-                    and _path_is_inside(Path(other.installed_path), repo_root)
-                    for other in self._load_records().values()
+            report["removed"] = True
+            return report
+
+        repo_root = self._snapshot_repo_root(path)
+        shared = self._repo_is_shared(repo_root, exclude_variant_id=variant_id)
+        report["shared"] = shared
+        if not shared and repo_root.exists():
+            # Never touch files inside a snapshot another variant uses.
+            if not any(_path_is_inside(path, root) for root in roots):
+                report["message"] = (
+                    f"Could not remove {record.variant_id}: its files at "
+                    f"{repo_root} are outside every allowed model storage "
+                    "folder. Move the model or delete that folder manually."
                 )
-                if shared:
-                    for entry in path.iterdir() if path.is_dir() else []:
-                        if entry.is_file():
-                            entry.unlink(missing_ok=True)
-                else:
-                    shutil.rmtree(repo_root, ignore_errors=True)
+                return report
+            # A resident worker maps these files; release it before deleting so
+            # Windows and Linux handles do not block the removal.
+            self._unload_variant_worker(record)
+            freed = self._tree_size(repo_root)
+            error = self._delete_install_tree(repo_root)
+            if error:
+                report["message"] = f"Could not delete {repo_root}: {error}"
+                return report
+            report["freed_bytes"] = freed
         # Support repositories are only deleted when nothing else uses them.
         for extra in record.extra_repos:
             extra_path = Path(str(extra.get("path") or "")).expanduser()
@@ -1556,14 +1789,10 @@ class ModelStore:
                 _path_is_inside(extra_path, root) for root in roots
             ):
                 continue
-            extra_root = extra_path
-            if "snapshots" in extra_path.parts:
-                while extra_root.name != "snapshots" and extra_root.parent != extra_root:
-                    extra_root = extra_root.parent
-                extra_root = extra_root.parent
+            extra_root = self._snapshot_repo_root(extra_path)
             if not extra_root.is_dir():
                 continue
-            shared_extra = any(
+            extra_shared = any(
                 other.variant_id != variant_id
                 and (
                     (
@@ -1578,12 +1807,16 @@ class ModelStore:
                 )
                 for other in self._load_records().values()
             )
-            if not shared_extra:
-                shutil.rmtree(extra_root, ignore_errors=True)
+            if extra_shared:
+                report["shared"] = True
+                continue
+            report["freed_bytes"] += self._tree_size(extra_root)
+            shutil.rmtree(extra_root, ignore_errors=True)
         with self._lock:
             self._load_records().pop(variant_id, None)
             self._write_records()
-        return True
+        report["removed"] = True
+        return report
 
     def register_custom(
         self,

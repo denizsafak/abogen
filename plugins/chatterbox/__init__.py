@@ -22,7 +22,7 @@ from .engine import CHATTERBOX_VOICES, ChatterboxEngine, is_available
 PLUGIN_MANIFEST = PluginManifest(
     id="chatterbox",
     name="Chatterbox",
-    version="0.1.6",
+    version="0.1.7",
     api_version="1.0",
     description="Resemble AI Chatterbox TTS (MIT, PerTh watermarked, cloning & paralinguistic tags)",
     author="Resemble AI",

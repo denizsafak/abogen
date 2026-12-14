@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,7 @@ from abogen.application.engines.model_store import (
     ModelStore,
 )
 from abogen.application.engines.runtime_manager import (
+    CompatibilityReport,
     HardwareReport,
     RuntimeManager,
     RUNTIME_STATE_BROKEN,
@@ -36,6 +39,7 @@ from abogen.application.engines.runtime_manager import (
 from abogen.application.engines.selection import (
     CapabilityUnavailableError,
     resolve_variant_for_capability,
+    resolve_variant_path,
 )
 from abogen.application.engines.service import EngineService
 from abogen.domain import huggingface_token
@@ -150,7 +154,7 @@ def test_legacy_hf_cache_is_recorded_in_place(tmp_path: Path, monkeypatch) -> No
         hf_cache
         / "models--kyutai--pocket-tts"
         / "snapshots"
-        / "rev1"
+        / "39592ff23c9ef80098bb74895d104c26275fe2c9"
     )
     _write_variant(snapshot, {"model.safetensors": b"legacy"})
 
@@ -858,3 +862,297 @@ def test_worker_environment_uses_the_active_models_folder(
     assert env["HF_HUB_CACHE"] == str(models / "huggingface" / "hub")
     assert env["HUGGINGFACE_HUB_CACHE"] == str(models / "huggingface" / "hub")
     assert env["TRANSFORMERS_CACHE"] == str(models / "huggingface" / "hub")
+
+
+def _cuda_hardware(tmp_path: Path, system: str = "linux") -> HardwareReport:
+    return replace(
+        _hardware(tmp_path),
+        system=system,
+        cuda_available=True,
+        cuda_device_name="Test GPU",
+        cuda_driver_version="550.54.14",
+        cuda_vram_gb=16.0,
+    )
+
+
+def test_torch_index_matches_the_pinned_torch_version(tmp_path: Path) -> None:
+    """torch 2.6 has no cu128 wheels, so the index must follow the pin."""
+    manager = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+        hardware=_cuda_hardware(tmp_path),
+    )
+    linux = _cuda_hardware(tmp_path)
+    assert manager._torch_index(linux, "2.6.0")[0] == (
+        "https://download.pytorch.org/whl/cu126"
+    )
+    assert manager._torch_index(linux, "2.6.0")[1] == "CUDA 12.6"
+    assert manager._torch_index(linux, "2.9.1")[0] == (
+        "https://download.pytorch.org/whl/cu128"
+    )
+    assert manager._torch_index(linux, "2.9.1")[1] == "CUDA 12.8"
+    # An unspecified pin keeps the historical Linux default.
+    assert manager._torch_index(linux, "")[0] == (
+        "https://download.pytorch.org/whl/cu128"
+    )
+
+    windows = _cuda_hardware(tmp_path, system="win32")
+    assert manager._torch_index(windows, "2.6.0")[0] == (
+        "https://download.pytorch.org/whl/cu126"
+    )
+    assert manager._torch_index(windows, "2.9.1")[0] == (
+        "https://download.pytorch.org/whl/cu126"
+    )
+    assert manager._torch_index(windows, "2.11.0")[0] == (
+        "https://download.pytorch.org/whl/cu128"
+    )
+
+
+def test_uv_subprocesses_disable_host_config(tmp_path: Path, monkeypatch) -> None:
+    engine = get_engine("kokoro")
+    assert engine is not None
+    manager = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+        hardware=_hardware(tmp_path),
+    )
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(engine_id, args, **kwargs):
+        calls.append((list(args), dict(kwargs["env"])))
+        return 0
+
+    monkeypatch.setattr(manager, "_run", fake_run)
+    monkeypatch.setattr(manager, "_uv", lambda: "/usr/bin/uv")
+    root = tmp_path / "venv"
+    python = manager._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    with (tmp_path / "install.log").open("w", encoding="utf-8") as handle:
+        manager._create_venv(
+            engine,
+            root,
+            env={},
+            log_handle=handle,
+            progress=lambda *_: None,
+            cancel_event=None,
+            start=0.0,
+            span=1.0,
+        )
+        manager._pip_install(
+            engine,
+            python,
+            ["kokoro==0.9.4"],
+            index_url="",
+            constraints=None,
+            cwd=None,
+            env={},
+            log_handle=handle,
+            progress=lambda *_: None,
+            cancel_event=None,
+            start=0.0,
+            span=1.0,
+        )
+
+    assert len(calls) == 2
+    assert all(call[0][0] == "/usr/bin/uv" for call in calls)
+    assert all(call[1].get("UV_NO_CONFIG") == "1" for call in calls)
+
+
+def test_run_terminates_a_timed_out_process(tmp_path: Path, monkeypatch) -> None:
+    manager = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+        hardware=_hardware(tmp_path),
+    )
+
+    class _TimedOutProcess:
+        pid = 4242
+
+        def __init__(self) -> None:
+            self.stdout = iter(["still working\n"])
+            self.killed = False
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired(cmd="uv", timeout=timeout)
+
+        def kill(self) -> None:
+            self.killed = True
+
+    proc = _TimedOutProcess()
+    terminated: list[object] = []
+    monkeypatch.setattr(manager, "_popen", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(manager, "_terminate", lambda item: terminated.append(item))
+
+    log_path = tmp_path / "install.log"
+    with log_path.open("w", encoding="utf-8") as handle, pytest.raises(
+        RuntimeError
+    ) as excinfo:
+        manager._run(
+            "kokoro",
+            ["/usr/bin/uv", "pip", "install", "kokoro==0.9.4"],
+            cwd=None,
+            env={},
+            log_handle=handle,
+            progress=lambda *_: None,
+            cancel_event=None,
+            start=0.0,
+            span=1.0,
+        )
+
+    assert terminated == [proc]
+    assert proc.killed is True
+    assert "timed out" in str(excinfo.value)
+    assert manager._processes == {}
+
+
+def test_store_remove_preserves_a_snapshot_shared_by_two_variants(
+    tmp_path: Path, monkeypatch
+) -> None:
+    models = tmp_path / "models"
+    hub = models / "hub"
+    monkeypatch.setenv("HF_HOME", str(models))
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    snapshot = (
+        hub / "models--kyutai--pocket-tts" / "snapshots" / "rev1"
+    )
+    _write_variant(snapshot, {"model.safetensors": b"shared weights"})
+
+    store = _store(tmp_path)
+    engine = get_engine("qwen3_tts")
+    assert engine is not None
+    first = engine.variant("qwen3-tts-1.7b-base")
+    second = engine.variant("qwen3-tts-1.7b-customvoice")
+    assert first is not None and second is not None
+    store._record_legacy(engine, first, snapshot)
+    store._record_legacy(engine, second, snapshot)
+
+    report = store.remove_variant(first.id)
+    assert report["removed"] is True
+    assert report["shared"] is True
+    assert report["freed_bytes"] == 0
+    # The sibling variant's files must survive untouched.
+    assert (snapshot / "model.safetensors").read_bytes() == b"shared weights"
+    assert store.get_record(first.id) is None
+    assert store.state_for_record(store.get_record(second.id)).installed is True  # type: ignore[arg-type]
+
+    # Removing the last owner deletes the repository and reports the space.
+    final = store.remove_variant(second.id)
+    assert final["removed"] is True
+    assert final["shared"] is False
+    assert final["freed_bytes"] > 0
+    assert not snapshot.exists()
+
+
+def test_find_hf_snapshot_refuses_a_different_snapshot_for_a_pinned_revision(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from abogen.application.engines.model_store import _find_hf_snapshot
+
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    snapshot = (
+        hub / "models--example--pinned-revision" / "snapshots" / "other-revision"
+    )
+    _write_variant(snapshot, {"model.safetensors": b"wrong revision"})
+
+    assert _find_hf_snapshot("example/pinned-revision", "pinned-revision") is None
+    # Without a pin the latest local snapshot is still usable.
+    assert _find_hf_snapshot("example/pinned-revision", "") == snapshot
+
+
+def test_runtime_install_pins_caches_into_the_active_folder(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    active = tmp_path / "external-drive"
+    active.mkdir()
+    (settings / "config.json").write_text(
+        json.dumps(
+            {
+                "model_folders": [str(active)],
+                "active_model_folder": str(active),
+                "model_storage_configured": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
+    for key in (
+        "ABOGEN_RUNTIMES_DIR",
+        "ABOGEN_HF_HOME",
+        "HF_HOME",
+        "ABOGEN_HF_HOME_AUTO",
+        "HF_HUB_CACHE",
+        "HUGGINGFACE_HUB_CACHE",
+        "TRANSFORMERS_CACHE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    manager = RuntimeManager(hardware=_hardware(tmp_path))
+    captured: list[dict[str, str]] = []
+
+    monkeypatch.setattr(
+        manager,
+        "compatibility",
+        lambda engine_id: CompatibilityReport(
+            engine_id=engine_id, compatible=True, reasons=[]
+        ),
+    )
+
+    def fake_create(engine, root, *, env, **kwargs):
+        captured.append(dict(env))
+        root.mkdir(parents=True, exist_ok=True)
+        python = manager._venv_python(root)
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        return python
+
+    monkeypatch.setattr(manager, "_create_venv", fake_create)
+    monkeypatch.setattr(manager, "_pip_install", lambda *args, **kwargs: None)
+    monkeypatch.setattr(manager, "_self_test", lambda *args, **kwargs: None)
+
+    status = manager.install("kokoro")
+
+    assert status.installed is True
+    env = captured[0]
+    assert env["HF_HOME"] == str(active / "huggingface")
+    assert env["HF_HUB_CACHE"] == str(active / "huggingface" / "hub")
+    assert env["HUGGINGFACE_HUB_CACHE"] == str(active / "huggingface" / "hub")
+    assert env["UV_CACHE_DIR"] == str(active / "cache" / "uv")
+    assert env["PIP_CACHE_DIR"] == str(active / "cache" / "uv")
+    assert env["TMPDIR"] == str(active / "tmp")
+    assert env["TEMP"] == str(active / "tmp")
+    assert env["TMP"] == str(active / "tmp")
+    assert Path(status.python_path).is_relative_to(active / "runtimes")
+    assert ".config" not in status.python_path
+
+
+def test_selection_refuses_a_broken_variant_record(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import abogen.application.engines.model_store as store_module
+
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "models"))
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "models" / "hub"))
+    store = _store(tmp_path)
+    monkeypatch.setattr(store_module, "_STORE", store)
+    engine = get_engine("pocket_tts")
+    assert engine is not None
+    variant = get_variant("pocket-tts-b6369a24")
+    assert variant is not None
+    weights = _write_variant(
+        tmp_path / "weights", {"model.safetensors": b"healthy weights"}
+    )
+    store._record_legacy(engine, variant[1], weights)
+    assert resolve_variant_path("pocket_tts", variant[1].id) == weights.resolve()
+
+    # A size change makes the record fail verification; selection must not
+    # return the half-broken path.
+    (weights / "model.safetensors").write_bytes(b"tampered")
+    with pytest.raises(BrokenVariantError):
+        resolve_variant_path("pocket_tts", variant[1].id)
+    with pytest.raises(CapabilityUnavailableError):
+        resolve_variant_for_capability("pocket_tts", "voice_cloning")

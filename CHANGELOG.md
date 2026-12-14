@@ -1,4 +1,10 @@
 # Unreleased
+- Upgraded VoxCPM to VoxCPM 2 (Apache-2.0): 30-language 48 kHz voice cloning and voice design, pinned to `voxcpm==2.0.3` with a wheel-only `kaldifst` install. The old `voxcpm-1.5` catalogue entry is gone, so existing selections move to `voxcpm-2`.
+- Added CosyVoice 3 (Apache-2.0) and MOSS-TTS-Nano (Apache-2.0), each with its own isolated runtime and pinned weights.
+- Removed the unrunnable Breeze-TTS-2 Q8 GGUF catalogue entry, because Abogen ships no GGUF CLI binary for it. The remaining Breeze-TTS-2 variant is the full-precision Linux/CUDA build and now records that cloning needs the reference transcript.
+- Corrected the IndexTTS 2.5 catalogue to the Bilibili Model Use License Agreement with a first-use acceptance dialog, matching the engine manifest.
+- Fixed multi-engine runtime, GPU residency and API provider metadata so the catalogue, model manager, runtime manager and frontend license list agree on engine ids, sizes, revisions and license gates.
+- Corrected engine sizes and download filters: Pocket TTS now downloads about 420 MB instead of the full repository, Supertonic 3 is about 410 MB, and Chatterbox variants only fetch their own checkpoints.
 - Renamed the standalone server command `abogen-web` to `abogen-server` and removed the duplicate `abogen-cli web`/`serve` subcommands. Use `abogen-server` (for example with `--host 0.0.0.0` for LAN/Docker) for the standalone server; the local app remains `abogen`.
 - The local launcher (`abogen`) no longer invents a sign-in token on startup: `abogen` runs without the token system unless you configure one (`--auth-token`, `ABOGEN_AUTH_TOKEN`/`ABOGEN_AUTH_TOKEN_FILE`, or `--random-auth-token`). Previously it generated and persisted a token (printed as a `?t=...` Launch URL) even when none was requested.
 - When the backend cannot be reached (or this browser is not signed in), the studio now shows a proper landing / connection-lost / sign-in screen with automatic reconnect instead of a bare data-less UI. This fixes opening Abogen in a fresh browser such as Firefox, where the shell loaded but every backend call failed silently.

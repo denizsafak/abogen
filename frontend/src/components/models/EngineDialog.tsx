@@ -3,32 +3,26 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Check,
-  CheckCircle2,
-  Circle,
   Cpu,
   KeyRound,
   Loader2,
-  Minus,
   Plus,
   RotateCcw,
   ShieldCheck,
   Square,
   Trash2,
   Wrench,
-  XCircle,
 } from "lucide-react";
 import {
   api,
   type ActivityItem,
   type EngineCatalogEntry,
   type EngineVariantEntry,
-  type SetupStepRecord,
 } from "../../api/client";
 import {
   Alert,
   Badge,
   Button,
-  CopyButton,
   IconButton,
   Modal,
   ModalFooter,
@@ -36,14 +30,10 @@ import {
   cn,
 } from "../ui";
 import { FileBrowserModal } from "../FileBrowserModal";
-import {
-  capabilityVisual,
-  orderedCapabilityPairs,
-} from "./CapabilityList";
+import { capabilityVisual, orderedCapabilityPairs } from "./CapabilityList";
 import { EngineAboutModal } from "./EngineAboutModal";
 import { useToast } from "../../lib/toast";
 import {
-  extractBackendSetupSteps,
   extractInstallFailure,
   findEngineActivityProgress,
   pickDefaultSetupVariant,
@@ -115,29 +105,6 @@ function routingTone(status: string): BadgeTone {
   return "neutral";
 }
 
-const STEP_FALLBACK_LABELS: Record<string, string> = {
-  preflight: "Preflight",
-  runtime: "Runtime",
-  weights: "Model files",
-  verify: "Ready check",
-};
-
-function setupStepIcon(state: string) {
-  if (state === "done") {
-    return { Icon: CheckCircle2, className: "text-[var(--c-success)]" };
-  }
-  if (state === "running") {
-    return { Icon: Loader2, className: "animate-spin text-[var(--c-accent)]" };
-  }
-  if (state === "failed") {
-    return { Icon: XCircle, className: "text-[var(--c-danger)]" };
-  }
-  if (state === "skipped") {
-    return { Icon: Minus, className: "text-[var(--c-ink-3)]" };
-  }
-  return { Icon: Circle, className: "text-[var(--c-ink-3)]" };
-}
-
 function formatBytes(bytes: number): string {
   if (!bytes) return "0 MB";
   if (bytes >= 1024 ** 3) {
@@ -149,115 +116,45 @@ function formatBytes(bytes: number): string {
 
 type VariantBadge = {
   label: string;
-  tone: "neutral" | "accent" | "success" | "warning" | "danger";
+  tone: BadgeTone;
 };
 
+/**
+ * Exactly one status badge per row. The more urgent state wins, so a broken
+ * install never also shows Installed, and a gated install shows License
+ * instead of a wall of pills.
+ */
 function variantBadge(
   variant: EngineVariantEntry,
   busy: boolean,
+  needsLicense: boolean,
 ): VariantBadge {
   if (busy) return { label: "Installing", tone: "accent" };
-  if (variant.state === "unavailable") {
-    return { label: "Drive unavailable", tone: "warning" };
-  }
   if (variant.state === "broken") return { label: "Broken", tone: "danger" };
+  if (variant.ready && variant.active) return { label: "Active", tone: "accent" };
+  if (variant.ready) return { label: "Installed", tone: "success" };
+  if (needsLicense) return { label: "License required", tone: "warning" };
   if (variant.state === "update_available") {
     return { label: "Update available", tone: "warning" };
   }
-  if (variant.ready) return { label: "Installed", tone: "success" };
+  if (variant.state === "unavailable") {
+    return { label: "Drive unavailable", tone: "warning" };
+  }
   if (variant.installed) return { label: "Runtime needed", tone: "warning" };
   return { label: "Not installed", tone: "neutral" };
-}
-
-function RuntimeRow({
-  engine,
-  runtimeBusy,
-  onRuntimeAction,
-}: {
-  engine: EngineCatalogEntry;
-  runtimeBusy?: boolean;
-  onRuntimeAction: EngineDialogProps["onRuntimeAction"];
-}) {
-  const runtime = engine.runtime;
-  if (!engine.runtime_required) {
-    return (
-      <p className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
-        <ShieldCheck className="h-3.5 w-3.5" />
-        This engine runs without a separate runtime.
-      </p>
-    );
-  }
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--c-border)] pt-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11.5px]">
-        <Wrench className="h-3.5 w-3.5 text-[var(--c-ink-2)]" />
-        <span className="font-medium text-[var(--c-ink-2)]">Runtime</span>
-        <Badge tone={runtime.installed ? "success" : runtime.state === "broken" ? "danger" : "neutral"}>
-          {runtime.installed
-            ? runtime.python_version
-              ? `Python ${runtime.python_version}`
-              : "Ready"
-            : runtime.state === "broken"
-              ? runtime.reason || "Repair required"
-              : "Installs with the first model"}
-        </Badge>
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        {runtime.log_path && (
-          <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--c-ink-3)]">
-            Log
-            <CopyButton
-              text={runtime.log_path}
-              label="Copy runtime log path"
-              title="Copy log path"
-            />
-          </span>
-        )}
-        {runtime.installed && (
-          <>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={runtimeBusy}
-              onClick={() => onRuntimeAction(engine, "probe")}
-            >
-              <ShieldCheck className="h-3 w-3" />
-              Test
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={runtimeBusy}
-              onClick={() => onRuntimeAction(engine, "repair")}
-            >
-              <Wrench className="h-3 w-3" />
-              Repair
-            </Button>
-            <IconButton
-              className="h-7 w-7 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
-              title="Remove runtime"
-              aria-label="Remove runtime"
-              disabled={runtimeBusy}
-              onClick={() => onRuntimeAction(engine, "remove")}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </IconButton>
-          </>
-        )}
-      </div>
-    </div>
-  );
 }
 
 /**
  * Simple engine setup and management pop-up.
  *
- * Every variant of the engine is one card with its own status and actions.
- * Clicking Install starts the work and closes this pop-up immediately; the
- * Models page then shows live progress and a Cancel button on the engine row.
- * A variant that needs license acceptance opens the separate license pop-up
- * before the install begins.
+ * The body reads top to bottom: a one-line summary, the one-time folder
+ * choice (when needed), a single alert for a blocker or a failed install,
+ * one live progress strip, then a plain list of variants with one main
+ * action each. Runtime housekeeping sits in the quiet utility row at the
+ * bottom. Clicking Install starts the work and closes this pop-up
+ * immediately; the Models page then shows live progress and a Cancel button
+ * on the engine row. A variant that needs license acceptance opens the
+ * separate license pop-up before the install begins.
  */
 export function EngineDialog({
   open,
@@ -288,12 +185,14 @@ export function EngineDialog({
   const [storageSaved, setStorageSaved] = useState(false);
   const [storageBusy, setStorageBusy] = useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       setStorageSaved(false);
       setStorageBusy(false);
       setFolderBrowserOpen(false);
+      setRemovingId(null);
     }
   }, [open]);
 
@@ -375,6 +274,20 @@ export function EngineDialog({
     onClose();
   };
 
+  const handleRemoveVariant = async (variant: EngineVariantEntry) => {
+    if (removingId) return;
+    setRemovingId(variant.id);
+    try {
+      await onRemove(variant);
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : `Could not remove ${variant.name}.`,
+      );
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
   const allReady =
     engine.variants.length > 0 &&
     engine.ready_count === engine.variants.length;
@@ -385,15 +298,6 @@ export function EngineDialog({
     activityItems,
     variantId: engine.busy_variant || undefined,
   });
-  const anyVariantBusy = setupVariants.some((variant) =>
-    Boolean(
-      findEngineActivityProgress({
-        engine,
-        activityItems,
-        variantId: variant.id,
-      }) || (engine.busy && engine.busy_variant === variant.id),
-    ),
-  );
 
   const scopedVariantId = engine.busy_variant || undefined;
   const installFailure = extractInstallFailure({
@@ -401,19 +305,15 @@ export function EngineDialog({
     activityItems,
     variantId: scopedVariantId,
   });
-  const backendSteps = extractBackendSetupSteps({
-    engine,
-    activityItems,
-    variantId: scopedVariantId,
-  });
-  const installRunning = Boolean(engine.busy || anyVariantBusy);
-  const showSetupProgress = Boolean(backendSteps && (installRunning || installFailure));
 
   const engineCapabilities = Array.from(
     new Set(setupVariants.flatMap((variant) => variant.capabilities ?? [])),
   );
-  const showCapabilityPills =
-    engineCapabilities.length > 1 && setupVariants.length > 1;
+  const readyVariantCount = setupVariants.filter((variant) => variant.ready).length;
+  const showRoleSelector =
+    readyVariantCount >= 2 &&
+    engineCapabilities.length > 1 &&
+    Boolean(onSetCapabilityPreference);
 
   const failureVariant =
     (installFailure?.variantId
@@ -474,7 +374,21 @@ export function EngineDialog({
       ? () => onModeChange("info")
       : undefined;
 
+  const runtime = engine.runtime;
+  const runtimeStatus = !engine.runtime_required
+    ? "Built-in"
+    : runtime.installed
+      ? runtime.python_version
+        ? `Runtime: Python ${runtime.python_version}`
+        : "Runtime: ready"
+      : runtime.state === "broken"
+        ? `Runtime: ${runtime.reason || "repair required"}`
+        : "Installs with first model";
+
   const title = allReady ? `Manage ${engine.name}` : `Set up ${engine.name}`;
+  const compatibilityWarnings = engine.compatibility.compatible
+    ? engine.compatibility.warnings
+    : [];
 
   return (
     <Modal
@@ -484,15 +398,7 @@ export function EngineDialog({
       subtitle={`Version ${engine.version}${engine.author ? ` by ${engine.author}` : ""}`}
       maxWidth="max-w-2xl"
       footer={
-        <ModalFooter
-          start={
-            <span className="text-[11px] text-[var(--c-ink-3)]">
-              {needsStorageChoice
-                ? "Choose where to store models to continue."
-                : "Installs run in the background; progress and Cancel stay on this page."}
-            </span>
-          }
-        >
+        <ModalFooter>
           {openAbout && (
             <Button variant="ghost" size="sm" onClick={openAbout}>
               Details
@@ -505,122 +411,51 @@ export function EngineDialog({
       }
     >
       <div className="space-y-4">
-        <p className="text-[12.5px] leading-relaxed text-[var(--c-ink-2)]">
-          {engine.description}
-        </p>
-
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-y border-[var(--c-border)] py-2 text-[11px] text-[var(--c-ink-3)]">
-          <span className="font-medium text-[var(--c-ink-2)]">
-            {engine.variants.length}{" "}
-            {engine.variants.length === 1 ? "model" : "models"}
-          </span>
-          <span>{engine.total_size_label} total download</span>
-          {engine.installed_count > 0 && (
-            <span>{engine.installed_size_label} on disk</span>
-          )}
-          <span>{engine.license_name}</span>
-          {engine.routing && (
-            <span
-              className="inline-flex items-center gap-1"
-              title={engine.routing.reason}
-            >
-              <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <Badge tone={routingTone(engine.routing.status)}>
-                {engine.routing.label}
-              </Badge>
+        <div className="space-y-1.5">
+          <p className="text-[12.5px] leading-relaxed text-[var(--c-ink-2)]">
+            {engine.description}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--c-ink-3)]">
+            <span className="tabular-nums" title="Total download size">
+              {engine.total_size_label}
             </span>
+            <span aria-hidden="true">·</span>
+            <span>{engine.license_name}</span>
+            {engine.routing && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className="inline-flex items-center gap-1"
+                  title={engine.routing.reason}
+                >
+                  <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <Badge tone={routingTone(engine.routing.status)}>
+                    {engine.routing.label}
+                  </Badge>
+                </span>
+              </>
+            )}
+          </div>
+          {compatibilityWarnings.length > 0 && (
+            <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{compatibilityWarnings.join(" ")}</span>
+            </p>
           )}
         </div>
 
-        {showSetupProgress && backendSteps && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-y border-[var(--c-border)] py-2">
-            {backendSteps.map((step: SetupStepRecord) => {
-              const { Icon, className } = setupStepIcon(step.state);
-              const label =
-                step.label || STEP_FALLBACK_LABELS[step.id] || step.id;
-              return (
-                <span
-                  key={step.id}
-                  className="inline-flex min-w-0 items-center gap-1.5 text-[10.5px]"
-                  title={step.detail || label}
-                >
-                  <Icon
-                    className={cn("h-3 w-3 shrink-0", className)}
-                    aria-hidden="true"
-                  />
-                  <span
-                    className={cn(
-                      "truncate",
-                      step.state === "failed"
-                        ? "text-[var(--c-danger)]"
-                        : step.state === "running"
-                          ? "text-[var(--c-ink)]"
-                          : "text-[var(--c-ink-3)]",
-                    )}
-                  >
-                    {label}
-                  </span>
-                </span>
-              );
-            })}
-          </div>
-        )}
-
-        {installFailure && (
-          <Alert
-            tone="warning"
-            title="Setup could not finish"
-            action={failureAction}
-          >
-            <div className="space-y-1">
-              <div className="text-[11.5px] text-[var(--c-ink-2)]">
-                {installFailure.error}
-              </div>
-              <div className="text-[11px] text-[var(--c-ink-3)]">
-                {installFailure.remediation}
-              </div>
-            </div>
-          </Alert>
-        )}
-
-        {engine.busy && !anyVariantBusy && (
-          <div className="space-y-1 rounded-md border border-[var(--c-border)] p-2.5">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="inline-flex items-center gap-1.5 text-[var(--c-ink-2)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--c-accent)]" />
-                {engineLive
-                  ? `${engineLive.label} - ${engineLive.percent}%`
-                  : "Setting up this engine..."}
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-7"
-                onClick={() => onCancel(engine)}
-              >
-                Cancel
-              </Button>
-            </div>
-            <ProgressBar value={engineLive?.progress ?? 0} accent className="h-1" />
-          </div>
-        )}
-
         {needsStorageChoice && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--c-border)] p-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-y border-[var(--c-border)] py-2.5">
             <div className="min-w-0 space-y-0.5">
-              <div className="text-[11.5px] font-medium text-[var(--c-ink)]">
-                Where should models be stored?
+              <div className="text-[11px] font-medium text-[var(--c-ink-2)]">
+                Model storage folder
               </div>
-              <div className="break-all font-mono text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
+              <div className="break-all font-mono text-[11px] text-[var(--c-ink-2)]">
                 {recommendedPath || "No folder suggested yet"}
               </div>
-              {recommendedFreeLabel && (
-                <div className="text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                  {recommendedFreeLabel} free
-                </div>
-              )}
-              <div className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
-                Chosen once. The folder is locked while models are installed.
+              <div className="text-[10.5px] tabular-nums leading-relaxed text-[var(--c-ink-3)]">
+                {recommendedFreeLabel ? `${recommendedFreeLabel} free · ` : ""}
+                Chosen once, then locked while models are installed.
               </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -646,24 +481,267 @@ export function EngineDialog({
           </div>
         )}
 
-        {!engine.compatibility.compatible && (
+        {installFailure ? (
+          <Alert
+            tone="warning"
+            title="Setup could not finish"
+            action={failureAction}
+          >
+            <div className="space-y-0.5">
+              <div className="text-[11.5px] text-[var(--c-ink-2)]">
+                {installFailure.error}
+              </div>
+              <div className="text-[11px] text-[var(--c-ink-3)]">
+                {installFailure.remediation}
+              </div>
+            </div>
+          </Alert>
+        ) : !engine.compatibility.compatible ? (
           <Alert tone="warning" title="This computer cannot run this engine">
             {engine.compatibility.reasons.join(" ")}
           </Alert>
-        )}
-        {engine.compatibility.compatible &&
-          engine.compatibility.warnings.length > 0 && (
-            <p className="flex items-start gap-1.5 text-[11px] text-[var(--c-ink-3)]">
-              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-              <span>{engine.compatibility.warnings.join(" ")}</span>
-            </p>
-          )}
+        ) : null}
 
-        <section className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-              Models
-            </h3>
+        {engine.busy && (
+          <div className="space-y-1.5 border-y border-[var(--c-border)] py-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--c-ink-2)]">
+                <Loader2
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)]"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {engineLive ? engineLive.label : "Setting up this engine..."}
+                </span>
+              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                {engineLive && (
+                  <span className="tabular-nums text-[var(--c-ink-3)]">
+                    {engineLive.percent}%
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7"
+                  onClick={() => onCancel(engine)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+            <ProgressBar
+              value={engineLive?.progress ?? 0}
+              accent
+              className="h-1"
+            />
+          </div>
+        )}
+
+        <div className="divide-y divide-[var(--c-border)] overflow-hidden rounded-md border border-[var(--c-border)]">
+          {setupVariants.map((variant) => {
+            const live = findEngineActivityProgress({
+              engine,
+              activityItems,
+              variantId: variant.id,
+            });
+            const variantBusy = Boolean(
+              live || (engine.busy && engine.busy_variant === variant.id),
+            );
+            const needsLicense =
+              variant.requires_license_acceptance &&
+              !accepted.includes(variant.acceptance_key);
+            const badge = variantBadge(variant, variantBusy, needsLicense);
+            const capabilityPairs = orderedCapabilityPairs(
+              variant.capabilities,
+              variant.capability_labels,
+            );
+            const features = capabilityPairs
+              .map(([, label]) => label)
+              .filter(Boolean);
+            const size =
+              variant.size_label ||
+              (variant.size_bytes ? formatBytes(variant.size_bytes) : "");
+            const languages = (variant.languages ?? []).join(", ");
+            const meta = [size, ...features, languages]
+              .filter(Boolean)
+              .join(" · ");
+            const repairable =
+              variant.installed ||
+              variant.state === "broken" ||
+              variant.state === "update_available";
+            const canInstall =
+              engine.compatibility.compatible && !needsStorageChoice;
+            const removing = removingId === variant.id;
+            const removable = variant.installed && !variantBusy && !removing;
+
+            return (
+              <div
+                key={variant.id}
+                className="flex flex-wrap items-start justify-between gap-3 px-3 py-2.5"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[13px] font-medium text-[var(--c-ink)]">
+                      {variant.name}
+                    </span>
+                    <Badge tone={badge.tone}>{badge.label}</Badge>
+                  </div>
+                  {meta && (
+                    <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+                      {meta}
+                    </p>
+                  )}
+                  {variant.broken_reason && (
+                    <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
+                      {variant.broken_reason}
+                    </p>
+                  )}
+                  {showRoleSelector && variant.ready && capabilityPairs.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[11px] text-[var(--c-ink-3)]">
+                      <span>Use for:</span>
+                      {capabilityPairs.map(([capability, label]) => {
+                        const visual = capabilityVisual(capability, label);
+                        const assigned =
+                          engine.capability_preferences?.[capability] ===
+                          variant.id;
+                        return (
+                          <button
+                            key={capability}
+                            type="button"
+                            aria-pressed={assigned}
+                            title={
+                              assigned
+                                ? `${variant.name} handles ${visual.label}.`
+                                : `Assign ${variant.name} to ${visual.label}.`
+                            }
+                            onClick={() => {
+                              if (assigned) return;
+                              onSetCapabilityPreference?.(
+                                engine,
+                                capability,
+                                variant,
+                              );
+                            }}
+                            className={cn(
+                              "ds-focus inline-flex cursor-pointer items-center gap-1 rounded-full border border-transparent px-1.5 py-0.5 text-[10.5px] font-medium transition-colors",
+                              assigned
+                                ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                                : "text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+                            )}
+                          >
+                            {assigned && (
+                              <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                            )}
+                            {visual.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                  {variantBusy ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-7"
+                      onClick={() => onCancel(engine)}
+                    >
+                      <Square className="h-3 w-3" />
+                      Cancel
+                    </Button>
+                  ) : (
+                    <>
+                      {variant.ready && !variant.active && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-7"
+                          onClick={() => onUse(variant)}
+                        >
+                          Use
+                        </Button>
+                      )}
+                      {!variant.ready && repairable && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-7"
+                          disabled={!canInstall}
+                          onClick={() => installVariant(variant)}
+                        >
+                          <Wrench className="h-3 w-3" />
+                          Repair
+                        </Button>
+                      )}
+                      {!variant.ready && !repairable && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-7"
+                          disabled={!canInstall}
+                          onClick={() => installVariant(variant)}
+                        >
+                          Install
+                        </Button>
+                      )}
+                      {variant.installed && !variantBusy && onVerifyVariant && (
+                        <IconButton
+                          className="h-7 w-7 text-[var(--c-ink-3)]"
+                          title={`Verify ${variant.name}`}
+                          aria-label={`Verify ${variant.name}`}
+                          disabled={verifyingVariantId === variant.id}
+                          onClick={() => void onVerifyVariant(variant)}
+                        >
+                          {verifyingVariantId === variant.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                          )}
+                        </IconButton>
+                      )}
+                      {removable && (
+                        <IconButton
+                          className="h-7 w-7 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
+                          title={`Remove ${variant.name}`}
+                          aria-label={`Remove ${variant.name}`}
+                          onClick={() => void handleRemoveVariant(variant)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </IconButton>
+                      )}
+                      {variant.installed && removing && (
+                        <IconButton
+                          className="h-7 w-7 text-[var(--c-ink-3)]"
+                          title={`Removing ${variant.name}`}
+                          aria-label={`Removing ${variant.name}`}
+                          disabled
+                        >
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        </IconButton>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
+            {engine.runtime_required ? (
+              <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span className="truncate" title={runtimeStatus}>
+              {runtimeStatus}
+            </span>
+          </span>
+          <div className="flex flex-wrap items-center justify-end gap-1">
             <Button
               size="sm"
               variant="ghost"
@@ -673,255 +751,39 @@ export function EngineDialog({
               <Plus className="h-3 w-3" aria-hidden="true" />
               Add weights
             </Button>
-          </div>
-
-          <div className="space-y-2">
-            {setupVariants.map((variant) => {
-              const live = findEngineActivityProgress({
-                engine,
-                activityItems,
-                variantId: variant.id,
-              });
-              const variantBusy = Boolean(
-                live || (engine.busy && engine.busy_variant === variant.id),
-              );
-              const badge = variantBadge(variant, variantBusy);
-              const needsLicense =
-                variant.requires_license_acceptance &&
-                !accepted.includes(variant.acceptance_key);
-              const features = orderedCapabilityPairs(
-                variant.capabilities,
-                variant.capability_labels,
-              )
-                .map(([, label]) => label)
-                .filter(Boolean);
-              const size = variant.size_label || (variant.size_bytes ? formatBytes(variant.size_bytes) : "");
-              const removable = variant.installed && !variantBusy;
-              return (
-                <div
-                  key={variant.id}
-                  className="rounded-lg border border-[var(--c-border)] p-3"
+            {runtime.installed && (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7"
+                  disabled={runtimeBusy}
+                  onClick={() => onRuntimeAction(engine, "probe")}
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-medium text-[var(--c-ink)]">
-                          {variant.name}
-                        </span>
-                        <Badge tone={badge.tone}>{badge.label}</Badge>
-                        {variant.active && variant.ready && (
-                          <Badge tone="accent">Active</Badge>
-                        )}
-                        {variant.is_default && !variant.installed && (
-                          <Badge tone="accent">Recommended</Badge>
-                        )}
-                        {needsLicense && (
-                          <Badge tone="warning">License required</Badge>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--c-ink-3)]">
-                        {size && <span className="tabular-nums">{size}</span>}
-                        {variant.languages.length > 0 && (
-                          <span>{variant.languages.join(", ")}</span>
-                        )}
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-[var(--c-ink-2)]">
-                        {variant.description || variant.quality_notes}
-                      </p>
-                      {features.length > 0 && (
-                        <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
-                          {features.join(", ")}
-                        </p>
-                      )}
-                      {showCapabilityPills && variant.ready && (
-                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                          {orderedCapabilityPairs(
-                            variant.capabilities,
-                            variant.capability_labels,
-                          ).map(([capability, label]) => {
-                            const visual = capabilityVisual(capability, label);
-                            const assigned =
-                              engine.capability_preferences?.[capability] ===
-                              variant.id;
-                            const canAssign =
-                              !assigned && Boolean(onSetCapabilityPreference);
-                            const pillClass = cn(
-                              "ds-focus inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium transition-colors",
-                              assigned
-                                ? "border-transparent bg-[var(--c-active)] text-[var(--c-ink)]"
-                                : "border-[var(--c-border)] text-[var(--c-ink-3)]",
-                              canAssign &&
-                                "cursor-pointer hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
-                            );
-                            const title = assigned
-                              ? `Handles ${visual.label}.`
-                              : `Assign this model to ${visual.label}.`;
-                            if (canAssign) {
-                              return (
-                                <button
-                                  key={capability}
-                                  type="button"
-                                  className={pillClass}
-                                  title={title}
-                                  onClick={() =>
-                                    onSetCapabilityPreference?.(
-                                      engine,
-                                      capability,
-                                      variant,
-                                    )
-                                  }
-                                >
-                                  {visual.label}
-                                </button>
-                              );
-                            }
-                            return (
-                              <span
-                                key={capability}
-                                className={pillClass}
-                                title={title}
-                              >
-                                {assigned && (
-                                  <Check
-                                    className="h-2.5 w-2.5"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                {visual.label}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {variant.broken_reason && (
-                        <p className="text-[10.5px] text-[var(--c-warning)]">
-                          {variant.broken_reason}
-                        </p>
-                      )}
-                      {variantBusy && (
-                        <div className="space-y-1 pt-0.5">
-                          <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--c-ink-2)]">
-                            <Loader2 className="h-3 w-3 animate-spin text-[var(--c-accent)]" />
-                            <span className="truncate">
-                              {live
-                                ? `${live.label} - ${live.percent}%`
-                                : "Starting install..."}
-                            </span>
-                          </div>
-                          <ProgressBar
-                            value={live?.progress ?? 0}
-                            accent
-                            className="h-1"
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-                      {variantBusy ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="h-7"
-                          onClick={() => onCancel(engine)}
-                        >
-                          <Square className="h-3 w-3" />
-                          Cancel
-                        </Button>
-                      ) : (
-                        <>
-                          {!variant.ready &&
-                            (variant.installed ||
-                              variant.state === "broken" ||
-                              variant.state === "update_available") && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                className="h-7"
-                                disabled={
-                                  !engine.compatibility.compatible ||
-                                  needsStorageChoice
-                                }
-                                onClick={() => installVariant(variant)}
-                              >
-                                <Wrench className="h-3 w-3" />
-                                Repair
-                              </Button>
-                            )}
-                          {!variant.ready &&
-                            !variant.installed &&
-                            variant.state !== "broken" &&
-                            variant.state !== "update_available" && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                className="h-7"
-                                disabled={
-                                  !engine.compatibility.compatible ||
-                                  needsStorageChoice
-                                }
-                                onClick={() => installVariant(variant)}
-                              >
-                                Install
-                              </Button>
-                            )}
-                          {variant.ready &&
-                            !variant.active &&
-                            !engine.busy && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7"
-                                onClick={() => onUse(variant)}
-                              >
-                                Use
-                              </Button>
-                            )}
-                          {variant.installed && !variantBusy && onVerifyVariant && (
-                            <IconButton
-                              className="h-7 w-7 text-[var(--c-ink-3)]"
-                              title={`Verify ${variant.name}`}
-                              aria-label={`Verify ${variant.name}`}
-                              disabled={verifyingVariantId === variant.id}
-                              onClick={() => void onVerifyVariant(variant)}
-                            >
-                              {verifyingVariantId === variant.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <ShieldCheck className="h-3.5 w-3.5" />
-                              )}
-                            </IconButton>
-                          )}
-                          {removable && (
-                            <IconButton
-                              className="h-7 w-7 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
-                              title={`Remove ${variant.name}`}
-                              aria-label={`Remove ${variant.name}`}
-                              onClick={() => onRemove(variant)}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </IconButton>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                  Test
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7"
+                  disabled={runtimeBusy}
+                  onClick={() => onRuntimeAction(engine, "repair")}
+                >
+                  Repair
+                </Button>
+                <IconButton
+                  className="h-7 w-7 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
+                  title="Remove runtime"
+                  aria-label="Remove runtime"
+                  disabled={runtimeBusy}
+                  onClick={() => onRuntimeAction(engine, "remove")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </IconButton>
+              </>
+            )}
           </div>
-        </section>
-
-        <RuntimeRow
-          engine={engine}
-          runtimeBusy={runtimeBusy}
-          onRuntimeAction={onRuntimeAction}
-        />
-
-        <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
-          The isolated runtime is prepared once per engine, then the model
-          files download and are checked before the model is marked ready.
-        </p>
+        </div>
 
         <FileBrowserModal
           open={folderBrowserOpen}

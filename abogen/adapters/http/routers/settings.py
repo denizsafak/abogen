@@ -60,11 +60,22 @@ def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -
 def patch_settings(payload: SettingsPatchRequest, request: Request) -> dict:
     runtime = _get_runtime(request)
     svc = runtime.settings_service
-    _assert_settings_paths_jailed(runtime, dict(payload.values or {}))
+    values = dict(payload.values or {})
+    _assert_settings_paths_jailed(runtime, values)
     try:
-        svc.update(payload.values)
+        svc.update(values)
     except SettingsValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors) from exc
+    if "active_model_folder" in values or "model_folders" in values:
+        # A folder patched here must retarget the Hugging Face cache in this
+        # process too; otherwise an already imported huggingface_hub keeps
+        # serving the old location.
+        try:
+            from abogen.domain.model_paths import sync_hf_env_for_active_folder
+
+            sync_hf_env_for_active_folder()
+        except Exception:
+            pass
     return {"settings": svc.get_public_all()}
 
 

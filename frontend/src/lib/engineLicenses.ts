@@ -102,12 +102,13 @@ export const ENGINE_LICENSES: EngineLicenseInfo[] = [
   },
   {
     engineId: "voxcpm",
-    engineName: "VoxCPM",
+    engineName: "VoxCPM 2",
     licenseName: "Apache License 2.0",
     licenseUrl: "https://github.com/OpenBMB/VoxCPM",
     acceptanceKey: "voxcpm:apache-2.0",
     requiresAcceptance: false,
-    summary: "VoxCPM weights and code are licensed under Apache-2.0.",
+    summary:
+      "VoxCPM 2 weights and code are licensed under Apache-2.0: commercial use, modification and redistribution are allowed with attribution and retention of the license notice. No acceptance step is required.",
     restrictions: [],
   },
   {
@@ -133,11 +134,38 @@ export const ENGINE_LICENSES: EngineLicenseInfo[] = [
   {
     engineId: "index_tts",
     engineName: "IndexTTS",
+    licenseName: "Bilibili Model Use License Agreement",
+    licenseUrl: "https://github.com/index-tts/index-tts/blob/main/LICENSE",
+    acceptanceKey: "index_tts:bilibili-model-use-license",
+    requiresAcceptance: true,
+    summary:
+      "IndexTTS 2.5 weights and code are released under the Bilibili Model Use License Agreement. Review the agreement before using the engine; commercial use and redistribution follow the terms in that agreement.",
+    restrictions: [
+      "Use is limited to the rights granted in the Bilibili Model Use License Agreement.",
+      "Do not clone or impersonate any person's voice without their explicit, lawful consent.",
+      "Review the current agreement before commercial use or redistribution of generated content.",
+    ],
+  },
+  {
+    engineId: "cosyvoice",
+    engineName: "CosyVoice 3",
     licenseName: "Apache License 2.0",
-    licenseUrl: "https://github.com/index-tts/index-tts",
-    acceptanceKey: "index_tts:apache-2.0",
+    licenseUrl: "https://github.com/FunAudioLLM/CosyVoice",
+    acceptanceKey: "cosyvoice:apache-2.0",
     requiresAcceptance: false,
-    summary: "IndexTTS2 / 2.5 open-source code and weights are licensed under Apache-2.0.",
+    summary:
+      "CosyVoice 3 code and weights are licensed under Apache-2.0: commercial use, modification and redistribution are allowed with attribution and retention of the license notice. No acceptance step is required.",
+    restrictions: [],
+  },
+  {
+    engineId: "moss_tts_nano",
+    engineName: "MOSS-TTS-Nano",
+    licenseName: "Apache License 2.0",
+    licenseUrl: "https://github.com/OpenMOSS/MOSS-TTS-Nano",
+    acceptanceKey: "moss_tts_nano:apache-2.0",
+    requiresAcceptance: false,
+    summary:
+      "MOSS-TTS-Nano code and weights are licensed under Apache-2.0: commercial use, modification and redistribution are allowed with attribution and retention of the license notice. No acceptance step is required.",
     restrictions: [],
   },
   {

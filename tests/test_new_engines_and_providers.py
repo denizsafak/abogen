@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -55,6 +56,27 @@ def _make_request(voice_key: str, *, speed: float = 1.0, language: str = "en-US"
         parameters=ParameterValues(values=values),
         format=AudioFormat(mime="audio/wav", extension="wav"),
     )
+
+
+def _indextts_infer(
+    *,
+    spk_audio_prompt: str,
+    text: str,
+    output_path: str,
+    lang: str,
+    verbose: bool = False,
+    **kwargs,
+) -> str:
+    """Test double matching the real IndexTTS 2.5 infer() file contract."""
+    del spk_audio_prompt, text, verbose, kwargs
+    sf.write(
+        output_path,
+        np.ones(2400, dtype=np.float32),
+        24000,
+        format="WAV",
+        subtype="PCM_16",
+    )
+    return output_path
 
 
 def test_builtin_discovery_includes_all_optional_plugins() -> None:
@@ -183,9 +205,7 @@ def test_cloning_capable_engines_resolve_local_cloned_voice(monkeypatch, tmp_pat
         )
     )
     indextts = IndexTTSEngine(
-        runtime_factory=lambda: SimpleNamespace(
-            infer=lambda **kw: np.ones(4800, dtype=np.float32),
-        )
+        runtime_factory=lambda: SimpleNamespace(infer=_indextts_infer)
     )
     breeze = BreezeTTS2Engine(
         runtime_factory=lambda: SimpleNamespace(
@@ -574,3 +594,349 @@ def test_http_designed_voices_clone_update_provider_params_and_preview_instruct(
             assert client.delete(f"/api/voices/clones/{cid}", headers=headers).json()["deleted"] is True
     finally:
         runtime.close()
+
+
+def test_indextts_infer_writes_output_wav_and_normalizes_language(tmp_path) -> None:
+    """IndexTTS 2.5 infer() saves to output_path; audio is read back from it."""
+    from plugins.index_tts.engine import IndexTTSEngine, _language_code
+
+    calls: list[dict] = []
+    outputs: list[str] = []
+
+    def _infer(**kwargs):
+        calls.append(dict(kwargs))
+        outputs.append(kwargs["output_path"])
+        return _indextts_infer(**kwargs)
+
+    runtime = SimpleNamespace(infer=_infer)
+    engine = IndexTTSEngine(runtime_factory=lambda: runtime)
+    sample = tmp_path / "reference.wav"
+    sample.write_bytes(b"RIFF")
+
+    audio, sample_rate = engine.synthesize_with_runtime(
+        runtime,
+        text="Hello there.",
+        voice_key="default",
+        language="ja-JP",
+        speed=1.0,
+        clone_wav=sample,
+        clone_transcript="",
+        parameters={"emotion_strength": 0.7},
+    )
+
+    assert sample_rate == 24000
+    assert audio.shape == (2400,)
+    assert calls[-1]["lang"] == "ja"
+    assert calls[-1]["output_path"] == outputs[-1]
+    assert calls[-1]["emo_alpha"] == pytest.approx(0.7)
+    assert calls[-1]["verbose"] is False
+    # The temporary output file is never left behind.
+    assert not Path(outputs[-1]).exists()
+
+    assert _language_code("en-US") == "en"
+    assert _language_code("es-ES") == "es"
+    assert _language_code("ar") == "ar"
+    assert _language_code("fr-FR") == "en"
+
+
+def test_breeze_forwards_generation_kwargs_without_voice(tmp_path) -> None:
+    """A runtime without ``voice`` must not receive one."""
+    from plugins.breeze_tts_2.engine import BreezeTTS2Engine
+
+    received: list[dict] = []
+
+    def _generate(
+        *,
+        text: str,
+        instruction=None,
+        cfg_scale=1.0,
+        seed=None,
+        ref_audio=None,
+        ref_text="",
+    ):
+        received.append(
+            {
+                "text": text,
+                "instruction": instruction,
+                "cfg_scale": cfg_scale,
+                "seed": seed,
+                "ref_audio": ref_audio,
+                "ref_text": ref_text,
+            }
+        )
+        return np.ones(480, dtype=np.float32)
+
+    runtime = SimpleNamespace(sample_rate=24000, generate=_generate)
+    engine = BreezeTTS2Engine(runtime_factory=lambda: runtime)
+    sample = tmp_path / "reference.wav"
+    sample.write_bytes(b"RIFF")
+
+    audio, sample_rate = engine.synthesize_with_runtime(
+        runtime,
+        text="Welcome aboard.",
+        voice_key="default",
+        language="en-US",
+        speed=1.0,
+        clone_wav=sample,
+        clone_transcript="Reference words.",
+        parameters={"instruct": "Speak slowly.", "cfg_scale": 4, "seed": 42},
+    )
+
+    assert sample_rate == 24000
+    assert audio.shape == (480,)
+    assert received == [
+        {
+            "text": "Welcome aboard.",
+            "instruction": "Speak slowly.",
+            "cfg_scale": 4.0,
+            "seed": 42,
+            "ref_audio": str(sample),
+            "ref_text": "Reference words.",
+        }
+    ]
+    engine.dispose()
+
+
+def test_voxcpm2_generate_kwargs_for_design_and_cloning(tmp_path) -> None:
+    from plugins.voxcpm.engine import VoxCPMEngine
+
+    calls: list[dict] = []
+    runtime = SimpleNamespace(
+        tts_model=SimpleNamespace(sample_rate=48000),
+        generate=lambda **kwargs: (calls.append(dict(kwargs)) or np.ones(480, dtype=np.float32)),
+    )
+    engine = VoxCPMEngine(runtime_factory=lambda: runtime)
+    sample = tmp_path / "reference.wav"
+    sample.write_bytes(b"RIFF")
+
+    def _run(clone_wav, clone_transcript, parameters):
+        return engine.synthesize_with_runtime(
+            runtime,
+            text="Hello.",
+            voice_key="default",
+            language="en-US",
+            speed=1.0,
+            clone_wav=clone_wav,
+            clone_transcript=clone_transcript,
+            parameters=parameters,
+        )
+
+    _, sample_rate = _run(None, "", {"instruct": "Warm narrator"})
+    assert sample_rate == 48000
+    design = calls[-1]
+    assert design["text"] == "(Warm narrator)Hello."
+    assert design["reference_wav_path"] is None
+    assert design["prompt_wav_path"] is None
+    assert design["prompt_text"] is None
+    assert design["cfg_value"] == 2.0
+    assert design["inference_timesteps"] == 10
+    assert design["max_len"] == 4096
+    assert design["retry_badcase"] is False
+    assert "denoise" not in design
+
+    _run(sample, "", {"instruct": "Speak softly"})
+    controllable = calls[-1]
+    assert controllable["text"] == "(Speak softly)Hello."
+    assert controllable["reference_wav_path"] == str(sample)
+    assert controllable["prompt_wav_path"] is None
+    assert controllable["prompt_text"] is None
+
+    _run(sample, "Reference words.", {})
+    continuation = calls[-1]
+    assert continuation["text"] == "Hello."
+    assert continuation["reference_wav_path"] == str(sample)
+    assert continuation["prompt_wav_path"] == str(sample)
+    assert continuation["prompt_text"] == "Reference words."
+
+    _run(sample, "", {})
+    reference_only = calls[-1]
+    assert reference_only["reference_wav_path"] == str(sample)
+    assert reference_only["prompt_wav_path"] is None
+    assert reference_only["prompt_text"] is None
+    engine.dispose()
+
+
+def test_chatterbox_caches_prepared_conditionals(tmp_path) -> None:
+    """Encoding a reference clip once is reused for every later line."""
+    from plugins.chatterbox.engine import ChatterboxEngine
+
+    prepared: list[tuple[str, float]] = []
+    generated: list[dict] = []
+
+    class _Runtime:
+        sr = 24000
+
+        def __init__(self) -> None:
+            self.conds = None
+
+        def prepare_conditionals(self, path, exaggeration=0.5):
+            prepared.append((path, exaggeration))
+            self.conds = {"emotion": exaggeration}
+
+        def generate(self, *, text, **kwargs):
+            assert self.conds is not None, "generate needs prepared conditionals"
+            generated.append(dict(kwargs))
+            return np.ones(480, dtype=np.float32)
+
+    runtime = _Runtime()
+    engine = ChatterboxEngine(runtime_factory=lambda: runtime)
+    sample = tmp_path / "reference.wav"
+    sample.write_bytes(b"RIFF")
+
+    for line in ("First line.", "Second line."):
+        engine.synthesize_with_runtime(
+            runtime,
+            text=line,
+            voice_key="default",
+            language="en-US",
+            speed=1.0,
+            clone_wav=sample,
+            clone_transcript="Reference.",
+            parameters={"exaggeration": 0.6},
+        )
+
+    assert prepared == [(str(sample), 0.6)]
+    assert len(generated) == 2
+    assert all("audio_prompt_path" not in kwargs for kwargs in generated)
+
+    # Editing the reference invalidates the cached conditionals.
+    sample.write_bytes(b"RIFF-changed")
+    engine.synthesize_with_runtime(
+        runtime,
+        text="Third line.",
+        voice_key="default",
+        language="en-US",
+        speed=1.0,
+        clone_wav=sample,
+        clone_transcript="Reference.",
+        parameters={"exaggeration": 0.6},
+    )
+    assert len(prepared) == 2
+    engine.dispose()
+
+
+def test_chatterbox_falls_back_to_audio_prompt_for_plain_doubles(tmp_path) -> None:
+    from plugins.chatterbox.engine import ChatterboxEngine
+
+    received: list[dict] = []
+    runtime = SimpleNamespace(
+        sr=24000,
+        generate=lambda text, **kwargs: (
+            received.append({"text": text, **kwargs}) or np.ones(480, dtype=np.float32)
+        ),
+    )
+    engine = ChatterboxEngine(runtime_factory=lambda: runtime)
+    sample = tmp_path / "reference.wav"
+    sample.write_bytes(b"RIFF")
+
+    engine.synthesize_with_runtime(
+        runtime,
+        text="Hello.",
+        voice_key="default",
+        language="en-US",
+        speed=1.0,
+        clone_wav=sample,
+        clone_transcript="",
+        parameters={"exaggeration": 0.5},
+    )
+    assert received[-1]["audio_prompt_path"] == str(sample)
+    engine.dispose()
+
+
+def test_omnivoice_reads_sampling_rate_and_caps_prompt_cache() -> None:
+    from plugins.omnivoice.engine import OmniVoiceEngine
+
+    runtime = SimpleNamespace(
+        sampling_rate=48000,
+        generate=lambda **kwargs: np.ones(480, dtype=np.float32),
+    )
+    engine = OmniVoiceEngine(runtime_factory=lambda: runtime)
+
+    _, sample_rate = engine.synthesize_with_runtime(
+        runtime,
+        text="Hello.",
+        voice_key="default",
+        language="en-US",
+        speed=1.0,
+        clone_wav=None,
+        clone_transcript="",
+        parameters={},
+    )
+    assert sample_rate == 48000
+
+    create_runtime = SimpleNamespace(
+        create_voice_clone_prompt=lambda **kwargs: "prompt"
+    )
+    for index in range(20):
+        assert (
+            engine._voice_clone_prompt(
+                create_runtime, Path(f"sample-{index}.wav"), ""
+            )
+            == "prompt"
+        )
+    assert len(engine._clone_prompt_cache) == 16
+    engine.dispose()
+
+
+def test_kokoro_local_dir_moves_pretrained_model_to_device(tmp_path, monkeypatch) -> None:
+    """KModel loads on the CPU; create_engine must move it before batching."""
+    import logging
+    import sys
+    import types
+
+    from abogen.tts_plugin.host_context import HostContext
+    from abogen.tts_plugin.types import EngineConfig
+    import plugins.kokoro as kokoro_plugin
+
+    captured: dict = {}
+
+    class _FakeKModel:
+        def __init__(self, config=None, model=None) -> None:
+            self.config = config
+            self.model = model
+            self.moved: list[str] = []
+            self.eval_called = False
+
+        def to(self, device):
+            self.moved.append(str(device))
+            return self
+
+        def eval(self):
+            self.eval_called = True
+            return self
+
+    class _FakeKPipeline:
+        model = None
+
+        def __init__(self, **kwargs) -> None:
+            captured["kwargs"] = kwargs
+
+        def load_single_voice(self, voice):
+            return voice
+
+    fake_kokoro = types.ModuleType("kokoro")
+    fake_kokoro.KModel = _FakeKModel
+    fake_kokoro.KPipeline = _FakeKPipeline
+    monkeypatch.setitem(sys.modules, "kokoro", fake_kokoro)
+    monkeypatch.setattr(kokoro_plugin, "_load_kpipeline", lambda: _FakeKPipeline)
+
+    local_dir = tmp_path / "kokoro"
+    local_dir.mkdir()
+    (local_dir / "config.json").write_text("{}", encoding="utf-8")
+    (local_dir / "kokoro-v1_0.pth").write_bytes(b"weights")
+
+    context = HostContext(
+        config_dir=tmp_path,
+        logger=logging.getLogger("test"),
+        http_client=None,  # type: ignore[arg-type]
+    )
+    engine = kokoro_plugin.create_engine(
+        context, local_dir, EngineConfig(device="cuda:0")
+    )
+
+    model = captured["kwargs"]["model"]
+    assert isinstance(model, _FakeKModel)
+    assert model.moved == ["cuda:0"]
+    assert model.eval_called is True
+    assert captured["kwargs"]["device"] == "cuda:0"
+    engine.dispose()
