@@ -1175,81 +1175,119 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         design_spec=VOXCPM2_DESIGN_SPEC,
         help_text=(
             "VoxCPM 2 clones a reference voice or designs one from a written "
-            "description in 30 languages, and outputs 48 kHz audio."
+            "description in 30 languages, and outputs 48 kHz audio. It runs "
+            "through the cross-platform audio.cpp native runtime (Vulkan, "
+            "Metal or CPU), so no PyTorch install is needed."
         ),
         runtime=RuntimeManifest(
-            python="3.11",
-            torch="2.11.0",
-            packages=(
-                "voxcpm==2.0.3",
-                "kaldifst==1.9.0",
-                "mlx-audio>=0.6.10; sys_platform == 'darwin' and platform_machine == 'arm64'",
-            ),
-            pip_args=("--only-binary", "kaldifst"),
-            modules=("voxcpm", "torch", "torchaudio"),
+            native_runtime="audiocpp",
+            requires_gpu=False,
+            platforms=("linux", "windows", "darwin"),
             notes=(
-                "About 8 GB of GPU memory recommended on CUDA, ROCm or XPU; "
-                "Apple Silicon uses the MLX variant. kaldifst installs from a "
-                "wheel only."
+                "Prebuilt cross-platform audio.cpp v0.9.7 native runtime "
+                "(Vulkan/Metal/CPU). No PyTorch required."
             ),
         ),
         variants=(
             VariantManifest(
-                id="voxcpm-2",
-                name="VoxCPM 2",
-                description="Clone a reference voice or design one from a written description.",
+                id="voxcpm-2-q8",
+                name="Q8_0 (Recommended)",
+                description="Balanced 8-bit GGUF for 4-6 GB+ GPUs (Vulkan/Metal) or CPU. 48 kHz cloning and voice design.",
                 capabilities=(
                     CAPABILITY_VOICE_CLONING,
                     CAPABILITY_VOICE_DESIGN,
                 ),
-                size_bytes=5_000_000_000,
-                repo_id="openbmb/VoxCPM2",
-                revision="7936080b41163874f38610f46f438e2c0757f9fd",
+                size_bytes=2_955_002_464,
+                repo_id="NANI-Nithin/VoxCPM2-GGUF",
+                revision="1f197fa3a609b133b214c58acc9b68bc3e01df08",
+                download_patterns=("voxcpm2-Q8_0.gguf",),
+                license_name="Apache-2.0",
+                license_url="https://github.com/OpenBMB/VoxCPM",
+                license_commercial=True,
+                languages=VOXCPM_LANGUAGES,
+                sample_rate=48000,
+                min_vram_gb=4.0,
+                min_ram_gb=6.0,
+                is_default=True,
+                estimated_vram_bytes=3_200_000_000,
+                estimated_ram_bytes=4_200_000_000,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="voxcpm-2-q8",
+                recommended_anchor_seconds=15.0,
+                recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=False,
+                supports_clone_direction=True,
+                quality_notes=(
+                    "Balanced 8-bit GGUF (2.96 GB) with near-BF16 quality. "
+                    "Basic cloning needs no transcript; adding a transcript "
+                    "enables continuation cloning for higher fidelity."
+                ),
+            ),
+            VariantManifest(
+                id="voxcpm-2-q4",
+                name="Q4_K (Compact)",
+                description="Compact 4-bit GGUF for 4 GB GPUs, laptops and CPU synthesis. 48 kHz cloning and voice design.",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                ),
+                size_bytes=1_885_604_448,
+                repo_id="NANI-Nithin/VoxCPM2-GGUF",
+                revision="1f197fa3a609b133b214c58acc9b68bc3e01df08",
+                download_patterns=("voxcpm2-Q4_K.gguf",),
+                license_name="Apache-2.0",
+                license_url="https://github.com/OpenBMB/VoxCPM",
+                license_commercial=True,
+                languages=VOXCPM_LANGUAGES,
+                sample_rate=48000,
+                min_vram_gb=3.0,
+                min_ram_gb=4.0,
+                is_default=False,
+                estimated_vram_bytes=2_200_000_000,
+                estimated_ram_bytes=3_200_000_000,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="voxcpm-2-q4",
+                recommended_anchor_seconds=15.0,
+                recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=False,
+                supports_clone_direction=True,
+                quality_notes=(
+                    "Smallest 4-bit GGUF (1.89 GB) for tighter GPUs and low-memory systems."
+                ),
+            ),
+            VariantManifest(
+                id="voxcpm-2-bf16",
+                name="BF16 (Full precision)",
+                description="Full-precision BF16 GGUF for 6-8 GB+ GPUs or Apple Silicon. Maximum 48 kHz fidelity.",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                ),
+                size_bytes=4_772_290_272,
+                repo_id="NANI-Nithin/VoxCPM2-GGUF",
+                revision="1f197fa3a609b133b214c58acc9b68bc3e01df08",
+                download_patterns=("voxcpm2-BF16.gguf",),
                 license_name="Apache-2.0",
                 license_url="https://github.com/OpenBMB/VoxCPM",
                 license_commercial=True,
                 languages=VOXCPM_LANGUAGES,
                 sample_rate=48000,
                 min_vram_gb=6.0,
-                min_ram_gb=12.0,
-                is_default=True,
-                estimated_vram_bytes=5_400_000_000,
+                min_ram_gb=8.0,
+                is_default=False,
+                estimated_vram_bytes=5_100_000_000,
                 estimated_ram_bytes=6_500_000_000,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="voxcpm-2-bf16",
+                recommended_anchor_seconds=15.0,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=False,
                 supports_clone_direction=True,
                 quality_notes=(
-                    "Basic cloning needs no transcript; the optional ultimate "
-                    "clone uses a reference transcript for higher fidelity."
-                ),
-            ),
-            VariantManifest(
-                id="voxcpm-2-mlx-8bit",
-                name="VoxCPM 2 (MLX 8-bit, Apple Silicon)",
-                description="8-bit MLX quantization for Apple Silicon Macs (35% smaller, up to 2x faster, 48 kHz studio output).",
-                capabilities=(
-                    CAPABILITY_VOICE_CLONING,
-                    CAPABILITY_VOICE_DESIGN,
-                ),
-                size_bytes=3_226_000_000,
-                repo_id="mlx-community/VoxCPM2-8bit",
-                license_name="Apache-2.0",
-                license_url="https://huggingface.co/mlx-community/VoxCPM2-8bit",
-                license_commercial=True,
-                requires_license_acceptance=False,
-                languages=VOXCPM_LANGUAGES,
-                sample_rate=48000,
-                min_vram_gb=4.0,
-                min_ram_gb=6.0,
-                estimated_vram_bytes=4_000_000_000,
-                estimated_ram_bytes=4_200_000_000,
-                supports_seed=True,
-                supports_clone_direction=True,
-                platforms=("darwin",),
-                architectures=("arm64",),
-                quality_notes=(
-                    "Apple Silicon only. Runs through the MLX runtime, so it "
-                    "needs no CUDA and uses unified memory."
+                    "Unquantized BF16 GGUF (4.77 GB) for maximum fidelity on 6-8 GB+ GPUs."
                 ),
             ),
         ),

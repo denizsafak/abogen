@@ -148,9 +148,10 @@ export function ModelVoiceClonerModal({
     loadingKey,
     error: previewError,
     structuredError,
+    errorId,
     togglePreview,
     stopPreview,
-    clearError,
+    consumeError,
     retryWithCpuFallback,
   } = useVoicePreview();
 
@@ -414,19 +415,17 @@ export function ModelVoiceClonerModal({
     };
   }, [audioFile]);
 
-  // Preview failures always land in the shared toast, never in a dead control.
+  // Claim each preview error atomically with consumeError(errorId) so the
+  // underlying VoiceCatalog does not also open a second CPU prompt or toast.
   useEffect(() => {
     if (!open) return;
-    if (previewError && !structuredError) {
-      toastError("Could not preview this voice", { description: previewError });
-      clearError();
+    if (!previewError && !structuredError) return;
+    if (!consumeError(errorId)) return;
+    if (!structuredError) {
+      toastError("Could not preview this voice", { description: previewError ?? undefined });
+      return;
     }
-  }, [open, previewError, structuredError, toastError, clearError]);
-
-  useEffect(() => {
-    if (!open || !structuredError) return;
     const failure = structuredError;
-    clearError();
     if (failure.code === "gpu_fallback_required") {
       // Same confirmation as the catalog and designer: ask once, then retry.
       const fallback = extractGpuFallback(failure);
@@ -438,7 +437,16 @@ export function ModelVoiceClonerModal({
       return;
     }
     toastError("Could not preview this voice", { description: failure.message });
-  }, [open, structuredError, clearError, toastError, retryWithCpuFallback, confirm]);
+  }, [
+    open,
+    previewError,
+    structuredError,
+    errorId,
+    consumeError,
+    toastError,
+    retryWithCpuFallback,
+    confirm,
+  ]);
 
   const startRecording = async () => {
     setFormError(null);

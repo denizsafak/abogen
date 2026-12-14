@@ -1332,35 +1332,31 @@ def test_voxcpm2_generate_kwargs_for_design_and_cloning(tmp_path) -> None:
     _, sample_rate = _run(None, "", {"instruct": "Warm narrator"})
     assert sample_rate == 48000
     design = calls[-1]
-    assert design["text"] == "(Warm narrator)Hello."
-    assert design["reference_wav_path"] is None
-    assert design["prompt_wav_path"] is None
-    assert design["prompt_text"] is None
-    assert design["cfg_value"] == 2.0
-    assert design["inference_timesteps"] == 10
-    assert design["max_len"] == 4096
-    assert design["retry_badcase"] is False
-    assert "denoise" not in design
+    assert design["text"] == "Hello."
+    assert design["instruct"] == "Warm narrator"
+    assert design["ref_audio"] is None
+    assert design["ref_text"] == ""
+    assert design["max_tokens"] == 4096
 
     _run(sample, "", {"instruct": "Speak softly"})
     controllable = calls[-1]
-    assert controllable["text"] == "(Speak softly)Hello."
-    assert controllable["reference_wav_path"] == str(sample)
-    assert controllable["prompt_wav_path"] is None
-    assert controllable["prompt_text"] is None
+    assert controllable["text"] == "Hello."
+    assert controllable["instruct"] == "Speak softly"
+    assert controllable["ref_audio"] == sample
+    assert controllable["ref_text"] == ""
 
     _run(sample, "Reference words.", {})
     continuation = calls[-1]
     assert continuation["text"] == "Hello."
-    assert continuation["reference_wav_path"] == str(sample)
-    assert continuation["prompt_wav_path"] == str(sample)
-    assert continuation["prompt_text"] == "Reference words."
+    assert continuation["instruct"] == ""
+    assert continuation["ref_audio"] == sample
+    assert continuation["ref_text"] == "Reference words."
 
     _run(sample, "", {})
     reference_only = calls[-1]
-    assert reference_only["reference_wav_path"] == str(sample)
-    assert reference_only["prompt_wav_path"] is None
-    assert reference_only["prompt_text"] is None
+    assert reference_only["ref_audio"] == sample
+    assert reference_only["ref_text"] == ""
+    assert reference_only["instruct"] == ""
     engine.dispose()
 
 

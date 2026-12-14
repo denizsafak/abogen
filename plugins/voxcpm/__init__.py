@@ -78,7 +78,7 @@ PLUGIN_MANIFEST = PluginManifest(
 )
 
 MODEL_REQUIREMENTS: list[ModelManifest] = [
-    ModelManifest(id="voxcpm-2", name="VoxCPM 2", size="4.0GB"),
+    ModelManifest(id="voxcpm-2-q8", name="VoxCPM 2 Q8_0 (Recommended)", size="2.96GB"),
 ]
 
 
@@ -91,7 +91,7 @@ def create_engine(
     del context
     target = str(config.model or "").strip() if model_path is None else ""
     return VoxCPMEngine(
-        model_id=target or "openbmb/VoxCPM2",
+        model_id=target or "NANI-Nithin/VoxCPM2-GGUF",
         model_path=model_path,
         device=config.device,
     )

@@ -268,162 +268,94 @@ def test_apply_seed_never_hands_a_cpu_generator_to_mps(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_voxcpm_mlx_variant_manifest() -> None:
+def test_voxcpm_gguf_variants_manifest() -> None:
     from abogen.domain.engine_manifest import ENGINE_BY_ID, get_variant
 
-    found = get_variant("voxcpm-2-mlx-8bit")
+    voxcpm = ENGINE_BY_ID["voxcpm"]
+    assert voxcpm.runtime.native_runtime == "audiocpp"
+    assert voxcpm.runtime.requires_gpu is False
+    assert set(voxcpm.runtime.platforms) == {"linux", "windows", "darwin"}
+    assert [item.id for item in voxcpm.variants] == [
+        "voxcpm-2-q8",
+        "voxcpm-2-q4",
+        "voxcpm-2-bf16",
+    ]
+    assert [item.id for item in voxcpm.variants if item.is_default] == ["voxcpm-2-q8"]
+
+    found = get_variant("voxcpm-2-q8")
     assert found is not None
     engine, variant = found
     assert engine.id == "voxcpm"
-    assert variant.name == "VoxCPM 2 (MLX 8-bit, Apple Silicon)"
-    assert variant.repo_id == "mlx-community/VoxCPM2-8bit"
-    assert variant.platforms == ("darwin",)
-    assert variant.architectures == ("arm64",)
+    assert variant.name == "Q8_0 (Recommended)"
+    assert variant.repo_id == "NANI-Nithin/VoxCPM2-GGUF"
+    assert variant.download_patterns == ("voxcpm2-Q8_0.gguf",)
     assert variant.license_name == "Apache-2.0"
     assert variant.requires_license_acceptance is False
-    assert variant.is_default is False
     assert variant.sample_rate == 48000
-    assert variant.size_bytes == 3_226_000_000
     assert variant.supports_clone_direction is True
     assert variant.supports_seed is True
+    assert variant.clone_requires_transcript is False
     assert "voice_cloning" in variant.capabilities
     assert "voice_design" in variant.capabilities
 
-    data = variant.to_dict()
-    assert data["platforms"] == ["darwin"]
-    assert data["architectures"] == ["arm64"]
 
-    # The base weights stay the default, and the MLX runtime package installs
-    # only on Apple Silicon macOS.
-    voxcpm = ENGINE_BY_ID["voxcpm"]
-    assert [item.id for item in voxcpm.variants if item.is_default] == ["voxcpm-2"]
-    markers = [p for p in voxcpm.runtime.packages if p.startswith("mlx-audio")]
-    assert markers == [
-        "mlx-audio>=0.6.10; sys_platform == 'darwin' and platform_machine == 'arm64'"
-    ]
+def test_voxcpm_audiocpp_payload_modes(tmp_path) -> None:
+    from plugins.voxcpm.engine import VoxCPMAudioCppRuntime
 
-
-def _install_fake_mlx_audio(monkeypatch, calls: list[dict]):
-    class _Model:
-        sample_rate = 48000
-
-        def generate(self, **kwargs):
-            calls.append(dict(kwargs))
-            return SimpleNamespace(
-                audio=np.linspace(-0.5, 0.5, 480, dtype=np.float32),
-                sample_rate=48000,
-            )
-
-    def load_model(path: str):
-        calls.append({"path": path})
-        return _Model()
-
-    module = types.ModuleType("mlx_audio")
-    tts_module = types.ModuleType("mlx_audio.tts")
-    utils_module = types.ModuleType("mlx_audio.tts.utils")
-    tts_module.load_model = load_model  # type: ignore[attr-defined]
-    utils_module.load_model = load_model  # type: ignore[attr-defined]
-    module.tts = tts_module  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "mlx_audio", module)
-    monkeypatch.setitem(sys.modules, "mlx_audio.tts", tts_module)
-    monkeypatch.setitem(sys.modules, "mlx_audio.tts.utils", utils_module)
-
-
-def _apple_silicon(monkeypatch, engine_module) -> None:
-    monkeypatch.setattr(engine_module.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(engine_module.platform, "machine", lambda: "arm64")
-
-
-def test_mlx_runtime_synthesizes_with_mocked_mlx_audio(tmp_path, monkeypatch) -> None:
-    from plugins.voxcpm import engine as vox
-
-    calls: list[dict] = []
-    _install_fake_mlx_audio(monkeypatch, calls)
-    _apple_silicon(monkeypatch, vox)
-
-    model_path = tmp_path / "mlx-community--VoxCPM2-8bit"
-    model_path.mkdir()
-    runtime = vox._MlxVoxCPMRuntime(model_path)
+    gguf = tmp_path / "voxcpm2-Q8_0.gguf"
+    gguf.write_bytes(b"GGUF")
+    runtime = VoxCPMAudioCppRuntime(gguf, device="cpu", autostart=False)
+    assert runtime.family == "voxcpm2"
+    assert runtime.engine_id == "voxcpm"
     assert runtime.sample_rate == 48000
-    assert calls[0] == {"path": str(model_path)}
 
-    reference = tmp_path / "reference.wav"
-    reference.write_bytes(b"RIFF")
-
-    engine = vox.VoxCPMEngine(runtime_factory=lambda: runtime)
-    try:
-        audio, sample_rate = engine.synthesize_with_runtime(
-            runtime,
-            text="Hello.",
-            voice_key="default",
-            language="en-US",
-            speed=1.0,
-            clone_wav=reference,
-            clone_transcript="Reference words.",
-            parameters={
-                "cfg_value": 3.0,
-                "inference_timesteps": 12,
-                "seed": 7,
-            },
-        )
-    finally:
-        engine.dispose()
-
-    assert sample_rate == 48000
-    assert audio.dtype == np.float32
-    assert audio.ndim == 1
-    assert audio.size == 480
-    call = calls[-1]
-    assert call["text"] == "Hello."
-    assert call["ref_audio"] == str(reference)
-    assert call["ref_text"] == "Reference words."
-    assert call["cfg_value"] == 3.0
-    assert call["inference_timesteps"] == 12
-
-
-def test_mlx_checkpoint_detected_from_quantized_config(tmp_path, monkeypatch) -> None:
-    from plugins.voxcpm import engine as vox
-
-    calls: list[dict] = []
-    _install_fake_mlx_audio(monkeypatch, calls)
-    _apple_silicon(monkeypatch, vox)
-
-    weights = tmp_path / "VoxCPM2-8bit"
-    weights.mkdir()
-    (weights / "config.json").write_text('{"quantization": {"group_size": 64}}')
-
-    runtime = vox._default_runtime_factory(
-        "mlx-community/VoxCPM2-8bit", weights, "mps"
+    # 1. Voice design
+    design_payload = runtime._build_speech_payload(
+        text="Hello world.",
+        instruct="warm calm narrator",
+        guidance_scale=2.2,
+        num_inference_steps=12,
+        seed=42,
     )
-    assert isinstance(runtime, vox._MlxVoxCPMRuntime)
-    assert calls[0] == {"path": str(weights)}
+    assert design_payload["input"] == "(warm calm narrator)Hello world."
+    assert "voice_ref" not in design_payload
+    assert design_payload["guidance_scale"] == pytest.approx(2.2)
+    assert design_payload["num_inference_steps"] == 12
+    assert design_payload["seed"] == 42
+    assert design_payload["retry_badcase"] is False
 
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(b"RIFF")
 
-def test_mlx_checkpoint_refuses_non_apple_silicon(tmp_path, monkeypatch) -> None:
-    from abogen.tts_plugin.errors import ModelLoadError
-    from plugins.voxcpm import engine as vox
-
-    monkeypatch.setattr(vox.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(vox.platform, "machine", lambda: "x86_64")
-    weights = tmp_path / "mlx-community--VoxCPM2-8bit"
-    weights.mkdir()
-
-    with pytest.raises(ModelLoadError):
-        vox._MlxVoxCPMRuntime(weights)
-
-
-def test_mlx_audio_output_is_mono_float32() -> None:
-    from plugins.voxcpm.engine import _extract_mlx_result
-
-    stereo = SimpleNamespace(
-        audio=[[0.5, 0.5, 0.5], [0.1, 0.1, 0.1]],
-        sample_rate=48000,
+    # 2. Continuation / ultimate cloning (transcript, no direction)
+    cont_payload = runtime._build_speech_payload(
+        text="Clone line.",
+        ref_audio=ref,
+        ref_text="Spoken reference text.",
     )
-    audio, rate = _extract_mlx_result(stereo)
-    assert rate == 48000
-    assert audio.shape == (3,)
-    assert audio.dtype == np.float32
-    assert audio[0] == pytest.approx(0.3, abs=1e-6)
+    assert cont_payload["input"] == "Clone line."
+    assert cont_payload["voice_ref"]["type"] == "path"
+    assert cont_payload["reference_text"] == "Spoken reference text."
+    assert cont_payload["ultimate_clone"] is True
+
+    # 3. Controllable cloning (direction overrides continuation mode)
+    ctrl_payload = runtime._build_speech_payload(
+        text="Clone line.",
+        ref_audio=ref,
+        ref_text="Spoken reference text.",
+        instruct="excited",
+    )
+    assert ctrl_payload["input"] == "(excited)Clone line."
+    assert ctrl_payload["voice_ref"]["type"] == "path"
+    assert "reference_text" not in ctrl_payload
+    assert "ultimate_clone" not in ctrl_payload
+
+    # 4. Reference-only timbre cloning (no transcript, no direction)
+    ref_only = runtime._build_speech_payload(text="Clone line.", ref_audio=ref)
+    assert ref_only["input"] == "Clone line."
+    assert ref_only["voice_ref"]["type"] == "path"
+    assert "reference_text" not in ref_only
+    assert "ultimate_clone" not in ref_only
 
 
 # ---------------------------------------------------------------------------

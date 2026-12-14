@@ -767,6 +767,47 @@ class ModelResidencyManager:
         )
         return True
 
+    def _admit_tight_cpu_locked(
+        self,
+        *,
+        engine_id: str,
+        variant_id: str,
+        device: str,
+        needed: int,
+        reading: MemorySnapshot,
+    ) -> bool:
+        """Admit a CPU load on an otherwise idle CPU when OS memory can back it."""
+        if _is_gpu_device(device):
+            return False
+        if self._device_entries_locked(device):
+            return False
+        if needed <= 0 or int(reading.ram_total_bytes) <= 0:
+            return True
+        if needed > int(reading.ram_total_bytes):
+            return False
+        free = int(reading.ram_free_bytes)
+        floor = min(2 * 1024**3, max(GPU_SAFETY_MARGIN_BYTES, needed // 2))
+        if free < floor:
+            return False
+        _log.warning(
+            "Admitting %s/%s on %s with tight RAM (%.1f GB free vs %.1f GB est.)",
+            engine_id,
+            variant_id,
+            device,
+            self._gb(free),
+            self._gb(needed),
+        )
+        return True
+
+    def _evict_any_idle_locked(self, preferred_device: str) -> bool:
+        """Evict an idle entry on ``preferred_device`` first, else any idle entry."""
+        if self._evict_idle_locked(preferred_device):
+            return True
+        for entry in list(self._entries.values()):
+            if entry.active_leases <= 0:
+                self._dispose_entry_locked(entry)
+                return True
+        return False
     def _device_entries_locked(self, device: str) -> List[LoadedModelEntry]:
         family = _device_family(device)
         return [
@@ -1250,7 +1291,7 @@ class ModelResidencyManager:
             if not limit_blocked and self._fits_locked(device, needed, reading):
                 return True
 
-            if self._evict_idle_locked(device):
+            if self._evict_any_idle_locked(device):
                 continue
 
             if rank <= PRIORITY_RANKS["warmup"]:
@@ -1258,6 +1299,14 @@ class ModelResidencyManager:
 
             busy = self._busy_entries_locked(device)
             if not busy:
+                if not limit_blocked and self._admit_tight_cpu_locked(
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                    device=device,
+                    needed=needed,
+                    reading=reading,
+                ):
+                    return True
                 raise self._cpu_oom_error(
                     engine_id=engine_id,
                     variant_id=variant_id,
@@ -1290,6 +1339,18 @@ class ModelResidencyManager:
             self._condition.wait(timeout=max(0.01, min(busy_deadline - now, 0.2)))
 
     # -- loading --------------------------------------------------------
+
+    #: Engines whose loaded pipeline/G2P is bound to the load-time language
+    #: and therefore must reload when a request arrives in another language.
+    #: All other engines are multilingual and accept the language per call.
+    _LANGUAGE_BOUND_ENGINES: frozenset[str] = frozenset({"kokoro", "supertonic"})
+
+    @classmethod
+    def _engine_needs_language_reload(cls, engine_id: str, engine: Any) -> bool:
+        """True only when ``engine_id`` binds its G2P/pipeline to load language."""
+        if (engine_id or "").strip().lower() not in cls._LANGUAGE_BOUND_ENGINES:
+            return False
+        return cls._engine_accepts_language(engine)
 
     @staticmethod
     def _engine_accepts_language(engine: Any) -> bool:
@@ -1327,7 +1388,7 @@ class ModelResidencyManager:
         else:
             ensure_loaded(variant_id, path, capability)
 
-    def _ensure_entry_language_locked(
+    def _ensure_entry_language_unlocked(
         self,
         entry: LoadedModelEntry,
         *,
@@ -1335,33 +1396,51 @@ class ModelResidencyManager:
         capability: str,
         language: str,
     ) -> None:
-        """Reload a warm engine whose G2P was built for another language.
+        """Reload a warm language-bound engine outside ``self._condition``.
 
-        Kokoro and Supertonic derive their grapheme-to-phoneme rules from the
-        load language, so an English warm worker must never answer a Spanish
-        request. Lock held so a second caller cannot race the reload.
+        Only Kokoro and Supertonic derive their grapheme-to-phoneme rules from
+        the load language; multilingual engines (VoxCPM, Qwen3-TTS, Breeze,
+        CosyVoice, etc.) accept language per synthesis call and stay warm.
+
+        Running the reload outside ``self._condition`` prevents a slow reload
+        from blocking ``status()`` / ``/api/models/memory`` polls and starving
+        browser HTTP connections.
         """
         if not language:
             return
-        engine = entry.engine
-        if engine is None:
-            return
-        if entry.language == language:
-            return
-        if not self._engine_accepts_language(engine):
-            entry.language = language
-            return
+        with self._condition:
+            engine = entry.engine
+            if engine is None:
+                return
+            if entry.language == language:
+                return
+            if not self._engine_needs_language_reload(entry.engine_id, engine):
+                entry.language = language
+                return
+            prev_language = entry.language or "unknown"
+            entry.state = "loading"
+            entry.loading_since = time.monotonic()
         _log.info(
             "Reloading %s/%s for language %s (was %s)",
             entry.engine_id,
             entry.variant_id,
             language,
-            entry.language or "unknown",
+            prev_language,
         )
-        self._ensure_loaded_engine(
-            engine, entry.variant_id, model_path, capability, language
-        )
-        entry.language = language
+        try:
+            self._ensure_loaded_engine(
+                engine, entry.variant_id, model_path, capability, language
+            )
+        except BaseException:
+            with self._condition:
+                entry.state = "loaded"
+                self._condition.notify_all()
+            raise
+        with self._condition:
+            entry.language = language
+            entry.state = "loaded"
+            entry.load_error = None
+            self._condition.notify_all()
 
     def _load_engine(
         self,
@@ -1476,6 +1555,7 @@ class ModelResidencyManager:
         rank = PRIORITY_RANKS.get(priority, PRIORITY_RANKS["preview"])
         key = (engine_id, variant_id, device)
 
+        warm_entry: Optional[LoadedModelEntry] = None
         with self._condition:
             if self._closed:
                 raise EngineError("The model residency manager is closed.")
@@ -1485,20 +1565,21 @@ class ModelResidencyManager:
                 existing.active_leases += 1
                 existing.priority = max(existing.priority, rank)
                 existing.last_used_at = self._clock()
-                # Kokoro/Supertonic build their G2P for the load language, so a
-                # warm English worker must never answer a Spanish request.
-                try:
-                    self._ensure_entry_language_locked(
-                        existing,
-                        model_path=model_path,
-                        capability=capability,
-                        language=language,
-                    )
-                except BaseException:
-                    existing.active_leases = max(0, existing.active_leases - 1)
+                warm_entry = existing
+        if warm_entry is not None:
+            try:
+                self._ensure_entry_language_unlocked(
+                    warm_entry,
+                    model_path=model_path,
+                    capability=capability,
+                    language=language,
+                )
+            except BaseException:
+                with self._condition:
+                    warm_entry.active_leases = max(0, warm_entry.active_leases - 1)
                     self._condition.notify_all()
-                    raise
-                return existing
+                raise
+            return warm_entry
 
         variant = get_variant(variant_id) if variant_id else None
         variant_name = variant[1].name if variant is not None else variant_id
@@ -1507,104 +1588,123 @@ class ModelResidencyManager:
             estimated = int(variant[1].required_memory_bytes(device))
         path = Path(str(model_path)) if model_path else Path("")
 
-        with self._condition:
-            if self._closed:
-                raise EngineError("The model residency manager is closed.")
-            self._prune_stale_entries_locked()
-            existing = self._entries.get(key)
-            if existing is not None:
-                existing.active_leases += 1
-                existing.priority = max(existing.priority, rank)
-                existing.last_used_at = self._clock()
-                if existing.state == "loaded" and existing.engine is not None:
-                    return existing
-                # Someone else is already loading these weights: wait for it.
-                # A real caller timeout (>= 5 s) is a UI budget, not a load
-                # budget, so it waits the longer loading budget instead.
-                # Wall-clock wait, so time.monotonic() (not self._clock()).
-                requested_timeout = float(timeout)
-                wait_budget = _loading_wait_budget(requested_timeout)
-                deadline = time.monotonic() + max(0.0, wait_budget)
-                try:
-                    while existing.state == "loading" and time.monotonic() < deadline:
-                        if _cancel_requested(cancel_event):
-                            break
-                        if existing.load_error is not None:
-                            break
-                        if self._entry_is_stale(existing):
-                            # The loading worker died: prune it now instead of
-                            # sitting here until the full timeout expires.
-                            self._prune_stale_entries_locked()
-                            break
-                        self._condition.wait(timeout=0.05)
+        while True:
+            waited_entry: Optional[LoadedModelEntry] = None
+            with self._condition:
+                if self._closed:
+                    raise EngineError("The model residency manager is closed.")
+                self._prune_stale_entries_locked()
+                existing = self._entries.get(key)
+                if existing is not None:
+                    existing.active_leases += 1
+                    existing.priority = max(existing.priority, rank)
+                    existing.last_used_at = self._clock()
                     if existing.state == "loaded" and existing.engine is not None:
-                        # The loader may have finished for another language;
-                        # switch the warm worker before handing out the lease.
-                        self._ensure_entry_language_locked(
-                            existing,
-                            model_path=model_path,
-                            capability=capability,
-                            language=language,
+                        waited_entry = existing
+                    else:
+                        # Someone else is already loading these weights: wait for it.
+                        # A real caller timeout (>= 5 s) is a UI budget, not a load
+                        # budget, so it waits the longer loading budget instead.
+                        # Wall-clock wait, so time.monotonic() (not self._clock()).
+                        requested_timeout = float(timeout)
+                        wait_budget = _loading_wait_budget(requested_timeout)
+                        deadline = time.monotonic() + max(0.0, wait_budget)
+                        try:
+                            while existing.state == "loading" and time.monotonic() < deadline:
+                                if _cancel_requested(cancel_event):
+                                    break
+                                if existing.load_error is not None:
+                                    break
+                                if self._entry_is_stale(existing):
+                                    # The loading worker died: prune it now instead of
+                                    # sitting here until the full timeout expires.
+                                    self._prune_stale_entries_locked()
+                                    break
+                                self._condition.wait(timeout=0.05)
+                            if existing.state == "loaded" and existing.engine is not None:
+                                waited_entry = existing
+                        except BaseException:
+                            existing.active_leases = max(0, existing.active_leases - 1)
+                            self._condition.notify_all()
+                            raise
+                    if waited_entry is None:
+                        existing.active_leases = max(0, existing.active_leases - 1)
+                        self._condition.notify_all()
+                        if existing.load_error is not None:
+                            # The load failed while we waited: surface the real cause
+                            # (OOM, CUDA error, missing weights) to this caller too.
+                            raise existing.load_error
+                        if priority == "warmup" and existing.state == "loading":
+                            # Another caller is already warming these exact weights;
+                            # bow out quietly instead of logging a false warning.
+                            return None
+                        _log.warning(
+                            "Model %s/%s on %s did not finish loading (state=%s); try again.",
+                            engine_id,
+                            variant_id,
+                            device,
+                            existing.state,
                         )
-                        return existing
+                        raise EngineError(
+                            f"{variant_name or variant_id} did not finish loading. Try again."
+                        )
+                else:
+                    # No existing entry: reserve a new loading slot atomically
+                    # while still holding self._condition.
+                    measured = self._measured_vram.get((engine_id, variant_id))
+                    if measured:
+                        # A real measurement from an earlier successful GPU load is
+                        # more accurate than the static manifest estimate.
+                        estimated = int(measured)
+                    ready = self._make_room_locked(
+                        engine_id=engine_id,
+                        variant_id=variant_id,
+                        variant_name=variant_name,
+                        device=device,
+                        needed=estimated,
+                        priority=priority,
+                        timeout=timeout,
+                        cancel_event=cancel_event,
+                    )
+                    if not ready:
+                        # Warm-up on a tight device: never wait, never raise.
+                        return None
+                    entry = LoadedModelEntry(
+                        key=key,
+                        engine_id=engine_id,
+                        variant_id=variant_id,
+                        variant_name=variant_name,
+                        device=device,
+                        estimated_bytes=estimated,
+                        loaded_at=self._clock(),
+                        last_used_at=self._clock(),
+                        active_leases=1,
+                        priority=rank,
+                        state="loading",
+                        loading_since=time.monotonic(),
+                    )
+                    self._entries[key] = entry
+                    try:
+                        before = self.snapshot(fresh=True)
+                    except BaseException:
+                        self._dispose_entry_locked(entry)
+                        self._condition.notify_all()
+                        raise
+                    break
+            if waited_entry is not None:
+                try:
+                    self._ensure_entry_language_unlocked(
+                        waited_entry,
+                        model_path=model_path,
+                        capability=capability,
+                        language=language,
+                    )
                 except BaseException:
-                    existing.active_leases = max(0, existing.active_leases - 1)
+                    with self._condition:
+                        waited_entry.active_leases = max(0, waited_entry.active_leases - 1)
+                        self._condition.notify_all()
                     raise
-                existing.active_leases = max(0, existing.active_leases - 1)
-                if existing.load_error is not None:
-                    # The load failed while we waited: surface the real cause
-                    # (OOM, CUDA error, missing weights) to this caller too.
-                    raise existing.load_error
-                _log.warning(
-                    "Model %s/%s on %s did not finish loading (state=%s); try again.",
-                    engine_id,
-                    variant_id,
-                    device,
-                    existing.state,
-                )
-                raise EngineError(
-                    f"{variant_name or variant_id} did not finish loading. Try again."
-                )
-
-            measured = self._measured_vram.get((engine_id, variant_id))
-            if measured:
-                # A real measurement from an earlier successful GPU load is
-                # more accurate than the static manifest estimate.
-                estimated = int(measured)
-            ready = self._make_room_locked(
-                engine_id=engine_id,
-                variant_id=variant_id,
-                variant_name=variant_name,
-                device=device,
-                needed=estimated,
-                priority=priority,
-                timeout=timeout,
-                cancel_event=cancel_event,
-            )
-            if not ready:
-                # Warm-up on a tight device: never wait, never raise.
-                return None
-            entry = LoadedModelEntry(
-                key=key,
-                engine_id=engine_id,
-                variant_id=variant_id,
-                variant_name=variant_name,
-                device=device,
-                estimated_bytes=estimated,
-                loaded_at=self._clock(),
-                last_used_at=self._clock(),
-                active_leases=1,
-                priority=rank,
-                state="loading",
-                loading_since=time.monotonic(),
-            )
-            self._entries[key] = entry
-            try:
-                before = self.snapshot(fresh=True)
-            except BaseException:
-                self._dispose_entry_locked(entry)
-                self._condition.notify_all()
-                raise
+                return waited_entry
 
         try:
             try:

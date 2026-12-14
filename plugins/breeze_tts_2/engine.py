@@ -120,24 +120,24 @@ def _search_server_binary(root: Path) -> Optional[Path]:
     return None
 
 
-def _runtime_dir_binary() -> Optional[Path]:
-    """Look for the server inside the installed ``breeze_tts_2`` runtime."""
+def _runtime_dir_binary(engine_id: str = BREEZE_ENGINE_ID) -> Optional[Path]:
+    """Look for the server inside the installed ``engine_id`` runtime."""
     try:
         from abogen.application.engines.runtime_manager import RuntimeManager
     except Exception:
         return None
     try:
         manager = RuntimeManager()
-        status = manager.status(BREEZE_ENGINE_ID)
+        status = manager.status(engine_id)
         if not getattr(status, "installed", False):
             return None
         roots: List[Path] = []
         locate = getattr(manager, "locate_runtime_dir", None)
         if callable(locate):
-            located = locate(BREEZE_ENGINE_ID)
+            located = locate(engine_id)
             if located is not None:
                 roots.append(Path(located))
-        roots.append(Path(manager.runtime_dir(BREEZE_ENGINE_ID)))
+        roots.append(Path(manager.runtime_dir(engine_id)))
     except Exception:
         return None
     for root in roots:
@@ -147,7 +147,7 @@ def _runtime_dir_binary() -> Optional[Path]:
     return None
 
 
-def _find_installed_binary() -> Optional[str]:
+def _find_installed_binary(engine_id: str = BREEZE_ENGINE_ID) -> Optional[str]:
     """Return the installed ``audiocpp_server`` path, or None.
 
     The native runtime module is asked first (it knows the exact bundle
@@ -158,8 +158,8 @@ def _find_installed_binary() -> Optional[str]:
     finder = getattr(module, "find_installed_audiocpp_binary", None)
     if callable(finder):
         for args, kwargs in (
-            ((BREEZE_ENGINE_ID,), {}),
-            ((), {"engine_id": BREEZE_ENGINE_ID}),
+            ((engine_id,), {}),
+            ((), {"engine_id": engine_id}),
             ((), {}),
         ):
             try:
@@ -173,7 +173,7 @@ def _find_installed_binary() -> Optional[str]:
                 if path.is_file():
                     return str(path)
             break
-    located = _runtime_dir_binary()
+    located = _runtime_dir_binary(engine_id)
     if located is not None:
         return str(located)
     for name in BREEZE_SERVER_NAMES:
@@ -440,19 +440,24 @@ class AudioCppServerRuntime:
         startup_timeout: float = BREEZE_STARTUP_TIMEOUT,
         autostart: bool = True,
         logger: Optional[logging.Logger] = None,
+        family: str = "breeze_tts",
+        engine_id: str = BREEZE_ENGINE_ID,
+        sample_rate: int = BREEZE_SAMPLE_RATE,
     ) -> None:
         self.model_path = Path(str(model_path)).expanduser().absolute()
         self.device = _as_text(device).lower() or "cpu"
+        self.family = _as_text(family) or "breeze_tts"
+        self.engine_id = _as_text(engine_id) or BREEZE_ENGINE_ID
         self.server_bin: Optional[Path] = (
             Path(str(server_bin)).expanduser() if server_bin else None
         )
-        self.model_id = f"breeze-tts-2-{secrets.token_hex(8)}"
+        self.model_id = f"{self.family}-{secrets.token_hex(8)}"
         self.host = "127.0.0.1"
         self.port = 0
         self.backend = "cpu"
         self.device_index = 0
         self.backend_label = "CPU"
-        self.sample_rate = BREEZE_SAMPLE_RATE
+        self.sample_rate = int(sample_rate or BREEZE_SAMPLE_RATE)
         self._cpu_threads = cpu_threads
         self._startup_timeout = max(1.0, float(startup_timeout))
         self._request_timeout = 600.0
@@ -542,10 +547,10 @@ class AudioCppServerRuntime:
             if path.is_file():
                 return path
             raise ModelLoadError(f"audio.cpp server binary is missing: {path}")
-        found = _find_installed_binary()
+        found = _find_installed_binary(self.engine_id)
         if not found:
             raise ModelNotFoundError(
-                "The audio.cpp server is not installed. Install the Breeze-TTS-2 "
+                f"The audio.cpp server is not installed. Install the {self.engine_id} "
                 "native runtime from Models."
             )
         return Path(found)
@@ -597,7 +602,7 @@ class AudioCppServerRuntime:
             "models": [
                 {
                     "id": self.model_id,
-                    "family": "breeze_tts",
+                    "family": self.family,
                     "path": str(self.model_path),
                     "task": "tts",
                     "mode": "offline",
@@ -619,8 +624,9 @@ class AudioCppServerRuntime:
     def _spawn(self, server_bin: Path) -> None:
         command = [str(server_bin), "--config", str(self._config_path)]
         self._log.info(
-            "[model:breeze_tts_2] Launching audio.cpp server "
+            "[model:%s] Launching audio.cpp server "
             "(backend=%s, port=%s, device=%s)",
+            self.engine_id,
             self.backend,
             self.port,
             self.device_index,
@@ -658,8 +664,9 @@ class AudioCppServerRuntime:
         )
         self._reader.start()
         self._log.info(
-            "[model:breeze_tts_2 pid=%s] Started audio.cpp server "
+            "[model:%s pid=%s] Started audio.cpp server "
             "(backend=%s, port=%s)",
+            self.engine_id,
             proc.pid,
             self.backend,
             self.port,
@@ -680,7 +687,7 @@ class AudioCppServerRuntime:
                     continue
                 self._lines.append(line)
                 try:
-                    self._log.info("[model:breeze_tts_2] %s", line)
+                    self._log.info("[model:%s] %s", self.engine_id, line)
                 except Exception:
                     pass
         except Exception:

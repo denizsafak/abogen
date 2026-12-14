@@ -483,19 +483,21 @@ export function AppShell({
           />
           <ul className="space-y-1">
             {loadedModels.map((model) => {
-              const key = `${model.engine_id}:${model.variant_id}`;
+              const key = `${model.engine_id}:${model.variant_id}:${model.device || "gpu"}`;
+              const isCpu = String(model.device || "").toLowerCase().startsWith("cpu");
+              const label = isCpu ? `${model.variant_name} (CPU)` : model.variant_name;
               return (
                 <li key={key} className="flex items-center justify-between gap-2">
                   <span
                     className="min-w-0 truncate text-[11px] text-[var(--c-ink-2)]"
-                    title={model.variant_name}
+                    title={label}
                   >
-                    {model.variant_name}
+                    {label}
                   </span>
                   <button
                     type="button"
                     onClick={() => void handleSidebarUnload(model)}
-                    disabled={unloadingMemoryKey === key}
+                    disabled={unloadingMemoryKey === `${model.engine_id}:${model.variant_id}`}
                     className="shrink-0 cursor-pointer rounded-xs px-1 text-[10px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     Unload

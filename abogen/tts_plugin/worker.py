@@ -347,15 +347,23 @@ class WorkerState:
             raise ValueError("engine is required")
         if not model_path:
             raise ValueError("model_path is required")
+        language_matches = (
+            self.language == language
+            or engine_id not in {"kokoro", "supertonic"}
+        )
         if (
             self.engine_id == engine_id
             and self.variant_id == variant_id
             and self.model_path == model_path
-            and self.capability == capability
             and self.device == device
-            and self.language == language
+            and language_matches
             and self.engine is not None
         ):
+            # Multi-capability and multilingual weights (such as VoxCPM 2)
+            # share one model_path across voice design, cloning and languages;
+            # keep the loaded model warm instead of reloading the same weights.
+            self.capability = capability
+            self.language = language
             return {
                 "ok": True,
                 "loaded": True,

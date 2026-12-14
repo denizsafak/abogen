@@ -709,16 +709,16 @@ def test_busy_gpu_names_the_holder_and_recovers_after_release() -> None:
 
 
 def test_voxcpm2_is_admitted_on_a_5_6_gb_free_rtx_2060(caplog) -> None:
-    """A 4.7 GB model must load on a 5.6 GB free card, not be hard-blocked."""
+    """A 4.77 GB BF16 GGUF model must load on a 5.6 GB free card, not be hard-blocked."""
     manager, factory, _clock = _manager(total_gpu=5_600_000_000)
 
     with caplog.at_level(logging.INFO, logger="abogen.residency"):
-        with _gpu_lease(manager, "voxcpm", "voxcpm-2") as engine:
+        with _gpu_lease(manager, "voxcpm", "voxcpm-2-bf16") as engine:
             assert engine is not None
 
-    assert factory.attempts == ["voxcpm-2"]
+    assert factory.attempts == ["voxcpm-2-bf16"]
     assert "tight VRAM" in caplog.text
-    assert "voxcpm-2" in caplog.text
+    assert "voxcpm-2-bf16" in caplog.text
 
 
 def test_tight_vram_model_is_admitted_on_an_idle_gpu(caplog) -> None:
@@ -793,3 +793,110 @@ def test_cpu_only_loader_does_not_evict_a_loaded_gpu_model() -> None:
     assert _CUSTOM_17 not in factory.disposed
     loaded = {entry["variant_id"] for entry in manager.status()["loaded_models"]}
     assert {_CUSTOM_17, "pocket-tts-b6369a24"} <= loaded
+
+
+def test_tight_cpu_load_evicts_idle_gpu_worker_and_admits_when_total_ram_allows() -> None:
+    manager, factory, _clock = _manager(
+        total_gpu=6 * _GIB,
+        ram_total=16 * _GIB,
+        ram_free=3_800_000_000,
+    )
+
+    # First load an idle GPU model, then acquire a 6.5 GB CPU model with
+    # 3.8 GB RAM free: the idle GPU worker is evicted to free RAM and the
+    # tight CPU load is admitted via _admit_tight_cpu_locked.
+    with _gpu_lease(manager, "voxcpm", "voxcpm-2-bf16"):
+        pass
+
+    with _cpu_lease(manager, "voxcpm", "voxcpm-2-bf16") as cpu_engine:
+        assert cpu_engine is not None
+        assert cpu_engine.device == "cpu"
+
+    assert "voxcpm-2-bf16" in factory.disposed
+
+
+def test_multilingual_engine_does_not_reload_when_language_changes() -> None:
+    """Multilingual engines (VoxCPM, Qwen3-TTS, etc.) stay warm across languages."""
+    manager, factory, _clock = _manager(total_gpu=12 * _GIB)
+
+    with manager.acquire(
+        "voxcpm", "voxcpm-2-q8", Path("/fake/voxcpm"), "voice_design", "cuda", language="en-US"
+    ) as eng1:
+        assert eng1 is not None
+
+    reloads = 0
+    orig_ensure_loaded = eng1.ensure_loaded
+
+    def _counting_ensure_loaded(variant_id, path, capability, language="en-US"):
+        nonlocal reloads
+        reloads += 1
+        return orig_ensure_loaded(variant_id, path, capability)
+
+    eng1.ensure_loaded = _counting_ensure_loaded  # type: ignore[method-assign]
+
+    with manager.acquire(
+        "voxcpm", "voxcpm-2-q8", Path("/fake/voxcpm"), "voice_cloning", "cuda", language="na"
+    ) as eng2:
+        assert eng2 is eng1
+
+    # Loaded once only - switching from en-US to na must never trigger a reload.
+    assert factory.attempts == ["voxcpm-2-q8"]
+    assert reloads == 0
+
+
+def test_language_bound_engine_reloads_on_language_change_without_holding_lock() -> None:
+    """Kokoro still reloads on language change, and status() never blocks during it."""
+    import threading
+
+    manager, factory, _clock = _manager(total_gpu=12 * _GIB)
+
+    with manager.acquire(
+        "kokoro", "kokoro-82m", Path("/fake/kokoro"), "preset_voices", "cuda", language="en-US"
+    ) as eng1:
+        assert eng1 is not None
+
+    started = threading.Event()
+    release = threading.Event()
+    reloads: list[str] = []
+    orig_ensure_loaded = eng1.ensure_loaded
+
+    def _blocking_reload(variant_id, path, capability, language="en-US"):
+        started.set()
+        release.wait(timeout=2.0)
+        reloads.append(language)
+        return orig_ensure_loaded(variant_id, path, capability)
+
+    eng1.ensure_loaded = _blocking_reload  # type: ignore[method-assign]
+
+    errors: list[Exception] = []
+
+    def _run_es():
+        try:
+            with manager.acquire(
+                "kokoro", "kokoro-82m", Path("/fake/kokoro"), "preset_voices", "cuda", language="es-ES"
+            ):
+                pass
+        except Exception as exc:
+            errors.append(exc)
+
+    t = threading.Thread(target=_run_es)
+    t.start()
+    assert started.wait(timeout=2.0)
+
+    # While Kokoro is reloading for es-ES, status() must not block on the lock.
+    status_done = threading.Event()
+
+    def _poll_status():
+        snap = manager.status()
+        assert isinstance(snap["loaded_models"], list)
+        status_done.set()
+
+    poller = threading.Thread(target=_poll_status)
+    poller.start()
+    assert status_done.wait(timeout=1.0), "status() blocked while reloading language"
+
+    release.set()
+    t.join(timeout=2.0)
+    poller.join(timeout=2.0)
+    assert not errors
+    assert reloads == ["es-ES"]

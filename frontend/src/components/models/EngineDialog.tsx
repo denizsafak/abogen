@@ -402,7 +402,9 @@ export function EngineDialog({
           </p>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-y border-[var(--c-border)] py-2 text-[11px] text-[var(--c-ink-3)]">
             <span className="tabular-nums" title="Total download size">
-              {engine.total_size_label}
+              {setupVariants.length > 0 && setupVariants.length !== engine.variants.length
+                ? formatBytes(setupVariants.reduce((sum, item) => sum + (item.size_bytes || 0), 0))
+                : engine.total_size_label}
             </span>
             <span>{engine.license_name}</span>
             {engine.routing && <DeviceChip routing={engine.routing} />}

@@ -148,101 +148,65 @@ def test_cuda_parameter_dtype_hook_casts_at_registration_time() -> None:
 
 
 # ---------------------------------------------------------------------------
-# VoxCPM 2
+# VoxCPM 2 (audio.cpp GGUF runtime)
 # ---------------------------------------------------------------------------
 
 
-def _install_fake_voxcpm(
-    monkeypatch, calls: list, events: list | None = None
-) -> None:
-    class _FakeVoxCPM:
-        @staticmethod
-        def from_pretrained(target, **kwargs):
-            calls.append(dict(kwargs))
-            if events is not None:
-                events.append("load")
-            return SimpleNamespace(
-                tts_model=SimpleNamespace(sample_rate=48000),
-                generate=lambda **inner: np.zeros(32, dtype=np.float32),
-            )
+def test_voxcpm_engine_forwards_bounded_parameters_to_runtime(tmp_path) -> None:
+    from plugins.voxcpm.engine import VoxCPMEngine
 
-    module = types.ModuleType("voxcpm")
-    module.VoxCPM = _FakeVoxCPM  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "voxcpm", module)
+    seen: dict = {}
 
+    def _generate(**kwargs):
+        seen.update(kwargs)
+        return np.zeros(32, dtype=np.float32), 48000
 
-def test_voxcpm_load_skips_denoiser_and_uses_native_precision(monkeypatch) -> None:
-    from contextlib import contextmanager
+    runtime = SimpleNamespace(device="cpu", sample_rate=48000, generate=_generate)
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(b"RIFF")
 
-    from plugins.voxcpm import engine as vox
+    engine = VoxCPMEngine(runtime_factory=lambda: runtime)
+    try:
+        audio, sample_rate = engine.synthesize_with_runtime(
+            runtime,
+            text="Hello.",
+            voice_key="default",
+            language="en-US",
+            speed=1.0,
+            clone_wav=ref,
+            clone_transcript="Reference text.",
+            parameters={
+                "max_len": 10_000_000,
+                "cfg_value": 2.4,
+                "inference_timesteps": 14,
+                "seed": 77,
+                "instruct": "calm",
+            },
+        )
+    finally:
+        engine.dispose()
 
-    torch = pytest.importorskip("torch")
-    calls: list[dict] = []
-    events: list = []
-    hook_dtypes: list = []
-    _install_fake_voxcpm(monkeypatch, calls, events)
-    monkeypatch.setattr(vox, "is_available", lambda: True)
-    monkeypatch.setattr(vox, "is_offline_mode", lambda: False)
-
-    @contextmanager
-    def _tracked_hook(torch_mod, dtype):
-        hook_dtypes.append(dtype)
-        events.append("hook_enter")
-        try:
-            yield
-        finally:
-            events.append("hook_exit")
-
-    monkeypatch.setattr(vox, "cuda_parameter_dtype_hook", _tracked_hook)
-
-    # Turing (RTX 2060): float16, never the emulated bfloat16 path.
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
-    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: True)
-    vox._default_runtime_factory("openbmb/VoxCPM2", None, "cuda")
-    assert calls[-1]["load_denoiser"] is False
-    assert "dtype" not in calls[-1]
-    assert hook_dtypes[-1] is torch.float16
-    assert events[-3:] == ["hook_enter", "load", "hook_exit"]
-
-    # Ampere and newer keep native bfloat16.
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 6))
-    vox._default_runtime_factory("openbmb/VoxCPM2", None, "cuda")
-    assert "dtype" not in calls[-1]
-    assert hook_dtypes[-1] is torch.bfloat16
-    assert events[-3:] == ["hook_enter", "load", "hook_exit"]
-
-    # CPU has no tensor cores and VoxCPM is float32-trained.
-    vox._default_runtime_factory("openbmb/VoxCPM2", None, "cpu")
-    assert "dtype" not in calls[-1]
-    assert hook_dtypes[-1] is torch.float32
-    assert events[-3:] == ["hook_enter", "load", "hook_exit"]
+    assert seen["max_tokens"] == 4096
+    assert seen["text"] == "Hello."
+    assert seen["ref_audio"] == ref
+    assert seen["ref_text"] == "Reference text."
+    assert seen["instruct"] == "calm"
+    assert seen["guidance_scale"] == pytest.approx(2.4)
+    assert seen["num_inference_steps"] == 14
+    assert seen["seed"] == 77
+    assert sample_rate == 48000
+    assert audio.dtype == np.float32
 
 
-def test_voxcpm_omits_keywords_an_older_loader_does_not_declare(monkeypatch) -> None:
-    from plugins.voxcpm import engine as vox
+def test_voxcpm_bounded_max_len_rejects_zero_and_negative_values() -> None:
+    from plugins.voxcpm.engine import _bounded_max_len
 
-    calls: list[dict] = []
-
-    class _FakeVoxCPM:
-        @staticmethod
-        def from_pretrained(target, device=None, local_files_only=False):
-            calls.append(
-                {"device": device, "local_files_only": local_files_only}
-            )
-            return SimpleNamespace(
-                tts_model=SimpleNamespace(sample_rate=48000),
-                generate=lambda **inner: np.zeros(8, dtype=np.float32),
-            )
-
-    module = types.ModuleType("voxcpm")
-    module.VoxCPM = _FakeVoxCPM  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "voxcpm", module)
-    monkeypatch.setattr(vox, "is_available", lambda: True)
-    monkeypatch.setattr(vox, "is_offline_mode", lambda: False)
-
-    vox._default_runtime_factory("openbmb/VoxCPM2", None, "cpu")
-    assert "load_denoiser" not in calls[-1]
-    assert "dtype" not in calls[-1]
+    assert _bounded_max_len(None) == 4096
+    assert _bounded_max_len(10_000_000) == 4096
+    assert _bounded_max_len(0) == 2
+    assert _bounded_max_len(-5) == 2
+    assert _bounded_max_len(512) == 512
+    assert _bounded_max_len("not a number") == 4096
 
 
 def test_gpu_failure_rejects_python_signature_errors() -> None:
@@ -267,71 +231,6 @@ def test_gpu_failure_rejects_python_signature_errors() -> None:
     assert voice_preview._is_gpu_failure(
         ModelLoadError("CUDA out of memory while loading weights")
     ) is True
-
-
-def test_voxcpm_generation_is_bounded_and_inference_only() -> None:
-    from plugins.voxcpm.engine import VoxCPMEngine
-
-    torch = pytest.importorskip("torch")
-    seen: dict = {}
-
-    def _generate(**kwargs):
-        seen.update(kwargs)
-        seen["inference"] = torch.is_inference_mode_enabled()
-        return np.zeros(32, dtype=np.float32)
-
-    runtime = SimpleNamespace(
-        device="cpu",
-        tts_model=SimpleNamespace(sample_rate=48000),
-        generate=_generate,
-    )
-    engine = VoxCPMEngine(runtime_factory=lambda: runtime)
-    try:
-        audio, sample_rate = engine.synthesize_with_runtime(
-            runtime,
-            text="Hello.",
-            voice_key="default",
-            language="en-US",
-            speed=1.0,
-            clone_wav=None,
-            clone_transcript="",
-            parameters={"max_len": 10_000_000},
-        )
-    finally:
-        engine.dispose()
-
-    assert seen["max_len"] == 4096
-    assert seen["retry_badcase"] is False
-    assert seen["inference"] is True
-    assert seen["text"] == "Hello."
-    assert sample_rate == 48000
-    assert audio.dtype == np.float32
-
-
-def test_voxcpm_bounded_max_len_rejects_zero_and_negative_values() -> None:
-    from plugins.voxcpm.engine import _bounded_max_len
-
-    assert _bounded_max_len(None) == 4096
-    assert _bounded_max_len(10_000_000) == 4096
-    assert _bounded_max_len(0) == 2
-    assert _bounded_max_len(-5) == 2
-    assert _bounded_max_len(512) == 512
-    assert _bounded_max_len("not a number") == 4096
-
-
-def test_voxcpm_dispose_frees_cuda_cache(monkeypatch) -> None:
-    from plugins.voxcpm import engine as vox
-
-    cleared: list[bool] = []
-    monkeypatch.setattr(vox, "clear_cuda_cache", lambda: cleared.append(True))
-    runtime = SimpleNamespace(
-        tts_model=SimpleNamespace(sample_rate=48000),
-        generate=lambda **kw: np.zeros(8, dtype=np.float32),
-    )
-    engine = vox.VoxCPMEngine(runtime_factory=lambda: runtime)
-    engine.ensure_runtime()
-    engine.dispose()
-    assert cleared
 
 
 # ---------------------------------------------------------------------------
@@ -542,3 +441,14 @@ def test_audio8_tts_retries_with_offload_and_cleans_up(monkeypatch, tmp_path) ->
     engine.dispose()
     assert not offload_dir.exists()
     assert runtime["model"] is None
+
+
+def test_voxcpm_find_gguf_prefers_q8_then_q4_then_bf16(tmp_path: Path) -> None:
+    from plugins.voxcpm.engine import _find_gguf_file
+
+    (tmp_path / "voxcpm2-BF16.gguf").write_bytes(b"GGUF")
+    (tmp_path / "voxcpm2-Q4_K.gguf").write_bytes(b"GGUF")
+    assert _find_gguf_file(tmp_path).name == "voxcpm2-Q4_K.gguf"
+
+    (tmp_path / "voxcpm2-Q8_0.gguf").write_bytes(b"GGUF")
+    assert _find_gguf_file(tmp_path).name == "voxcpm2-Q8_0.gguf"

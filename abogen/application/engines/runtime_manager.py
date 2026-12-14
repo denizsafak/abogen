@@ -2036,6 +2036,14 @@ class RuntimeManager:
         # rotary implementation, which tries to fetch a custom kernel from the
         # Hub. The standard PyTorch rotary path works offline, so keep it on.
         env["USE_HUB_KERNELS"] = "OFF"
+        # Reduce PyTorch CUDA allocator fragmentation on Linux CUDA workers
+        # (unsupported on Windows and ROCm, so guard strictly).
+        if (
+            sys.platform.startswith("linux")
+            and not env.get("ROCM_HOME")
+            and not env.get("HIP_VISIBLE_DEVICES")
+        ):
+            env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         # Workers outlive a crashed app; let them notice their parent is gone
         # instead of holding GPU memory forever.
         env["ABOGEN_PARENT_PID"] = str(os.getpid())

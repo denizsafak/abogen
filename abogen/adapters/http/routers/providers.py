@@ -421,9 +421,9 @@ _BUILTIN_MODELS: Dict[str, List[Dict[str, Any]]] = {
     ],
     "voxcpm": [
         {
-            "id": "voxcpm-1.5",
-            "name": "VoxCPM 1.5",
-            "description": "English & Chinese zero-shot voice cloning (Apache-2.0)",
+            "id": "voxcpm-2-q8",
+            "name": "VoxCPM 2 Q8_0 (Recommended)",
+            "description": "30-language 48 kHz cloning and voice design via audio.cpp (Apache-2.0)",
             "free": True,
         }
     ],

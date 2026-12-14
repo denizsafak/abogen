@@ -737,8 +737,15 @@ def generate_preview_wav(
     ) or provider
 
     def _run_cpu(runner: Callable[[str], Iterable[Any]]) -> Iterable[Any]:
+        from abogen.application.engines.residency import get_residency_manager
         from abogen.tts_plugin.errors import EngineError, GpuBusyError
 
+        # Unload any idle GPU worker for this provider before loading on CPU so
+        # its weights release system RAM immediately.
+        try:
+            get_residency_manager().unload(provider, force=False)
+        except Exception:
+            pass
         try:
             return runner("cpu")
         except GpuBusyError as exc:
@@ -752,7 +759,7 @@ def generate_preview_wav(
     def _run_with_gpu_fallback(
         runner: Callable[[str], Iterable[Any]],
     ) -> Iterable[Any]:
-        if primary_device == "cpu":
+        if primary_device == "cpu" or allow_cpu_fallback:
             return _run_cpu(runner)
         _emit_stage(
             stage_callback,
@@ -1006,9 +1013,34 @@ def generate_preview_wav(
         )
         return wav_bytes
     except Exception as exc:
-        _finish_preview_activity(
-            activity_registry, activity_id, failed=True, error=str(exc)
-        )
+        from abogen.tts_plugin.errors import CancelledError, GpuFallbackRequiredError
+
+        if isinstance(exc, GpuFallbackRequiredError):
+            # A GPU->CPU confirmation modal is about to be shown to the user;
+            # remove the transient preview activity so the Activity drawer does
+            # not show a misleading "Cancelled" or "Failed" entry.
+            if activity_registry is not None and activity_id:
+                try:
+                    cancel_fn = getattr(activity_registry, "cancel", None)
+                    if callable(cancel_fn):
+                        cancel_fn(activity_id)
+                    dismiss_fn = getattr(activity_registry, "dismiss", None)
+                    if callable(dismiss_fn):
+                        dismiss_fn(activity_id)
+                except Exception:
+                    pass
+        elif isinstance(exc, CancelledError):
+            if activity_registry is not None and activity_id:
+                try:
+                    cancel_fn = getattr(activity_registry, "cancel", None)
+                    if callable(cancel_fn):
+                        cancel_fn(activity_id)
+                except Exception:
+                    pass
+        else:
+            _finish_preview_activity(
+                activity_registry, activity_id, failed=True, error=str(exc)
+            )
         raise
 
 
