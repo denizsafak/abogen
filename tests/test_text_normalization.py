@@ -375,6 +375,16 @@ def test_currency_magnitude():
         ("$0.5 million", "zero point five million dollars"),
         ("$2.50", "two dollars, fifty cents"),
         ("$100", "one hundred dollars"),
+        # Attached magnitude suffixes
+        ("$100k", "one hundred thousand dollars"),
+        ("$5M", "five million dollars"),
+        ("$2.5B", "two point five billion dollars"),
+        ("$3bn", "three billion dollars"),
+        ("$3.5tn", "three point five trillion dollars"),
+        ("€5m", "five million euros"),
+        ("$1,234.5M", "thirty-four point five million dollars"),
+        # A following word is not read as a suffix
+        ("$5 more", "five dollars more"),
     ]
 
     settings = {
