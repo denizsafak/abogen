@@ -12,7 +12,7 @@ import {
   type VoicePreviewStructuredError,
 } from "../../lib/voicePreviewPlayer";
 import { SettingsField, SettingsGroupHeading } from "../settings/SettingsField";
-import { RestoreDefaultButton, Select, cn } from "../ui";
+import { RestoreDefaultButton, Select, cn, useDialog } from "../ui";
 import {
   ApiVoiceBadge,
   CustomMixLabel,
@@ -20,6 +20,7 @@ import {
   LanguageFlagIcon,
   formatLanguageBadgeLabel,
 } from "../voices/VoiceIcons";
+import { confirmCpuFallback, extractGpuFallback } from "../voices/gpuFallback";
 import {
   buildKokoroFormula,
   formatProviderName,
@@ -148,6 +149,7 @@ export function BookSettingsPanel({
   onOpenVoicePicker,
 }: BookSettingsPanelProps) {
   const { error: toastError } = useToast();
+  const { confirm } = useDialog();
   const navigate = useNavigate();
   const { schemaByKey, categories } = useSettings();
   const categoryTitle = (key: string, fallback: string) => categories[key] ?? fallback;
@@ -189,13 +191,14 @@ export function BookSettingsPanel({
         return;
       }
       if (failure.code === "gpu_fallback_required") {
-        toastError(previewFailureTitle(failure), {
-          description,
-          action: {
-            label: "Run on CPU",
-            onClick: () => void retryWithCpuFallback(),
-          },
-        });
+        // Same dialog the catalog and studios use, so every preview surface
+        // asks for the CPU retry in exactly one way.
+        const fallback = extractGpuFallback(failure);
+        if (!fallback) return;
+        void (async () => {
+          const ok = await confirmCpuFallback(confirm, fallback);
+          if (ok) await retryWithCpuFallback();
+        })();
         return;
       }
       toastError(previewFailureTitle(failure), { description });
@@ -211,6 +214,7 @@ export function BookSettingsPanel({
     consumeError,
     toastError,
     navigate,
+    confirm,
     retryWithCpuFallback,
   ]);
 

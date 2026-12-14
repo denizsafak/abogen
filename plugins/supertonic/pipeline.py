@@ -25,6 +25,20 @@ SUPERTONIC_NATIVE_SAMPLE_RATE = 44100
 SUPERTONIC_DEFAULT_STEPS = 8
 SUPERTONIC_DEFAULT_SPEED = 1.05
 
+#: GPU execution providers ONNX Runtime may ship, in preference order. Every
+#: one this build supports is listed, so ONNX Runtime uses the fastest
+#: available accelerator and falls back to the next one, and to the CPU last.
+#: The same code covers NVIDIA CUDA, AMD ROCm, Windows DirectML, Apple Core ML
+#: and Intel OpenVINO.
+SUPERTONIC_GPU_PROVIDERS: tuple[str, ...] = (
+    "CUDAExecutionProvider",
+    "ROCMExecutionProvider",
+    "DmlExecutionProvider",
+    "CoreMLExecutionProvider",
+    "OpenVINOExecutionProvider",
+)
+SUPERTONIC_CPU_PROVIDER = "CPUExecutionProvider"
+
 
 def _ensure_float32_mono(wav: Any) -> np.ndarray:
     arr = np.asarray(wav, dtype="float32")
@@ -201,15 +215,18 @@ def _configure_supertonic_model_source() -> None:
 
 
 def _configure_supertonic_gpu() -> None:
-    """Patch supertonic's config to enable GPU acceleration if available.
+    """Patch supertonic's config to enable the best available ONNX provider.
 
     Respects the one global ``use_gpu`` setting: when it is off, only the
-    CPU provider is configured even if CUDA is present.
+    CPU provider is configured even if an accelerator is present. On a GPU
+    request the fastest provider this ONNX Runtime build ships is used, so
+    NVIDIA CUDA, AMD ROCm, Windows DirectML, Apple Core ML and Intel OpenVINO
+    all work, with the CPU as the final fallback.
     """
     try:
         import onnxruntime as ort
 
-        available = ort.get_available_providers()
+        available = list(ort.get_available_providers())
 
         gpu_enabled = True
         try:
@@ -219,10 +236,13 @@ def _configure_supertonic_gpu() -> None:
         except Exception:
             gpu_enabled = True
 
-        providers = []
-        if gpu_enabled and "CUDAExecutionProvider" in available:
-            providers.append("CUDAExecutionProvider")
-        providers.append("CPUExecutionProvider")
+        providers: list[str] = []
+        if gpu_enabled:
+            for name in SUPERTONIC_GPU_PROVIDERS:
+                if name in available and name not in providers:
+                    providers.append(name)
+        if SUPERTONIC_CPU_PROVIDER not in providers:
+            providers.append(SUPERTONIC_CPU_PROVIDER)
 
         import supertonic.config as supertonic_config
         import supertonic.loader as supertonic_loader

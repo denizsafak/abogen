@@ -542,9 +542,15 @@ export interface EngineVariantEntry extends ModelCatalogEntry {
   runtime_installed: boolean;
   runtime_state: string;
   dependency_required?: boolean;
-  compatible: boolean;
+  compatible?: boolean;
   compatibility_reasons?: string[];
   compatibility_warnings?: string[];
+  /** Operating systems this variant runs on, e.g. ["darwin"] or ["win32", "linux"]. */
+  platforms?: string[];
+  /** CPU architectures this variant supports, e.g. ["arm64"] or ["x86_64"]. */
+  architectures?: string[];
+  /** Plain reason this platform-specific variant cannot run here. */
+  incompatible_reason?: string;
   active?: boolean;
   voice_ids?: string[];
   voice_count?: number;
@@ -821,6 +827,26 @@ export interface ModelStorageChangeResponse {
   locked: boolean;
 }
 
+/** Hardware summary reported with the model catalog. */
+export interface HardwareReport {
+  system: string;
+  machine: string;
+  cuda_available: boolean;
+  cuda_device_name: string;
+  cuda_vram_gb: number;
+  /** CUDA compute capability, e.g. "8.6". */
+  cuda_compute_capability?: string;
+  rocm_available?: boolean;
+  rocm_device_name?: string;
+  xpu_available?: boolean;
+  xpu_device_name?: string;
+  vulkan_available?: boolean;
+  apple_silicon?: boolean;
+  ram_gb: number;
+  uv_available: boolean;
+  disk_free_bytes: number;
+}
+
 export interface ModelsCatalogResponse {
   models_dir: string;
   disk_free_bytes: number;
@@ -839,16 +865,7 @@ export interface ModelsCatalogResponse {
   active_model_folder?: string;
   /** False until the user chose a model storage folder for the first time. */
   model_storage_configured?: boolean;
-  hardware?: {
-    system: string;
-    machine: string;
-    cuda_available: boolean;
-    cuda_device_name: string;
-    cuda_vram_gb: number;
-    ram_gb: number;
-    uv_available: boolean;
-    disk_free_bytes: number;
-  };
+  hardware?: HardwareReport;
   hf_token?: HfTokenStatus;
   memory?: MemoryStatusResponse;
   preferences?: Record<string, Record<string, string>>;

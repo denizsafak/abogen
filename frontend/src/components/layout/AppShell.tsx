@@ -34,6 +34,17 @@ const SIDEBAR_COLLAPSED_WIDTH = 56;
 const SIDEBAR_WIDTH_STORAGE_KEY = "abogen.sidebarWidth";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "abogen.sidebarCollapsed";
 
+// Some activities are driven from an open, foreground UI surface that already
+// shows inline status, error cards, or the CPU fallback dialog (Voice
+// Designer, Voice Cloner, Voice Catalog). Toasting them again would repeat the
+// very same failure two or three times. Only background work (downloads,
+// runtime installs, audiobook jobs) still deserves a toast.
+const FOREGROUND_VOICE_KINDS: ReadonlySet<string> = new Set([
+  "voice_preview",
+  "voice_design",
+  "voice_clone",
+]);
+
 function clampSidebarWidth(width: number): number {
   return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(width)));
 }
@@ -276,6 +287,7 @@ export function AppShell({
       if (seen.has(item.id)) continue;
       seen.add(item.id);
       if (onActivityPage) continue;
+      if (FOREGROUND_VOICE_KINDS.has(item.kind)) continue;
       if (item.state === "completed") {
         toastSuccess(item.title, {
           description: item.result_summary || "Finished.",

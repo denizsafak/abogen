@@ -13,8 +13,20 @@ import numpy as np
 
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
+from abogen.tts_plugin.offload import (
+    accelerate_available,
+    attach_offload_dir,
+    build_accelerate_offload_kwargs,
+    cleanup_offload_dir,
+    clear_cuda_cache,
+    is_cuda_oom,
+    release_offload_dir,
+)
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
-from abogen.tts_plugin.precision import cuda_supports_native_bf16
+from abogen.tts_plugin.precision import (
+    cuda_supports_native_bf16,
+    select_runtime_dtype,
+)
 from abogen.tts_plugin.seeding import apply_seed
 
 QWEN3_VOICES: tuple[VoiceManifest, ...] = (
@@ -185,20 +197,20 @@ def _cuda_dtype() -> Any:
 
 
 def _select_dtype(device: str) -> Any:
-    """Return the load dtype for ``device``: float32 on CPU, half on CUDA."""
-    target = _resolve_device(device)
-    if target.startswith("cuda"):
-        return _cuda_dtype()
-    if target == "cpu":
-        # CPU has no tensor-core path, and bfloat16 there is slower than
-        # float32 on most CPUs.
-        try:
-            import torch
+    """Return the universal load dtype for ``device``.
 
-            return torch.float32
-        except Exception:
-            return None
-    return None
+    Delegates to the shared runtime helper: ``bfloat16`` only where the
+    accelerator has native bfloat16 cores (Ampere and newer NVIDIA, RDNA3+
+    and CDNA2+ AMD, Intel Arc), ``float16`` on Turing, AMD RDNA1/RDNA2 and
+    Apple Silicon MPS, and ``float32`` on the CPU.
+    """
+    target = _resolve_device(device)
+    try:
+        import torch
+
+        return select_runtime_dtype(torch, target)
+    except Exception:
+        return None
 
 
 def _max_new_tokens_cap(text: str, parameters: Any) -> int:
@@ -223,6 +235,9 @@ def _max_new_tokens_cap(text: str, parameters: Any) -> int:
 
 def _dispose_qwen_runtime(runtime: Any) -> None:
     """Drop a released runtime's model references and free CUDA memory."""
+    # Offloaded weights live on disk; delete the folder before dropping the
+    # model so the shards never outlive the runtime that reads them.
+    release_offload_dir(runtime)
     model = getattr(runtime, "model", None)
     if model is not None:
         try:
@@ -250,6 +265,66 @@ def _dispose_qwen_runtime(runtime: Any) -> None:
         pass
 
 
+def _load_qwen_model(loader: Any, model_path: str, kwargs: dict) -> Any:
+    """Call the loader, retrying once without an unsupported kwarg.
+
+    Only the ``low_cpu_mem_usage`` argument is retried: a ``TypeError`` raised
+    by tokenizer or config loading must surface instead of hiding a real load
+    failure.
+    """
+    try:
+        return loader(model_path, **kwargs)
+    except TypeError as exc:
+        if "low_cpu_mem_usage" not in str(exc) or "low_cpu_mem_usage" not in kwargs:
+            raise
+        kwargs.pop("low_cpu_mem_usage", None)
+        return loader(model_path, **kwargs)
+
+
+def _load_qwen_model_with_offload(
+    loader: Any,
+    model_path: str,
+    kwargs: dict,
+    *,
+    target: str,
+) -> Tuple[Any, Optional[Path]]:
+    """Load on the full GPU, falling back to accelerate RAM/disk offload.
+
+    The full-GPU attempt stays first: when the model fits it is the fastest
+    path and costs nothing extra. Only a CUDA OOM takes the fallback, and only
+    when accelerate is installed and the target is a CUDA device.
+    """
+    try:
+        return _load_qwen_model(loader, model_path, kwargs), None
+    except Exception as exc:
+        if not (
+            is_cuda_oom(exc)
+            and str(target).startswith("cuda")
+            and accelerate_available()
+        ):
+            raise
+        clear_cuda_cache()
+        print(
+            "[qwen3_tts] Full GPU load exceeded free VRAM; "
+            "retrying with GPU -> RAM -> disk offload...",
+            file=sys.stderr,
+            flush=True,
+        )
+        offload_kwargs, offload_dir = build_accelerate_offload_kwargs(
+            target, engine_id="qwen3_tts"
+        )
+        kwargs.pop("device_map", None)
+        kwargs.update(offload_kwargs)
+        try:
+            runtime = loader(model_path, **kwargs)
+        except Exception:
+            # A failed offload retry must not leave shards behind on disk.
+            cleanup_offload_dir(offload_dir)
+            raise
+        attach_offload_dir(runtime, offload_dir)
+        return runtime, offload_dir
+
+
 def load_qwen_runtime(model_path: str, device: str) -> Any:
     """Load Qwen3-TTS without the meta-tensor device-map trap.
 
@@ -266,9 +341,11 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
     target = _resolve_device(device)
     is_local = Path(model_path).expanduser().exists()
     load_dtype: Any = None
+    offload_dir: Optional[Path] = None
     try:
         from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
+        loader = Qwen3TTSModel.from_pretrained
         # Load CUDA models directly onto the target GPU device (not "auto"
         # sharding) so both the talker model and speech_tokenizer stay on GPU
         # instead of leaving speech_tokenizer on CPU. Keep CPU/MPS loads on
@@ -285,27 +362,34 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
         load_dtype = _select_dtype(target)
         if load_dtype is not None:
             kwargs["dtype"] = load_dtype
-        attn_implementation = _attn_implementation(Qwen3TTSModel.from_pretrained)
+        attn_implementation = _attn_implementation(loader)
         if attn_implementation:
             kwargs["attn_implementation"] = attn_implementation
-        if not _accepts_keyword(Qwen3TTSModel.from_pretrained, "low_cpu_mem_usage"):
+        if not _accepts_keyword(loader, "low_cpu_mem_usage"):
             kwargs.pop("low_cpu_mem_usage", None)
-        try:
-            runtime = Qwen3TTSModel.from_pretrained(model_path, **kwargs)
-        except TypeError as exc:
-            # Only retry when the failure is the argument this runtime does not
-            # declare; a TypeError from tokenizer or config loading must surface.
-            if "low_cpu_mem_usage" not in str(exc) or "low_cpu_mem_usage" not in kwargs:
-                raise
-            kwargs.pop("low_cpu_mem_usage", None)
-            runtime = Qwen3TTSModel.from_pretrained(model_path, **kwargs)
+        runtime, offload_dir = _load_qwen_model_with_offload(
+            loader, model_path, kwargs, target=target
+        )
         model = getattr(runtime, "model", None)
-        if model is not None and _has_meta_parameters(model):
+        # accelerate intentionally keeps offloaded weights on disk; those
+        # submodules hold meta tensors that its hooks materialise on demand, so
+        # they are not the broken meta-tensor load this check guards against.
+        offloaded = bool(
+            offload_dir is not None
+            or getattr(runtime, "hf_device_map", None)
+            or (model is not None and getattr(model, "hf_device_map", None))
+        )
+        if model is not None and _has_meta_parameters(model) and not offloaded:
             raise ModelLoadError(
                 "Qwen3-TTS was created with empty (meta) tensors. Repair the "
                 "Qwen3-TTS runtime from Models, then try again."
             )
-        if model is not None and target != "cpu" and hasattr(model, "to"):
+        if (
+            model is not None
+            and target != "cpu"
+            and not offloaded
+            and hasattr(model, "to")
+        ):
             if cuda_device_map is None:
                 model.to(target)
             # Ensure speech_tokenizer is also on the target device (it is not
@@ -329,16 +413,27 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
                 runtime.device = getattr(model, "device", None) or torch.device(target)
             except Exception:
                 runtime.device = target
+        elif offloaded:
+            # accelerate placed every layer itself; ``model.to`` would move the
+            # whole model back onto one device and defeat the offload. Inputs
+            # are still created on the requested CUDA device.
+            try:
+                runtime.device = target
+            except Exception:
+                pass
         dtype_label = _model_dtype_name(model) or _dtype_name(load_dtype) or "auto"
+        placement = "GPU -> RAM -> disk offload" if offloaded else target
         print(
-            f"[qwen3_tts] Loaded on {target} (dtype={dtype_label})",
+            f"[qwen3_tts] Loaded on {placement} (dtype={dtype_label})",
             file=sys.stderr,
             flush=True,
         )
         return runtime
     except ModelLoadError:
+        cleanup_offload_dir(offload_dir)
         raise
     except Exception as exc:
+        cleanup_offload_dir(offload_dir)
         raise ModelLoadError(f"Failed to load Qwen3-TTS '{model_path}': {exc}") from exc
 
 

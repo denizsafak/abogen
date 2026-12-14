@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -110,8 +111,13 @@ class HardwareReport:
     cuda_device_name: str = ""
     cuda_driver_version: str = ""
     cuda_vram_gb: float = 0.0
+    cuda_compute_capability: str = ""
     apple_silicon: bool = False
     rocm_available: bool = False
+    rocm_device_name: str = ""
+    xpu_available: bool = False
+    xpu_device_name: str = ""
+    vulkan_available: bool = False
     uv_available: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
@@ -183,24 +189,277 @@ def _probe_disk_free(path: Path) -> int:
         return 0
 
 
+def _ram_from_psutil() -> int:
+    """Total physical memory from psutil, or 0 when it is unavailable."""
+    try:
+        import psutil  # type: ignore[import-not-found]
+
+        return int(psutil.virtual_memory().total or 0)
+    except Exception:
+        return 0
+
+
+def _ram_from_windows_api() -> int:
+    """Total physical memory through the Windows API, or 0 off Windows.
+
+    ``os.sysconf`` does not exist on Windows, which used to make every Windows
+    machine report ``0 GB`` RAM. ``GlobalMemoryStatusEx`` is the documented
+    replacement and works on every supported Windows version.
+    """
+    try:
+        import ctypes
+    except Exception:
+        return 0
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return 0
+
+    class _MemoryStatusEx(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+
+    try:
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        if not windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return 0
+        return int(status.ullTotalPhys or 0)
+    except Exception:
+        return 0
+
+
+def _ram_from_sysconf() -> int:
+    """Total physical memory from ``os.sysconf`` on Unix-like systems."""
+    try:
+        pages = int(os.sysconf("SC_PHYS_PAGES"))
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, ValueError, OSError):
+        return 0
+    return max(0, pages * page_size)
+
+
+def _detect_ram_gb() -> float:
+    """Detect total system RAM in GB, never trusting a single platform API.
+
+    psutil is the most portable source; the Windows API covers machines where
+    psutil is missing, and ``os.sysconf`` is the Unix fallback.
+    """
+    for reader in (_ram_from_psutil, _ram_from_windows_api, _ram_from_sysconf):
+        try:
+            total = int(reader() or 0)
+        except Exception:
+            total = 0
+        if total > 0:
+            return round(float(total) / (1024**3), 1)
+    return 0.0
+
+
+_XPU_NAME_RE = re.compile(r"Device Name\s*[|:]\s*([^|\n]+)", re.IGNORECASE)
+
+
+def _parse_xpu_smi_name(output: str) -> str:
+    """Return the first device name in ``xpu-smi`` output (best effort)."""
+    match = _XPU_NAME_RE.search(output or "")
+    if match is None:
+        return ""
+    return match.group(1).strip()
+
+
+def _intel_xpu_from_drm() -> Tuple[bool, str]:
+    """Detect an Intel XPU through Linux DRM nodes.
+
+    A vendor id of ``0x8086`` alone is not enough: an Intel iGPU that only
+    drives the display has no compute render node. XPU support needs a render
+    node, which is what the Intel compute stack exposes.
+    """
+    base = Path("/sys/class/drm")
+    intel = False
+    try:
+        vendor_files = list(base.glob("card*/device/vendor"))
+    except OSError:
+        return False, ""
+    for vendor in vendor_files:
+        try:
+            value = vendor.read_text(encoding="ascii", errors="replace").strip().lower()
+        except OSError:
+            continue
+        if value in {"0x8086", "8086"}:
+            intel = True
+            break
+    if not intel:
+        return False, ""
+    try:
+        render_nodes = list(base.glob("renderD*")) + list(
+            base.glob("card*/device/drm/renderD*")
+        )
+    except OSError:
+        render_nodes = []
+    if not render_nodes:
+        return False, ""
+    return True, "Intel Graphics"
+
+
+def _probe_xpu() -> Tuple[bool, str]:
+    """Detect an Intel XPU (Arc / integrated compute) and return its name."""
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        try:
+            xpu = getattr(torch, "xpu", None)
+            if xpu is not None and xpu.is_available():
+                name = ""
+                try:
+                    name = str(xpu.get_device_name(0) or "")
+                except Exception:
+                    name = ""
+                return True, name
+        except Exception:
+            pass
+    xpu_smi = shutil.which("xpu-smi")
+    if xpu_smi:
+        try:
+            proc = subprocess.run(
+                [xpu_smi, "discovery"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            output = (proc.stdout or "") + (getattr(proc, "stderr", "") or "")
+            if proc.returncode == 0 and output.strip():
+                return True, _parse_xpu_smi_name(output) or "Intel XPU"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if sys.platform.startswith("linux"):
+        return _intel_xpu_from_drm()
+    return False, ""
+
+
+_SOFTWARE_VULKAN_MARKERS = ("llvmpipe", "lavapipe", "swiftshader")
+
+
+def _probe_vulkan(
+    *,
+    cuda_available: bool = False,
+    rocm_available: bool = False,
+    xpu_available: bool = False,
+) -> bool:
+    """Detect a usable Vulkan device, ignoring software rasterisers."""
+    vulkaninfo = shutil.which("vulkaninfo")
+    if vulkaninfo:
+        try:
+            proc = subprocess.run(
+                [vulkaninfo, "--summary"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            output = (
+                (proc.stdout or "") + (getattr(proc, "stderr", "") or "")
+            ).strip()
+            if proc.returncode == 0 and output:
+                names = re.findall(
+                    r"deviceName\s*=\s*([^\r\n]+)", output, re.IGNORECASE
+                )
+                if names:
+                    # Report a real adapter when at least one enumerated device
+                    # is not CPU emulation, even if a software adapter is also
+                    # listed alongside it.
+                    return any(
+                        not any(
+                            marker in name.lower()
+                            for marker in _SOFTWARE_VULKAN_MARKERS
+                        )
+                        for name in names
+                    )
+                # llvmpipe / lavapipe / swiftshader are CPU emulation, not a
+                # real GPU adapter, so they never count as Vulkan acceleration.
+                lowered = output.lower()
+                return not any(marker in lowered for marker in _SOFTWARE_VULKAN_MARKERS)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return False
+    # No Vulkan inspection tool: a detected NVIDIA, ROCm or Intel XPU GPU is
+    # a Vulkan-capable adapter on Linux and Windows.
+    return bool(cuda_available or rocm_available or xpu_available)
+
+
+def _probe_rocm_device_name() -> str:
+    """Return the first AMD GPU name reported by ``rocm-smi``."""
+    rocm_smi = shutil.which("rocm-smi")
+    if not rocm_smi:
+        return ""
+    try:
+        proc = subprocess.run(
+            [rocm_smi, "--showproductname"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    for line in (proc.stdout or "").splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        lowered = key.strip().lower()
+        if "card" not in lowered:
+            continue
+        if "series" not in lowered and "model" not in lowered:
+            continue
+        value = value.strip()
+        if value:
+            return value
+    return ""
+
+
+def _read_nvidia_compute_capability(nvidia_smi: str) -> str:
+    """Return the first GPU compute capability (``12.0`` for Blackwell)."""
+    try:
+        proc = subprocess.run(
+            [nvidia_smi, "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    for line in (proc.stdout or "").splitlines():
+        value = line.strip()
+        # Older drivers answer with an error string instead of a capability.
+        if re.fullmatch(r"\d+\.\d+", value):
+            return value
+    return ""
+
+
 def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
-    """Detect OS, memory, disk and NVIDIA/Apple accelerator details safely."""
+    """Detect OS, memory, disk and accelerator details safely.
+
+    Every probe is best effort: a missing tool or driver must never raise, it
+    only leaves the matching field empty.
+    """
     system = sys.platform
     machine = platform.machine().lower()
     cpu_count = max(1, int(os.cpu_count() or 1))
-    ram_gb = 0.0
-    try:
-        pages = os.sysconf("SC_PHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        ram_gb = round(float(pages * page_size) / (1024**3), 1)
-    except (ValueError, OSError, AttributeError):
-        ram_gb = 0.0
+    ram_gb = _detect_ram_gb()
     disk_free = _probe_disk_free(Path(disk_probe or resolve_active_model_folder()))
 
     cuda_available = False
     cuda_name = ""
     driver = ""
     vram = 0.0
+    compute_capability = ""
     nvidia_smi = shutil.which("nvidia-smi")
     if nvidia_smi:
         try:
@@ -224,14 +483,25 @@ def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
                 driver = parts[2]
         except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
             pass
+        if cuda_available:
+            compute_capability = _read_nvidia_compute_capability(nvidia_smi)
 
     apple = system == "darwin" and machine in {"arm64", "aarch64"}
     # AMD's ROCm stack ships ``rocm-smi`` alongside the driver; a plain
     # ``/opt/rocm`` install is also enough to know the machine is ROCm-capable.
     # Only Linux can use it, so other systems skip both probes.
     rocm = False
+    rocm_name = ""
     if system == "linux":
         rocm = shutil.which("rocm-smi") is not None or Path("/opt/rocm").is_dir()
+        if rocm:
+            rocm_name = _probe_rocm_device_name()
+    xpu_available, xpu_name = _probe_xpu()
+    vulkan = _probe_vulkan(
+        cuda_available=cuda_available,
+        rocm_available=rocm,
+        xpu_available=xpu_available,
+    )
     return HardwareReport(
         system=system,
         machine=machine,
@@ -243,8 +513,13 @@ def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
         cuda_device_name=cuda_name,
         cuda_driver_version=driver,
         cuda_vram_gb=vram,
+        cuda_compute_capability=compute_capability,
         apple_silicon=apple,
         rocm_available=rocm,
+        rocm_device_name=rocm_name,
+        xpu_available=xpu_available,
+        xpu_device_name=xpu_name,
+        vulkan_available=vulkan,
         uv_available=shutil.which("uv") is not None,
     )
 
@@ -254,6 +529,16 @@ def _driver_major(version: str) -> int:
         return int(str(version).split(".")[0])
     except (TypeError, ValueError):
         return 0
+
+
+def _compute_capability_major(value: str) -> int:
+    """Return the major compute capability (``12`` for Blackwell ``12.0``)."""
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    head = text.split(".", 1)[0]
+    digits = "".join(ch for ch in head if ch.isdigit())
+    return int(digits) if digits else 0
 
 
 def _torch_version_tuple(torch_version: str) -> Tuple[int, int]:
@@ -586,6 +871,13 @@ class RuntimeManager:
             )
         python_path = Path(str(data.get("python_path") or ""))
         if not _interpreter_usable(python_path):
+            # The models folder may have moved to another drive, which leaves
+            # the recorded absolute path stale. Recover the interpreter from
+            # its runtime-relative location before reporting a broken runtime.
+            recovered = self._recover_python_path(root, data)
+            if recovered is not None:
+                python_path = recovered
+        if not _interpreter_usable(python_path):
             return RuntimeStatus(
                 engine_id=engine.id,
                 state=RUNTIME_STATE_BROKEN,
@@ -622,6 +914,26 @@ class RuntimeManager:
         with self._lock:
             return engine_id in self._installing
 
+    def _recover_python_path(self, root: Path, data: Dict[str, Any]) -> Optional[Path]:
+        """Find an interpreter inside ``root`` when the recorded path is stale.
+
+        A runtime marker records the absolute interpreter path for diagnostics,
+        but moving the models folder to another drive invalidates it. The
+        relative path and the standard venv layouts keep the runtime usable.
+        """
+        candidates: List[Path] = []
+        relative = str(data.get("python_relpath") or "").strip()
+        if relative:
+            recorded = Path(relative)
+            if not recorded.is_absolute() and ".." not in recorded.parts:
+                candidates.append(Path(root) / recorded)
+        candidates.append(Path(root) / "bin" / "python")
+        candidates.append(Path(root) / "Scripts" / "python.exe")
+        for candidate in candidates:
+            if _interpreter_usable(candidate):
+                return candidate
+        return None
+
     # -- compatibility -------------------------------------------------
 
     def _torch_index(
@@ -629,23 +941,36 @@ class RuntimeManager:
     ) -> Tuple[str, str]:
         """Return ``(index_url, label)`` for the matching PyTorch build.
 
-        The CUDA wheel tag must match the pinned torch version. torch 2.6 has
-        no ``cu128`` wheels, so asking for cu128 made the isolated Chatterbox
-        install fail on Linux + NVIDIA before the engine ever ran. Linux uses
-        ``cu126`` up to torch 2.6 and ``cu128`` from 2.7 on. Windows keeps
-        ``cu126`` (which covers 2.6 through 2.9) and moves to ``cu128`` from
-        2.11 on. An empty version keeps the historical default for each OS.
+        The wheel tag must both exist for the pinned torch version and contain
+        kernels for the installed GPU:
+
+        * Blackwell (compute capability 12.x, RTX 50xx) has ``sm_120`` kernels
+          only from ``cu128`` on, so it always takes ``cu128`` on Windows and
+          Linux regardless of the torch pin.
+        * Pre-Blackwell NVIDIA uses ``cu128`` for torch >= 2.7 (Linux) / 2.8
+          (Windows) and ``cu126`` for older pins. torch 2.6 has no ``cu128``
+          wheels, so asking for cu128 made isolated installs fail.
+        * AMD ROCm on Linux takes ``rocm6.3`` for torch >= 2.7, ``rocm6.2``
+          for older pins.
+        * Intel XPU takes the ``xpu`` index on Linux and Windows.
+        * Apple Silicon uses the standard PyPI wheel, which ships MPS.
+        * CPU-only machines take the CPU index on Linux and Windows.
         """
         if hardware.apple_silicon:
             return "", "Apple Silicon (default wheel)"
         version = _torch_version_tuple(torch_version)
         has_version = bool(str(torch_version or "").strip())
-        if hardware.cuda_available:
+        # ROCm machines may expose a CUDA-compatible runtime; ROCm wheels are
+        # the correct build there, never an NVIDIA CUDA wheel.
+        if hardware.cuda_available and not hardware.rocm_available:
             major = _driver_major(hardware.cuda_driver_version)
             if major and major < 525:
                 return "", "CPU (NVIDIA driver is too old)"
+            blackwell = _compute_capability_major(hardware.cuda_compute_capability) >= 12
+            if blackwell:
+                return "https://download.pytorch.org/whl/cu128", "CUDA 12.8"
             if hardware.system == "win32":
-                if has_version and version >= (2, 11):
+                if has_version and version >= (2, 8):
                     return "https://download.pytorch.org/whl/cu128", "CUDA 12.8"
                 return "https://download.pytorch.org/whl/cu126", "CUDA 12.6"
             if has_version and version < (2, 7):
@@ -656,6 +981,8 @@ class RuntimeManager:
             if has_version and version >= (2, 7):
                 return "https://download.pytorch.org/whl/rocm6.3", "AMD ROCm 6.3"
             return "https://download.pytorch.org/whl/rocm6.2", "AMD ROCm 6.2"
+        if hardware.xpu_available and hardware.system in {"linux", "win32"}:
+            return "https://download.pytorch.org/whl/xpu", "Intel XPU"
         if hardware.system == "linux" or hardware.system == "win32":
             return "https://download.pytorch.org/whl/cpu", "CPU"
         return "", "CPU"
@@ -680,6 +1007,17 @@ class RuntimeManager:
                 f"this computer runs {hardware.system}."
             )
         native_runtime = str(getattr(runtime, "native_runtime", "") or "").strip()
+        if (
+            hardware.system == "darwin"
+            and not hardware.apple_silicon
+            and not native_runtime
+            and _torch_version_tuple(runtime.torch) >= (2, 3)
+        ):
+            reasons.append(
+                f"{engine.name} installs a PyTorch runtime that requires Apple "
+                "Silicon on macOS. Engines that ship the native audio.cpp "
+                "runtime still run on an Intel Mac."
+            )
         if native_runtime:
             if current_platform_slug() is None:
                 reasons.append(
@@ -851,6 +1189,24 @@ class RuntimeManager:
             pass
 
     def _terminate(self, proc: subprocess.Popen[str]) -> None:
+        if sys.platform == "win32":
+            # proc.terminate() only kills the launcher process. Installers and
+            # engine runtimes spawn children (pip, uv, compilers), so cancel
+            # must take down the whole tree or the temporary directory stays
+            # locked and the cancel looks ignored.
+            pid = getattr(proc, "pid", 0)
+            if pid:
+                try:
+                    completed = subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(pid)],
+                        capture_output=True,
+                        timeout=15,
+                        check=False,
+                    )
+                    if completed.returncode == 0:
+                        return
+                except Exception:
+                    pass
         try:
             if os.name != "nt":
                 os.killpg(os.getpgid(proc.pid), 15)
@@ -1488,6 +1844,12 @@ class RuntimeManager:
                     "engine_id": engine.id,
                     "engine_version": engine.version,
                     "python_path": str(self._venv_python(final_dir)),
+                    # The relative location keeps the runtime usable after the
+                    # models folder moves to another drive.
+                    "python_relpath": os.path.relpath(
+                        self._venv_python(final_dir), final_dir
+                    ),
+                    "torch_index": report.preferred_torch_index,
                     "source_dir": str(final_dir / "source") if source_dir is not None else "",
                     "python_version": engine.runtime.python,
                     "installed_at": time.time(),

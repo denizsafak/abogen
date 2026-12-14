@@ -7,6 +7,7 @@ priority admission, OOM retry-once, idle unload and the memory endpoints.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
@@ -174,6 +175,20 @@ def _lease(manager, variant_id: str, *, device="cuda", priority="preview", timeo
         Path("/tmp/fake-weights"),
         "preset_voices",
         device,
+        priority=priority,
+        timeout=timeout,
+    )
+
+
+def _gpu_lease(
+    manager, engine_id: str, variant_id: str, *, priority="preview", timeout=5.0
+):
+    return manager.acquire(
+        engine_id,
+        variant_id,
+        Path("/tmp/fake-weights"),
+        "preset_voices",
+        "cuda",
         priority=priority,
         timeout=timeout,
     )
@@ -580,12 +595,12 @@ def test_small_timeout_still_times_out_while_a_load_is_in_flight() -> None:
 
 
 def test_real_preview_timeout_waits_the_cold_load_budget() -> None:
-    assert residency_module.LOADING_WAIT_TIMEOUT_SECONDS == 180.0
-    # A 30 s preview budget is stretched so a 5 GB cold load can finish.
-    assert residency_module._loading_wait_budget(30.0) == 180.0
-    assert residency_module._loading_wait_budget(180.0) == 180.0
-    # An explicit longer budget is never shortened.
+    assert residency_module.LOADING_WAIT_TIMEOUT_SECONDS == 300.0
+    # A 30 s preview budget is stretched so a slow cold load can finish.
+    assert residency_module._loading_wait_budget(30.0) == 300.0
     assert residency_module._loading_wait_budget(300.0) == 300.0
+    # An explicit longer budget is never shortened.
+    assert residency_module._loading_wait_budget(600.0) == 600.0
     # Small timeouts stay small so timeout tests remain fast.
     assert residency_module._loading_wait_budget(0.1) == pytest.approx(0.1)
     assert residency_module._loading_wait_budget(4.99) == pytest.approx(4.99)
@@ -651,7 +666,9 @@ def test_cpu_load_ignores_a_stale_gpu_reservation() -> None:
 
 
 def test_insufficient_vram_on_an_idle_gpu_is_out_of_memory() -> None:
-    manager, _factory, _clock = _manager(total_gpu=4 * _GIB)
+    # Below the advisory floor (2 GB or half the estimate): the GPU is too
+    # starved for an offload-backed load, so fail fast instead of thrashing.
+    manager, _factory, _clock = _manager(total_gpu=1 * _GIB)
 
     with pytest.raises(OutOfMemoryError) as excinfo:
         with _lease(manager, _CUSTOM_17, timeout=0.2):
@@ -684,3 +701,95 @@ def test_busy_gpu_names_the_holder_and_recovers_after_release() -> None:
             assert retried is not None
     finally:
         residency_module.BUSY_WAIT_SECONDS = previous_wait
+
+
+# ---------------------------------------------------------------------------
+# Advisory GPU admission, measured VRAM reuse and CPU-only loaders
+# ---------------------------------------------------------------------------
+
+
+def test_voxcpm2_is_admitted_on_a_5_6_gb_free_rtx_2060(caplog) -> None:
+    """A 4.7 GB model must load on a 5.6 GB free card, not be hard-blocked."""
+    manager, factory, _clock = _manager(total_gpu=5_600_000_000)
+
+    with caplog.at_level(logging.INFO, logger="abogen.residency"):
+        with _gpu_lease(manager, "voxcpm", "voxcpm-2") as engine:
+            assert engine is not None
+
+    assert factory.attempts == ["voxcpm-2"]
+    assert "tight VRAM" in caplog.text
+    assert "voxcpm-2" in caplog.text
+
+
+def test_tight_vram_model_is_admitted_on_an_idle_gpu(caplog) -> None:
+    """An estimate above the free total is advisory on an otherwise idle GPU."""
+    manager, factory, _clock = _manager(total_gpu=5_600_000_000)
+
+    with caplog.at_level(logging.INFO, logger="abogen.residency"):
+        with _gpu_lease(manager, "breeze_tts_2", "breeze-tts-2-bf16") as engine:
+            assert engine is not None
+
+    assert factory.attempts == ["breeze-tts-2-bf16"]
+    assert "tight VRAM" in caplog.text
+
+
+def test_severely_starved_gpu_fails_fast_with_out_of_memory() -> None:
+    """With almost no free VRAM the advisory rule must not overcommit."""
+    manager, factory, _clock = _manager(total_gpu=int(0.3 * _GIB))
+
+    with pytest.raises(OutOfMemoryError) as excinfo:
+        with _lease(manager, _CUSTOM_17, timeout=0.2):
+            pass
+
+    assert not isinstance(excinfo.value, GpuBusyError)
+    assert factory.attempts == []
+    message = str(excinfo.value)
+    assert "GPU memory" in message
+    assert "0.3 GB" in message
+
+
+def test_measured_vram_is_cached_and_reused_for_admission() -> None:
+    manager, _factory, _clock = _manager()
+
+    with _lease(manager, _CUSTOM_17):
+        pass
+
+    measured = manager._measured_vram[("qwen3_tts", _CUSTOM_17)]
+    assert measured == _FOOTPRINT
+    # The static estimate for this variant is smaller than the fake footprint.
+    assert measured > 4_800_000_000
+
+    manager.unload_all()
+    assert manager._entries == {}
+
+    with _lease(manager, _CUSTOM_17) as engine:
+        assert engine is not None
+
+    entry = manager._entries[("qwen3_tts", _CUSTOM_17, "cuda")]
+    assert entry.estimated_bytes == measured
+    assert entry.measured_bytes == measured
+
+
+def test_cpu_only_loader_never_reserves_gpu_memory() -> None:
+    from abogen.domain.engine_manifest import get_variant
+
+    pocket = get_variant("pocket-tts-b6369a24")[1]
+    assert pocket.cpu_only is True
+    assert pocket.estimated_vram_bytes == 0
+    assert pocket.min_vram_gb == 0.0
+    assert pocket.required_memory_bytes("cuda") == 0
+    assert pocket.required_memory_bytes("cpu") == 2_500_000_000
+
+
+def test_cpu_only_loader_does_not_evict_a_loaded_gpu_model() -> None:
+    manager, factory, _clock = _manager()
+
+    with _lease(manager, _CUSTOM_17):
+        pass
+
+    with _gpu_lease(manager, "pocket_tts", "pocket-tts-b6369a24") as engine:
+        assert engine is not None
+
+    assert _CUSTOM_17 not in factory.disposed
+    loaded = {entry["variant_id"] for entry in manager.status()["loaded_models"]}
+    assert {_CUSTOM_17, "pocket-tts-b6369a24"} <= loaded

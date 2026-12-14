@@ -406,6 +406,33 @@ export function pickDefaultSetupVariant(
   return engine.variants.find((variant) => variant.is_default) ?? engine.variants[0];
 }
 
+/**
+ * Variants shown in the Setup pop-up.
+ *
+ * A platform-specific variant that cannot run here (for example an Apple
+ * Silicon MLX build on Linux or Windows) is hidden while the engine still
+ * offers at least one compatible variant. When every variant is incompatible
+ * they all stay visible with a disabled Install action and the plain reason,
+ * so the pop-up never looks empty. Installed, ready or busy variants always
+ * stay visible so the user can still manage them.
+ */
+export function visibleSetupVariants(
+  engine: Pick<EngineCatalogEntry, "variants" | "busy_variant">,
+): EngineVariantEntry[] {
+  const variants = engine.variants;
+  const hasCompatible = variants.some(
+    (variant) => variant.compatible !== false,
+  );
+  if (!hasCompatible) return variants;
+  return variants.filter(
+    (variant) =>
+      variant.compatible !== false ||
+      variant.installed ||
+      variant.ready ||
+      engine.busy_variant === variant.id,
+  );
+}
+
 /** Plain download-time band for the plan summary. */
 export function estimatedTimeLabelForBytes(bytes: number): string {
   if (bytes <= 0) return "< 1 min";

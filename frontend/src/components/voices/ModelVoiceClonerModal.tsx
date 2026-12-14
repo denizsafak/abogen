@@ -30,12 +30,14 @@ import {
   ModalFooter,
   Textarea,
   cn,
+  useDialog,
 } from "../ui";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { LanguageSelect } from "./LanguageSelect";
 import { AudioWaveform, MicrophoneLevelMeter, clipLengthAdvice } from "./ReferenceAudio";
+import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { formatProviderName, readCloneVariantMeta } from "./voiceUtils";
 
 const DEFAULT_SAMPLE_TEXT =
@@ -139,6 +141,7 @@ export function ModelVoiceClonerModal({
 }: ModelVoiceClonerModalProps) {
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
+  const { confirm } = useDialog();
   const { values: settingValues } = useSettings();
   const {
     playingKey,
@@ -425,17 +428,17 @@ export function ModelVoiceClonerModal({
     const failure = structuredError;
     clearError();
     if (failure.code === "gpu_fallback_required") {
-      toastError("Could not preview this voice", {
-        description: failure.message,
-        action: {
-          label: "Run on CPU",
-          onClick: () => void retryWithCpuFallback(),
-        },
-      });
+      // Same confirmation as the catalog and designer: ask once, then retry.
+      const fallback = extractGpuFallback(failure);
+      if (!fallback) return;
+      void (async () => {
+        const ok = await confirmCpuFallback(confirm, fallback);
+        if (ok) await retryWithCpuFallback();
+      })();
       return;
     }
     toastError("Could not preview this voice", { description: failure.message });
-  }, [open, structuredError, clearError, toastError, retryWithCpuFallback]);
+  }, [open, structuredError, clearError, toastError, retryWithCpuFallback, confirm]);
 
   const startRecording = async () => {
     setFormError(null);

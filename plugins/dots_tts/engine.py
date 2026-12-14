@@ -12,7 +12,7 @@ from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
-from abogen.tts_plugin.precision import cuda_precision_name
+from abogen.tts_plugin.precision import cuda_precision_name, select_runtime_dtype
 from abogen.tts_plugin.seeding import apply_seed
 
 DOTS_VOICES: tuple[VoiceManifest, ...] = (
@@ -57,20 +57,43 @@ def _accepts_keyword(func: Any, name: str) -> bool:
     )
 
 
-def _select_cuda_precision() -> str:
-    """Pick the native CUDA precision for this GPU.
+def _select_cuda_precision(device: Optional[str] = None) -> str:
+    """Pick the native precision for the requested GPU.
 
-    Turing and earlier cards (for example sm_75) do not have native bfloat16
-    tensor cores, so asking for it forces slow software emulation with extra
-    memory overhead. Use float16 there, and bfloat16 only on Ampere or newer.
+    Turing and earlier NVIDIA cards (for example sm_75) have no native
+    bfloat16 tensor cores, and AMD RDNA1/RDNA2 cards (for example gfx1030)
+    crash or crawl in rocBLAS with bfloat16 weights, so both use float16. Only
+    accelerators with native bfloat16 cores (Ampere and newer NVIDIA, RDNA3+
+    and CDNA2+ AMD) get bfloat16. ``device`` selects the card on a multi-GPU
+    machine.
     """
     try:
         import torch  # type: ignore[import-not-found]
 
-        return cuda_precision_name(torch)
+        return cuda_precision_name(torch, device or "cuda")
     except Exception:
         # Unknown support: keep the previous default rather than guessing.
         return "bfloat16"
+
+
+def _select_precision(device: str) -> str:
+    """Return the runtime precision name for any device.
+
+    CUDA cards use their native half precision, Intel XPU gets bfloat16, Apple
+    Silicon gets float16, and the CPU stays float32.
+    """
+    target = str(device or "cpu").strip().lower()
+    if target.startswith(("cuda", "gpu")):
+        return _select_cuda_precision(target)
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        dtype = select_runtime_dtype(torch, target)
+    except Exception:
+        return "float32"
+    if dtype is None:
+        return "float32"
+    return str(dtype).replace("torch.", "").strip() or "float32"
 
 
 def _is_runtime_mismatch(exc: BaseException) -> bool:
@@ -157,11 +180,7 @@ def _default_runtime_factory(
         )
     target = str(model_path or model_id)
     is_local = model_path is not None and Path(model_path).expanduser().exists()
-    precision = (
-        _select_cuda_precision()
-        if str(device or "").startswith("cuda")
-        else "float32"
-    )
+    precision = _select_precision(device)
     try:
         from dots_tts.runtime import DotsTtsRuntime  # type: ignore[import-not-found]
 

@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import type {
+  EngineVariantEntry,
+  HardwareReport,
+} from "../api/types.ts";
+import {
+  formatHardwareLabel,
+  formatHardwareTitle,
+} from "../components/models/hardwareLabel.ts";
+import { visibleSetupVariants } from "../components/models/setupSteps.ts";
 
 const readSrc = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -425,4 +434,214 @@ test("EngineDialog uses a simple variant list without radio wizard steps or chec
     source.includes("onLicenseRequired"),
     "license acceptance is delegated to a separate modal after Install",
   );
+});
+
+function hardware(overrides: Partial<HardwareReport> = {}): HardwareReport {
+  return {
+    system: "Linux",
+    machine: "x86_64",
+    cuda_available: false,
+    cuda_device_name: "",
+    cuda_vram_gb: 0,
+    ram_gb: 32,
+    uv_available: true,
+    disk_free_bytes: 500 * 1024 ** 3,
+    ...overrides,
+  };
+}
+
+test("ModelsPage hardware chip names every accelerator vendor and guards unknown RAM", () => {
+  assert.equal(
+    formatHardwareLabel(
+      hardware({
+        cuda_available: true,
+        cuda_device_name: "NVIDIA RTX 4090",
+        cuda_vram_gb: 24,
+      }),
+    ),
+    "NVIDIA RTX 4090, 24 GB",
+    "CUDA shows the GPU name and VRAM",
+  );
+  assert.equal(
+    formatHardwareLabel(
+      hardware({ cuda_available: true, cuda_device_name: "NVIDIA RTX 3050" }),
+    ),
+    "NVIDIA RTX 3050",
+    "CUDA omits a zero VRAM figure",
+  );
+  assert.equal(
+    formatHardwareLabel(
+      hardware({ rocm_available: true, rocm_device_name: "AMD Radeon RX 7900 XTX" }),
+    ),
+    "AMD Radeon RX 7900 XTX",
+    "ROCm uses the reported device name",
+  );
+  assert.equal(
+    formatHardwareLabel(hardware({ rocm_available: true })),
+    "AMD ROCm GPU",
+    "ROCm falls back to a plain label",
+  );
+  assert.equal(
+    formatHardwareLabel(
+      hardware({ xpu_available: true, xpu_device_name: "Intel Arc A770" }),
+    ),
+    "Intel Arc A770",
+    "XPU uses the reported device name",
+  );
+  assert.equal(
+    formatHardwareLabel(hardware({ xpu_available: true })),
+    "Intel Arc / XPU",
+    "XPU falls back to a plain label",
+  );
+  assert.equal(
+    formatHardwareLabel(hardware({ apple_silicon: true })),
+    "Apple Silicon (Metal / MPS)",
+    "Apple Silicon is named with its Metal / MPS backend",
+  );
+  assert.equal(
+    formatHardwareLabel(hardware({ system: "Darwin", machine: "arm64" })),
+    "Apple Silicon (Metal / MPS)",
+    "Apple Silicon is still detected from platform fields",
+  );
+  assert.equal(
+    formatHardwareLabel(hardware({ vulkan_available: true })),
+    "Vulkan GPU",
+    "Vulkan is named when no stronger accelerator exists",
+  );
+  assert.equal(
+    formatHardwareLabel(hardware({ vulkan_available: true, xpu_available: true })),
+    "Intel Arc / XPU",
+    "a real compute backend outranks Vulkan",
+  );
+  assert.equal(formatHardwareLabel(hardware()), "CPU", "no accelerator means CPU");
+
+  const unknownRam = formatHardwareTitle(hardware({ ram_gb: 0 }));
+  assert.equal(unknownRam.includes("0 GB RAM"), false, "unknown RAM is never shown");
+  const cudaTitle = formatHardwareTitle(
+    hardware({
+      cuda_available: true,
+      cuda_compute_capability: "8.6",
+      ram_gb: 32,
+    }),
+  );
+  assert.ok(cudaTitle.includes("CUDA compute 8.6"), "the CUDA capability is available on hover");
+  assert.ok(cudaTitle.includes("32 GB RAM"), "known RAM is shown");
+});
+
+function variant(overrides: Partial<EngineVariantEntry> = {}): EngineVariantEntry {
+  return {
+    id: "demo",
+    engine_id: "demo",
+    name: "Demo",
+    repo_id: "demo/demo",
+    size_bytes: 0,
+    size_label: "",
+    languages: ["en"],
+    license_name: "Apache License 2.0",
+    license_url: "https://example.test/license",
+    requires_license_acceptance: false,
+    acceptance_key: "demo:apache-2.0",
+    quality_notes: "",
+    supports_cloning: false,
+    installed: false,
+    dependency_installed: false,
+    install_extra: "",
+    pip_packages: [],
+    is_core: false,
+    capabilities: [],
+    state: "not_installed",
+    size_on_disk: 0,
+    runtime_required: false,
+    runtime_installed: false,
+    runtime_state: "not_installed",
+    compatible: true,
+    ...overrides,
+  };
+}
+
+test("EngineDialog hides incompatible platform variants only when a compatible one exists", () => {
+  const macOnly = variant({
+    id: "voxcpm-2-mlx-8bit",
+    name: "VoxCPM 2 (MLX 8-bit, Apple Silicon)",
+    compatible: false,
+    incompatible_reason: "Requires Apple Silicon macOS",
+    platforms: ["darwin"],
+    architectures: ["arm64"],
+  });
+  const portable = variant({ id: "voxcpm-2", name: "VoxCPM 2" });
+
+  const mixed = visibleSetupVariants({
+    variants: [portable, macOnly],
+    busy_variant: "",
+  });
+  assert.deepEqual(
+    mixed.map((entry) => entry.id),
+    ["voxcpm-2"],
+    "an uninstalled platform-only variant is hidden on a machine that cannot run it",
+  );
+
+  const allBlocked = visibleSetupVariants({
+    variants: [macOnly],
+    busy_variant: "",
+  });
+  assert.deepEqual(
+    allBlocked.map((entry) => entry.id),
+    ["voxcpm-2-mlx-8bit"],
+    "an all-incompatible engine still lists its variant so the pop-up is never empty",
+  );
+
+  const installedBlocked = visibleSetupVariants({
+    variants: [portable, { ...macOnly, installed: true }],
+    busy_variant: "",
+  });
+  assert.deepEqual(
+    installedBlocked.map((entry) => entry.id),
+    ["voxcpm-2", "voxcpm-2-mlx-8bit"],
+    "an incompatible variant that is already installed stays manageable",
+  );
+
+  const source = readSrc("components/models/EngineDialog.tsx");
+  assert.ok(
+    source.includes("visibleSetupVariants(engine)"),
+    "the dialog uses the shared visible-variant filter",
+  );
+  assert.ok(
+    source.includes("variant.compatible === false"),
+    "the dialog checks the platform compatibility flag",
+  );
+  assert.ok(
+    source.includes("variant.incompatible_reason"),
+    "the dialog shows the plain incompatible reason",
+  );
+  assert.ok(
+    source.includes("disabled={!canInstallVariant}"),
+    "Install and Repair are disabled for incompatible variants",
+  );
+  const reasonBlock = sliceBetween(
+    source,
+    "platformBlocked && variant.incompatible_reason && (",
+    "</p>",
+  );
+  assert.ok(
+    reasonBlock.includes("text-[var(--c-ink-3)]"),
+    "the incompatible reason uses muted text",
+  );
+});
+
+test("AppShell does not toast foreground voice activity twice", () => {
+  const shell = readSrc("components/layout/AppShell.tsx");
+
+  assert.ok(
+    shell.includes('"voice_preview",\n  "voice_design",\n  "voice_clone",'),
+    "the foreground voice kinds are listed together",
+  );
+  assert.ok(
+    shell.includes("FOREGROUND_VOICE_KINDS.has(item.kind)"),
+    "terminal voice activities are skipped by the toast watcher",
+  );
+  // The skip happens before the success/failure branches, so neither toast
+  // fires for an open studio that already shows the outcome inline.
+  const skipIndex = shell.indexOf("FOREGROUND_VOICE_KINDS.has(item.kind)");
+  const toastIndex = shell.indexOf("toastSuccess(item.title");
+  assert.ok(skipIndex > 0 && toastIndex > skipIndex, "the skip guards both toasts");
 });

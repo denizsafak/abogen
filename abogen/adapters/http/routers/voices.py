@@ -832,6 +832,7 @@ class DesignedTakesRequest(BaseModel):
     count: int = Field(default=1, ge=1, le=5)
     seeds: Optional[List[int]] = None
     use_gpu: Optional[bool] = None
+    allow_cpu_fallback: bool = False
 
 
 class DesignedVoiceLockRequest(BaseModel):
@@ -893,6 +894,7 @@ def designed_voice_takes(payload: DesignedTakesRequest, request: Request) -> Any
             seeds=payload.seeds,
             variant_id=payload.variant_id,
             use_gpu=use_gpu,
+            allow_cpu_fallback=payload.allow_cpu_fallback,
             activity_registry=runtime.activity,
         )
     except Exception as exc:

@@ -32,6 +32,7 @@ import type { ModelDownloadNotice } from "../api/sse";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import { CapabilityList, capabilityVisual } from "../components/models/CapabilityList";
 import { DeviceChip } from "../components/models/DeviceChip";
+import { formatHardwareLabel, formatHardwareTitle } from "../components/models/hardwareLabel";
 import { EngineAboutModal } from "../components/models/EngineAboutModal";
 import { EngineDialog } from "../components/models/EngineDialog";
 import { ModelFoldersControl } from "../components/models/ModelFoldersControl";
@@ -660,31 +661,11 @@ export function ModelsPage({
     "";
 
   const hardware = catalogData?.hardware;
-  const hardwareLabel = useMemo(() => {
-    if (!hardware) return "";
-    if (hardware.cuda_available) {
-      const name = hardware.cuda_device_name || "CUDA";
-      return hardware.cuda_vram_gb > 0
-        ? `${name}, ${hardware.cuda_vram_gb} GB`
-        : name;
-    }
-    if (
-      /darwin/i.test(hardware.system) &&
-      !/x86_64/i.test(hardware.machine)
-    ) {
-      return "Apple Silicon";
-    }
-    return "CPU";
-  }, [hardware]);
-  const hardwareTitle = hardware
-    ? [
-        hardware.system,
-        hardware.machine,
-        hardware.ram_gb > 0 ? `${hardware.ram_gb} GB RAM` : "",
-      ]
-        .filter(Boolean)
-        .join(" ")
-    : "";
+  const hardwareLabel = useMemo(
+    () => (hardware ? formatHardwareLabel(hardware) : ""),
+    [hardware],
+  );
+  const hardwareTitle = hardware ? formatHardwareTitle(hardware) : "";
 
   const activeFilterCount =
     (installFilter === "all" ? 0 : 1) + (capabilityFilter === "all" ? 0 : 1);

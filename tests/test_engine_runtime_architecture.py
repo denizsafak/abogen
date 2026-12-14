@@ -948,8 +948,9 @@ def test_torch_index_matches_the_pinned_torch_version(tmp_path: Path) -> None:
     assert manager._torch_index(windows, "2.6.0")[0] == (
         "https://download.pytorch.org/whl/cu126"
     )
+    # Windows moved to cu128 from torch 2.8 on, same as Linux from 2.7.
     assert manager._torch_index(windows, "2.9.1")[0] == (
-        "https://download.pytorch.org/whl/cu126"
+        "https://download.pytorch.org/whl/cu128"
     )
     assert manager._torch_index(windows, "2.11.0")[0] == (
         "https://download.pytorch.org/whl/cu128"

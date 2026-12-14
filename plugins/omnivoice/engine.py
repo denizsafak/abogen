@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections import OrderedDict
 from dataclasses import fields, is_dataclass
 from pathlib import Path
@@ -14,7 +15,17 @@ from abogen.domain.designed_voices import validate_omnivoice_instruct
 from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
+from abogen.tts_plugin.offload import (
+    accelerate_available,
+    attach_offload_dir,
+    build_accelerate_offload_kwargs,
+    cleanup_offload_dir,
+    clear_cuda_cache,
+    is_cuda_oom,
+    release_offload_dir,
+)
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.precision import select_runtime_dtype
 from abogen.tts_plugin.seeding import apply_seed
 
 OMNIVOICE_VOICES: tuple[VoiceManifest, ...] = (
@@ -74,10 +85,16 @@ def _generation_config(cfg_fields: Dict[str, Any]) -> Any:
 
 
 def _resolve_device_map(requested: str) -> str:
+    """Return the loader device map for a requested device.
+
+    CUDA and Intel XPU are pinned to one device so every layer lands on the
+    same accelerator, Apple Silicon maps to ``mps``, and anything else falls
+    back to the CPU.
+    """
     dev = (requested or "").strip().lower()
-    if dev.startswith("cuda"):
-        return dev if ":" in dev else "cuda:0"
-    if dev == "mps":
+    if dev.startswith(("cuda", "xpu")):
+        return dev if ":" in dev else f"{dev}:0"
+    if dev.startswith("mps"):
         return "mps"
     return "cpu"
 
@@ -85,6 +102,24 @@ def _resolve_device_map(requested: str) -> str:
 def is_available() -> bool:
     """Return True when ``omnivoice`` and ``torch`` are installed."""
     return is_package_installed("omnivoice") and is_package_installed("torch")
+
+
+def _load_omnivoice(loader: Any, target: str, kwargs: dict) -> Any:
+    """Call the loader, retrying once without an unsupported kwarg."""
+    try:
+        return loader(target, **kwargs)
+    except TypeError:
+        # Older runtime without the transformers local_files_only flag.
+        if "local_files_only" not in kwargs:
+            raise
+        kwargs.pop("local_files_only", None)
+        return loader(target, **kwargs)
+
+
+def _dispose_omnivoice_runtime(runtime: Any) -> None:
+    """Drop an offload folder and cached CUDA blocks for one runtime."""
+    release_offload_dir(runtime)
+    clear_cuda_cache()
 
 
 def _default_runtime_factory(
@@ -110,6 +145,7 @@ def _default_runtime_factory(
     try:
         from omnivoice import OmniVoice  # type: ignore[import-not-found]
 
+        loader = OmniVoice.from_pretrained
         device_map = _resolve_device_map(device)
         kwargs: dict[str, Any] = {"device_map": device_map}
         if model_path is not None:
@@ -118,16 +154,43 @@ def _default_runtime_factory(
         try:
             import torch
 
-            if device_map.startswith("cuda"):
-                kwargs["dtype"] = torch.float16
+            # Universal precision: native bfloat16 where the accelerator has
+            # native bfloat16 cores, float16 on Turing, AMD RDNA1/RDNA2 and
+            # Apple Silicon, float32 on the CPU.
+            dtype = select_runtime_dtype(torch, device_map)
+            if dtype is not None:
+                kwargs["dtype"] = dtype
         except Exception:
             pass
         try:
-            return OmniVoice.from_pretrained(target, **kwargs)
-        except TypeError:
-            # Older runtime without the transformers local_files_only flag.
-            kwargs.pop("local_files_only", None)
-            return OmniVoice.from_pretrained(target, **kwargs)
+            runtime = _load_omnivoice(loader, target, kwargs)
+        except Exception as exc:
+            if not (
+                is_cuda_oom(exc)
+                and device_map.startswith("cuda")
+                and accelerate_available()
+            ):
+                raise
+            clear_cuda_cache()
+            print(
+                "[omnivoice] Full GPU load exceeded free VRAM; "
+                "retrying with GPU -> RAM -> disk offload...",
+                file=sys.stderr,
+                flush=True,
+            )
+            offload_kwargs, offload_dir = build_accelerate_offload_kwargs(
+                device_map, engine_id="omnivoice"
+            )
+            kwargs.pop("device_map", None)
+            kwargs.update(offload_kwargs)
+            try:
+                runtime = loader(target, **kwargs)
+            except Exception:
+                # A failed offload retry must not leave shards behind on disk.
+                cleanup_offload_dir(offload_dir)
+                raise
+            attach_offload_dir(runtime, offload_dir)
+        return runtime
     except Exception as exc:
         raise ModelLoadError(f"Failed to load OmniVoice '{target}': {exc}") from exc
 
@@ -161,6 +224,7 @@ class OmniVoiceEngine(OptionalLocalEngine):
                     self.model_id, self.device, self.model_path
                 )
             ),
+            dispose_runtime=_dispose_omnivoice_runtime,
         )
 
     def _voice_clone_prompt(

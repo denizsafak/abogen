@@ -627,9 +627,12 @@ class AudioCppServerRuntime:
         )
         popen_kwargs: Dict[str, Any] = {}
         if os.name == "nt":
+            # CREATE_NO_WINDOW keeps the console-less build from flashing a
+            # terminal for the native server; CREATE_NEW_PROCESS_GROUP lets us
+            # signal the whole subtree on shutdown.
             popen_kwargs["creationflags"] = getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-            )
+            ) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         else:
             popen_kwargs["start_new_session"] = True
         try:

@@ -635,6 +635,28 @@ def test_qwen3_tts_generation_runs_without_autograd() -> None:
     assert audio.dtype == np.float32
 
 
+def test_optional_engines_use_universal_precision_for_mps_and_xpu(monkeypatch) -> None:
+    """MPS gets float16, XPU gets bfloat16, and CPU stays float32."""
+    from plugins.dots_tts import engine as dots_engine
+    from plugins.omnivoice import engine as omni_engine
+    from plugins.qwen3_tts import engine as qwen_engine
+
+    torch = pytest.importorskip("torch")
+
+    assert qwen_engine._select_dtype("mps") is torch.float16
+    assert qwen_engine._select_dtype("xpu") is torch.bfloat16
+    assert qwen_engine._select_dtype("cpu") is torch.float32
+
+    assert dots_engine._select_precision("mps") == "float16"
+    assert dots_engine._select_precision("xpu") == "bfloat16"
+    assert dots_engine._select_precision("cpu") == "float32"
+
+    assert omni_engine._resolve_device_map("xpu") == "xpu:0"
+    assert omni_engine._resolve_device_map("xpu:2") == "xpu:2"
+    assert omni_engine._resolve_device_map("mps") == "mps"
+    assert omni_engine._resolve_device_map("cpu") == "cpu"
+
+
 def test_index_tts_disables_bf16_on_turing(monkeypatch) -> None:
     """IndexTTS must not request emulated bf16 on an sm_75 card."""
     from plugins.index_tts import engine as index_engine

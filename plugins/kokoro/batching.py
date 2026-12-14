@@ -37,6 +37,11 @@ HALF_VOCODER = True
 MAX_BATCH_PHONEMES = 12_000
 BYTES_PER_PHONEME = 1_000_000
 
+#: Conservative batch used when the driver cannot report free memory. ROCm and
+#: some non-CUDA builds fail those probes; the out-of-memory retry in
+#: ``_forward`` halves the batch further if this is still too large.
+FALLBACK_BATCH_PHONEMES = 2_048
+
 
 @dataclass(frozen=True)
 class BatchItem:
@@ -316,6 +321,35 @@ class SpeechCall:
     split_pattern: str | None = None
 
 
+def _available_bytes(device: Any) -> "int | None":
+    """Return the bytes this process can still allocate on *device*.
+
+    ``mem_get_info`` and ``set_per_process_memory_fraction`` are CUDA driver
+    calls that some ROCm and non-CUDA builds do not implement. They must never
+    crash the constructor: a failed probe returns None, the caller starts from
+    a conservative batch, and the out-of-memory retry shrinks it further.
+    """
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+    except Exception:
+        logger.debug("VRAM size probe unavailable on %s", device, exc_info=True)
+        return None
+    # Windows pages VRAM to system RAM when it runs out, which is far slower
+    # than a smaller batch. With a limit we get an OutOfMemoryError instead.
+    try:
+        reserved = torch.cuda.memory_reserved(device)
+        limit = 0.9 * (reserved + free)
+        torch.cuda.set_per_process_memory_fraction(min(1.0, limit / total), device)
+    except Exception:
+        logger.debug("VRAM limit unavailable on %s", device, exc_info=True)
+    try:
+        # Memory cached by an earlier conversion is available to this one.
+        reserved = torch.cuda.memory_reserved(device)
+        return int(free + reserved - torch.cuda.memory_allocated(device))
+    except Exception:
+        return int(free)
+
+
 class BatchedPipeline:
     """Runs many ``KPipeline`` calls as few large batches.
 
@@ -332,15 +366,13 @@ class BatchedPipeline:
         optimize_for_inference(self._model)
 
         device = self._model.device
-        free, total = torch.cuda.mem_get_info(device)
-        # Windows pages VRAM to system RAM when it runs out, which is far slower
-        # than a smaller batch. With a limit we get an OutOfMemoryError instead.
-        reserved = torch.cuda.memory_reserved(device)
-        limit = 0.9 * (reserved + free)
-        torch.cuda.set_per_process_memory_fraction(min(1.0, limit / total), device)
-        # Memory cached by an earlier conversion is available to this one.
-        available = free + reserved - torch.cuda.memory_allocated(device)
-        self._budget = max(1, min(MAX_BATCH_PHONEMES, int(0.5 * available / BYTES_PER_PHONEME)))
+        available = _available_bytes(device)
+        if available is None:
+            self._budget = FALLBACK_BATCH_PHONEMES
+        else:
+            self._budget = max(
+                1, min(MAX_BATCH_PHONEMES, int(0.5 * available / BYTES_PER_PHONEME))
+            )
         logger.info("Kokoro batching enabled: up to %d phonemes per batch", self._budget)
 
     @classmethod

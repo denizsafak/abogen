@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { Anchor, Loader2, Pause, Play, Square, Wand2 } from "lucide-react";
+import { Anchor, Cpu, Loader2, Pause, Play, Square, Wand2 } from "lucide-react";
 import {
   api,
   type DesignedTakeItem,
@@ -26,6 +26,7 @@ import {
 } from "../ui";
 import { LanguageSelect } from "./LanguageSelect";
 import { TagPromptInput } from "./TagPromptInput";
+import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 
@@ -73,6 +74,10 @@ interface DesignQueueItem {
   status: DesignQueueStatus;
   take: DesignedTakeItem | null;
   error?: string;
+  /** This job may retry on the CPU if the GPU attempt fails. */
+  allowCpuFallback?: boolean;
+  /** A GPU failure is shown on the card with a one-click CPU retry. */
+  canRetryOnCpu?: boolean;
   startedAt?: number;
   elapsedSec?: number;
 }
@@ -513,6 +518,24 @@ export function ModelVoiceDesignerModal({
     );
   };
 
+  /** Put a failed job back in the queue, this time allowing the CPU. */
+  const retryQueueItemOnCpu = (id: string) => {
+    setQueue((prev) =>
+      prev.map((entry) =>
+        entry.id === id && entry.status === "failed"
+          ? {
+              ...entry,
+              status: "queued" as const,
+              allowCpuFallback: true,
+              canRetryOnCpu: false,
+              error: undefined,
+            }
+          : entry,
+      ),
+    );
+    setStatusMessage("Preview queued for the CPU");
+  };
+
   const runQueueItem = async (item: DesignQueueItem) => {
     if (activeQueueIdRef.current) return;
     activeQueueIdRef.current = item.id;
@@ -543,6 +566,7 @@ export function ModelVoiceDesignerModal({
           speed: appSpeed,
           count: 1,
           seeds: item.requestedSeed !== null ? [item.requestedSeed] : undefined,
+          allow_cpu_fallback: item.allowCpuFallback || undefined,
         },
         { signal: controller.signal },
       );
@@ -572,16 +596,62 @@ export function ModelVoiceDesignerModal({
       // Closing the studio or pressing Cancel is not a failure; stay quiet.
       if (controller.signal.aborted || isAbortError(err)) return;
       const message = err instanceof Error ? err.message : "Could not generate the preview";
+      // A GPU failure the backend flagged as fallback-able asks the user once,
+      // in the same dialog every other preview surface uses. Nothing here goes
+      // to `errors.general`, the visible status line or a toast: the queue card
+      // below is the single surface for this preview's outcome.
+      const fallback = extractGpuFallback(err);
+      if (fallback && !item.allowCpuFallback) {
+        const errorText = fallback.gpuError || fallback.message;
+        setStatusMessage("Preview failed");
+        const ok = await confirmCpuFallback(confirm, fallback);
+        if (controller.signal.aborted) return;
+        if (ok) {
+          // Requeue the same job on the CPU; the sequential runner picks it up
+          // as soon as this handler settles.
+          setQueue((prev) =>
+            prev.map((entry) =>
+              entry.id === item.id && entry.status === "generating"
+                ? {
+                    ...entry,
+                    status: "queued" as const,
+                    allowCpuFallback: true,
+                    error: undefined,
+                    canRetryOnCpu: false,
+                  }
+                : entry,
+            ),
+          );
+          setStatusMessage("Retrying preview on the CPU");
+          return;
+        }
+        setQueue((prev) =>
+          prev.map((entry) =>
+            entry.id === item.id && entry.status === "generating"
+              ? {
+                  ...entry,
+                  status: "failed" as const,
+                  error: errorText,
+                  canRetryOnCpu: true,
+                }
+              : entry,
+          ),
+        );
+        return;
+      }
       setQueue((prev) =>
         prev.map((entry) =>
           entry.id === item.id && entry.status === "generating"
-            ? { ...entry, status: "failed" as const, error: message }
+            ? {
+                ...entry,
+                status: "failed" as const,
+                error: fallback ? fallback.gpuError || fallback.message : message,
+                canRetryOnCpu: false,
+              }
             : entry,
         ),
       );
-      setErrors({ general: message });
-      setStatusMessage(`Preview generation failed: ${message}`);
-      toastError("Could not generate the preview", { description: message });
+      setStatusMessage("Preview failed");
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null;
       if (activeQueueIdRef.current === item.id) activeQueueIdRef.current = null;
@@ -1050,11 +1120,13 @@ export function ModelVoiceDesignerModal({
           Generate
         </Button>
 
+        {/* The queue card below is the visible outcome surface, so this live
+            region only announces changes to screen readers. */}
         <p
           role="status"
           aria-live="polite"
           aria-atomic="true"
-          className="min-h-[1.25rem] text-xs text-[var(--c-ink-2)]"
+          className="sr-only"
         >
           {statusMessage}
         </p>
@@ -1138,9 +1210,22 @@ export function ModelVoiceDesignerModal({
                         </div>
                       )}
                       {item.status === "failed" && item.error && (
-                        <p className="mt-1 text-[10.5px] leading-relaxed text-[var(--c-danger)]">
-                          {item.error}
-                        </p>
+                        <div className="mt-1 space-y-1">
+                          <p className="text-[10.5px] leading-relaxed text-[var(--c-danger)]">
+                            {item.error}
+                          </p>
+                          {item.canRetryOnCpu && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className={TOUCH_TARGET}
+                              onClick={() => retryQueueItemOnCpu(item.id)}
+                            >
+                              <Cpu className="h-3 w-3" aria-hidden="true" />
+                              Run on CPU
+                            </Button>
+                          )}
+                        </div>
                       )}
                     </div>
                     {(item.status === "queued" || isGeneratingItem) && (

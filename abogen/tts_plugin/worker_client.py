@@ -56,6 +56,38 @@ _CANCEL_POLL_SECONDS = 0.25
 #: worker can ignore SIGTERM, and only a kill releases its VRAM.
 _STOP_WAIT_SECONDS = 3.0
 
+#: How long a fresh worker gets to report ready. Windows Defender scanning a
+#: cold runtime, slow disks and first-run imports regularly exceed the old 45 s
+#: deadline, which made a healthy runtime look broken.
+_READY_TIMEOUT_SECONDS = 90.0
+
+#: Device variables that keep a CPU worker away from every accelerator API.
+_CPU_DEVICE_ENV = (
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
+)
+
+
+def is_cpu_device(device: Any) -> bool:
+    """True for CPU devices, including indexed forms such as ``cpu:0``."""
+    return str(device or "").strip().lower().startswith("cpu")
+
+
+def synthesis_timeout_seconds(text: str, device: Any = "") -> float:
+    """Scale the synthesis budget by device class.
+
+    CPU inference (and disk-offloaded GPU inference) is far slower than a
+    resident GPU model, so the CPU budget is both larger and grows faster with
+    the text length.
+    """
+    length = len(str(text or ""))
+    if is_cpu_device(device):
+        return max(600.0, min(3600.0, 120.0 + length * 4.0))
+    return max(300.0, min(1800.0, 60.0 + length * 1.5))
+
+
 _HARMLESS_STDERR = (
     "sox could not be found",
     "sox: command not found",
@@ -221,10 +253,13 @@ class WorkerProcess:
             ).strip().lower()
             if requested_device:
                 env["ABOGEN_WORKER_DEVICE"] = requested_device
-            if requested_device == "cpu":
-                # Hide every CUDA device from a CPU worker: some engines call
-                # torch.cuda.is_available() and would otherwise initialise CUDA.
-                env["CUDA_VISIBLE_DEVICES"] = ""
+            if is_cpu_device(requested_device):
+                # Hide every accelerator from a CPU worker: engines probe CUDA,
+                # ROCm and Intel oneAPI directly and would otherwise initialise
+                # the driver (and reserve its memory) on a CPU-only run.
+                for name in _CPU_DEVICE_ENV:
+                    env[name] = ""
+                env["ONEAPI_DEVICE_SELECTOR"] = "opencl:cpu"
             # A previous process may have left an "exit" event behind. Drain it
             # before the new generation starts so it cannot masquerade as a
             # failed startup.
@@ -264,14 +299,14 @@ class WorkerProcess:
             # Wait for the ready event. Stray items (a stale exit, a late
             # response from an older process) are ignored instead of failing
             # startup; only a real "ready" counts.
-            deadline = time.monotonic() + 45.0
+            deadline = time.monotonic() + _READY_TIMEOUT_SECONDS
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     _log.error(
                         "%s Worker did not report ready within %ss",
                         self.tag,
-                        45,
+                        int(_READY_TIMEOUT_SECONDS),
                     )
                     self.stop()
                     raise ModelLoadError(
@@ -670,7 +705,7 @@ class WorkerEngineSession(EngineSession):
 
         out_dir = Path(tempfile.mkdtemp(prefix="abogen-worker-"))
         out_path = out_dir / "result.wav"
-        timeout = max(300.0, min(1800.0, 60.0 + len(text) * 1.5))
+        timeout = synthesis_timeout_seconds(text, self._engine.device)
         language = str(
             params.get("language") or self._engine.default_language or "en-US"
         )

@@ -52,9 +52,18 @@ def _normalize_seed(seed: Optional[int]) -> Optional[int]:
 
 
 def _generator_device(device: str) -> str:
+    """Return the torch device name a generator should be created on.
+
+    ``"gpu"`` is the app's old shorthand for CUDA, and indexed names such as
+    ``"cuda:1"`` or ``"xpu:0"`` are kept as-is so the generator lands on the
+    exact accelerator the engine uses.
+    """
     target = (device or "cpu").strip().lower()
-    if target.startswith(("cuda", "gpu")):
-        return target if target.startswith("cuda") else "cuda"
+    if target.startswith("gpu"):
+        return "cuda"
+    for prefix in ("cuda", "xpu", "mps"):
+        if target.startswith(prefix):
+            return target
     return "cpu"
 
 
@@ -93,8 +102,31 @@ def apply_seed(seed: Optional[int], device: str = "cpu") -> Optional[Any]:
             torch.cuda.manual_seed_all(value)
     except Exception:
         pass
+    # Metal Performance Shaders keeps its own RNG on Apple Silicon, and Intel
+    # XPU keeps one per device; neither follows torch.manual_seed().
+    try:
+        mps = getattr(torch, "mps", None)
+        seed_mps = getattr(mps, "manual_seed", None)
+        if callable(seed_mps) and mps.is_available():
+            seed_mps(value)
+    except Exception:
+        pass
+    try:
+        xpu = getattr(torch, "xpu", None)
+        seed_xpu = getattr(xpu, "manual_seed_all", None)
+        if callable(seed_xpu) and xpu.is_available():
+            seed_xpu(value)
+    except Exception:
+        pass
 
-    for candidate in (_generator_device(device), "cpu"):
+    target = _generator_device(device)
+    # MPS and XPU sampling needs a generator on that same device. A CPU
+    # generator would raise (or silently draw the wrong sequence) when passed
+    # to an accelerator sampler, so those devices get None instead.
+    candidates = [target]
+    if target in {"cpu", "cuda"}:
+        candidates.append("cpu")
+    for candidate in candidates:
         try:
             generator = torch.Generator(device=candidate)
             generator.manual_seed(value)

@@ -67,17 +67,18 @@ def _supported_kwargs(func: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _use_bf16(device: str) -> bool:
-    """Return True only when the CUDA card runs bfloat16 natively.
+    """Return True only when the requested card runs bfloat16 natively.
 
     IndexTTS with bf16 on a Turing card (RTX 20xx) takes the software
-    emulation path; float16 keeps the native tensor cores instead.
+    emulation path, and AMD RDNA1/RDNA2 cards crash or crawl in rocBLAS with
+    bfloat16 weights; float16 keeps the native tensor cores instead.
     """
     if not str(device or "").startswith("cuda"):
         return False
     try:
         import torch
 
-        return cuda_supports_native_bf16(torch)
+        return cuda_supports_native_bf16(torch, device)
     except Exception:
         return False
 

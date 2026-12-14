@@ -46,6 +46,7 @@ import {
 import { ListSection } from "../ui/primitives";
 import { LanguageSelect } from "./LanguageSelect";
 import { NoPresetVoicesNotice } from "./NoPresetVoicesNotice";
+import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import {
   ApiVoiceBadge,
   CustomMixLabel,
@@ -250,18 +251,11 @@ export function VoiceCatalog({
       return;
     }
     if (failure.code === "gpu_fallback_required") {
-      const seconds = failure.estimatedCpuSeconds;
-      const estimate =
-        typeof seconds === "number" && seconds > 0
-          ? `Switching to CPU will take about ${Math.max(1, Math.round(seconds))}s.`
-          : "Switching to CPU may be slower.";
+      // Shared dialog so every preview surface asks the same question.
+      const fallback = extractGpuFallback(failure);
+      if (!fallback) return;
       void (async () => {
-        const ok = await confirm({
-          title: "Run this preview on the CPU?",
-          description: `This GPU attempt failed: ${detail} ${estimate} Run on CPU?`,
-          confirmLabel: "Run on CPU",
-          cancelLabel: "Not now",
-        });
+        const ok = await confirmCpuFallback(confirm, fallback);
         if (ok) await retryWithCpuFallback();
       })();
       return;

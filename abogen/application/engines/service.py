@@ -205,15 +205,79 @@ def _engine_wants_acceleration(engine: EngineManifest) -> bool:
     )
 
 
+_PLATFORM_ALIASES = {
+    "win32": "windows",
+    "windows": "windows",
+    "darwin": "darwin",
+    "macos": "darwin",
+    "mac": "darwin",
+    "linux": "linux",
+}
+
+_ARCH_ALIASES = {
+    "x86_64": {"x86_64", "amd64", "x64"},
+    "amd64": {"x86_64", "amd64", "x64"},
+    "x64": {"x86_64", "amd64", "x64"},
+    "arm64": {"arm64", "aarch64"},
+    "aarch64": {"arm64", "aarch64"},
+}
+
+_UNIVERSAL_ARCHES = {"", "any", "all", "universal", "universal2"}
+
+
+def _normalize_platform(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return _PLATFORM_ALIASES.get(text, text)
+
+
+def _variant_runs_here(
+    variant: Any, system: Any, machine: Any
+) -> Tuple[bool, str]:
+    """Return whether a variant supports this OS/CPU arch, with a reason.
+
+    Manifests may declare an Apple Silicon-only (MLX) or platform-specific
+    variant. The catalogue must mark those variants incompatible instead of
+    offering an install that can never load.
+    """
+    platforms = tuple(
+        _normalize_platform(item)
+        for item in (getattr(variant, "platforms", ()) or ())
+        if str(item).strip()
+    )
+    architectures = tuple(
+        str(item).strip().lower()
+        for item in (getattr(variant, "architectures", ()) or ())
+        if str(item).strip()
+    )
+    name = str(getattr(variant, "name", "") or "This model")
+    current_system = _normalize_platform(system)
+    if platforms and current_system not in platforms:
+        labels = ", ".join(sorted(set(platforms)))
+        return False, f"{name} is available for {labels} only."
+    if architectures:
+        current_machine = str(machine or "").strip().lower()
+
+        def _matches(arch: str) -> bool:
+            if arch in _UNIVERSAL_ARCHES:
+                return True
+            return current_machine in _ARCH_ALIASES.get(arch, {arch})
+
+        if not any(_matches(arch) for arch in architectures):
+            labels = ", ".join(sorted(set(architectures)))
+            return False, f"{name} is built for {labels} only."
+    return True, ""
+
+
 def _compute_routing(
     engine: EngineManifest, hardware: Any, compatibility: Any
 ) -> Dict[str, str]:
     """Return the device an engine would use on this computer, in plain words.
 
-    The routing distinguishes four situations: an accelerated engine (CUDA or
-    Apple Silicon), an engine that recommends a GPU but falls back to the CPU,
-    an engine that runs on the CPU by design, and an engine that cannot run
-    here at all. ``HardwareReport`` may be an object or a plain dictionary.
+    The routing distinguishes an accelerated engine (CUDA, AMD ROCm, Intel
+    XPU, Vulkan or Apple Silicon), an engine that recommends a GPU but falls
+    back to the CPU, an engine that runs on the CPU by design, and an engine
+    that cannot run here at all. ``HardwareReport`` may be an object or a plain
+    dictionary.
     """
     reasons: List[str] = []
     compatible = True
@@ -258,14 +322,25 @@ def _compute_routing(
                     else f"Runs on the GPU through the {native_runtime} Vulkan runtime."
                 ),
             }
-        if _hardware_value(hardware, "rocm_available", False) or _hardware_value(
-            hardware, "vulkan_available", False
+        if (
+            _hardware_value(hardware, "rocm_available", False)
+            or _hardware_value(hardware, "xpu_available", False)
+            or _hardware_value(hardware, "vulkan_available", False)
         ):
+            name = str(
+                _hardware_value(hardware, "rocm_device_name", "")
+                or _hardware_value(hardware, "xpu_device_name", "")
+                or ""
+            ).strip()
             return {
                 "effective_device": "vulkan",
                 "status": "accelerated",
                 "label": "Vulkan",
-                "reason": f"Runs on the GPU through the {native_runtime} Vulkan runtime.",
+                "reason": (
+                    f"Runs on {name} through the {native_runtime} Vulkan runtime."
+                    if name
+                    else f"Runs on the GPU through the {native_runtime} Vulkan runtime."
+                ),
             }
         return {
             "effective_device": "cpu",
@@ -273,13 +348,36 @@ def _compute_routing(
             "label": "CPU",
             "reason": f"Runs on the CPU through the {native_runtime} runtime.",
         }
-    if _hardware_value(hardware, "cuda_available", False):
+    # PyTorch runtimes: an AMD ROCm machine must never be labelled CUDA.
+    if _hardware_value(hardware, "cuda_available", False) and not _hardware_value(
+        hardware, "rocm_available", False
+    ):
         name = str(_hardware_value(hardware, "cuda_device_name", "") or "").strip()
         return {
             "effective_device": "cuda",
             "status": "accelerated",
             "label": "CUDA",
             "reason": f"Runs on {name}" if name else "Runs on the NVIDIA GPU.",
+        }
+    if _hardware_value(hardware, "rocm_available", False):
+        name = str(
+            _hardware_value(hardware, "rocm_device_name", "")
+            or _hardware_value(hardware, "cuda_device_name", "")
+            or ""
+        ).strip()
+        return {
+            "effective_device": "rocm",
+            "status": "accelerated",
+            "label": "AMD ROCm",
+            "reason": f"Runs on {name} through AMD ROCm." if name else "Runs on the AMD GPU through ROCm.",
+        }
+    if _hardware_value(hardware, "xpu_available", False):
+        name = str(_hardware_value(hardware, "xpu_device_name", "") or "").strip()
+        return {
+            "effective_device": "xpu",
+            "status": "accelerated",
+            "label": "Intel XPU",
+            "reason": f"Runs on {name} through Intel XPU." if name else "Runs on the Intel GPU (XPU).",
         }
     if _hardware_value(hardware, "apple_silicon", False):
         return {
@@ -710,6 +808,9 @@ class EngineService:
                 runtime_required = self._runtime_required(engine)
                 runtime_ready = runtime_status.installed or not runtime_required
                 ready = installed and runtime_ready
+                variant_runs_here, variant_reason = _variant_runs_here(
+                    variant, hardware.system, hardware.machine
+                )
                 item = variant.to_dict()
                 item.update(
                     {
@@ -746,7 +847,9 @@ class EngineService:
                         "check_module": (
                             engine.runtime.modules[0] if engine.runtime.modules else ""
                         ),
-                        "compatible": compatibility.compatible,
+                        "compatible": compatibility.compatible
+                        and variant_runs_here,
+                        "incompatible_reason": variant_reason,
                         "compatibility_reasons": list(compatibility.reasons),
                         "compatibility_warnings": list(compatibility.warnings),
                         "active": active_models.get(engine.id) == variant.id,

@@ -647,10 +647,19 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 2
         return _self_test(engine_id)
 
-    if os.environ.get(WORKER_DEVICE_ENV, "").strip().lower() == "cpu":
-        # A CPU worker must never touch CUDA, even if an engine probes
-        # torch.cuda.is_available(); an empty list hides every device.
-        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    if str(os.environ.get(WORKER_DEVICE_ENV, "") or "").strip().lower().startswith("cpu"):
+        # A CPU worker must never touch an accelerator, even if an engine
+        # probes torch.cuda.is_available(), torch.xpu or the ROCm runtime.
+        # Empty values hide every device on each vendor stack, and the oneAPI
+        # selector pins Level Zero to the CPU.
+        for visible_name in (
+            "CUDA_VISIBLE_DEVICES",
+            "HIP_VISIBLE_DEVICES",
+            "ROCR_VISIBLE_DEVICES",
+            "ZE_AFFINITY_MASK",
+        ):
+            os.environ[visible_name] = ""
+        os.environ["ONEAPI_DEVICE_SELECTOR"] = "opencl:cpu"
 
     stream = _protocol_stream()
     warnings.filterwarnings("ignore")

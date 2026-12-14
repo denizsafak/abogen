@@ -452,3 +452,175 @@ def test_legacy_clone_metadata_defaults_instruct_to_empty() -> None:
     )
     assert record.instruct == ""
 
+
+def test_voice_design_generate_wav_forwards_cpu_fallback_and_single_activity(
+    monkeypatch,
+) -> None:
+    from abogen.application import voice_design_service, voice_preview
+
+    captured: dict = {}
+
+    def fake_preview(**kwargs):
+        captured.update(kwargs)
+        return b"RIFFfakewav"
+
+    monkeypatch.setattr(voice_preview, "generate_preview_wav", fake_preview)
+
+    out = voice_design_service._generate_wav(
+        engine_id="voxcpm",
+        instruct="Warm narrator",
+        text="Hello world.",
+        language="en-US",
+        speed=1.0,
+        use_gpu=True,
+        seed=42,
+        variant_id="voxcpm-2-voicedesign",
+        allow_cpu_fallback=True,
+    )
+    assert out == b"RIFFfakewav"
+    assert captured["allow_cpu_fallback"] is True
+    # The studio owns the activity; the preview path must not nest another.
+    assert captured["activity_registry"] is None
+
+
+def test_generate_takes_creates_one_activity_even_when_preview_starts_one(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from abogen.application import voice_design_service, voice_preview
+
+    starts: list[str] = []
+
+    class _Registry:
+        def start(self, **kwargs):
+            starts.append(str(kwargs.get("title") or ""))
+            return SimpleNamespace(id=f"id-{len(starts)}")
+
+        def complete(self, activity_id, **kwargs):
+            pass
+
+        def fail(self, activity_id, **kwargs):
+            pass
+
+        def cancel(self, activity_id, **kwargs):
+            pass
+
+    def fake_preview(**kwargs):
+        registry = kwargs.get("activity_registry")
+        if registry is not None:
+            registry.start(kind="voice_design", title="Voice preview")
+        return _wav_bytes(seconds=1.0)
+
+    monkeypatch.setattr(voice_preview, "generate_preview_wav", fake_preview)
+    voice_design_service.clear_take_cache()
+
+    takes = voice_design_service.generate_takes(
+        "qwen3_tts",
+        "Warm calm narrator",
+        "Hello there.",
+        count=1,
+        seeds=[7],
+        use_gpu=False,
+        activity_registry=_Registry(),
+    )
+
+    assert len(takes) == 1
+    assert starts == ["Designing voice takes"]
+
+
+def test_generate_takes_cancels_activity_for_gpu_fallback(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import pytest
+
+    from abogen.application import voice_design_service
+    from abogen.tts_plugin.errors import GpuFallbackRequiredError
+
+    events: list[tuple[str, str]] = []
+
+    class _Registry:
+        def start(self, **kwargs):
+            return SimpleNamespace(id="activity-1")
+
+        def complete(self, activity_id, **kwargs):
+            events.append(("complete", activity_id))
+
+        def fail(self, activity_id, **kwargs):
+            events.append(("fail", activity_id))
+
+        def cancel(self, activity_id, **kwargs):
+            events.append(("cancel", activity_id))
+
+    def _raise(**kwargs):
+        raise GpuFallbackRequiredError(
+            "GPU unavailable. It can run on the CPU instead.",
+            engine_id="voxcpm",
+        )
+
+    monkeypatch.setattr(voice_design_service, "_generate_wav", _raise)
+
+    with pytest.raises(GpuFallbackRequiredError):
+        voice_design_service.generate_takes(
+            "voxcpm",
+            "Warm calm narrator",
+            "Hello there.",
+            count=1,
+            seeds=[1],
+            use_gpu=True,
+            activity_registry=_Registry(),
+        )
+
+    assert events == [("cancel", "activity-1")]
+
+
+def test_designed_takes_endpoint_accepts_cpu_fallback_and_returns_409(
+    monkeypatch,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+
+    from abogen.adapters.http.routers import voices as voices_router
+    from abogen.tts_plugin.errors import GpuFallbackRequiredError
+
+    seen: dict = {}
+
+    def _raise(*args, **kwargs):
+        seen.update(kwargs)
+        raise GpuFallbackRequiredError(
+            "VoxCPM could not start on the GPU. It can run on the CPU instead.",
+            engine_id="voxcpm",
+            variant_id="voxcpm-2-voicedesign",
+            gpu_error="CUDA out of memory",
+            estimated_cpu_seconds=9.0,
+        )
+
+    monkeypatch.setattr(voices_router, "generate_takes", _raise)
+    app = FastAPI()
+    app.include_router(voices_router.router)
+    app.state.runtime = SimpleNamespace(
+        settings_service=SimpleNamespace(get_all=lambda: {}),
+        activity=None,
+        event_bus=None,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/voices/designed/takes",
+            json={
+                "text": "Hello there.",
+                "instruct": "Warm narrator",
+                "engine_id": "voxcpm",
+                "count": 1,
+                "seeds": [1],
+                "allow_cpu_fallback": True,
+            },
+        )
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["error"]["code"] == "gpu_fallback_required"
+    assert body["error"]["action"]["type"] == "retry_on_cpu"
+    assert seen["allow_cpu_fallback"] is True
+

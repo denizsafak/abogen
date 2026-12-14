@@ -37,6 +37,7 @@ import {
   extractInstallFailure,
   findEngineActivityProgress,
   pickDefaultSetupVariant,
+  visibleSetupVariants,
 } from "./setupSteps";
 
 export type EngineDialogMode = "info" | "setup";
@@ -277,11 +278,10 @@ export function EngineDialog({
     }
   };
 
+  const setupVariants = visibleSetupVariants(engine);
   const allReady =
-    engine.variants.length > 0 &&
-    engine.ready_count === engine.variants.length;
-
-  const setupVariants = engine.variants;
+    setupVariants.length > 0 &&
+    setupVariants.every((variant) => variant.ready);
   const engineLive = findEngineActivityProgress({
     engine,
     activityItems,
@@ -543,6 +543,8 @@ export function EngineDialog({
               variant.state === "update_available";
             const canInstall =
               engine.compatibility.compatible && !needsStorageChoice;
+            const platformBlocked = variant.compatible === false;
+            const canInstallVariant = canInstall && !platformBlocked;
             const removing = removingId === variant.id;
             const removable = variant.installed && !variantBusy && !removing;
 
@@ -571,6 +573,11 @@ export function EngineDialog({
                   {variant.broken_reason && (
                     <p className="text-[10.5px] leading-relaxed text-[var(--c-warning)]">
                       {variant.broken_reason}
+                    </p>
+                  )}
+                  {platformBlocked && variant.incompatible_reason && (
+                    <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
+                      {variant.incompatible_reason}
                     </p>
                   )}
                   {showRoleSelector && variant.ready && capabilityPairs.length > 0 && (
@@ -645,7 +652,7 @@ export function EngineDialog({
                           size="sm"
                           variant="secondary"
                           className="h-7"
-                          disabled={!canInstall}
+                          disabled={!canInstallVariant}
                           onClick={() => installVariant(variant)}
                         >
                           <Wrench className="h-3 w-3" />
@@ -657,7 +664,7 @@ export function EngineDialog({
                           size="sm"
                           variant="accent"
                           className="h-7"
-                          disabled={!canInstall}
+                          disabled={!canInstallVariant}
                           onClick={() => installVariant(variant)}
                         >
                           <Download className="h-3 w-3" />

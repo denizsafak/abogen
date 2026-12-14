@@ -27,8 +27,15 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     let detail: unknown = null;
     try {
       const data = await res.json();
-      detail = data?.detail ?? data;
-      if (typeof data?.detail === "string") message = data.detail;
+      // A structured error payload (for example the GPU fallback contract
+      // `{ code, message, gpu_error, estimated_cpu_seconds }`) is the most
+      // specific detail: keep it whole so callers can act on `code`.
+      const structuredError =
+        data?.error && typeof data.error === "object" ? data.error : null;
+      detail = structuredError ?? data?.detail ?? data;
+      if (typeof structuredError?.message === "string" && structuredError.message.trim()) {
+        message = structuredError.message;
+      } else if (typeof data?.detail === "string") message = data.detail;
       else if (typeof data?.error === "string") message = data.error;
       else if (data?.detail && typeof data.detail === "object") {
         message = Object.entries(data.detail as Record<string, string>)

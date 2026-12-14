@@ -182,10 +182,14 @@ test("Every field has a visible label, tied validation, and a polite live region
   assert.ok(source.includes('aria-live="polite"'), "status updates use a polite live region");
   assert.ok(source.includes('aria-atomic="true"'), "the live region announces as one unit");
   assert.ok(source.includes('role="status"'), "the live region exposes status semantics");
+  assert.ok(
+    source.includes('className="sr-only"'),
+    "the live region is screen-reader only, not a second visible status line",
+  );
   for (const message of [
     "Generating preview...",
     "Preview ready",
-    "Preview generation failed: ",
+    "Preview failed",
     "Voice saved",
   ]) {
     assert.ok(source.includes(message), `the live region announces "${message}"`);
@@ -356,4 +360,55 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
     source.includes("controller.signal.aborted || isAbortError(err)"),
     "user-initiated aborts never raise a spurious error",
   );
+});
+
+test("Designer preview failures stay on one surface and offer a CPU retry", () => {
+  const source = readSrc(modalPath);
+  // Only the queue runner matters here: saving the voice keeps its own banner.
+  const runnerStart = source.indexOf("const runQueueItem = async");
+  const runnerEnd = source.indexOf("runQueueItemRef.current = (item) =>");
+  assert.ok(runnerStart > 0 && runnerEnd > runnerStart, "the queue runner is found");
+  const runner = source.slice(runnerStart, runnerEnd);
+
+  // A failed queue job is shown once, on its own card.
+  assert.ok(
+    runner.includes("error: fallback ? fallback.gpuError || fallback.message : message"),
+    "the card carries the concise engine text",
+  );
+  assert.equal(
+    runner.includes("setErrors({ general: message })"),
+    false,
+    "queue failures never leak into the form validation banner",
+  );
+  assert.equal(
+    runner.includes('toastError("Could not generate the preview"'),
+    false,
+    "queue failures never raise a second toast",
+  );
+  assert.equal(
+    runner.includes("Preview generation failed: "),
+    false,
+    "the full engine error is not dumped into the visible status line",
+  );
+  assert.ok(runner.includes('"Preview failed"'), "the live region announces a short failure");
+  assert.ok(source.includes('className="sr-only"'), "the live region is screen-reader only");
+  assert.ok(
+    source.includes("errors.general &&"),
+    "the form banner still exists for validation and save failures",
+  );
+
+  // The structured failure asks the shared CPU question, then retries in place.
+  assert.ok(source.includes("extractGpuFallback(err)"), "the failure is recognized");
+  assert.ok(source.includes("confirmCpuFallback(confirm, fallback)"), "the shared dialog is used");
+  assert.ok(source.includes("allowCpuFallback: true"), "a confirmed retry allows the CPU");
+  assert.ok(source.includes("canRetryOnCpu: true"), "a declined retry keeps a one-click option");
+  assert.ok(
+    source.includes("const retryQueueItemOnCpu = (id: string) =>"),
+    "a failed card can still retry on the CPU later",
+  );
+  assert.ok(
+    source.includes("allow_cpu_fallback: item.allowCpuFallback || undefined"),
+    "the CPU permission is sent to the takes endpoint",
+  );
+  assert.ok(source.includes("Run on CPU"), "the failed card shows the CPU action");
 });

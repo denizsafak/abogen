@@ -308,6 +308,7 @@ def _generate_wav(
     seed: Optional[int],
     variant_id: str,
     activity_registry: Any = None,
+    allow_cpu_fallback: bool = False,
     max_seconds: float = 30.0,
     cancel_event: Optional[threading.Event] = None,
 ) -> bytes:
@@ -339,7 +340,10 @@ def _generate_wav(
         max_seconds=max_seconds,
         provider_params=provider_params,
         seed=seed,
-        activity_registry=activity_registry,
+        allow_cpu_fallback=allow_cpu_fallback,
+        # The studio owns the single activity for the whole take batch; the
+        # preview path must not open a second nested one.
+        activity_registry=None,
         **kwargs,
     )
 
@@ -401,6 +405,7 @@ def generate_takes(
     seeds: Optional[List[int]] = None,
     variant_id: str = "",
     use_gpu: bool = True,
+    allow_cpu_fallback: bool = False,
     activity_registry: Any = None,
 ) -> List[Dict[str, Any]]:
     """Generate several candidate takes with distinct seeds.
@@ -463,6 +468,7 @@ def generate_takes(
                     seed=seed,
                     variant_id=use_variant_id,
                     activity_registry=activity_registry,
+                    allow_cpu_fallback=allow_cpu_fallback,
                     cancel_event=cancel_event,
                 )
             except Exception:
@@ -503,7 +509,14 @@ def generate_takes(
         if cancel_event.is_set():
             cancelled = True
         else:
-            _activity_finish(activity_registry, activity_id, error=str(exc)[:300])
+            from abogen.tts_plugin.errors import GpuFallbackRequiredError
+
+            if isinstance(exc, GpuFallbackRequiredError):
+                # The UI will ask whether to retry on the CPU; this is not a
+                # hard failure, so cancel the activity instead of showing red.
+                _activity_finish(activity_registry, activity_id, cancelled=True)
+            else:
+                _activity_finish(activity_registry, activity_id, error=str(exc)[:300])
             raise
     finally:
         _unregister_take_cancel(engine.id, cancel_event)

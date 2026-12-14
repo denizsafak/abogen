@@ -206,6 +206,8 @@ class VariantManifest:
         min_vram_gb: Recommended GPU memory for these weights.
         min_ram_gb: Recommended system memory.
         requires_gpu: Whether these weights require a GPU.
+        cpu_only: Whether the loader always runs on the CPU, so a GPU lease
+            never reserves VRAM for it.
         is_default: Preferred variant for the engine.
         source: ``huggingface``, ``local`` or ``supertonic``.
         quality_notes: Extra guidance shown on the card.
@@ -223,6 +225,10 @@ class VariantManifest:
         supports_clone_direction: Whether a cloned voice can also take a text
             delivery or emotion direction in the same synthesis call.
         watermark_note: Plain note when output carries a neural watermark.
+        platforms: ``sys.platform`` values these weights run on. Empty means
+            any platform.
+        architectures: ``platform.machine()`` values these weights run on.
+            Empty means any architecture.
     """
 
     id: str
@@ -244,6 +250,7 @@ class VariantManifest:
     min_vram_gb: float = 0.0
     min_ram_gb: float = 0.0
     requires_gpu: bool = False
+    cpu_only: bool = False
     is_default: bool = False
     source: str = "huggingface"
     quality_notes: str = ""
@@ -259,6 +266,8 @@ class VariantManifest:
     clone_requires_transcript: bool = False
     supports_clone_direction: bool = False
     watermark_note: str = ""
+    platforms: Tuple[str, ...] = ()
+    architectures: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # Store capabilities in the one display order, so every consumer
@@ -274,6 +283,10 @@ class VariantManifest:
         target = (device or "cpu").strip().lower()
         gpu = target.startswith(("cuda", "gpu", "mps", "xpu"))
         if gpu:
+            if self.cpu_only:
+                # The loader stays on the CPU, so it must never reserve GPU
+                # memory even when the caller asked for an accelerated device.
+                return 0
             if self.estimated_vram_bytes > 0:
                 return int(self.estimated_vram_bytes)
             if self.min_vram_gb > 0:
@@ -304,6 +317,7 @@ class VariantManifest:
             "min_vram_gb": self.min_vram_gb,
             "min_ram_gb": self.min_ram_gb,
             "requires_gpu": self.requires_gpu,
+            "cpu_only": self.cpu_only,
             "is_default": self.is_default,
             "source": self.source,
             "quality_notes": self.quality_notes,
@@ -320,6 +334,8 @@ class VariantManifest:
             "clone_requires_transcript": self.clone_requires_transcript,
             "supports_clone_direction": self.supports_clone_direction,
             "watermark_note": self.watermark_note,
+            "platforms": list(self.platforms),
+            "architectures": list(self.architectures),
         }
 
 
@@ -711,7 +727,10 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 "transformers>=4.46,<5",
             ),
             modules=("kokoro", "misaki", "torch"),
-            notes="Runs on CPU, NVIDIA CUDA and Apple Silicon.",
+            notes=(
+                "Runs on CPU, NVIDIA CUDA, AMD ROCm, Intel XPU and Apple "
+                "Silicon, and needs only about 1 GB of memory."
+            ),
         ),
         variants=(
             VariantManifest(
@@ -804,7 +823,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
             torch="2.8.0",
             packages=("pocket-tts==4.0.1",),
             modules=("pocket_tts", "torch"),
-            notes="CPU-first; CUDA optional.",
+            notes="CPU-first; CUDA, ROCm, XPU and Metal are optional.",
         ),
         variants=(
             VariantManifest(
@@ -844,7 +863,9 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 ),
                 min_ram_gb=2.0,
                 is_default=True,
-                estimated_vram_bytes=1_500_000_000,
+                cpu_only=True,
+                min_vram_gb=0.0,
+                estimated_vram_bytes=0,
                 estimated_ram_bytes=2_500_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
                 quality_notes="6x+ real-time on CPU. Cloning weights may require a Hugging Face login.",
@@ -1087,7 +1108,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 license_commercial=True,
                 languages=QWEN_LANGUAGES,
                 voice_ids=QWEN_VOICES,
-                min_vram_gb=8.0,
+                min_vram_gb=6.0,
                 min_ram_gb=12.0,
                 is_default=True,
                 estimated_vram_bytes=4_800_000_000,
@@ -1106,7 +1127,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 license_url="https://github.com/QwenLM/Qwen3-TTS",
                 license_commercial=True,
                 languages=QWEN_LANGUAGES,
-                min_vram_gb=8.0,
+                min_vram_gb=6.0,
                 min_ram_gb=12.0,
                 estimated_vram_bytes=4_800_000_000,
                 estimated_ram_bytes=8_000_000_000,
@@ -1127,7 +1148,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 license_url="https://github.com/QwenLM/Qwen3-TTS",
                 license_commercial=True,
                 languages=QWEN_LANGUAGES,
-                min_vram_gb=8.0,
+                min_vram_gb=6.0,
                 min_ram_gb=12.0,
                 estimated_vram_bytes=4_800_000_000,
                 estimated_ram_bytes=8_000_000_000,
@@ -1159,10 +1180,18 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         runtime=RuntimeManifest(
             python="3.11",
             torch="2.11.0",
-            packages=("voxcpm==2.0.3", "kaldifst==1.9.0"),
+            packages=(
+                "voxcpm==2.0.3",
+                "kaldifst==1.9.0",
+                "mlx-audio>=0.6.10; sys_platform == 'darwin' and platform_machine == 'arm64'",
+            ),
             pip_args=("--only-binary", "kaldifst"),
             modules=("voxcpm", "torch", "torchaudio"),
-            notes="About 8 GB CUDA VRAM recommended; kaldifst installs from a wheel only.",
+            notes=(
+                "About 8 GB of GPU memory recommended on CUDA, ROCm or XPU; "
+                "Apple Silicon uses the MLX variant. kaldifst installs from a "
+                "wheel only."
+            ),
         ),
         variants=(
             VariantManifest(
@@ -1181,17 +1210,46 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 license_commercial=True,
                 languages=VOXCPM_LANGUAGES,
                 sample_rate=48000,
-                min_vram_gb=8.0,
+                min_vram_gb=6.0,
                 min_ram_gb=12.0,
                 is_default=True,
-                estimated_vram_bytes=8_500_000_000,
-                estimated_ram_bytes=12_000_000_000,
+                estimated_vram_bytes=5_400_000_000,
+                estimated_ram_bytes=6_500_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=False,
                 supports_clone_direction=True,
                 quality_notes=(
                     "Basic cloning needs no transcript; the optional ultimate "
                     "clone uses a reference transcript for higher fidelity."
+                ),
+            ),
+            VariantManifest(
+                id="voxcpm-2-mlx-8bit",
+                name="VoxCPM 2 (MLX 8-bit, Apple Silicon)",
+                description="8-bit MLX quantization for Apple Silicon Macs (35% smaller, up to 2x faster, 48 kHz studio output).",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                ),
+                size_bytes=3_226_000_000,
+                repo_id="mlx-community/VoxCPM2-8bit",
+                license_name="Apache-2.0",
+                license_url="https://huggingface.co/mlx-community/VoxCPM2-8bit",
+                license_commercial=True,
+                requires_license_acceptance=False,
+                languages=VOXCPM_LANGUAGES,
+                sample_rate=48000,
+                min_vram_gb=4.0,
+                min_ram_gb=6.0,
+                estimated_vram_bytes=4_000_000_000,
+                estimated_ram_bytes=4_200_000_000,
+                supports_seed=True,
+                supports_clone_direction=True,
+                platforms=("darwin",),
+                architectures=("arm64",),
+                quality_notes=(
+                    "Apple Silicon only. Runs through the MLX runtime, so it "
+                    "needs no CUDA and uses unified memory."
                 ),
             ),
         ),
@@ -1286,10 +1344,10 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 license_url="https://github.com/studio-dots-ai/dots.tts",
                 license_commercial=True,
                 languages=("multilingual",),
-                min_vram_gb=10.0,
+                min_vram_gb=6.0,
                 min_ram_gb=16.0,
                 is_default=True,
-                estimated_vram_bytes=11_000_000_000,
+                estimated_vram_bytes=6_500_000_000,
                 estimated_ram_bytes=16_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
                 quality_notes="Needs a strong GPU for 48 kHz output from a cloned voice.",
@@ -1533,7 +1591,10 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
             torch="2.8.0",
             packages=("omnivoice==0.2.1",),
             modules=("omnivoice", "torch"),
-            notes="About 6 GB CUDA VRAM recommended. Non-commercial weights.",
+            notes=(
+                "About 6 GB of GPU memory recommended on CUDA, ROCm or XPU; "
+                "Apple Silicon runs it on Metal. Non-commercial weights."
+            ),
         ),
         variants=(
             VariantManifest(
@@ -1746,7 +1807,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 min_vram_gb=2.0,
                 min_ram_gb=4.0,
                 is_default=True,
-                estimated_vram_bytes=2_500_000_000,
+                estimated_vram_bytes=1_000_000_000,
                 estimated_ram_bytes=4_000_000_000,
                 recommended_clone_seconds=(3.0, 15.0),
                 clone_requires_transcript=False,

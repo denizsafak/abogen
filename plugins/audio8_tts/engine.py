@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
@@ -10,8 +11,17 @@ import numpy as np
 from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
+from abogen.tts_plugin.offload import (
+    accelerate_available,
+    attach_offload_dir,
+    build_accelerate_offload_kwargs,
+    cleanup_offload_dir,
+    clear_cuda_cache,
+    is_cuda_oom,
+    release_offload_dir,
+)
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
-from abogen.tts_plugin.precision import cuda_half_dtype
+from abogen.tts_plugin.precision import select_runtime_dtype
 from abogen.tts_plugin.seeding import apply_seed
 
 AUDIO8_VOICES: tuple[VoiceManifest, ...] = (
@@ -24,6 +34,18 @@ AUDIO8_SAMPLE_RATE = 44100
 def is_available() -> bool:
     """Return True when the Transformers runtime and torch are installed."""
     return is_package_installed("transformers") and is_package_installed("torch")
+
+
+def _dispose_audio8_runtime(runtime: Any) -> None:
+    """Drop an offload folder and the model reference for one runtime."""
+    release_offload_dir(runtime)
+    if isinstance(runtime, dict):
+        try:
+            runtime["model"] = None
+            runtime["processor"] = None
+        except Exception:
+            pass
+    clear_cuda_cache()
 
 
 def _default_runtime_factory(
@@ -46,26 +68,71 @@ def _default_runtime_factory(
         import torch
         from transformers import AutoModel, AutoProcessor  # type: ignore[import-not-found]
 
-        # Native half precision on CUDA: bfloat16 only on Ampere or newer,
-        # float16 on Turing and older (their bfloat16 is software emulation).
-        if str(device).startswith("cuda"):
-            dtype = cuda_half_dtype(torch) or torch.float16
+        # Universal precision: bfloat16 only where the accelerator has native
+        # bfloat16 cores (Ampere+, RDNA3+, CDNA2+, Intel Arc), float16 on
+        # Turing, AMD RDNA1/RDNA2 and Apple Silicon, float32 on the CPU.
+        is_cuda = str(device).startswith("cuda")
+        dtype = select_runtime_dtype(torch, str(device)) or torch.float32
+        if is_cuda:
+            # Place the weights straight on the GPU: it is the fastest path when
+            # the model fits, and it saves a full CPU copy before the move.
+            device_map: Optional[str] = (
+                str(device) if ":" in str(device) else "cuda:0"
+            )
+            if not accelerate_available():
+                # Without accelerate a device_map cannot be honoured; keep the
+                # plain load-then-move path instead of failing the import.
+                device_map = None
         else:
-            dtype = torch.float32
+            device_map = None
         processor = AutoProcessor.from_pretrained(
             target, trust_remote_code=True, local_files_only=is_local
         )
-        model = (
-            AutoModel.from_pretrained(
-                target,
-                trust_remote_code=True,
-                dtype=dtype,
-                local_files_only=is_local,
+        load_kwargs: dict[str, Any] = {
+            "trust_remote_code": True,
+            "dtype": dtype,
+            "local_files_only": is_local,
+        }
+        if device_map is not None:
+            load_kwargs["device_map"] = device_map
+        offload_dir: Optional[Path] = None
+        try:
+            model = AutoModel.from_pretrained(target, **load_kwargs)
+        except Exception as exc:
+            if not (
+                is_cuda_oom(exc)
+                and is_cuda
+                and accelerate_available()
+            ):
+                raise
+            clear_cuda_cache()
+            print(
+                "[audio8_tts] Full GPU load exceeded free VRAM; "
+                "retrying with GPU -> RAM -> disk offload...",
+                file=sys.stderr,
+                flush=True,
             )
-            .eval()
-            .to(device)
-        )
-        return {"processor": processor, "model": model, "device": device}
+            offload_kwargs, offload_dir = build_accelerate_offload_kwargs(
+                str(device), engine_id="audio8_tts"
+            )
+            load_kwargs.pop("device_map", None)
+            load_kwargs.update(offload_kwargs)
+            try:
+                model = AutoModel.from_pretrained(target, **load_kwargs)
+            except Exception:
+                # A failed offload retry must not leave shards behind on disk.
+                cleanup_offload_dir(offload_dir)
+                raise
+        model = model.eval()
+        if offload_dir is None and device_map is None:
+            model = model.to(device)
+        runtime: dict[str, Any] = {
+            "processor": processor,
+            "model": model,
+            "device": device,
+        }
+        attach_offload_dir(runtime, offload_dir)
+        return runtime
     except Exception as exc:
         raise ModelLoadError(f"Failed to load Audio8 TTS '{target}': {exc}") from exc
 
@@ -97,6 +164,7 @@ class Audio8TTSEngine(OptionalLocalEngine):
                     self.model_id, self.device, self.model_path
                 )
             ),
+            dispose_runtime=_dispose_audio8_runtime,
         )
 
     def synthesize_with_runtime(

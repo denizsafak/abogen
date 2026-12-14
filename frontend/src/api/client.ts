@@ -767,6 +767,8 @@ export const api = {
       speed?: number;
       count?: number;
       seeds?: number[];
+      /** Explicitly allow the engine to retry on the CPU after a GPU failure. */
+      allow_cpu_fallback?: boolean;
     },
     options?: { signal?: AbortSignal }
   ) =>

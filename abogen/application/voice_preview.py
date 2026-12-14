@@ -356,6 +356,16 @@ def _is_gpu_failure(exc: BaseException) -> bool:
     )
     from abogen.tts_plugin.seeding import is_oom_error
 
+    text = f"{type(exc).__name__}: {exc}".lower()
+    # Python API/signature errors are programming bugs, not GPU failures. They
+    # must surface honestly instead of offering a CPU retry that fails again.
+    if (
+        "unexpected keyword argument" in text
+        or "required positional argument" in text
+        or "has no attribute" in text
+        or ("takes " in text and "positional argument" in text)
+    ):
+        return False
     if isinstance(exc, _no_fallback_errors()):
         return False
     # Programming and input errors are never a reason to switch devices.
@@ -363,17 +373,23 @@ def _is_gpu_failure(exc: BaseException) -> bool:
         return False
     if is_oom_error(exc) or isinstance(exc, (GpuBusyError, ModelLoadError)):
         return True
-    text = f"{type(exc).__name__}: {exc}".lower()
+    # Specific accelerator phrases only. Bare words like "device" or "driver"
+    # appear in ordinary file, audio and plugin errors, and matching them sent
+    # unrelated failures down the CPU-fallback path.
     markers = (
         "cuda",
-        "gpu",
         "cudnn",
-        "out of memory",
-        "device",
-        "driver",
-        "nvidia",
+        "cublas",
+        "hip error",
+        "rocm",
         "mps",
         "xpu",
+        "vulkan",
+        "out of memory",
+        "cuda driver",
+        "gpu driver",
+        "no kernel image",
+        "device-side assert",
     )
     return any(marker in text for marker in markers)
 

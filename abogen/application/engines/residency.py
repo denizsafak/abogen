@@ -16,7 +16,11 @@ probe.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
+import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -53,8 +57,10 @@ BUSY_WAIT_SECONDS = 2.0
 
 #: A caller with a real (>= 5 s) timeout waits this long for a model that is
 #: already loading. Cold-loading a multi-gigabyte model into an isolated worker
-#: can easily take minutes, so a 30 s preview budget must not abandon it.
-LOADING_WAIT_TIMEOUT_SECONDS = 180.0
+#: can easily take minutes, so a 30 s preview budget must not abandon it. CPU
+#: and disk-offloaded loads are slower than a pure GPU load, so the budget
+#: covers them too.
+LOADING_WAIT_TIMEOUT_SECONDS = 300.0
 
 
 def _loading_wait_budget(timeout: float) -> float:
@@ -72,7 +78,9 @@ def _loading_wait_budget(timeout: float) -> float:
 
 #: A reservation that stays in the "loading" state longer than this is treated
 #: as dead (the loading thread died or the worker never answered) and pruned.
-STALE_LOADING_SECONDS = 300.0
+#: CPU and disk-offloaded cold loads can take many minutes, so this must stay
+#: well above the longest realistic load instead of reaping a live load.
+STALE_LOADING_SECONDS = 900.0
 
 #: How long the idle reaper sleeps between checks.
 REAPER_INTERVAL_SECONDS = 30.0
@@ -118,32 +126,49 @@ class MemorySnapshot:
         )
 
 
-def _read_gpu() -> Tuple[bool, str, int, int, int]:
-    """Read the first NVIDIA GPU through ``nvidia-smi``.
+def _visible_cuda_index() -> Optional[str]:
+    """Return the first numeric entry of ``CUDA_VISIBLE_DEVICES``, if any.
 
-    Returns ``(available, name, total_bytes, free_bytes, used_bytes)``. Any
-    failure (no driver, no binary, unexpected output) reports unavailable.
+    When the user or the app restricts CUDA to one device, memory accounting
+    must read that device, not GPU 0.
     """
-    cmd = [
-        "nvidia-smi",
-        "--query-gpu=name,memory.total,memory.free,memory.used",
-        "--format=csv,noheader,nounits",
-    ]
+    raw = str(os.environ.get("CUDA_VISIBLE_DEVICES", "") or "").strip()
+    if not raw:
+        return None
+    first = raw.split(",", 1)[0].strip()
+    return first if first.isdigit() else None
+
+
+def _run_gpu_query(cmd: List[str], *, timeout: float = 3.0) -> str:
+    """Run a GPU tool and return stdout, or an empty string on any failure."""
     try:
         completed = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
-            timeout=3,
+            timeout=timeout,
         )
     except Exception:
-        return False, "", 0, 0, 0
+        return ""
     if completed.returncode != 0:
+        return ""
+    return completed.stdout or ""
+
+
+def _read_nvidia_gpu() -> Tuple[bool, str, int, int, int]:
+    """Read one NVIDIA GPU through ``nvidia-smi``."""
+    cmd = [
+        "nvidia-smi",
+        "--query-gpu=name,memory.total,memory.free,memory.used",
+        "--format=csv,noheader,nounits",
+    ]
+    index = _visible_cuda_index()
+    if index is not None:
+        cmd[1:1] = ["-i", index]
+    output = _run_gpu_query(cmd)
+    if not output.strip():
         return False, "", 0, 0, 0
-    first = (completed.stdout or "").strip().splitlines()
-    if not first:
-        return False, "", 0, 0, 0
-    parts = [part.strip() for part in first[0].split(",")]
+    parts = [part.strip() for part in output.strip().splitlines()[0].split(",")]
     if len(parts) < 4:
         return False, "", 0, 0, 0
     name = parts[0]
@@ -154,6 +179,128 @@ def _read_gpu() -> Tuple[bool, str, int, int, int]:
     except (TypeError, ValueError):
         return False, "", 0, 0, 0
     return True, name, total, free, used
+
+
+def _rocm_device_name() -> str:
+    """Return the first AMD GPU name from ``rocm-smi`` (best effort)."""
+    output = _run_gpu_query(["rocm-smi", "--showproductname"])
+    for line in output.splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        lowered = key.strip().lower()
+        if "card" in lowered and ("series" in lowered or "model" in lowered):
+            value = value.strip()
+            if value:
+                return value
+    return ""
+
+
+def _parse_rocm_json(output: str) -> Optional[Tuple[int, int, int]]:
+    """Parse ``rocm-smi --showmeminfo vram --json`` into byte counts."""
+    try:
+        payload = json.loads(output)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    for record in payload.values():
+        if not isinstance(record, dict):
+            continue
+        total = 0
+        used = 0
+        for key, value in record.items():
+            lowered = str(key).strip().lower()
+            if "vram" not in lowered or "memory" not in lowered:
+                continue
+            if "used" in lowered:
+                used = _coerce_bytes(value)
+            elif "total" in lowered:
+                total = _coerce_bytes(value)
+        if total > 0:
+            used = min(max(0, used), total)
+            return total, max(0, total - used), used
+    return None
+
+
+def _coerce_bytes(value: Any) -> int:
+    try:
+        return max(0, int(float(str(value).strip())))
+    except (TypeError, ValueError):
+        return 0
+
+
+_ROCM_TOTAL_RE = re.compile(r"VRAM Total Memory \(B\)\s*[:|]?\s*(\d+)", re.IGNORECASE)
+_ROCM_USED_RE = re.compile(
+    r"VRAM Total Used Memory \(B\)\s*[:|]?\s*(\d+)", re.IGNORECASE
+)
+
+
+def _parse_rocm_text(output: str) -> Optional[Tuple[int, int, int]]:
+    """Parse the plain ``rocm-smi --showmeminfo vram`` text output."""
+    total_match = _ROCM_TOTAL_RE.search(output or "")
+    used_match = _ROCM_USED_RE.search(output or "")
+    if total_match is None:
+        return None
+    total = _coerce_bytes(total_match.group(1))
+    used = _coerce_bytes(used_match.group(1)) if used_match is not None else 0
+    if total <= 0:
+        return None
+    used = min(used, total)
+    return total, max(0, total - used), used
+
+
+def _read_rocm_gpu() -> Tuple[bool, str, int, int, int]:
+    """Read AMD GPU memory through ``rocm-smi`` when NVIDIA is absent."""
+    if shutil.which("rocm-smi") is None:
+        return False, "", 0, 0, 0
+    parsed = _parse_rocm_json(_run_gpu_query(["rocm-smi", "--showmeminfo", "vram", "--json"]))
+    if parsed is None:
+        parsed = _parse_rocm_text(_run_gpu_query(["rocm-smi", "--showmeminfo", "vram"]))
+    if parsed is None:
+        return False, "", 0, 0, 0
+    total, free, used = parsed
+    return True, _rocm_device_name() or "AMD GPU", total, free, used
+
+
+_XPU_TOTAL_RE = re.compile(
+    r"GPU Memory Total\s*\(MiB\)\s*[|:]?\s*([\d.]+)", re.IGNORECASE
+)
+_XPU_USED_RE = re.compile(
+    r"GPU Memory Used\s*\(MiB\)\s*[|:]?\s*([\d.]+)", re.IGNORECASE
+)
+
+
+def _read_xpu_gpu() -> Tuple[bool, str, int, int, int]:
+    """Read Intel GPU memory through ``xpu-smi`` (best effort)."""
+    if shutil.which("xpu-smi") is None:
+        return False, "", 0, 0, 0
+    output = _run_gpu_query(["xpu-smi", "stats", "-d", "0"])
+    total_match = _XPU_TOTAL_RE.search(output or "")
+    if total_match is None:
+        return False, "", 0, 0, 0
+    total = _coerce_bytes(float(total_match.group(1)) * _MIB)
+    used_match = _XPU_USED_RE.search(output or "")
+    used = _coerce_bytes(float(used_match.group(1)) * _MIB) if used_match else 0
+    if total <= 0:
+        return False, "", 0, 0, 0
+    used = min(max(0, used), total)
+    return True, "Intel GPU", total, max(0, total - used), used
+
+
+def _read_gpu() -> Tuple[bool, str, int, int, int]:
+    """Read the primary GPU on NVIDIA, AMD ROCm and Intel XPU systems.
+
+    Returns ``(available, name, total_bytes, free_bytes, used_bytes)``. The
+    probe order matches driver prevalence: ``nvidia-smi`` first, then
+    ``rocm-smi`` (AMD), then ``xpu-smi`` (Intel). Any failure reports
+    unavailable so the next probe can answer.
+    """
+    for reader in (_read_nvidia_gpu, _read_rocm_gpu, _read_xpu_gpu):
+        reading = reader()
+        if reading[0]:
+            return reading
+    return False, "", 0, 0, 0
 
 
 def _read_ram() -> Tuple[int, int, int]:
@@ -358,6 +505,10 @@ class ModelResidencyManager:
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._entries: Dict[Tuple[str, str, str], LoadedModelEntry] = {}
+        #: VRAM actually measured after a successful GPU load, keyed by
+        #: ``(engine_id, variant_id)``. A real measurement beats the static
+        #: manifest estimate for every later admission in this session.
+        self._measured_vram: Dict[Tuple[str, str], int] = {}
         self._snapshot_cache: Optional[MemorySnapshot] = None
         self._snapshot_at = 0.0
         self._snapshot_ttl = 2.0
@@ -520,6 +671,11 @@ class ModelResidencyManager:
     def _fits_locked(
         self, device: str, needed: int, reading: MemorySnapshot
     ) -> bool:
+        if needed <= 0:
+            # No memory reservation at all (for example a CPU-only loader that
+            # was asked for an accelerated device) always fits and must not
+            # evict an idle model to make room.
+            return True
         margin = GPU_SAFETY_MARGIN_BYTES if _is_gpu_device(device) else 0
         if _is_mps_device(device):
             # Apple Silicon has no separate VRAM and no nvidia-smi: unified
@@ -554,6 +710,62 @@ class ModelResidencyManager:
             - self._reserved_bytes_locked(device)
         )
         return available >= max(0, int(needed))
+
+    def _admit_tight_gpu_locked(
+        self,
+        *,
+        engine_id: str,
+        variant_id: str,
+        device: str,
+        needed: int,
+        reading: MemorySnapshot,
+    ) -> bool:
+        """Admit a GPU load on an otherwise idle GPU despite a tight estimate.
+
+        The static manifest estimate is deliberately conservative and is still
+        used to evict idle models and to protect a busy device. Once every
+        idle model has been evicted, nothing else is resident on this GPU and
+        the card still has working memory free, a load can succeed with native
+        half precision or RAM offload. Refusing it up front on the static
+        estimate blocks cards that can actually run the model.
+
+        A GPU that is genuinely saturated (below the safety margin, for
+        example because a game or another app holds it) still fails fast with
+        an out-of-memory error instead of starting a load that cannot finish.
+        """
+        if not _is_gpu_device(device) or _is_mps_device(device):
+            return False
+        # Another Abogen model is loaded or loading here: keep the strict
+        # budget and the busy-device protection instead of overcommitting.
+        if self._device_entries_locked(device):
+            return False
+        if needed <= 0:
+            return True
+        if reading.gpu_available:
+            free = int(reading.gpu_free_bytes)
+        else:
+            torch_free = _torch_gpu_free_bytes()
+            if torch_free is None:
+                return False
+            free = int(torch_free)
+        if free < GPU_SAFETY_MARGIN_BYTES:
+            return False
+        # Require at least 2 GB free or half of the estimate, whichever is
+        # smaller. A 5.6 GB card therefore admits 5-10 GB models, while a card
+        # with almost no free memory still fails fast.
+        floor = min(2 * 1024**3, max(GPU_SAFETY_MARGIN_BYTES, needed // 2))
+        if free < floor:
+            return False
+        _log.warning(
+            "Admitting %s/%s on %s with tight VRAM (%.1f GB free vs %.1f GB "
+            "est.); relying on native half precision / RAM offload",
+            engine_id,
+            variant_id,
+            device,
+            self._gb(free),
+            self._gb(needed),
+        )
+        return True
 
     def _device_entries_locked(self, device: str) -> List[LoadedModelEntry]:
         family = _device_family(device)
@@ -935,9 +1147,19 @@ class ModelResidencyManager:
                         variant_id=variant_id,
                     )
                 # Nothing holds the GPU any more. If it still does not fit, the
-                # problem is VRAM, not a busy device.
+                # problem is VRAM, not a busy device. A tight estimate on an
+                # otherwise idle GPU is admitted and the engine reports a real
+                # allocation failure if it cannot fit.
                 reading = self.snapshot(fresh=True)
-                if self._fits_locked(device, needed, reading):
+                if self._fits_locked(
+                    device, needed, reading
+                ) or self._admit_tight_gpu_locked(
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                    device=device,
+                    needed=needed,
+                    reading=reading,
+                ):
                     return True
                 raise self._gpu_oom_error(
                     engine_id=engine_id,
@@ -951,7 +1173,15 @@ class ModelResidencyManager:
             # Job priority: wait for lower-priority leases to finish.
             if not busy and not loading:
                 reading = self.snapshot(fresh=True)
-                if self._fits_locked(device, needed, reading):
+                if self._fits_locked(
+                    device, needed, reading
+                ) or self._admit_tight_gpu_locked(
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                    device=device,
+                    needed=needed,
+                    reading=reading,
+                ):
                     return True
                 raise self._gpu_oom_error(
                     engine_id=engine_id,
@@ -1185,6 +1415,12 @@ class ModelResidencyManager:
                 measured = delta
         if measured > 0:
             entry.measured_bytes = measured
+            if _is_gpu_device(entry.device):
+                # Remember the real footprint for this session so repeat loads
+                # do not fall back to the conservative static estimate.
+                self._measured_vram[(entry.engine_id, entry.variant_id)] = int(
+                    measured
+                )
 
     # -- public API -----------------------------------------------------
 
@@ -1330,6 +1566,11 @@ class ModelResidencyManager:
                     f"{variant_name or variant_id} did not finish loading. Try again."
                 )
 
+            measured = self._measured_vram.get((engine_id, variant_id))
+            if measured:
+                # A real measurement from an earlier successful GPU load is
+                # more accurate than the static manifest estimate.
+                estimated = int(measured)
             ready = self._make_room_locked(
                 engine_id=engine_id,
                 variant_id=variant_id,
