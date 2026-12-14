@@ -9,9 +9,12 @@ import numpy as np
 import soundfile as sf
 
 from abogen.domain.cloned_voices import (
+    ClonedVoiceRecord,
     duplicate_cloned_voice,
+    get_cloned_voice,
     list_cloned_voices,
     save_cloned_voice,
+    update_cloned_voice,
 )
 from abogen.domain.designed_voices import (
     duplicate_designed_voice,
@@ -398,3 +401,54 @@ def test_generate_takes_registers_and_releases_the_cancel_flag(monkeypatch) -> N
     assert len(seen) == 2
     assert all(not event.is_set() for event in seen)
     assert service._active_takes == {}
+
+
+def test_cloned_voice_instruct_round_trips_and_is_capped(tmp_path: Path) -> None:
+    """A clone keeps its voice direction across read, update and duplicate."""
+    record = save_cloned_voice(
+        name="Directed Narrator",
+        audio_bytes=_wav_bytes(),
+        filename="reference.wav",
+        consent_confirmed=True,
+        base_dir=tmp_path,
+        instruct="  Warm, close microphone.  ",
+    )
+    assert record.instruct == "Warm, close microphone."
+
+    resolved = get_cloned_voice(record.id, base_dir=tmp_path)
+    assert resolved is not None
+    stored, _wav_path = resolved
+    assert stored.instruct == "Warm, close microphone."
+    assert list_cloned_voices(base_dir=tmp_path)[0].instruct == "Warm, close microphone."
+
+    # Omitting instruct on update keeps the stored direction.
+    renamed = update_cloned_voice(record.id, name="Same Voice", base_dir=tmp_path)
+    assert renamed is not None
+    assert renamed.instruct == "Warm, close microphone."
+
+    capped = update_cloned_voice(record.id, instruct="x" * 900, base_dir=tmp_path)
+    assert capped is not None
+    assert len(capped.instruct) == 500
+
+    cleared = update_cloned_voice(record.id, instruct="", base_dir=tmp_path)
+    assert cleared is not None
+    assert cleared.instruct == ""
+
+    update_cloned_voice(record.id, instruct="Read it slowly.", base_dir=tmp_path)
+    duplicate = duplicate_cloned_voice(record.id, name="Directed Copy", base_dir=tmp_path)
+    assert duplicate is not None
+    assert duplicate.instruct == "Read it slowly."
+
+
+def test_legacy_clone_metadata_defaults_instruct_to_empty() -> None:
+    record = ClonedVoiceRecord.from_dict(
+        {
+            "id": "legacy",
+            "name": "Legacy",
+            "duration_seconds": 5.0,
+            "sample_rate": 24000,
+            "consent_confirmed": True,
+        }
+    )
+    assert record.instruct == ""
+

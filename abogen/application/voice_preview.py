@@ -550,6 +550,7 @@ def generate_preview_wav(
     speakers: Optional[Mapping[str, Any]] = None,
     provider_params: Optional[Mapping[str, Any]] = None,
     seed: Optional[int] = None,
+    instruct: str = "",
     allow_cpu_fallback: bool = False,
     preview_id: str = "",
     stage_callback: Optional[Callable[[str, Optional[float], str], None]] = None,
@@ -642,6 +643,8 @@ def generate_preview_wav(
 
     extra_params = dict(provider_params or {})
     extra_params["language"] = language_value
+    if instruct and instruct.strip():
+        extra_params["instruct"] = instruct.strip()
     if seed is not None:
         extra_params["seed"] = seed
 

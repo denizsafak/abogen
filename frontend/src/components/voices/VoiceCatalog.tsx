@@ -1063,6 +1063,14 @@ export function VoiceCatalog({
                                 </span>
                               )}
                             </div>
+                            {v.id.startsWith("clone:") && v.instruct?.trim() && (
+                              <span
+                                className="mt-0.5 block truncate text-[11px] text-[var(--c-ink-3)]"
+                                title={v.instruct}
+                              >
+                                {v.instruct}
+                              </span>
+                            )}
                           </button>
 
                           {/* Row Actions */}

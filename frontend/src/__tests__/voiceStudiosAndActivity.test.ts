@@ -201,9 +201,23 @@ test("ModelVoiceClonerModal keeps the audio guides and VoiceCatalog owns clone r
   assert.ok(cloner.includes("Saved on this device"), "the local storage path notice is present");
   assert.ok(cloner.includes("storageDir"), "the notice names the storage folder");
 
+  assert.ok(cloner.includes("supportsCloneDirection"), "direction support is derived");
+  assert.ok(cloner.includes('id="cloner-instruct"'), "the optional Voice direction field exists");
+  assert.ok(
+    cloner.includes(
+      "Optional delivery or emotion style, e.g. warm calm audiobook narrator, gentle pace",
+    ),
+    "the Voice direction placeholder explains the option",
+  );
+  assert.ok(cloner.includes("instruct: instruct.trim() || undefined"), "preview and save forward the direction");
+
   // Rename, replace sample, duplicate, export, and delete live on the
   // catalog's clone rows, where the voice is actually used.
   const catalog = readSrc("components/voices/VoiceCatalog.tsx");
+  assert.ok(
+    catalog.includes('v.id.startsWith("clone:") && v.instruct?.trim()'),
+    "clone rows show a saved direction as a muted subtitle",
+  );
   for (const label of ["Rename", "Replace sample", "Duplicate", "Export WAV", "Delete"]) {
     assert.ok(catalog.includes(`label: "${label}"`), `row action ${label} exists`);
   }

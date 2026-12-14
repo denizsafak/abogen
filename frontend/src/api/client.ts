@@ -692,14 +692,27 @@ export const api = {
       body: form,
       signal,
     }),
-  createClonedVoice: (form: FormData) =>
-    apiFetch<{ voice: ClonedVoiceRecord; voices: ClonedVoiceRecord[] }>("/api/voices/clones", {
-      method: "POST",
-      body: form,
-    }),
+  createClonedVoice: (form: FormData, params: { instruct?: string } = {}) => {
+    if (params.instruct?.trim()) {
+      form.append("instruct", params.instruct.trim());
+    }
+    return apiFetch<{ voice: ClonedVoiceRecord; voices: ClonedVoiceRecord[] }>(
+      "/api/voices/clones",
+      {
+        method: "POST",
+        body: form,
+      }
+    );
+  },
   updateClonedVoice: (
     voiceId: string,
-    payload: { name?: string; transcript?: string; engine_id?: string; variant_id?: string }
+    payload: {
+      name?: string;
+      transcript?: string;
+      engine_id?: string;
+      variant_id?: string;
+      instruct?: string;
+    }
   ) =>
     apiFetch<{ voice: ClonedVoiceRecord; voices: ClonedVoiceRecord[] }>(
       `/api/voices/clones/${encodeURIComponent(voiceId)}`,

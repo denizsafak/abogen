@@ -261,6 +261,84 @@ test("VoicesPage uses one uniform installed-variant filter for all local models"
   );
 });
 
+test("ModelVoiceClonerModal exposes an optional Voice direction and forwards it", () => {
+  const cloner = readSrc("components/voices/ModelVoiceClonerModal.tsx");
+  const client = readSrc("api/client.ts");
+  const player = readSrc("lib/voicePreviewPlayer.ts");
+  const catalog = readSrc("components/voices/VoiceCatalog.tsx");
+
+  // Capability comes from the variant manifest, with the engine fallback set.
+  assert.ok(cloner.includes("supportsCloneDirection"), "the modal derives direction support");
+  assert.ok(
+    cloner.includes(
+      'new Set(["breeze_tts_2", "cosyvoice", "index_tts", "voxcpm"])',
+    ),
+    "the four direction-capable engines are the fallback",
+  );
+  assert.ok(
+    cloner.includes("supports_clone_direction === true"),
+    "the manifest flag wins over the fallback",
+  );
+
+  // The field is optional, labelled, and seeded from the saved clone.
+  assert.ok(
+    cloner.includes('setInstruct(initialVoice?.instruct ?? "")'),
+    "opening edit mode loads the saved direction",
+  );
+  assert.ok(cloner.includes('htmlFor="cloner-instruct"'), "the direction field has a label");
+  assert.ok(cloner.includes('id="cloner-instruct"'), "the direction field is addressable");
+  assert.ok(cloner.includes("rows={2}"), "the direction field stays compact");
+  assert.ok(
+    cloner.includes(
+      "Optional delivery or emotion style, e.g. warm calm audiobook narrator, gentle pace",
+    ),
+    "the placeholder explains the optional direction",
+  );
+
+  // The field appears in the create wizard and the single-page edit view.
+  const stepThree = sliceBetween(cloner, "const stepThree = (", "const stepFour = (");
+  const editView = sliceBetween(cloner, "const editView = (", "return (\n    <Modal");
+  assert.ok(stepThree.includes("{instructField}"), "create step two shows Voice direction");
+  assert.ok(editView.includes("{instructField}"), "the edit page shows Voice direction");
+
+  // Preview and every save path carry the trimmed direction.
+  const preview = sliceBetween(cloner, "const handlePreview = () => {", "const canGoNext =");
+  assert.ok(preview.includes("draftClone:"), "draft preview keeps its unsaved clip");
+  assert.equal(
+    preview.split("instruct: instruct.trim() || undefined").length - 1,
+    2,
+    "draft preview and saved-clone preview both forward the direction",
+  );
+  const save = sliceBetween(cloner, "const handleSave = async", "const title =");
+  assert.ok(save.includes("api.createClonedVoice(audioForm, {"), "create receives the direction");
+  assert.equal(
+    save.split("instruct: instruct.trim() || undefined").length - 1,
+    3,
+    "create and both edit paths forward the direction",
+  );
+  assert.ok(
+    save.includes('instruct.trim() !== (saved.instruct || "").trim()'),
+    "the edit dirty check includes the direction",
+  );
+
+  // The API client and preview controller put it in the right request body.
+  assert.ok(
+    client.includes('form.append("instruct", params.instruct.trim())'),
+    "the create request appends the direction",
+  );
+  assert.ok(client.includes("instruct?: string;"), "the clone payloads accept a direction");
+  assert.ok(
+    player.includes('form.append("instruct", params.draftClone.instruct.trim())'),
+    "the draft preview request appends the direction",
+  );
+
+  // Clone rows show a saved direction as a muted subtitle.
+  assert.ok(
+    catalog.includes('v.id.startsWith("clone:") && v.instruct?.trim()'),
+    "clone rows surface the saved direction",
+  );
+});
+
 test("new clone files contain no em dashes", () => {
   for (const path of [
     "components/voices/ModelVoiceClonerModal.tsx",

@@ -220,6 +220,8 @@ class VariantManifest:
         recommended_anchor_seconds: Preferred anchor sample length.
         recommended_clone_seconds: Minimum and maximum clone sample length.
         clone_requires_transcript: Whether cloning needs the reference text.
+        supports_clone_direction: Whether a cloned voice can also take a text
+            delivery or emotion direction in the same synthesis call.
         watermark_note: Plain note when output carries a neural watermark.
     """
 
@@ -255,6 +257,7 @@ class VariantManifest:
     recommended_anchor_seconds: float = 15.0
     recommended_clone_seconds: Tuple[float, float] = (6.0, 15.0)
     clone_requires_transcript: bool = False
+    supports_clone_direction: bool = False
     watermark_note: str = ""
 
     def __post_init__(self) -> None:
@@ -315,6 +318,7 @@ class VariantManifest:
             "recommended_anchor_seconds": self.recommended_anchor_seconds,
             "recommended_clone_seconds": list(self.recommended_clone_seconds),
             "clone_requires_transcript": self.clone_requires_transcript,
+            "supports_clone_direction": self.supports_clone_direction,
             "watermark_note": self.watermark_note,
         }
 
@@ -1184,6 +1188,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 estimated_ram_bytes=12_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=False,
+                supports_clone_direction=True,
                 quality_notes=(
                     "Basic cloning needs no transcript; the optional ultimate "
                     "clone uses a reference transcript for higher fidelity."
@@ -1349,6 +1354,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 estimated_vram_bytes=9_000_000_000,
                 estimated_ram_bytes=18_000_000_000,
                 recommended_clone_seconds=(5.0, 15.0),
+                supports_clone_direction=True,
                 quality_notes=(
                     "Emotion guidance is optional. The Bilibili license restricts "
                     "commercial use."
@@ -1421,6 +1427,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 recommended_anchor_seconds=15.0,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=True,
+                supports_clone_direction=True,
                 quality_notes=(
                     "Balanced 8-bit GGUF for 6 GB+ GPUs (Vulkan/Metal) or CPU. "
                     "Non-commercial weights."
@@ -1455,6 +1462,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 recommended_anchor_seconds=15.0,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=True,
+                supports_clone_direction=True,
                 quality_notes=(
                     "Compact 4-bit GGUF for tighter 6 GB GPUs and lower memory. "
                     "Non-commercial weights."
@@ -1493,6 +1501,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 recommended_anchor_seconds=15.0,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=True,
+                supports_clone_direction=True,
                 quality_notes=(
                     "Full-precision BF16 GGUF for 8 GB+ GPUs or Apple Silicon. "
                     "Non-commercial weights."
@@ -1681,6 +1690,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
                 estimated_ram_bytes=10_000_000_000,
                 recommended_clone_seconds=(5.0, 25.0),
                 clone_requires_transcript=False,
+                supports_clone_direction=True,
                 quality_notes="Preset voices and short-sample cloning in nine languages.",
             ),
         ),

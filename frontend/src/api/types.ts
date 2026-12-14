@@ -237,6 +237,8 @@ export interface VoiceCatalogItem {
   gender_code?: string;
   display_name: string;
   tags?: string[];
+  /** Optional saved delivery direction (cloned voices on engines that support it). */
+  instruct?: string;
   /** Owning variant/model id for capability-safe loading. */
   variant_id?: string;
   model_id?: string;
@@ -295,6 +297,8 @@ export interface ProviderVariantItem {
   state: InstallState;
   size_label: string;
   is_default: boolean;
+  /** True when this variant accepts a per-voice direction prompt. */
+  supports_clone_direction?: boolean;
 }
 
 export interface ProviderDescriptor {
@@ -552,6 +556,8 @@ export interface EngineVariantEntry extends ModelCatalogEntry {
   requires_gpu?: boolean;
   /** Plain note when generated audio carries a neural watermark. */
   watermark_note?: string;
+  /** True when this variant accepts a per-voice direction prompt. */
+  supports_clone_direction?: boolean;
 }
 
 export interface ModelCatalogEntry {
@@ -863,6 +869,8 @@ export interface ClonedVoiceRecord {
   audio_filename: string;
   engine_id?: string;
   variant_id?: string;
+  /** Optional saved delivery direction for the cloned voice. */
+  instruct?: string;
 }
 
 export interface ClonedVoiceAnalysis {

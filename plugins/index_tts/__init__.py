@@ -39,6 +39,13 @@ PLUGIN_MANIFEST = PluginManifest(
         ),
         parameters=(
             ParameterManifest(
+                id="emo_text",
+                name="Emotion / Style Direction",
+                description="Optional text describing the target emotion or delivery style for the cloned voice.",
+                type="string",
+                default="",
+            ),
+            ParameterManifest(
                 id="emotion_strength",
                 name="Emotion Strength",
                 description="Guidance strength for expressive delivery (0.0 to 1.0)",

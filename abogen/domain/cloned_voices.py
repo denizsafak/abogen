@@ -20,6 +20,8 @@ import soundfile as sf
 CLONE_SAMPLE_RATE = 24000
 CLONE_MIN_SECONDS = 3.0
 CLONE_MAX_SECONDS = 30.0
+#: Longest accepted voice direction prompt stored with a cloned voice.
+CLONE_INSTRUCT_MAX_CHARS = 500
 _VALID_CLONE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{1,47}$")
 
 #: A frame at or below this level counts as silence for trimming and metrics.
@@ -43,6 +45,8 @@ class ClonedVoiceRecord:
     audio_filename: str = "reference.wav"
     engine_id: str = ""
     variant_id: str = ""
+    #: Optional delivery or emotion direction used together with this voice.
+    instruct: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -73,7 +77,16 @@ class ClonedVoiceRecord:
             audio_filename=str(raw.get("audio_filename") or "reference.wav"),
             engine_id=str(raw.get("engine_id") or "").strip().lower(),
             variant_id=str(raw.get("variant_id") or "").strip(),
+            instruct=_clean_clone_instruct(raw.get("instruct")),
         )
+
+
+def _clean_clone_instruct(value: Optional[str]) -> str:
+    """Strip a voice direction prompt and cap it at the stored maximum."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return text[:CLONE_INSTRUCT_MAX_CHARS].strip()
 
 
 def resolve_cloned_voices_dir(base_dir: Optional[Path] = None) -> Path:
@@ -387,6 +400,7 @@ def save_cloned_voice(
     base_dir: Optional[Path] = None,
     engine_id: str = "",
     variant_id: str = "",
+    instruct: str = "",
 ) -> ClonedVoiceRecord:
     """Validate, trim, analyze, and persist a local reference voice prompt."""
     if not consent_confirmed:
@@ -460,6 +474,7 @@ def save_cloned_voice(
         audio_filename="reference.wav",
         engine_id=(engine_id or "").strip().lower(),
         variant_id=(variant_id or "").strip(),
+        instruct=_clean_clone_instruct(instruct),
     )
     meta_path = voice_dir / "meta.json"
     meta_path.write_text(json.dumps(record.to_dict(), indent=2), encoding="utf-8")
@@ -620,6 +635,7 @@ def update_cloned_voice(
     transcript: Optional[str] = None,
     engine_id: Optional[str] = None,
     variant_id: Optional[str] = None,
+    instruct: Optional[str] = None,
     base_dir: Optional[Path] = None,
 ) -> Optional[ClonedVoiceRecord]:
     """Update display name and/or reference transcript for an existing cloned voice."""
@@ -649,6 +665,9 @@ def update_cloned_voice(
         ),
         variant_id=(
             record.variant_id if variant_id is None else (variant_id or "").strip()
+        ),
+        instruct=(
+            record.instruct if instruct is None else _clean_clone_instruct(instruct)
         ),
     )
     meta_path = voice_dir / "meta.json"
@@ -699,6 +718,7 @@ def duplicate_cloned_voice(
         audio_filename=audio_filename,
         engine_id=record.engine_id,
         variant_id=record.variant_id,
+        instruct=record.instruct,
     )
     meta_path = target_dir / "meta.json"
     meta_path.write_text(json.dumps(duplicated.to_dict(), indent=2), encoding="utf-8")
@@ -782,6 +802,7 @@ def delete_cloned_voice(voice_id: str, base_dir: Optional[Path] = None) -> bool:
 
 
 __all__ = [
+    "CLONE_INSTRUCT_MAX_CHARS",
     "CLONE_MAX_SECONDS",
     "CLONE_MIN_SECONDS",
     "CLONE_SAMPLE_RATE",

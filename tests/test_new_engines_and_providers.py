@@ -1313,3 +1313,177 @@ def test_kokoro_local_dir_moves_pretrained_model_to_device(tmp_path, monkeypatch
     assert model.eval_called is True
     assert captured["kwargs"]["device"] == "cuda:0"
     engine.dispose()
+
+
+CLONE_DIRECTION_ENGINES = frozenset(
+    {"breeze_tts_2", "cosyvoice", "index_tts", "voxcpm"}
+)
+
+
+def test_clone_direction_is_declared_per_variant() -> None:
+    """Only engines that can combine cloning with a direction advertise it."""
+    from abogen.domain.engine_manifest import CAPABILITY_VOICE_CLONING, iter_variants
+
+    for engine, variant in iter_variants():
+        expected = engine.id in CLONE_DIRECTION_ENGINES
+        assert variant.supports_clone_direction is expected, variant.id
+        assert variant.to_dict()["supports_clone_direction"] is expected
+        if expected:
+            assert CAPABILITY_VOICE_CLONING in variant.capabilities, variant.id
+
+    # Engines that clone without a direction must stay False.
+    from abogen.domain.engine_manifest import get_engine
+
+    for engine_id in ("kokoro", "qwen3_tts", "pocket_tts", "supertonic"):
+        manifest = get_engine(engine_id)
+        assert manifest is not None
+        assert all(
+            variant.supports_clone_direction is False
+            for variant in manifest.variants
+        ), engine_id
+
+
+def test_index_and_voxcpm_declare_clone_direction_parameters() -> None:
+    manager = PluginManager()
+    index_engine = manager.get_plugin("index_tts")["manifest"].engine
+    index_params = {param.id: param for param in index_engine.parameters}
+    assert "emo_text" in index_params
+    assert index_params["emo_text"].type == "string"
+    assert index_params["emo_text"].default == ""
+
+    vox_engine = manager.get_plugin("voxcpm")["manifest"].engine
+    vox_params = {param.id: param for param in vox_engine.parameters}
+    assert "instruct" in vox_params
+    assert vox_params["instruct"].type == "string"
+    assert vox_params["instruct"].default == ""
+
+
+def test_index_tts_clone_instruct_reaches_emo_text(monkeypatch, tmp_path) -> None:
+    """A saved clone direction is forwarded as emo_text unless overridden."""
+    monkeypatch.setenv("ABOGEN_CLONED_VOICES_DIR", str(tmp_path))
+    record = cloned_voices.save_cloned_voice(
+        name="Index Narrator",
+        audio_bytes=_wav_bytes(duration_s=5.0),
+        filename="narrator.wav",
+        transcript="Chapters begin quietly at dawn.",
+        consent_confirmed=True,
+        base_dir=tmp_path,
+        instruct="Speak with quiet awe.",
+    )
+    assert record.instruct == "Speak with quiet awe."
+
+    calls: list[dict] = []
+
+    def _infer(**kwargs):
+        calls.append(dict(kwargs))
+        return _indextts_infer(**kwargs)
+
+    engine = IndexTTSEngine(runtime_factory=lambda: SimpleNamespace(infer=_infer))
+    session = engine.createSession()
+
+    out = session.synthesize(_make_request(f"clone:{record.id}"))
+    assert out.data.startswith(b"RIFF")
+    assert calls[-1]["emo_text"] == "Speak with quiet awe."
+    assert calls[-1]["use_emo_text"] is True
+
+    # An explicit request direction wins over the stored clone direction.
+    session.synthesize(
+        _make_request(f"clone:{record.id}", params={"instruct": "Shout it."})
+    )
+    assert calls[-1]["emo_text"] == "Shout it."
+
+    session.dispose()
+    engine.dispose()
+
+
+def test_http_cloned_voice_instruct_persists_lists_and_previews(
+    tmp_path, monkeypatch
+) -> None:
+    """Voice direction survives create, update, /api/providers and draft preview."""
+    from fastapi.testclient import TestClient
+
+    from abogen.adapters.http.app import create_api_app
+    from abogen.adapters.http.runtime import create_default_runtime
+    from abogen.application.settings_service import SettingsService
+
+    monkeypatch.setenv("ABOGEN_CLONED_VOICES_DIR", str(tmp_path / "clones"))
+    uploads = tmp_path / "uploads"
+    outputs = tmp_path / "outputs"
+    uploads.mkdir()
+    outputs.mkdir()
+    backing: dict = {}
+    runtime = create_default_runtime(
+        db_path=tmp_path / "abogen.db",
+        uploads_dir=uploads,
+        outputs_dir=outputs,
+        fs_roots=[uploads, outputs],
+        local_machine=True,
+        host_mode="desktop",
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    runtime.settings_service = SettingsService(
+        load_fn=lambda: dict(backing),
+        save_fn=lambda cfg: backing.clear() or backing.update(cfg),
+    )
+    app = create_api_app(runtime, static_dir=tmp_path / "no_static")
+    try:
+        with TestClient(app) as client:
+            headers = {"X-Abogen-Client": "1"}
+            created = client.post(
+                "/api/voices/clones",
+                headers=headers,
+                data={
+                    "name": "Instructed Clone",
+                    "transcript": "Chapters begin quietly at dawn.",
+                    "consent_confirmed": "true",
+                    "engine_id": "index_tts",
+                    "instruct": "  Warm, close microphone.  ",
+                },
+                files={"file": ("ref.wav", _wav_bytes(4.0), "audio/wav")},
+            )
+            assert created.status_code == 201
+            voice = created.json()["voice"]
+            cid = voice["id"]
+            assert voice["instruct"] == "Warm, close microphone."
+
+            updated = client.put(
+                f"/api/voices/clones/{cid}",
+                headers=headers,
+                json={"instruct": "Measured and grave."},
+            )
+            assert updated.status_code == 200
+            assert updated.json()["voice"]["instruct"] == "Measured and grave."
+
+            providers = client.get("/api/providers").json()["providers"]
+            index = next(p for p in providers if p["id"] == "index_tts")
+            entry = next(
+                v for v in index["voices"] if v["id"] == f"clone:{cid}"
+            )
+            assert entry["instruct"] == "Measured and grave."
+
+            captured: dict = {}
+
+            def _fake_preview(**kwargs):
+                captured.update(kwargs)
+                return _wav_bytes(1.0)
+
+            monkeypatch.setattr(
+                "abogen.adapters.http.routers.voices.generate_preview_wav",
+                _fake_preview,
+            )
+            preview = client.post(
+                "/api/voices/clones/preview",
+                headers=headers,
+                data={
+                    "text": "Preview sentence.",
+                    "tts_provider": "index_tts",
+                    "instruct": "Whisper it.",
+                },
+                files={"file": ("ref.wav", _wav_bytes(4.0), "audio/wav")},
+            )
+            assert preview.status_code == 200
+            assert captured["instruct"] == "Whisper it."
+    finally:
+        runtime.close()
+

@@ -323,6 +323,7 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
                         "languages": list(_MULTILINGUAL_LANGUAGES),
                         "gender": "",
                         "tags": ["cloned", "local"],
+                        "instruct": rec.instruct,
                     }
                 )
         if "voice_design" in (getattr(manifest, "capabilities", ()) or ()):

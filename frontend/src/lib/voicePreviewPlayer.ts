@@ -24,6 +24,8 @@ export interface VoicePreviewParams {
     transcript?: string;
     trimStart?: number;
     trimEnd?: number;
+    /** Optional delivery direction saved with the draft clone. */
+    instruct?: string;
   };
 }
 
@@ -362,6 +364,9 @@ class InlineVoicePreviewController {
         }
         if (params.draftClone.trimEnd !== undefined && params.draftClone.trimEnd > 0) {
           form.append("trim_end", String(params.draftClone.trimEnd));
+        }
+        if (params.draftClone.instruct?.trim()) {
+          form.append("instruct", params.draftClone.instruct.trim());
         }
         if (params.allow_cpu_fallback) {
           form.append("allow_cpu_fallback", "true");

@@ -504,6 +504,7 @@ async def preview_draft_cloned_voice(
     language: Optional[str] = Form(default=None),
     speed: Optional[float] = Form(default=None),
     transcript: str = Form(default=""),
+    instruct: str = Form(default=""),
     trim_start: float = Form(default=0.0),
     trim_end: float = Form(default=0.0),
     use_gpu: Optional[bool] = Form(default=None),
@@ -566,6 +567,7 @@ async def preview_draft_cloned_voice(
             tts_provider=provider_id_clean,
             tts_model=effective_model,
             provider_params=merged_extra,
+            instruct=instruct,
             allow_cpu_fallback=allow_cpu_fallback,
             activity_registry=runtime.activity,
             event_bus=runtime.event_bus,
@@ -593,6 +595,7 @@ async def create_cloned_voice(
     consent_confirmed: bool = Form(default=False),
     engine_id: str = Form(default=""),
     variant_id: str = Form(default=""),
+    instruct: str = Form(default=""),
 ) -> dict:
     audio_bytes = await file.read()
     if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
@@ -608,6 +611,7 @@ async def create_cloned_voice(
             consent_confirmed=consent_confirmed,
             engine_id=engine_id,
             variant_id=variant_id,
+            instruct=instruct,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -622,6 +626,7 @@ class ClonedVoiceUpdateRequest(BaseModel):
     transcript: str | None = None
     engine_id: str | None = None
     variant_id: str | None = None
+    instruct: str | None = None
 
 
 @router.put("/api/voices/clones/{voice_id}")
@@ -633,6 +638,7 @@ def edit_cloned_voice(voice_id: str, payload: ClonedVoiceUpdateRequest) -> dict:
             transcript=payload.transcript,
             engine_id=payload.engine_id,
             variant_id=payload.variant_id,
+            instruct=payload.instruct,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

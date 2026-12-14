@@ -124,6 +124,7 @@ class OptionalLocalSession(EngineSession):
         explicit_design = str(req_params_early.get("design") or "").strip()
         clone_wav: Optional[Path] = None
         clone_transcript: str = ""
+        clone_instruct: str = ""
         design_instruct: str = ""
         if explicit_clone:
             candidate = Path(explicit_clone).expanduser()
@@ -139,6 +140,7 @@ class OptionalLocalSession(EngineSession):
                 raise ModelNotFoundError(f"Cloned reference voice not found: {raw_voice}")
             record, clone_wav = resolved
             clone_transcript = record.transcript
+            clone_instruct = str(record.instruct or "").strip()
         elif raw_voice.lower() in {"design:__draft__", "design:__preload__"}:
             design_instruct = (
                 str(req_params_early.get("instruct") or "").strip()
@@ -185,6 +187,19 @@ class OptionalLocalSession(EngineSession):
             else (request.parameters or {})
         )
         merged_params.update(dict(req_params))
+        explicit_instruct = str(req_params.get("instruct") or "").strip()
+        if clone_instruct and not explicit_instruct:
+            # The saved voice carries its own direction; an explicit request
+            # value still wins so a one-off preview can override it.
+            merged_params["instruct"] = clone_instruct
+        if (
+            self._engine.plugin_id == "index_tts"
+            and not str(merged_params.get("emo_text") or "").strip()
+            and str(merged_params.get("instruct") or "").strip()
+        ):
+            # IndexTTS reads its direction from emo_text, so a clone
+            # direction forwarded as instruct must also reach emo_text.
+            merged_params["emo_text"] = str(merged_params["instruct"]).strip()
         if design_instruct and not merged_params.get("instruct"):
             merged_params["instruct"] = design_instruct
 

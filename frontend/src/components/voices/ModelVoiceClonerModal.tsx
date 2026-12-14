@@ -40,6 +40,9 @@ import { formatProviderName, readCloneVariantMeta } from "./voiceUtils";
 const DEFAULT_SAMPLE_TEXT =
   "Chapter One. A gentle breeze moved across the harbor as dawn broke.";
 
+/** Engines known to accept a per-voice direction prompt. */
+const CLONE_DIRECTION_ENGINES = new Set(["breeze_tts_2", "cosyvoice", "index_tts", "voxcpm"]);
+
 /** Hard storage bounds enforced by the backend for every reference clip. */
 const CLONE_MIN_SECONDS = 3;
 const CLONE_MAX_SECONDS = 30;
@@ -150,6 +153,7 @@ export function ModelVoiceClonerModal({
   const [step, setStep] = useState(0);
   const [name, setName] = useState("");
   const [transcript, setTranscript] = useState("");
+  const [instruct, setInstruct] = useState("");
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [language, setLanguage] = useState("");
   const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_TEXT);
@@ -194,6 +198,7 @@ export function ModelVoiceClonerModal({
         id: string;
         name?: string;
         ready?: boolean;
+        supports_clone_direction?: boolean;
       }>,
     [catalogEntry, provider],
   );
@@ -207,6 +212,14 @@ export function ModelVoiceClonerModal({
   const variantId = activeVariant?.id ?? "";
   const variantMeta = useMemo(() => readCloneVariantMeta(activeVariant), [activeVariant]);
   const requiresTranscript = Boolean(variantMeta.requiresTranscript);
+  // A direction prompt is offered when the manifest says so, with a small
+  // engine-name fallback for manifests that predate the capability flag.
+  const supportsCloneDirection = useMemo(() => {
+    if (variants.some((variant) => variant.supports_clone_direction === true)) {
+      return true;
+    }
+    return CLONE_DIRECTION_ENGINES.has(engineId);
+  }, [variants, engineId]);
 
   const languageOptions = useMemo(() => {
     const labels = new Map(
@@ -281,6 +294,7 @@ export function ModelVoiceClonerModal({
     setStep(0);
     setName(initialVoice?.name ?? "");
     setTranscript(initialVoice?.transcript ?? "");
+    setInstruct(initialVoice?.instruct ?? "");
     setConsentConfirmed(false);
     setLanguage(defaultLanguageRef.current);
     setSampleText(DEFAULT_SAMPLE_TEXT);
@@ -567,6 +581,7 @@ export function ModelVoiceClonerModal({
           transcript: transcript.trim(),
           trimStart,
           trimEnd: trimEnd > trimStart ? trimEnd : undefined,
+          instruct: instruct.trim() || undefined,
         },
       });
       return;
@@ -579,6 +594,7 @@ export function ModelVoiceClonerModal({
       speed: appSpeed,
       tts_provider: engineId || undefined,
       variant_id: variantId || undefined,
+      instruct: instruct.trim() || undefined,
     });
   };
 
@@ -640,7 +656,9 @@ export function ModelVoiceClonerModal({
         audioForm.append("consent_confirmed", "true");
         audioForm.append("engine_id", engineId);
         audioForm.append("variant_id", variantId);
-        const result = await api.createClonedVoice(audioForm);
+        const result = await api.createClonedVoice(audioForm, {
+          instruct: instruct.trim() || undefined,
+        });
         saved = result.voice;
         success(`Saved cloned voice "${result.voice.name}".`);
       } else if (!audioFile) {
@@ -650,6 +668,7 @@ export function ModelVoiceClonerModal({
           transcript: transcript.trim(),
           engine_id: engineId,
           variant_id: variantId,
+          instruct: instruct.trim() || undefined,
         });
         saved = updated.voice;
         success(`Saved changes to "${saved.name}".`);
@@ -663,6 +682,7 @@ export function ModelVoiceClonerModal({
         if (
           finalName !== saved.name ||
           transcript.trim() !== (saved.transcript || "") ||
+          instruct.trim() !== (saved.instruct || "").trim() ||
           engineId !== (saved.engine_id || "") ||
           variantId !== (saved.variant_id || "")
         ) {
@@ -671,6 +691,7 @@ export function ModelVoiceClonerModal({
             transcript: transcript.trim(),
             engine_id: engineId,
             variant_id: variantId,
+            instruct: instruct.trim() || undefined,
           });
           saved = updated.voice;
         }
@@ -1082,6 +1103,28 @@ export function ModelVoiceClonerModal({
     </div>
   ) : null;
 
+  const instructField = supportsCloneDirection ? (
+    <div className="space-y-1.5">
+      <label
+        htmlFor="cloner-instruct"
+        className="block text-xs font-medium text-[var(--c-ink)]"
+      >
+        Voice direction (optional)
+      </label>
+      <p className="text-[10.5px] leading-relaxed text-[var(--c-ink-3)]">
+        Describe how this voice should sound. The engine applies the direction to every
+        line it reads.
+      </p>
+      <Textarea
+        id="cloner-instruct"
+        rows={2}
+        value={instruct}
+        onChange={(event) => setInstruct(event.target.value)}
+        placeholder="Optional delivery or emotion style, e.g. warm calm audiobook narrator, gentle pace"
+      />
+    </div>
+  ) : null;
+
   const languageField = showLanguageSelect ? (
     <div className="space-y-1.5">
       <span className="block text-xs font-medium text-[var(--c-ink)]">Preview language</span>
@@ -1191,6 +1234,7 @@ export function ModelVoiceClonerModal({
       </div>
       {nameField}
       {transcriptField}
+      {instructField}
       {languageField}
       {previewBlock}
     </section>
@@ -1221,6 +1265,14 @@ export function ModelVoiceClonerModal({
           <dt className="text-[var(--c-ink-3)]">Model</dt>
           <dd className="truncate text-[var(--c-ink-2)]">{engineName}</dd>
         </div>
+        {supportsCloneDirection && instruct.trim() && (
+          <div className="flex items-baseline justify-between gap-3 py-2">
+            <dt className="shrink-0 text-[var(--c-ink-3)]">Voice direction</dt>
+            <dd className="min-w-0 truncate text-right text-[var(--c-ink-2)]" title={instruct}>
+              {instruct.trim()}
+            </dd>
+          </div>
+        )}
         <div className="flex items-baseline justify-between gap-3 py-2">
           <dt className="text-[var(--c-ink-3)]">
             {initialVoice ? "New sample" : "Sample"}
@@ -1260,6 +1312,7 @@ export function ModelVoiceClonerModal({
       {audioFile && <div className="space-y-4">{trimAndAnalysis}</div>}
 
       {transcriptField}
+      {instructField}
       {languageField}
       {previewBlock}
       {needsConsent ? consentBlock : formError && <Alert tone="danger">{formError}</Alert>}

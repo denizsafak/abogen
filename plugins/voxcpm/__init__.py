@@ -45,6 +45,13 @@ PLUGIN_MANIFEST = PluginManifest(
         ),
         parameters=(
             ParameterManifest(
+                id="instruct",
+                name="Voice Direction",
+                description="Optional delivery or style direction combined with the cloned reference voice.",
+                type="string",
+                default="",
+            ),
+            ParameterManifest(
                 id="cfg_value",
                 name="Guidance Scale (CFG)",
                 description="Conditional adherence strength (2.0 default)",
