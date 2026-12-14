@@ -43,8 +43,8 @@ export interface ConnectionState {
 
 const READY_MIN_MS = 700;
 const INITIAL_GRACE_MS = 2500;
-const LOST_GRACE_MS = 12000;
-const LOST_MIN_FAILURES = 2;
+const LOST_GRACE_MS = 25000;
+const LOST_MIN_FAILURES = 3;
 const READY_POLL_MS = 5000;
 
 export function ConnectionGate({
@@ -66,6 +66,8 @@ export function ConnectionGate({
 
   const phaseRef = useRef<GatePhase>(phase);
   phaseRef.current = phase;
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
   const startedAtRef = useRef(Date.now());
   const hasConnectedRef = useRef(false);
   const firstFailureAtRef = useRef<number | null>(null);
@@ -133,7 +135,12 @@ export function ConnectionGate({
 
       // Unreachable: start (or continue) the down clock. The app stays
       // mounted during the grace period so a momentary blip or heavy model
-      // install never flashes the error screen up.
+      // install never flashes the error screen up. If the SSE stream is still
+      // open and the probe only timed out, the backend is alive and busy.
+      if (hasConnectedRef.current && outcome.timedOut && connectedRef.current) {
+        firstFailureAtRef.current = null;
+        return;
+      }
       setDetail(outcome.message);
       if (firstFailureAtRef.current === null) {
         firstFailureAtRef.current = Date.now();

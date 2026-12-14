@@ -20,7 +20,7 @@
 export type ProbeOutcome =
   | { kind: "ok" }
   | { kind: "unauthorized"; message: string }
-  | { kind: "unreachable"; message: string };
+  | { kind: "unreachable"; message: string; timedOut?: boolean };
 
 export interface ProbeOptions {
   /** Full check (health + authorized capabilities) vs health only. */
@@ -88,7 +88,8 @@ async function probeOne(
   try {
     response = await fetchWithTimeout(fetchFn, path, timeoutMs);
   } catch (error) {
-    return { kind: "unreachable", message: describeError(error) };
+    const timedOut = error instanceof Error && error.name === "AbortError";
+    return { kind: "unreachable", message: describeError(error), timedOut };
   }
   if (!response.ok) return outcomeForStatus(response.status);
   return { kind: "ok" };
@@ -100,7 +101,7 @@ async function probeOne(
  */
 export async function probeBackend(options: ProbeOptions = {}): Promise<ProbeOutcome> {
   const fetchFn = options.fetchFn ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 8000;
+  const timeoutMs = options.timeoutMs ?? 12000;
 
   const health = await probeOne(fetchFn, "/api/health", timeoutMs);
   if (health.kind !== "ok") return health;

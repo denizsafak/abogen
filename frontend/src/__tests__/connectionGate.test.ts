@@ -69,6 +69,19 @@ test("probeBackend: health-only mode does not call capabilities", async () => {
   assert.deepEqual(calls, ["/api/health"]);
 });
 
+test("probeBackend: AbortError reports timedOut=true", async () => {
+  const fetchFn: FakeFetch = async () => {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    throw err;
+  };
+  const outcome = await probeBackend({ fetchFn: fetchFn as typeof fetch });
+  assert.equal(outcome.kind, "unreachable");
+  if (outcome.kind === "unreachable") {
+    assert.equal(outcome.timedOut, true);
+  }
+});
+
 test("retry backoff is exponential and bounded (no forever-counting)", () => {
   assert.deepEqual(
     [0, 1, 2, 3, 4, 5, 20].map((attempt) => retryDelayMs(attempt)),

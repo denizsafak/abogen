@@ -41,7 +41,7 @@ async def health() -> HealthResponse:
 
 
 @router.get("/api/capabilities", response_model=CapabilitiesResponse)
-def capabilities(request: Request) -> CapabilitiesResponse:
+async def capabilities(request: Request) -> CapabilitiesResponse:
     runtime = _get_runtime(request)
     manager = get_plugin_manager()
     plugins: List[PluginSummary] = []
@@ -59,11 +59,19 @@ def capabilities(request: Request) -> CapabilitiesResponse:
     except Exception:
         pass
 
-    gpu_available = False
-    try:
-        gpu_available = select_device() != "cpu"
-    except Exception:
+    cached_gpu = getattr(runtime, "_cached_gpu_available", None)
+    if cached_gpu is None:
         gpu_available = False
+        try:
+            gpu_available = select_device() != "cpu"
+        except Exception:
+            gpu_available = False
+        try:
+            setattr(runtime, "_cached_gpu_available", gpu_available)
+        except Exception:
+            pass
+    else:
+        gpu_available = bool(cached_gpu)
 
     from abogen.offline_mode import is_offline_mode
 

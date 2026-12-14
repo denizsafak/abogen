@@ -239,13 +239,65 @@ export function useAbogenEvents(queryClient: QueryClient) {
       }
     };
 
-    const handleActivityChanged = () => {
+    const lastStateByActivityId = new Map<string, string>();
+    let activityTimer: number | undefined;
+    let heavyCatalogTimer: number | undefined;
+
+    const flushActivityQueries = () => {
+      if (activityTimer !== undefined) {
+        window.clearTimeout(activityTimer);
+        activityTimer = undefined;
+      }
       queryClient.invalidateQueries({ queryKey: ["activity"] });
       queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
-      queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-      queryClient.invalidateQueries({ queryKey: ["models-status"] });
-      queryClient.invalidateQueries({ queryKey: ["models-memory"] });
-      queryClient.invalidateQueries({ queryKey: ["providers"] });
+    };
+
+    const scheduleActivityQueries = () => {
+      if (activityTimer !== undefined) return;
+      activityTimer = window.setTimeout(() => {
+        activityTimer = undefined;
+        queryClient.invalidateQueries({ queryKey: ["activity"] });
+        queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
+      }, 500);
+    };
+
+    const scheduleHeavyCatalogQueries = () => {
+      if (heavyCatalogTimer !== undefined) {
+        window.clearTimeout(heavyCatalogTimer);
+      }
+      heavyCatalogTimer = window.setTimeout(() => {
+        heavyCatalogTimer = undefined;
+        queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+        queryClient.invalidateQueries({ queryKey: ["models-status"] });
+        queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+        queryClient.invalidateQueries({ queryKey: ["providers"] });
+      }, 300);
+    };
+
+    const handleActivityChanged = (raw: MessageEvent) => {
+      let activityId = "";
+      let nextState = "";
+      try {
+        const env = JSON.parse(raw.data) as SseEnvelope;
+        activityId = typeof env.data?.activity_id === "string" ? env.data.activity_id : "";
+        nextState = typeof env.data?.state === "string" ? env.data.state : "";
+      } catch {
+        // Fallback to refreshing both activity and catalog on unparseable payloads.
+      }
+      const prevState = activityId ? lastStateByActivityId.get(activityId) : undefined;
+      if (activityId && nextState) {
+        lastStateByActivityId.set(activityId, nextState);
+      }
+      const isProgressTick =
+        nextState === "running" && prevState === "running";
+      if (isProgressTick) {
+        // Pure download/install progress ticks must never fan out 6 concurrent
+        // heavy GETs that saturate the browser's HTTP/1.1 connection pool.
+        scheduleActivityQueries();
+        return;
+      }
+      flushActivityQueries();
+      scheduleHeavyCatalogQueries();
     };
 
     const handlePreviewStage = (raw: MessageEvent) => {
@@ -271,6 +323,8 @@ export function useAbogenEvents(queryClient: QueryClient) {
     es.addEventListener("preview.stage", handlePreviewStage);
 
     return () => {
+      if (activityTimer !== undefined) window.clearTimeout(activityTimer);
+      if (heavyCatalogTimer !== undefined) window.clearTimeout(heavyCatalogTimer);
       es.close();
       setConnected(false);
     };
