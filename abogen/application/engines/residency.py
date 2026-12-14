@@ -374,9 +374,68 @@ class ModelResidencyManager:
     def _default_engine_factory(
         engine_id: str, *, device: str = "cpu", language: str = "en-US"
     ) -> Any:
+        from abogen.domain.engine_manifest import get_engine
+
+        manifest = get_engine(engine_id)
+        native_runtime = (
+            str(getattr(manifest.runtime, "native_runtime", "") or "").strip()
+            if manifest is not None
+            else ""
+        )
+        if manifest is not None and native_runtime:
+            return ModelResidencyManager._create_native_engine(
+                engine_id, device=device, language=language
+            )
         from abogen.tts_plugin.worker_client import WorkerEngine
 
         return WorkerEngine(engine_id, device=device, default_language=language)
+
+    @staticmethod
+    def _create_native_engine(
+        engine_id: str, *, device: str = "cpu", language: str = "en-US"
+    ) -> Any:
+        """Create an in-process plugin for an engine with no Python runtime."""
+        import logging
+        import tempfile
+        from pathlib import Path
+
+        from abogen.application.engines.selection import ensure_local_weights
+        from abogen.application.model_manager import resolve_model_target
+        from abogen.tts_plugin.host_context import HostContext
+        from abogen.tts_plugin.plugin_manager import get_plugin_manager
+        from abogen.tts_plugin.types import EngineConfig
+
+        resolved_model, resolved_path = resolve_model_target(engine_id, None)
+        try:
+            local = ensure_local_weights(engine_id, "")
+        except Exception:
+            local = None
+        if local:
+            resolved_model = local
+            resolved_path = Path(local)
+        ctx = HostContext(
+            config_dir=Path(tempfile.gettempdir()),
+            logger=logging.getLogger(f"abogen.residency.{engine_id}"),
+            http_client=type(
+                "_StubHttpClient",
+                (),
+                {
+                    "get": staticmethod(lambda url, **kw: None),
+                    "post": staticmethod(lambda url, **kw: None),
+                },
+            )(),
+        )
+        config = EngineConfig(
+            device=device,
+            language=language,
+            model=resolved_model,
+        )
+        return get_plugin_manager().create_engine(
+            engine_id,
+            context=ctx,
+            model_path=resolved_path,
+            config=config,
+        )
 
     # -- settings -------------------------------------------------------
 

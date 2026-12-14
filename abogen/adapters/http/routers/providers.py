@@ -212,6 +212,31 @@ def _annotate_local_voices(plugin_id: str, voices: List[Dict[str, Any]]) -> None
         voice["model_id"] = plugin_id
 
 
+def _engine_declares_preset_voices(plugin_id: str) -> bool:
+    """Return True when some variant of a manifest engine ships preset voices.
+
+    Engines without a domain ``EngineManifest`` (Kokoro, Supertonic and API
+    providers) keep their existing behaviour. Engines that only clone or
+    design voices must not advertise ``manifest.voices`` rows: those rows
+    would be unplayable, because no variant can synthesize a preset speaker.
+    """
+    try:
+        from abogen.domain.engine_manifest import (
+            CAPABILITY_PRESET_VOICES,
+            get_engine,
+            variant_supports,
+        )
+    except Exception:
+        return True
+    engine = get_engine(plugin_id)
+    if engine is None:
+        return True
+    return any(
+        variant_supports(variant, CAPABILITY_PRESET_VOICES)
+        for variant in engine.variants
+    )
+
+
 def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: List[Dict[str, str]]) -> List[Dict[str, Any]]:
     if plugin_id == "kokoro":
         return [
@@ -277,7 +302,11 @@ def _serialize_provider_voices(plugin_id: str, manifest: Any, kokoro_catalog: Li
                 entry["languages"] = list(_MULTILINGUAL_LANGUAGES)
             return entry
 
-        out_voices = [_serialize_generic(v) for v in raw_voices]
+        out_voices = (
+            [_serialize_generic(v) for v in raw_voices]
+            if _engine_declares_preset_voices(plugin_id)
+            else []
+        )
         if "voice_cloning" in (getattr(manifest, "capabilities", ()) or ()):
             for rec in list_cloned_voices():
                 # A clone belongs to the model that created it. Clones saved

@@ -151,7 +151,7 @@ def test_design_schema_reports_seed_and_anchor_support_per_engine() -> None:
     breeze = engines["breeze_tts_2"]
     assert breeze["supports_seed"] is True
     assert breeze["supports_reference_anchor"] is True
-    assert breeze["anchor_variant_id"] == "breeze-tts-2"
+    assert breeze["anchor_variant_id"] == "breeze-tts-2-q8"
 
 
 def test_voice_design_generate_wav_routes_to_voice_design_not_preset(monkeypatch) -> None:

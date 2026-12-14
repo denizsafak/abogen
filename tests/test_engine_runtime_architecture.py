@@ -816,7 +816,7 @@ def test_manifest_records_seed_anchor_and_support_repositories() -> None:
 
     breeze = get_engine("breeze_tts_2")
     assert breeze is not None
-    breeze_variant = breeze.variant("breeze-tts-2")
+    breeze_variant = breeze.variant("breeze-tts-2-q8")
     assert breeze_variant is not None
     assert breeze_variant.supports_seed is True
     assert breeze_variant.supports_reference_anchor is True

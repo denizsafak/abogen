@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 from pathlib import Path
@@ -596,6 +597,91 @@ def test_http_designed_voices_clone_update_provider_params_and_preview_instruct(
         runtime.close()
 
 
+def test_breeze_tts_2_provider_exposes_only_clone_and_design_voices(tmp_path, monkeypatch) -> None:
+    """Breeze-TTS-2 ships no preset speakers: only saved clones and designs."""
+    from fastapi.testclient import TestClient
+
+    from abogen.adapters.http.app import create_api_app
+    from abogen.adapters.http.runtime import create_default_runtime
+    from abogen.application.settings_service import SettingsService
+    from abogen.domain import designed_voices
+
+    clone_dir = tmp_path / "clones"
+    designed_path = tmp_path / "designed_voices.json"
+    monkeypatch.setenv("ABOGEN_CLONED_VOICES_DIR", str(clone_dir))
+    monkeypatch.setenv("ABOGEN_DESIGNED_VOICES_PATH", str(designed_path))
+
+    cloned_voices.save_cloned_voice(
+        name="Reference narrator",
+        audio_bytes=_wav_bytes(4.0),
+        filename="reference.wav",
+        transcript="Chapters begin quietly at dawn.",
+        consent_confirmed=True,
+        base_dir=clone_dir,
+        engine_id="breeze_tts_2",
+    )
+    designed_voices.save_designed_voice(
+        provider_id="breeze_tts_2",
+        name="Warm studio",
+        instruct="warm, close microphone, slow pace",
+        base_dir=designed_path,
+    )
+
+    uploads = tmp_path / "uploads"
+    outputs = tmp_path / "outputs"
+    uploads.mkdir()
+    outputs.mkdir()
+    backing: dict = {}
+    runtime = create_default_runtime(
+        db_path=tmp_path / "abogen.db",
+        uploads_dir=uploads,
+        outputs_dir=outputs,
+        fs_roots=[uploads, outputs],
+        local_machine=True,
+        host_mode="desktop",
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    runtime.settings_service = SettingsService(
+        load_fn=lambda: dict(backing),
+        save_fn=lambda cfg: backing.clear() or backing.update(cfg),
+    )
+    app = create_api_app(runtime, static_dir=tmp_path / "no_static")
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/providers")
+            assert response.status_code == 200
+            providers = response.json()["providers"]
+            breeze = next(p for p in providers if p["id"] == "breeze_tts_2")
+
+            voice_ids = [voice["id"] for voice in breeze["voices"]]
+            assert voice_ids, "saved clone and designed voices must stay listed"
+            assert all(
+                voice_id.startswith(("clone:", "design:")) for voice_id in voice_ids
+            ), voice_ids
+            assert "default" not in voice_ids
+            assert "narrator_warm" not in voice_ids
+            assert "narrator_clear" not in voice_ids
+            assert breeze["default_voice"] in voice_ids
+    finally:
+        runtime.close()
+
+    # The plugin manifest must not advertise built-in preset voices either.
+    manifest = PluginManager().get_plugin("breeze_tts_2")["manifest"]
+    assert tuple(manifest.voices) == ()
+    assert "voice_list" not in manifest.capabilities
+
+
+def test_designed_takes_request_defaults_to_a_single_take() -> None:
+    """The voice designer asks for one preview take unless told otherwise."""
+    from abogen.adapters.http.routers.voices import DesignedTakesRequest
+
+    request = DesignedTakesRequest(text="Preview sentence.")
+    assert request.count == 1
+    # The range still allows explicit multi-take requests.
+    assert DesignedTakesRequest(text="Preview sentence.", count=2).count == 2
+
+
 def test_indextts_infer_writes_output_wav_and_normalizes_language(tmp_path) -> None:
     """IndexTTS 2.5 infer() saves to output_path; audio is read back from it."""
     from plugins.index_tts.engine import IndexTTSEngine, _language_code
@@ -648,20 +734,26 @@ def test_breeze_forwards_generation_kwargs_without_voice(tmp_path) -> None:
     def _generate(
         *,
         text: str,
-        instruction=None,
-        cfg_scale=1.0,
-        seed=None,
         ref_audio=None,
         ref_text="",
+        instruct="",
+        guidance_scale=None,
+        seed=None,
+        temperature=None,
+        top_k=None,
+        top_p=None,
     ):
         received.append(
             {
                 "text": text,
-                "instruction": instruction,
-                "cfg_scale": cfg_scale,
-                "seed": seed,
                 "ref_audio": ref_audio,
                 "ref_text": ref_text,
+                "instruct": instruct,
+                "guidance_scale": guidance_scale,
+                "seed": seed,
+                "temperature": temperature,
+                "top_k": top_k,
+                "top_p": top_p,
             }
         )
         return np.ones(480, dtype=np.float32)
@@ -679,7 +771,14 @@ def test_breeze_forwards_generation_kwargs_without_voice(tmp_path) -> None:
         speed=1.0,
         clone_wav=sample,
         clone_transcript="Reference words.",
-        parameters={"instruct": "Speak slowly.", "cfg_scale": 4, "seed": 42},
+        parameters={
+            "instruct": "Speak slowly.",
+            "cfg_scale": 4,
+            "seed": 42,
+            "temperature": 0.8,
+            "top_k": 40,
+            "top_p": 0.95,
+        },
     )
 
     assert sample_rate == 24000
@@ -687,14 +786,288 @@ def test_breeze_forwards_generation_kwargs_without_voice(tmp_path) -> None:
     assert received == [
         {
             "text": "Welcome aboard.",
-            "instruction": "Speak slowly.",
-            "cfg_scale": 4.0,
-            "seed": 42,
             "ref_audio": str(sample),
             "ref_text": "Reference words.",
+            "instruct": "Speak slowly.",
+            "guidance_scale": 4.0,
+            "seed": 42,
+            "temperature": 0.8,
+            "top_k": 40,
+            "top_p": 0.95,
         }
     ]
     engine.dispose()
+
+
+def test_breeze_engine_dispose_closes_supervised_server() -> None:
+    """Disposing the engine must shut the audio.cpp server down."""
+    from plugins.breeze_tts_2.engine import BreezeTTS2Engine
+
+    closed: list[bool] = []
+
+    class _Runtime:
+        sample_rate = 24000
+
+        def generate(self, **kwargs):
+            del kwargs
+            return np.ones(480, dtype=np.float32)
+
+        def close(self) -> None:
+            closed.append(True)
+
+    runtime = _Runtime()
+    engine = BreezeTTS2Engine(runtime_factory=lambda: runtime)
+    assert engine.ensure_runtime() is runtime
+    engine.dispose()
+    assert closed == [True]
+    assert engine._runtime is None
+
+
+class _FakeHttpResponse:
+    """Minimal urllib response double for the audio.cpp HTTP tests."""
+
+    def __init__(self, body: bytes, status: int = 200) -> None:
+        self._body = body
+        self.status = status
+
+    def read(self) -> bytes:
+        return self._body
+
+    def getcode(self) -> int:
+        return self.status
+
+    def __enter__(self) -> "_FakeHttpResponse":
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        return False
+
+
+class _RecordingOpener:
+    """Capture every request and answer with one canned response body."""
+
+    def __init__(self, body: bytes) -> None:
+        self.requests: list = []
+        self.body = body
+
+    def open(self, request, timeout=None):
+        del timeout
+        self.requests.append(request)
+        return _FakeHttpResponse(self.body)
+
+    def last_json(self) -> dict:
+        return json.loads(self.requests[-1].data.decode("utf-8"))
+
+
+def _base64_wav_json(sample_rate: int = 24000, seconds: float = 0.1) -> bytes:
+    """Build the ``{"audio": "<base64 WAV>"}`` body the server returns."""
+    samples = np.full(int(sample_rate * seconds), 0.25, dtype=np.float32)
+    buf = io.BytesIO()
+    sf.write(buf, samples, sample_rate, format="WAV", subtype="PCM_16")
+    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    return json.dumps({"audio": encoded}).encode("utf-8")
+
+
+def _audiocpp_runtime(tmp_path):
+    from plugins.breeze_tts_2.engine import AudioCppServerRuntime
+
+    return AudioCppServerRuntime(tmp_path / "weights", autostart=False)
+
+
+def test_breeze_audiocpp_voice_design_payload(tmp_path) -> None:
+    """Voice design sends instructions, no reference, guidance 4.0."""
+    runtime = _audiocpp_runtime(tmp_path)
+    opener = _RecordingOpener(_base64_wav_json())
+    runtime._opener = opener
+
+    audio, sample_rate = runtime.generate(
+        text="Read this warmly.", instruct="Warm narrator"
+    )
+
+    request = opener.requests[-1]
+    assert request.full_url.endswith("/v1/audio/speech")
+    assert request.method == "POST"
+    assert opener.last_json() == {
+        "model": runtime.model_id,
+        "input": "Read this warmly.",
+        "response_format": "json",
+        "instructions": "Warm narrator",
+        "guidance_scale": 4.0,
+    }
+    assert sample_rate == 24000
+    assert audio.dtype == np.float32
+    assert audio.ndim == 1
+    assert audio.size == 2400
+    runtime.close()
+
+
+def test_breeze_audiocpp_voice_cloning_payload(tmp_path) -> None:
+    """Voice cloning sends a resolved reference path plus its transcript."""
+    sample = tmp_path / "reference.wav"
+    sample.write_bytes(_wav_bytes(duration_s=0.2))
+    runtime = _audiocpp_runtime(tmp_path)
+    opener = _RecordingOpener(_base64_wav_json())
+    runtime._opener = opener
+
+    runtime.generate(
+        text="Welcome aboard.",
+        ref_audio=sample,
+        ref_text="Reference words.",
+        guidance_scale=1.5,
+        seed=42,
+        temperature=0.7,
+        top_k=50,
+        top_p=0.95,
+    )
+
+    payload = opener.last_json()
+    assert payload["voice_ref"] == {"type": "path", "path": str(sample.resolve())}
+    assert payload["reference_text"] == "Reference words."
+    assert "instructions" not in payload
+    assert payload["guidance_scale"] == 1.5
+    assert payload["seed"] == 42
+    assert payload["temperature"] == 0.7
+    assert payload["top_k"] == 50
+    assert payload["top_p"] == 0.95
+    runtime.close()
+
+
+def test_breeze_audiocpp_voice_direction_payload(tmp_path) -> None:
+    """Voice direction combines a reference clip with delivery instructions."""
+    sample = tmp_path / "reference.wav"
+    sample.write_bytes(_wav_bytes(duration_s=0.2))
+    runtime = _audiocpp_runtime(tmp_path)
+    opener = _RecordingOpener(_base64_wav_json())
+    runtime._opener = opener
+
+    runtime.generate(
+        text="Back in ten minutes.",
+        ref_audio=sample,
+        ref_text="Reference words.",
+        instruct="Calm delivery, slightly faster.",
+    )
+
+    payload = opener.last_json()
+    assert payload["instructions"] == "Calm delivery, slightly faster."
+    assert payload["voice_ref"] == {"type": "path", "path": str(sample.resolve())}
+    assert payload["reference_text"] == "Reference words."
+    assert payload["guidance_scale"] == 1.0
+    runtime.close()
+
+
+def test_breeze_audiocpp_reference_text_requires_reference_audio(tmp_path) -> None:
+    """A transcript alone must not be sent, and design defaults to 4.0."""
+    runtime = _audiocpp_runtime(tmp_path)
+    opener = _RecordingOpener(_base64_wav_json())
+    runtime._opener = opener
+
+    runtime.generate(text="Plain narration.", ref_text="Unused transcript.")
+
+    payload = opener.last_json()
+    assert "voice_ref" not in payload
+    assert "reference_text" not in payload
+    assert payload["guidance_scale"] == 4.0
+    runtime.close()
+
+
+def test_breeze_audiocpp_decodes_base64_wav_json(tmp_path) -> None:
+    """The JSON WAV response becomes mono float32 audio at its real rate."""
+    runtime = _audiocpp_runtime(tmp_path)
+    runtime._opener = _RecordingOpener(_base64_wav_json(sample_rate=16000, seconds=0.05))
+
+    audio, sample_rate = runtime.generate(text="Hello there.")
+
+    assert sample_rate == 16000
+    assert audio.shape == (800,)
+    assert audio.dtype == np.float32
+    assert float(np.max(np.abs(audio))) <= 1.0
+    runtime.close()
+
+
+def test_breeze_audiocpp_close_unloads_and_terminates(tmp_path) -> None:
+    """Close unloads models, terminates the server and removes its config."""
+    runtime = _audiocpp_runtime(tmp_path)
+    runtime.port = 12345
+
+    class _FakeProcess:
+        pid = 4242
+        stdout = None
+
+        def __init__(self) -> None:
+            self.alive = True
+            self.terminated = 0
+            self.killed = 0
+
+        def poll(self):
+            return None if self.alive else 0
+
+        def terminate(self) -> None:
+            self.terminated += 1
+            self.alive = False
+
+        def kill(self) -> None:
+            self.killed += 1
+            self.alive = False
+
+        def wait(self, timeout=None):
+            del timeout
+            return 0
+
+    process = _FakeProcess()
+    runtime._write_config()
+    temp_dir = Path(runtime._temp_dir)
+    runtime._proc = process
+    posted: list[tuple[str, dict]] = []
+    runtime._post_json = lambda path, payload, timeout=None: (
+        posted.append((path, payload)) or b"{}"
+    )
+
+    runtime.close()
+
+    assert posted == [("/v1/tasks/unload_all_models", {})]
+    assert process.terminated == 1
+    assert process.killed == 0
+    assert not temp_dir.exists()
+    runtime.close()  # idempotent
+
+
+def test_breeze_materialize_gguf_path_aliases_hf_blob_symlink(tmp_path) -> None:
+    """An extensionless HF blob symlink gets a .audiocpp.gguf hardlink alias."""
+    from plugins.breeze_tts_2.engine import _materialize_gguf_path
+
+    blob = tmp_path / "blobs" / "9f86d081884c7d65"
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"GGUF" + b"\0" * 64)
+    snapshot = tmp_path / "snapshots" / "main"
+    snapshot.mkdir(parents=True)
+    link = snapshot / "breeze-tts-2-q8_0.gguf"
+    link.symlink_to(blob)
+
+    materialized = _materialize_gguf_path(snapshot)
+
+    assert materialized.parent == snapshot
+    assert materialized.name == ".breeze-tts-2-q8_0.audiocpp.gguf"
+    assert materialized.suffix == ".gguf"
+    assert not materialized.is_symlink()
+    assert materialized.read_bytes() == blob.read_bytes()
+    # A hardlink shares the blob inode, so no bytes are duplicated.
+    assert materialized.stat().st_ino == blob.stat().st_ino
+
+    # Real .gguf files are used directly.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    real = plain / "breeze-tts-2-bf16.gguf"
+    real.write_bytes(b"GGUF")
+    assert _materialize_gguf_path(plain) == real
+
+    # The q8_0 file wins when a folder holds several variants.
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    (mixed / "breeze-tts-2-bf16.gguf").write_bytes(b"bf16")
+    q8 = mixed / "breeze-tts-2-q8_0.gguf"
+    q8.write_bytes(b"q8")
+    assert _materialize_gguf_path(mixed) == q8
+
 
 
 def test_voxcpm2_generate_kwargs_for_design_and_cloning(tmp_path) -> None:

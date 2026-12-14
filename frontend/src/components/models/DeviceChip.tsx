@@ -13,9 +13,11 @@ export function formatComputeRuntime(routing: EngineRoutingInfo): string {
     return routing.label || (status === "unavailable" ? "Unavailable" : "CPU fallback");
   }
   const combined = `${routing.label || ""} ${routing.effective_device || ""}`.toLowerCase();
+  if (/\bvulkan\b/.test(combined)) return "Vulkan";
+  if (/\bmetal\b/.test(combined)) return "Apple Metal";
   if (/\brocm\b|\bhip\b|\bamd\b/.test(combined)) return "AMD ROCm";
   if (/\bcuda\b|\bnvidia\b/.test(combined)) return "CUDA";
-  if (/\bmps\b|apple|metal/.test(combined)) return "Apple MPS";
+  if (/\bmps\b|apple/.test(combined)) return "Apple MPS";
   if (/\bxpu\b|intel|oneapi|openvino/.test(combined)) return "Intel XPU";
   if (/\bcpu\b/.test(combined)) return "CPU";
   return routing.label || routing.effective_device || "CPU";

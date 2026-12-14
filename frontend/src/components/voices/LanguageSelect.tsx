@@ -12,6 +12,9 @@ export interface LanguageSelectProps {
   onChange: (value: string) => void;
   options: LanguageSelectOption[];
   ariaLabel?: string;
+  /** Id for the trigger button, so a visible label can point at it. */
+  id?: string;
+  disabled?: boolean;
   className?: string;
   menuClassName?: string;
 }
@@ -33,6 +36,8 @@ export function LanguageSelect({
   onChange,
   options,
   ariaLabel = "Select language",
+  id,
+  disabled,
   className,
   menuClassName,
 }: LanguageSelectProps) {
@@ -41,6 +46,8 @@ export function LanguageSelect({
       value={value}
       onValueChange={onChange}
       ariaLabel={ariaLabel}
+      id={id}
+      disabled={disabled}
       className={className}
       menuClassName={menuClassName}
       options={options.map((opt) => ({

@@ -237,6 +237,42 @@ def _compute_routing(
             "reason": reason,
         }
 
+    native_runtime = str(getattr(engine.runtime, "native_runtime", "") or "").strip()
+    if native_runtime:
+        if _hardware_value(hardware, "apple_silicon", False):
+            return {
+                "effective_device": "mps",
+                "status": "accelerated",
+                "label": "Apple Metal",
+                "reason": f"Runs on the Apple Silicon GPU through the {native_runtime} runtime.",
+            }
+        if _hardware_value(hardware, "cuda_available", False):
+            name = str(_hardware_value(hardware, "cuda_device_name", "") or "").strip()
+            return {
+                "effective_device": "vulkan",
+                "status": "accelerated",
+                "label": "Vulkan",
+                "reason": (
+                    f"Runs on {name} through the {native_runtime} Vulkan runtime."
+                    if name
+                    else f"Runs on the GPU through the {native_runtime} Vulkan runtime."
+                ),
+            }
+        if _hardware_value(hardware, "rocm_available", False) or _hardware_value(
+            hardware, "vulkan_available", False
+        ):
+            return {
+                "effective_device": "vulkan",
+                "status": "accelerated",
+                "label": "Vulkan",
+                "reason": f"Runs on the GPU through the {native_runtime} Vulkan runtime.",
+            }
+        return {
+            "effective_device": "cpu",
+            "status": "cpu_only",
+            "label": "CPU",
+            "reason": f"Runs on the CPU through the {native_runtime} runtime.",
+        }
     if _hardware_value(hardware, "cuda_available", False):
         name = str(_hardware_value(hardware, "cuda_device_name", "") or "").strip()
         return {
@@ -797,6 +833,7 @@ class EngineService:
             or runtime.git_url
             or runtime.modules
             or runtime.requirements_files
+            or runtime.native_runtime
         )
 
     @staticmethod

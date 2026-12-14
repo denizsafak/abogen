@@ -169,12 +169,12 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
                 "supertonic-3",
                 "pocket-tts-b6369a24",
                 "chatterbox-turbo",
-                "breeze-tts-2",
+                "breeze-tts-2-q8",
                 "omnivoice-0.6b",
             }.issubset(ids)
 
             # License gate blocks downloading gated / non-commercial models before acceptance
-            for gated_id in ("pocket-tts-b6369a24", "breeze-tts-2", "omnivoice-0.6b"):
+            for gated_id in ("pocket-tts-b6369a24", "breeze-tts-2-q8", "omnivoice-0.6b"):
                 blocked = client.post(f"/api/models/{gated_id}/download", headers=headers)
                 assert blocked.status_code == 409
 
@@ -197,7 +197,8 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
             assert bad_install.status_code == 400
 
             assert "pocket_tts" in ENGINE_INSTALL_PACKAGES
-            assert "breeze_tts_2" in ENGINE_INSTALL_PACKAGES
+            # Breeze-TTS-2 uses the native audio.cpp runtime, so no pip packages.
+            assert "breeze_tts_2" not in ENGINE_INSTALL_PACKAGES
             assert "omnivoice" in ENGINE_INSTALL_PACKAGES
 
             # Shared-torch filtering preserves existing PyTorch without reinstalling it
@@ -219,7 +220,7 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
                 lambda name: None if name == "git" else orig_which(name),
             )
             no_git = client.post(
-                "/api/models/engines/breeze_tts_2/install", headers=headers
+                "/api/models/engines/index_tts/install", headers=headers
             )
             assert no_git.status_code == 400
             assert "Git" in no_git.json()["detail"]
@@ -440,7 +441,9 @@ def test_curated_multi_variants_and_active_switching(tmp_path, monkeypatch) -> N
         "qwen3-tts-1.7b-base",
         "chatterbox-multilingual",
         "chatterbox-original",
-        "breeze-tts-2",
+        "breeze-tts-2-q8",
+        "breeze-tts-2-q4",
+        "breeze-tts-2-bf16",
         "kitten-tts-micro-0.8",
         "kitten-tts-nano-0.8",
     }.issubset(spec_ids)
@@ -456,19 +459,23 @@ def test_curated_multi_variants_and_active_switching(tmp_path, monkeypatch) -> N
         "chatterbox-multilingual",
         None,
     )
-    assert resolve_model_target("breeze_tts_2", "breeze-tts-2") == (
-        "BreezeBlue/breeze-tts-2",
+    assert resolve_model_target("breeze_tts_2", "breeze-tts-2-q8") == (
+        "audio-cpp/audio.cpp-gguf::Breeze-TTS-2-GGUF/breeze-tts-2-q8_0.gguf",
+        None,
+    )
+    assert resolve_model_target("breeze_tts_2", "breeze-tts-2-q4") == (
+        "Raxdiam/Breeze-TTS-2-GGUF::breeze-tts-2-q4_k.gguf",
         None,
     )
 
     # Deleting a dedicated HF repo removes the cached snapshot.
-    snap_dir = hf_cache / "models--BreezeBlue--breeze-tts-2" / "snapshots" / "main"
+    snap_dir = hf_cache / "models--Raxdiam--Breeze-TTS-2-GGUF" / "snapshots" / "main"
     snap_dir.mkdir(parents=True)
-    weights_file = snap_dir / "model.safetensors"
+    weights_file = snap_dir / "breeze-tts-2-q4_k.gguf"
     weights_file.write_bytes(b"breeze")
     mgr = ModelManager(EventBus())
-    assert mgr.delete_model("breeze-tts-2") is True
-    assert not (hf_cache / "models--BreezeBlue--breeze-tts-2").exists()
+    assert mgr.delete_model("breeze-tts-2-q4") is True
+    assert not (hf_cache / "models--Raxdiam--Breeze-TTS-2-GGUF").exists()
 
     # Plugins honor EngineConfig.model & model_path
     ctx = HostContext(config_dir=tmp_path, logger=__import__("logging").getLogger("test"), http_client=None)
@@ -561,7 +568,7 @@ def test_chatterbox_mit_needs_no_license_acceptance() -> None:
     for gated_id in (
         "supertonic-3",
         "pocket-tts-b6369a24",
-        "breeze-tts-2",
+        "breeze-tts-2-q8",
         "omnivoice-0.6b",
     ):
         spec = next(item for item in MODEL_CATALOG_SPECS if item.id == gated_id)

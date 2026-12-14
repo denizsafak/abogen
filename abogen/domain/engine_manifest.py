@@ -88,6 +88,8 @@ class RuntimeManifest:
             ``tarball_url``, ``revision`` and ``required_path``.
         pip_args: Extra installer flags such as ``--only-binary``.
         editable_install: Install the cloned checkout itself in editable mode.
+        native_runtime: Native release runtime id (``audiocpp``) when the
+            engine ships a prebuilt binary instead of a Python environment.
         notes: Plain-language compatibility note shown on the card.
     """
 
@@ -109,6 +111,7 @@ class RuntimeManifest:
     extra_sources: Tuple[Dict[str, str], ...] = ()
     pip_args: Tuple[str, ...] = ()
     editable_install: bool = False
+    native_runtime: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -130,6 +133,7 @@ class RuntimeManifest:
             "extra_sources": [dict(item) for item in self.extra_sources],
             "pip_args": list(self.pip_args),
             "editable_install": self.editable_install,
+            "native_runtime": self.native_runtime,
         }
 
 
@@ -1369,53 +1373,130 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
         help_text=(
             "Breeze-TTS-2 provides cloning, voice design and voice direction. The "
             "open weights are for personal and research use only; commercial "
-            "outputs require BreezeBlue's paid API. It needs Linux and a CUDA GPU."
+            "outputs require BreezeBlue's paid API. It runs through the "
+            "cross-platform audio.cpp native runtime (Vulkan, Metal or CPU), so "
+            "no PyTorch install is needed."
         ),
         runtime=RuntimeManifest(
-            python="3.12",
-            torch="2.9.1",
-            packages=(),
-            git_url="https://github.com/breezeblue-ai/breeze-tts.git",
-            requirements_files=("requirements.txt",),
-            modules=("breeze_infer", "torch"),
-            platforms=("linux",),
-            requires_gpu=True,
-            min_vram_gb=12.0,
-            min_ram_gb=24.0,
+            native_runtime="audiocpp",
+            requires_gpu=False,
+            platforms=("linux", "windows", "darwin"),
             notes=(
-                "The official repository is inference code with a requirements "
-                "file, not a Python package. It is cloned into the isolated "
-                "runtime and requires Linux plus an NVIDIA GPU."
+                "Prebuilt cross-platform audio.cpp v0.9.7 native runtime "
+                "(Vulkan/Metal/CPU). No PyTorch required."
             ),
         ),
         variants=(
             VariantManifest(
-                id="breeze-tts-2",
-                name="Breeze-TTS-2 (full precision)",
-                description="Preset narration, cloning and voice design at full precision.",
+                id="breeze-tts-2-q8",
+                name="Q8_0 (Recommended)",
+                description="Balanced 8-bit GGUF for 6 GB+ GPUs (Vulkan/Metal) or CPU.",
                 capabilities=(
                     CAPABILITY_VOICE_CLONING,
                     CAPABILITY_VOICE_DESIGN,
                 ),
-                size_bytes=9_500_000_000,
-                repo_id="BreezeBlue/breeze-tts-2",
-                license_name="Research & Non-Commercial License v1.1",
+                size_bytes=5_079_668_352,
+                repo_id="audio-cpp/audio.cpp-gguf",
+                revision="dc6fecccc2b0c6bdda0a8b2f38fa61394fee0b9c",
+                download_patterns=(
+                    "Breeze-TTS-2-GGUF/breeze-tts-2-q8_0.gguf",
+                    "Breeze-TTS-2-GGUF/LICENSE",
+                    "Breeze-TTS-2-GGUF/NOTICE",
+                ),
+                license_name="BreezeBlue Research & Non-Commercial License v1.1",
                 license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
                 license_commercial=False,
                 requires_license_acceptance=True,
                 acceptance_key="breeze_tts_2:non-commercial-v1.1",
                 languages=("en", "zh"),
-                min_vram_gb=12.0,
-                min_ram_gb=24.0,
+                sample_rate=24000,
+                min_vram_gb=6.0,
+                min_ram_gb=8.0,
                 is_default=True,
-                requires_gpu=True,
+                estimated_vram_bytes=5_100_000_000,
+                estimated_ram_bytes=6_500_000_000,
                 supports_seed=True,
                 supports_reference_anchor=True,
-                anchor_variant_id="breeze-tts-2",
+                anchor_variant_id="breeze-tts-2-q8",
                 recommended_anchor_seconds=15.0,
                 recommended_clone_seconds=(5.0, 15.0),
                 clone_requires_transcript=True,
-                quality_notes="Non-commercial weights. Requires Linux and a CUDA GPU.",
+                quality_notes=(
+                    "Balanced 8-bit GGUF for 6 GB+ GPUs (Vulkan/Metal) or CPU. "
+                    "Non-commercial weights."
+                ),
+            ),
+            VariantManifest(
+                id="breeze-tts-2-q4",
+                name="Q4_K (Compact)",
+                description="Compact 4-bit GGUF for tighter 6 GB GPUs and lower memory.",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                ),
+                size_bytes=4_313_648_736,
+                repo_id="Raxdiam/Breeze-TTS-2-GGUF",
+                revision=None,
+                download_patterns=("breeze-tts-2-q4_k.gguf",),
+                license_name="BreezeBlue Research & Non-Commercial License v1.1",
+                license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
+                license_commercial=False,
+                requires_license_acceptance=True,
+                acceptance_key="breeze_tts_2:non-commercial-v1.1",
+                languages=("en", "zh"),
+                sample_rate=24000,
+                min_vram_gb=4.5,
+                min_ram_gb=6.0,
+                estimated_vram_bytes=4_400_000_000,
+                estimated_ram_bytes=5_500_000_000,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="breeze-tts-2-q8",
+                recommended_anchor_seconds=15.0,
+                recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=True,
+                quality_notes=(
+                    "Compact 4-bit GGUF for tighter 6 GB GPUs and lower memory. "
+                    "Non-commercial weights."
+                ),
+            ),
+            VariantManifest(
+                id="breeze-tts-2-bf16",
+                name="BF16 (Full precision)",
+                description="Full-precision BF16 GGUF for 8 GB+ GPUs or Apple Silicon.",
+                capabilities=(
+                    CAPABILITY_VOICE_CLONING,
+                    CAPABILITY_VOICE_DESIGN,
+                ),
+                size_bytes=7_342_916_800,
+                repo_id="audio-cpp/audio.cpp-gguf",
+                revision="dc6fecccc2b0c6bdda0a8b2f38fa61394fee0b9c",
+                download_patterns=(
+                    "Breeze-TTS-2-GGUF/breeze-tts-2-bf16.gguf",
+                    "Breeze-TTS-2-GGUF/LICENSE",
+                    "Breeze-TTS-2-GGUF/NOTICE",
+                ),
+                license_name="BreezeBlue Research & Non-Commercial License v1.1",
+                license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
+                license_commercial=False,
+                requires_license_acceptance=True,
+                acceptance_key="breeze_tts_2:non-commercial-v1.1",
+                languages=("en", "zh"),
+                sample_rate=24000,
+                min_vram_gb=8.0,
+                min_ram_gb=12.0,
+                estimated_vram_bytes=7_600_000_000,
+                estimated_ram_bytes=9_000_000_000,
+                supports_seed=True,
+                supports_reference_anchor=True,
+                anchor_variant_id="breeze-tts-2-q8",
+                recommended_anchor_seconds=15.0,
+                recommended_clone_seconds=(5.0, 15.0),
+                clone_requires_transcript=True,
+                quality_notes=(
+                    "Full-precision BF16 GGUF for 8 GB+ GPUs or Apple Silicon. "
+                    "Non-commercial weights."
+                ),
             ),
         ),
     ),

@@ -736,7 +736,7 @@ class DesignedTakesRequest(BaseModel):
     variant_id: str = ""
     language: str = "en-US"
     speed: float = 1.0
-    count: int = 3
+    count: int = Field(default=1, ge=1, le=5)
     seeds: Optional[List[int]] = None
     use_gpu: Optional[bool] = None
 

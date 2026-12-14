@@ -64,7 +64,10 @@ test("OmniVoice uses choices_only while free-text specs keep free_text", () => {
   assert.ok(source.includes('{ value: "en", label: "EN" }'), "the EN toggle exists");
   assert.ok(source.includes('{ value: "zh", label: "ZH" }'), "the ZH toggle exists");
   assert.ok(source.includes("presets"), "free-text specs can offer presets");
-  assert.ok(source.includes("<ToggleChip"), "presets render as optional suggestion chips");
+  assert.ok(
+    source.includes("<PresetButtons"),
+    "presets render as the shared compact preset buttons",
+  );
   assert.ok(
     source.includes("rows={4}"),
     "free-text specs use a clean four-line description textarea",
@@ -75,32 +78,52 @@ test("OmniVoice uses choices_only while free-text specs keep free_text", () => {
   );
 });
 
-test("Generated takes render as one simple list with take number, play, duration, seed, and use", () => {
+test("The Voices page and Voice Designer share compact presets and the language dropdown", () => {
+  const page = readSrc("pages/VoicesPage.tsx");
+  const source = readSrc(modalPath);
+  const presets = readSrc("components/ui/PresetButtons.tsx");
+
+  assert.ok(presets.includes("export function PresetButtons"), "one shared preset row exists");
+  assert.ok(presets.includes('variant="ghost"'), "presets use the compact ghost button");
+  assert.ok(presets.includes("h-7 text-[11px]"), "presets match the preview sentence style");
+  assert.ok(
+    presets.includes("aria-pressed={preset.active}"),
+    "the active preset is announced",
+  );
+  assert.ok(presets.includes("maxLabelLength"), "labels can be truncated");
+  assert.ok(page.includes("<PresetButtons"), "the Voices page uses the shared preset row");
+  assert.ok(source.includes("<PresetButtons"), "the designer uses the shared preset row");
+  assert.ok(
+    source.indexOf('placeholder="Describe the voice') < source.indexOf("<PresetButtons"),
+    "designer presets sit under the voice description textarea",
+  );
+  assert.ok(
+    source.includes("ariaLabel: `Use preset ${preset.label}`"),
+    "each designer preset is named",
+  );
+  assert.ok(source.includes("<LanguageSelect"), "the designer uses the flag language dropdown");
+  assert.ok(source.includes('id="designer-language"'), "the language trigger keeps its id");
+});
+
+test("A single generated preview shows play, duration, and seed without a takes list", () => {
   const source = readSrc(modalPath);
 
-  assert.ok(source.includes('role="listbox"'), "takes are an accessible listbox");
-  assert.ok(source.includes('role="option"'), "each take is a listbox option");
-  assert.ok(source.includes("aria-selected={selected}"), "the selected take is announced");
+  assert.ok(source.includes("previewTake"), "one generated preview is held in state");
   assert.ok(
-    source.includes('aria-current={selected ? "true" : undefined}'),
-    "the current take is marked",
+    source.includes("DesignedTakeItem | null"),
+    "the preview is a single take or empty",
   );
-  assert.ok(source.includes("Take {index + 1}"), "each row is labelled Take N");
-  assert.ok(source.includes("seed {take.seed}"), "each row shows its seed");
-  assert.ok(source.includes("duration_seconds.toFixed(1)"), "each row shows its duration");
-  assert.ok(source.includes("Play take"), "each row has a labelled play action");
-  assert.ok(source.includes("Stop take"), "the play action becomes stop while playing");
-  assert.ok(
-    source.includes("onClick={() => selectTake(take)}"),
-    "clicking a take row selects it as the active take",
-  );
-  assert.ok(source.includes("selected &&"), "the selected state carries visible text");
-  assert.ok(source.includes("Selected"), "selection is not conveyed by color alone");
+  assert.ok(source.includes("count: 1"), "generation asks for exactly one preview");
+  assert.ok(source.includes("Play preview"), "the preview has a labelled play action");
+  assert.ok(source.includes("Pause preview"), "the play action becomes pause while playing");
+  assert.ok(source.includes("duration_seconds.toFixed(1)"), "the preview shows its duration");
+  assert.ok(source.includes("previewTake.seed"), "the preview shows its seed");
+  assert.ok(source.includes("Seed"), "the seed is clearly labelled in the preview");
 
-  assert.equal(source.includes("sm:grid-cols-3"), false, "takes are not a three-column card grid");
-  assert.equal(source.includes("grid-cols-3"), false, "no three-column take grid remains");
-  assert.equal(source.includes("role=\"button\""), false, "take rows are not generic button cards");
-  assert.equal(source.includes("bg-gradient"), false, "no decorative gradients are used");
+  assert.equal(source.includes('role="listbox"'), false, "no take listbox remains");
+  assert.equal(source.includes('role="option"'), false, "no take options remain");
+  assert.equal(source.includes("takes.map"), false, "takes are not listed");
+  assert.equal(source.includes("selectedTakeId"), false, "no selected take state remains");
 });
 
 test("Every field has a visible label, tied validation, and a polite live region", () => {
@@ -120,12 +143,12 @@ test("Every field has a visible label, tied validation, and a polite live region
     "the voice name field has a visible label",
   );
   assert.ok(
-    source.includes('aria-labelledby="designer-takes-label"'),
-    "the takes section is named by its heading",
+    source.includes('aria-labelledby="designer-preview-label"'),
+    "the preview section is named by its heading",
   );
   assert.ok(
-    source.includes('id="designer-takes-label"'),
-    "the takes heading exists for the labelled section",
+    source.includes('id="designer-preview-label"'),
+    "the preview heading exists for the labelled section",
   );
   assert.ok(
     source.includes('htmlFor="designer-language"'),
@@ -136,9 +159,9 @@ test("Every field has a visible label, tied validation, and a polite live region
   assert.ok(source.includes('aria-atomic="true"'), "the live region announces as one unit");
   assert.ok(source.includes('role="status"'), "the live region exposes status semantics");
   for (const message of [
-    "Generating takes...",
-    "takes ready",
-    "Take generation failed: ",
+    "Generating preview...",
+    "Preview ready",
+    "Preview generation failed: ",
     "Voice saved",
   ]) {
     assert.ok(source.includes(message), `the live region announces "${message}"`);
@@ -158,8 +181,13 @@ test("Every field has a visible label, tied validation, and a polite live region
     "the seed field marks its invalid state",
   );
   assert.ok(
-    source.includes('errors.seed ? "designer-seed-error" : "designer-seed-help"'),
-    "the seed field points at its error or help text",
+    source.includes('aria-describedby={errors.seed ? "designer-seed-error" : undefined}'),
+    "the seed field points at its error message only",
+  );
+  assert.equal(
+    source.includes("designer-seed-help"),
+    false,
+    "the old take-seed helper text is gone",
   );
   assert.ok(source.includes('id="designer-seed-error"'), "the seed error element exists");
   assert.ok(
@@ -208,7 +236,7 @@ test("ModelVoiceDesignerModal supports seeds, reference anchors, and anchor upgr
     "a typed seed is passed to take generation",
   );
   assert.ok(source.includes("seed: parsedSeed"), "the saved voice keeps the chosen seed");
-  assert.ok(source.includes("seed {take.seed}"), "each take displays its seed");
+  assert.ok(source.includes("{previewTake.seed}"), "the preview displays its seed");
 
   assert.ok(source.includes("anchor_upgrade_available"), "the lock response is inspected");
   assert.ok(source.includes("setAnchorUpgrade"), "the anchor upgrade notice is stored");
@@ -247,7 +275,10 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
   }
 
   assert.ok(tag.includes("--c-focus-border"), "the tag input uses the neutral focus border");
-  assert.ok(source.includes("min-h-[44px] min-w-0"), "take rows meet the mobile target size");
+  assert.ok(
+    source.includes("min-w-0 flex-1"),
+    "the preview details share the row without overflowing",
+  );
   assert.ok(
     source.includes("min-h-[44px] min-w-[44px] shrink-0"),
     "take play controls meet the mobile target size",

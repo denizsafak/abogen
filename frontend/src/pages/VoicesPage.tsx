@@ -15,6 +15,7 @@ import {
   Button,
   Input,
   PageHeader,
+  PresetButtons,
   Textarea,
   UnderlineTabs,
   useDialog,
@@ -376,27 +377,26 @@ export function VoicesPage() {
           placeholder={STRINGS.voices.samplePlaceholder}
           aria-label="Preview sample sentence"
         />
-        <div className="flex flex-wrap items-center gap-1.5">
-          {PREVIEW_SAMPLES.map((sentence) => (
+        <PresetButtons
+          ariaLabel="Preview sentence presets"
+          maxLabelLength={34}
+          presets={PREVIEW_SAMPLES.map((sentence) => ({
+            id: sentence,
+            label: sentence,
+            active: sampleText === sentence,
+            onClick: () => setSampleText(sentence),
+          }))}
+          trailingAction={
             <Button
-              key={sentence}
               size="sm"
               variant="ghost"
-              onClick={() => setSampleText(sentence)}
               className="h-7 text-[11px]"
+              onClick={() => setSampleText(DEFAULT_PREVIEW_TEXT)}
             >
-              {sentence.length > 34 ? `${sentence.slice(0, 34)}...` : sentence}
+              Reset
             </Button>
-          ))}
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 text-[11px]"
-            onClick={() => setSampleText(DEFAULT_PREVIEW_TEXT)}
-          >
-            Reset
-          </Button>
-        </div>
+          }
+        />
       </div>
 
       {/* Subtle Underline Tabs */}

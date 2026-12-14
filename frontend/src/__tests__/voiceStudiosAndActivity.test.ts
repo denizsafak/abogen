@@ -96,15 +96,12 @@ test("TagPromptInput supports choices-only mode, exclusive groups, an anchored p
   assert.ok(source.includes("{surpriseLabel}"), "the button renders the surprise label");
 });
 
-test("ModelVoiceDesignerModal shows takes, save and use, saved take history, and cancels on close", () => {
+test("ModelVoiceDesignerModal shows one preview, save and use, and cancels on close", () => {
   const source = readSrc("components/voices/ModelVoiceDesignerModal.tsx");
 
-  assert.ok(source.includes('role="listbox"'), "takes are an accessible listbox");
-  assert.ok(source.includes('role="option"'), "each take is a listbox option");
-  assert.ok(source.includes("aria-selected={selected}"), "the selected take is announced");
-  assert.ok(source.includes("Take {index + 1}"), "each row is labelled Take N");
-  assert.ok(source.includes("seed {take.seed}"), "each row shows its seed");
-  assert.ok(source.includes("Saved takes"), "saved take history is shown");
+  assert.ok(source.includes("previewTake"), "one generated preview is shown");
+  assert.ok(source.includes("Play preview"), "the preview can be played");
+  assert.ok(source.includes("{previewTake.seed}"), "the preview shows its seed");
   assert.ok(source.includes("handleSave"), "the voice is saved through one handler");
   assert.ok(source.includes('"Save & use"'), "the footer offers save and use when allowed");
   assert.ok(source.includes("Save voice"), "the footer offers a plain Save voice action");

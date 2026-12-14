@@ -37,6 +37,45 @@ from abogen.domain.model_paths import (
     resolve_runtimes_dir,
     resolve_settings_dir,
 )
+from abogen.application.engines import native_runtime
+from abogen.application.engines.native_runtime import AudioCppInstallCancelled
+
+
+def current_platform_slug() -> Optional[str]:
+    """Return the native runtime platform slug (module seam for tests)."""
+    return native_runtime.current_platform_slug()
+
+
+def find_installed_audiocpp_binary(runtime_root: Path) -> Optional[Path]:
+    return native_runtime.find_installed_audiocpp_binary(runtime_root)
+
+
+def install_audiocpp_runtime(
+    target_root: Path,
+    *,
+    temp_root: Path,
+    progress: Optional[Callable[[float, str], None]] = None,
+    cancel_event: Any = None,
+    log_handle: Any = None,
+) -> Path:
+    return native_runtime.install_audiocpp_runtime(
+        target_root,
+        temp_root=temp_root,
+        progress=progress,
+        cancel_event=cancel_event,
+        log_handle=log_handle,
+    )
+
+
+def probe_audiocpp_devices(server_bin: Path) -> List[Dict[str, Any]]:
+    return native_runtime.probe_audiocpp_devices(server_bin)
+
+
+def select_audiocpp_device(
+    devices: List[Dict[str, Any]], *, prefer_gpu: bool = True
+) -> Tuple[str, int, str]:
+    return native_runtime.select_audiocpp_device(devices, prefer_gpu=prefer_gpu)
+
 
 RUNTIME_STATE_NOT_INSTALLED = "not_installed"
 RUNTIME_STATE_INSTALLING = "installing"
@@ -109,6 +148,7 @@ class RuntimeStatus:
     state: str
     installed: bool
     python_path: str = ""
+    binary_path: str = ""
     source_dir: str = ""
     version: str = ""
     python_version: str = ""
@@ -122,6 +162,7 @@ class RuntimeStatus:
             "state": self.state,
             "installed": self.installed,
             "python_path": self.python_path,
+            "binary_path": self.binary_path,
             "source_dir": self.source_dir,
             "version": self.version,
             "python_version": self.python_version,
@@ -511,6 +552,38 @@ class RuntimeManager:
                 log_path=str(log) if log.is_file() else "",
                 reason=f"Runtime marker is unreadable: {exc}",
             )
+        native_runtime = str(getattr(engine.runtime, "native_runtime", "") or "").strip()
+        if native_runtime:
+            binary = find_installed_audiocpp_binary(root)
+            if binary is None:
+                return RuntimeStatus(
+                    engine_id=engine.id,
+                    state=RUNTIME_STATE_BROKEN,
+                    installed=False,
+                    binary_path=str(data.get("binary_path") or ""),
+                    log_path=str(log) if log.is_file() else "",
+                    reason="The native runtime binary is missing. Use Repair.",
+                )
+            if str(data.get("engine_version") or "") != engine.version:
+                return RuntimeStatus(
+                    engine_id=engine.id,
+                    state=RUNTIME_STATE_BROKEN,
+                    installed=False,
+                    binary_path=str(binary),
+                    version=str(data.get("engine_version") or ""),
+                    log_path=str(log) if log.is_file() else "",
+                    reason="Engine manifest changed since this runtime was installed. Use Repair.",
+                )
+            return RuntimeStatus(
+                engine_id=engine.id,
+                state=RUNTIME_STATE_INSTALLED,
+                installed=True,
+                binary_path=str(binary),
+                version=str(data.get("engine_version") or ""),
+                log_path=str(log) if log.is_file() else "",
+                self_test=dict(data.get("self_test") or {}),
+                reason=str(data.get("reason") or ""),
+            )
         python_path = Path(str(data.get("python_path") or ""))
         if not _interpreter_usable(python_path):
             return RuntimeStatus(
@@ -606,6 +679,34 @@ class RuntimeManager:
                 f"{engine.name} supports {', '.join(runtime.platforms)} only; "
                 f"this computer runs {hardware.system}."
             )
+        native_runtime = str(getattr(runtime, "native_runtime", "") or "").strip()
+        if native_runtime:
+            if current_platform_slug() is None:
+                reasons.append(
+                    f"{engine.name} has no native {native_runtime} build for this "
+                    f"computer ({hardware.system}/{hardware.machine})."
+                )
+            if runtime.min_ram_gb and hardware.ram_gb:
+                if hardware.ram_gb + 0.05 < runtime.min_ram_gb:
+                    warnings.append(
+                        f"{runtime.min_ram_gb:.0f} GB system memory is recommended; "
+                        f"this computer reports {hardware.ram_gb:.0f} GB."
+                    )
+            install_estimate = self.estimated_runtime_bytes(engine)
+            if hardware.disk_free_bytes and hardware.disk_free_bytes < install_estimate:
+                reasons.append(
+                    f"Not enough disk space: this runtime needs about "
+                    f"{format_size_bytes(install_estimate)}, "
+                    f"only {format_size_bytes(hardware.disk_free_bytes)} free."
+                )
+            return CompatibilityReport(
+                engine_id=engine.id,
+                compatible=not reasons,
+                reasons=reasons,
+                warnings=warnings,
+                hardware=hardware.to_dict(),
+                preferred_torch_index="CPU",
+            )
         if runtime.requires_gpu and not hardware.cuda_available:
             reasons.append(
                 f"{engine.name} requires an NVIDIA GPU with CUDA. No NVIDIA GPU was detected."
@@ -662,6 +763,9 @@ class RuntimeManager:
 
     def estimated_runtime_bytes(self, engine: EngineManifest) -> int:
         """Approximate runtime size (interpreter, torch and packages)."""
+        if str(getattr(engine.runtime, "native_runtime", "") or "").strip():
+            # The native archive is the only runtime artifact (no interpreter).
+            return 180_000_000
         size = 350_000_000
         if engine.runtime.torch:
             size += 2_600_000_000
@@ -1232,6 +1336,17 @@ class RuntimeManager:
         env["TRANSFORMERS_CACHE"] = str(hf_hub_cache)
         # A host pyproject.toml must never constrain an isolated engine venv.
         env["UV_NO_CONFIG"] = "1"
+        native_runtime = str(getattr(engine.runtime, "native_runtime", "") or "").strip()
+        if native_runtime:
+            return self._install_native_runtime(
+                engine,
+                final_dir=final_dir,
+                temp_root=temp_root,
+                log_path=log_path,
+                progress=reporter,
+                cancel_event=cancel_event,
+                started=started,
+            )
         try:
             with open(log_path, "a", encoding="utf-8") as log_handle:
                 log_handle.write(
@@ -1416,6 +1531,67 @@ class RuntimeManager:
             # removes leftovers after a failure, cancellation or interruption.
             # ``logs/install.log`` stays behind for diagnostics.
             shutil.rmtree(temp_dir, ignore_errors=True)
+            with self._lock:
+                self._installing.discard(engine.id)
+
+    def _install_native_runtime(
+        self,
+        engine: EngineManifest,
+        *,
+        final_dir: Path,
+        temp_root: Path,
+        log_path: Path,
+        progress: Callable[[float, str], None],
+        cancel_event: Optional[threading.Event],
+        started: float,
+    ) -> RuntimeStatus:
+        """Install a prebuilt native runtime and write its marker file."""
+        try:
+            with open(log_path, "a", encoding="utf-8") as log_handle:
+                log_handle.write(
+                    f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} installing "
+                    f"{engine.name} {engine.version} native runtime ===\n"
+                )
+                progress(0.02, f"Downloading the {engine.name} native runtime")
+                try:
+                    binary = install_audiocpp_runtime(
+                        final_dir,
+                        temp_root=temp_root,
+                        progress=progress,
+                        cancel_event=cancel_event,
+                        log_handle=log_handle,
+                    )
+                except AudioCppInstallCancelled as exc:
+                    raise RuntimeInstallCancelled(str(exc)) from exc
+                devices: List[Dict[str, Any]] = []
+                try:
+                    devices = probe_audiocpp_devices(binary)
+                except Exception as exc:
+                    log_handle.write(f"Device probe failed: {exc}\n")
+                    log_handle.flush()
+                selection: Dict[str, Any] = {}
+                if devices:
+                    backend, index, name = select_audiocpp_device(devices)
+                    selection = {"backend": backend, "device": index, "name": name}
+                marker = {
+                    "engine_id": engine.id,
+                    "engine_version": engine.version,
+                    "native_runtime": "audiocpp",
+                    "binary_path": str(binary),
+                    "devices": devices,
+                    "device": selection,
+                    "installed_at": time.time(),
+                    "self_test": {
+                        "ok": True,
+                        "duration_seconds": round(time.monotonic() - started, 1),
+                    },
+                }
+                (final_dir / "abogen-runtime.json").write_text(
+                    json.dumps(marker, indent=2), encoding="utf-8"
+                )
+            progress(1.0, f"{engine.name} runtime is ready")
+            return self.status(engine.id)
+        finally:
             with self._lock:
                 self._installing.discard(engine.id)
 
@@ -1680,6 +1856,29 @@ class RuntimeManager:
         engine = get_engine(engine_id)
         if engine is None:
             return {"ok": False, "message": "Unknown engine."}
+        native_runtime = str(getattr(engine.runtime, "native_runtime", "") or "").strip()
+        if native_runtime:
+            binary: Optional[Path] = None
+            if status.binary_path:
+                binary = Path(status.binary_path)
+            if binary is None or not binary.is_file():
+                root = self.locate_runtime_dir(engine.id) or self.runtime_dir(engine.id)
+                binary = find_installed_audiocpp_binary(root)
+            if binary is None or not binary.is_file():
+                return {"ok": False, "message": "The native runtime binary is missing. Use Repair."}
+            try:
+                devices = probe_audiocpp_devices(binary)
+            except Exception as exc:
+                return {"ok": False, "message": str(exc) or "The native runtime probe failed."}
+            backend, index, name = select_audiocpp_device(devices)
+            if devices:
+                message = (
+                    f"Native runtime is working. Using {backend.upper()} device "
+                    f"{index} ({name})."
+                )
+            else:
+                message = "Native runtime is working. No GPU device was listed; the CPU will be used."
+            return {"ok": True, "message": message, "devices": devices}
         env = self.worker_environment(engine.id, offline=False)
         args = [
             status.python_path,

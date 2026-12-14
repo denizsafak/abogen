@@ -315,12 +315,23 @@ def create_pipeline(
     manager = get_plugin_manager()
 
     # Prefer the isolated runtime whenever one is installed. The worker
-    # imports engine packages itself; this process stays free of them.
+    # imports engine packages itself; this process stays free of them. A native
+    # runtime has no Python interpreter, so its plugin runs in this process.
     try:
         from abogen.domain.engine_manifest import get_engine
         from abogen.application.engines.runtime_manager import get_runtime_manager
 
-        if get_engine(plugin_id) is not None and get_runtime_manager().status(plugin_id).installed:
+        manifest = get_engine(plugin_id)
+        native_runtime = (
+            str(getattr(manifest.runtime, "native_runtime", "") or "").strip()
+            if manifest is not None
+            else ""
+        )
+        if (
+            manifest is not None
+            and not native_runtime
+            and get_runtime_manager().status(plugin_id).installed
+        ):
             from abogen.tts_plugin.worker_client import WorkerEngine
 
             return Pipeline(
