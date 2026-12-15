@@ -146,9 +146,22 @@ _FRACTION_RE = re.compile(
 )
 
 _CURRENCY_RE = re.compile(
-    r"(?P<symbol>[$£€¥])\s*(?P<amount>\d{1,3}(?:,\d{3})*(?:\.\d+)?)(?:\s+(?P<magnitude>hundred|thousand|million|billion|trillion|quadrillion))?(?!\d)",
+    r"(?P<symbol>[$£€¥])\s*(?P<amount>(?:\d{1,3}(?:,\d{3})*|\d+(?=(?:\.\d+)?(?:bn|tn|[kmbt])(?!\w)))(?:\.\d+)?)(?:\s+(?P<magnitude>hundred|thousand|million|billion|trillion|quadrillion)|(?P<suffix>bn|tn|[kmbt])(?!\w))?(?!\d)",
     re.IGNORECASE,
 )
+
+_CURRENCY_SUFFIXES = {
+    "k": "thousand",
+    "m": "million",
+    "b": "billion",
+    "bn": "billion",
+    "t": "trillion",
+    "tn": "trillion",
+}
+
+# "$2.5B" also looks like a domain name ("2.5B"), so the URL pass must skip it.
+_SUFFIXED_DECIMAL_RE = re.compile(r"\d+\.\d+(?:bn|tn|[kmbt])", re.IGNORECASE)
+_CURRENCY_PREFIX_RE = re.compile(r"[$£€¥]\s*(?:\d{1,3},)*$")
 
 _URL_RE = re.compile(
     r"(https?://)?(www\.)?(?P<domain>[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+)(/[^\s]*)?"
@@ -1904,6 +1917,10 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
         symbol = match.group("symbol")
         amount_str = match.group("amount").replace(",", "")
         magnitude = match.group("magnitude")
+        suffix = match.group("suffix")
+        if suffix:
+            # $5M -> five million dollars
+            magnitude = _CURRENCY_SUFFIXES[suffix.lower()]
 
         try:
             amount = float(amount_str)
@@ -2023,6 +2040,13 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
                 return match.group(0)
             except ValueError:
                 pass
+
+        if (
+            not has_prefix
+            and _SUFFIXED_DECIMAL_RE.fullmatch(domain)
+            and _CURRENCY_PREFIX_RE.search(match.string, 0, match.start())
+        ):
+            return match.group(0)
 
         if domain.startswith("www."):
             domain = domain[4:]
