@@ -42,3 +42,15 @@ def test_note_and_style_blocks_are_still_removed(tmp_path):
         "Hello\n"
     )
     assert _parse(tmp_path, content) == [(4.0, 5.0, "Hello")]
+
+
+def test_cue_line_that_is_exactly_note_keeps_following_lines(tmp_path):
+    # A NOTE block starts only after a blank line; inside a cue the word is text.
+    content = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\n"
+        "NOTE\n"
+        "the next line\n"
+    )
+    cues = _parse(tmp_path, content)
+    assert "the next line" in " ".join(str(c) for c in cues)
