@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,62 @@ def test_language_lists_are_complete_for_every_model_family() -> None:
     ):
         languages = _provider_supported_languages(plugin_id, [])
         assert len(languages) == expected
+
+
+def test_cosyvoice_runtime_includes_required_import_packages() -> None:
+    engine = get_engine("cosyvoice")
+    assert engine is not None
+    packages = set(engine.runtime.packages)
+    for required in (
+        "lightning==2.6.6",
+        "matplotlib==3.7.5",
+        "rich==13.7.1",
+        "gdown==6.4.0",
+        "wget==3.2",
+        "setuptools<81",
+        "openai-whisper==20250625",
+    ):
+        assert required in packages
+
+
+def test_runtime_marker_dependency_change_requires_repair(
+    tmp_path: Path,
+) -> None:
+    manager = RuntimeManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+        hardware=HardwareReport(
+            system="linux",
+            machine="x86_64",
+            python_version="3.12.8",
+            cpu_count=8,
+            ram_gb=32.0,
+            disk_free_bytes=10**12,
+            uv_available=True,
+        ),
+    )
+    engine = get_engine("pocket_tts")
+    assert engine is not None
+    root = manager.runtime_dir("pocket_tts")
+    python = manager._venv_python(root)
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/usr/bin/env python\n", encoding="utf-8")
+    manager.marker_path("pocket_tts").write_text(
+        json.dumps(
+            {
+                "engine_id": "pocket_tts",
+                "engine_version": engine.version,
+                "python_path": str(python),
+                "python_version": "3.12",
+                "packages": ["pocket-tts==old"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    status = manager.status("pocket_tts")
+    assert status.state == "broken"
+    assert "dependencies changed" in status.reason
 
 
 def test_runtime_pip_install_passes_build_constraints_for_legacy_builds(

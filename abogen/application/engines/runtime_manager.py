@@ -961,6 +961,20 @@ class RuntimeManager:
                 log_path=str(log) if log.is_file() else "",
                 reason="Engine manifest changed since this runtime was installed. Use Repair.",
             )
+        recorded_packages = data.get("packages")
+        if isinstance(recorded_packages, list) and list(recorded_packages) != list(
+            engine.runtime.packages
+        ):
+            return RuntimeStatus(
+                engine_id=engine.id,
+                state=RUNTIME_STATE_BROKEN,
+                installed=False,
+                python_path=str(python_path),
+                version=str(data.get("engine_version") or ""),
+                python_version=str(data.get("python_version") or ""),
+                log_path=str(log) if log.is_file() else "",
+                reason="Runtime dependencies changed since this runtime was installed. Use Repair.",
+            )
         return RuntimeStatus(
             engine_id=engine.id,
             state=RUNTIME_STATE_INSTALLED,
