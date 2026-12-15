@@ -263,8 +263,9 @@ Plugins declare capabilities in `PluginManifest.capabilities`. Host validates at
 
 ## 9. Reference
 
-- **Architecture Spec**: `docs/architecture-final-v2.md`
-- **Amendment (lang_code)**: `docs/architecture-amendment-001.md`
-- **Migration Roadmap**: `docs/migration-roadmap.md`
+- **Single-Core Architecture**: `docs/architecture-single-core.md`
+- **Engine Runtime Architecture**: `docs/engine-runtime-architecture.md`
+- **Plugin Architecture**: `docs/tts-plugin-architecture.md`
+- **Testing Guide**: `docs/testing.md`
 - **Plugin Examples**: `plugins/kokoro/`, `plugins/supertonic/`
 - **Protocol Definitions**: `abogen/tts_plugin/engine.py`, `abogen/tts_plugin/capabilities.py`

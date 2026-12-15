@@ -1,8 +1,9 @@
-# AGENTS.md - Segmentation & Subtitle System Contract
+# AGENTS.md - Project Instructions & Contracts
 
 ## Git & Commit Policy
 
 - **Never commit automatically.** Always ask the user for explicit confirmation before running `git commit`.
+- **Isolated worktree exception:** inside an explicitly assigned isolated worktree job whose contract requires a commit for integration, commit only that job's own files to that job branch. This exception never authorizes committing in the main checkout or pushing.
 - **Always inspect the full `git diff` and `git status` before writing a commit message.** When the user instructs you to commit, determine the commit message from the actual repository diff being committed (staged and unstaged changes), never solely from the latest task or conversation turn.
 
 ## Code & Writing Style Policy
@@ -44,6 +45,44 @@
   modules, functions, config files, settings keys, and environment variables).
   It does not remove deliberate data or settings migrations that already exist,
   and it should be reassessed once `single-core` has been released.
+
+## Agent Workflow (Start Here)
+
+- **Branch:** detect the active development branch instead of assuming a name. Use the branch the user names, otherwise the branch currently checked out in the main/canonical checkout (`git worktree list` shows it; run `git branch --show-current` there, not in a task worktree). Branch and base worktree jobs from that active branch unless the user explicitly asks for another branch.
+- **Code exploration:** when `.codegraph/` exists, use CodeGraph before grep/find or reading files (see the global instructions).
+- **Verification commands:**
+  - Backend targeted tests: `.venv/bin/python -m pytest tests/<file>.py -q`
+  - Backend full suite: `.venv/bin/pytest tests/ -q` (expect 1900+ passing)
+  - Frontend tests: `cd frontend && npm test`
+  - Frontend build (mandatory after any `frontend/` edit): `cd frontend && npm run build`
+  - Frontend typecheck: `cd frontend && npm run typecheck`
+  - Python lint: `.venv/bin/ruff check <paths>` (correctness rules only; do not widen the rule set)
+- **Task routing (read before editing the matching area):**
+
+  | Task area | Read first |
+  |---|---|
+  | Backend layers, services, HTTP/SSE, CLI | [docs/architecture-single-core.md](docs/architecture-single-core.md) |
+  | Engine runtime, model loading, memory/residency | [docs/engine-runtime-architecture.md](docs/engine-runtime-architecture.md) |
+  | TTS plugin contracts, capabilities | [docs/tts-plugin-architecture.md](docs/tts-plugin-architecture.md), [docs/developer-guide.md](docs/developer-guide.md) |
+  | Conversion, subtitles, segmentation, GPU batching | This file (tables below), [docs/testing.md](docs/testing.md) |
+  | Frontend and UI | [DESIGN.md](DESIGN.md), [docs/design-system.md](docs/design-system.md), [frontend/AGENTS.md](frontend/AGENTS.md) |
+  | Settings | [docs/settings-single-source.md](docs/settings-single-source.md) |
+  | Security and privacy | [docs/security-and-privacy.md](docs/security-and-privacy.md) |
+  | New engine, model, voice, font, dataset, dependency | [docs/licensing-and-terms.md](docs/licensing-and-terms.md) (mandatory procedure) |
+  | Tests and test categories | [docs/testing.md](docs/testing.md) |
+
+## Multi-Agent Work & Worktrees
+
+When a request contains several independent tasks or spans multiple surfaces, act as the **orchestrator** instead of doing everything serially. The full protocol and prompt template live in [docs/agent-workflows.md](docs/agent-workflows.md).
+
+- **Plan first:** read the relevant routed docs, map the affected files, and split the work into workstreams with explicit file ownership and acceptance criteria.
+- **Parallelize when safe:** launch parallel subagents for read-only exploration/review and for edits whose file sets are disjoint. Keep shared files, integration, and final verification with the orchestrator. Never let two writers edit the same file concurrently in one worktree.
+- **Give subagents complete context:** each child starts with fresh context. Include the task, owned files, forbidden files, relevant doc paths, constraints, verification commands, and required report format (changed files, tests run and results, open risks).
+- **Isolation:** use an isolated worktree per independent write workstream when work is long-running or may conflict. Base worktree jobs on the active branch determined above (or the branch the user names). One writer per worktree or strictly disjoint file ownership per worktree.
+- **Accept, reject, and revise:** review every child's actual diff and verification output before accepting. To reject or revise, send concrete feedback back to the same child session when it already has useful context; discard only that child's scoped changes when starting over. Do not accept work on the strength of a summary alone. Treat child completion notifications as mandatory inbox items: process them before moving on, and never leave a finished child unreviewed across turns.
+- **Integration target:** when accepting child work, integrate it into the user's current branch working tree as uncommitted changes, not only on a side branch or worktree. The accepted changes must be visible in the current checkout's `git diff`; do not commit automatically. Mark new files with `git add -N` so plain `git diff` includes them, and remove side worktrees once their work is applied and verified.
+- **Swarm shape:** prefer a flat swarm (one orchestrator, several specialist children) unless a subagent genuinely needs its own workers. Do not spawn overlapping writers blindly.
+- **Worktree environment:** fresh worktrees may lack untracked dependencies (`.venv`, `frontend/node_modules`, `.codegraph`). Reuse or symlink them for speed, but verify Python imports resolve to the worktree checkout, not the main editable checkout. Stop all test servers and remove temporary files/worktrees before finishing.
 
 This document is the source of truth for how text is split for **voice
 processing** (TTS engine segmentation) and **subtitle processing**, across
