@@ -1,100 +1,83 @@
-# Agent Workflows: Orchestration, Subagents, and Worktrees
+# Agent Workflows: Cost-Aware Delegation and Isolation
 
-This playbook explains how agents should split, run, review, and integrate work in parallel without stepping on each other. It complements [AGENTS.md](../AGENTS.md) and [testing.md](testing.md).
+This playbook explains when to work directly, when to use subagents or worktrees, and how to keep quality high without paying avoidable token or latency costs. It complements [AGENTS.md](../AGENTS.md) and [testing.md](testing.md).
 
-## Core rule
+## Core rule: default to one agent in one checkout
 
-**Orchestration is the default, not an optional optimization.** A request containing multiple independent tasks, spanning multiple repo surfaces, or asking for a broad implementation/refactor/audit-and-improve pass must be split across subagents and isolated worktrees by an orchestrator. Do not implement such requests serially in one checkout, and do not wait for the user to ask for subagents.
+Most requests, including multi-part "Task 1, Task 2, ..." lists, should be implemented directly by one agent in the current checkout. Subagents are not free: each child starts with fresh context, rereads instructions and routed docs, re-explores files, makes its own API calls, and returns through the orchestrator, which still must review the diff and rerun verification. Worktrees add setup, dependency linking, separate builds/tests, and integration overhead.
 
-Parallelism must be safe before it is fast. Split only work that can be described with explicit ownership and acceptance criteria. The orchestrator owns the final diff, verification, and integration.
+The agent makes this decision automatically from the task content. The user only gives tasks and never needs to prompt for orchestration, subagents, worktrees, or skills. Do not block or ask the user to choose a mode for ordinary work; pick the mode and proceed.
 
-### Analysis versus implementation
+Use direct single-agent work unless one of these applies:
 
-- A request that only says "analyze" or "scan" is satisfied by read-only children and a report.
-- If the user asks to apply findings, implement fixes, restructure, or improve the project, run read-only discovery only as needed, then turn the findings into write workstreams with isolated worktrees and PR-style handoffs.
-- Never stop at a report when the user's request includes implementation language.
+- There are 3+ genuinely large independent workstreams (each needing broad exploration or many files) where wall-clock time matters more than duplicated context cost.
+- A single huge self-contained investigation (for example scanning a large unfamiliar area) would otherwise flood the main context. Use one read-only `explore` child.
+- A high-risk change genuinely benefits from independent review. Use one `reviewer` child, or skip it when the main agent's targeted checks are enough.
+- The user explicitly asks for subagents, parallel agents, or worktrees. Honor that, but it is never a prerequisite.
 
-### Default worktree handoff
+Load the `swarm-orchestration` skill automatically when orchestration mode is chosen. Prefer too few children over too many. Parallelism is an exception for wall-clock-heavy work, not a default for task lists.
 
-Each independent write child gets its own branch/worktree and one scoped job. The child may commit only its own files to its job branch when the job contract requires a commit for integration; it never commits in the main checkout and never pushes. The child returns a PR-style handoff: summary, changed files, commands and results, and risks. The orchestrator reviews the actual diff and tests, accepts/revises/rejects, then integrates accepted work into the user's current checkout as uncommitted changes.
+## Typical "Task 1, Task 2, ..." request
 
-## Roles
+1. Read instructions and only the routed docs that apply to all tasks once. Do not re-read the same docs per task.
+2. Map affected files with CodeGraph and targeted reads; note shared files and dependencies.
+3. Implement the tasks directly in the current checkout, in order or by batching cohesive edits. Reuse context across tasks.
+4. Run targeted checks for each affected area. Run the full suite only for broad changes; do not repeat checks that cannot have changed.
+5. Report per task: what changed, files touched, commands/results, open risks.
 
-| Role | Access | Responsibilities |
-|---|---|---|
-| Orchestrator | Full session | Plan, route docs, map files, split work, spawn children, review diffs, run final checks, integrate |
-| Explorer | Read-only | Locate code, tests, and docs; return paths, line references, and risks; edit nothing |
-| Implementer | Write inside assigned files/worktree | Implement one scoped workstream; run targeted checks; report exact changes and results |
-| Reviewer / Verifier | Read-only, may run shell checks | Inspect the diff against acceptance criteria; run targeted tests/build; report findings by severity; edit nothing |
-
-A child does not share the parent conversation. Every child prompt must stand on its own.
-
-## Orchestration loop
-
-1. **Plan:** read the routed docs in `AGENTS.md`, restate the user's goals, and identify verification commands.
-2. **Map:** use CodeGraph and/or a read-only explorer to find the exact files, components, and tests involved.
-3. **Split:** define workstreams with file ownership, forbidden files, dependencies, and acceptance criteria. Shared files belong to the orchestrator or one writer.
-4. **Launch:** start independent workstreams in parallel. Use read-only children freely; use write children only with disjoint files or separate worktrees.
-5. **Keep moving:** while children run, the orchestrator handles shared files, integration prep, or additional exploration. Do not duplicate a child's work.
-6. **Review:** for each child result, inspect the actual diff and its stated checks. Treat summaries as claims, not evidence. Child completion notifications are mandatory inbox items: process them in the same turn or at the next safe point, and never leave a completed child unreviewed across turns.
-7. **Accept, reject, or revise:** accept only after verification. For rejections, send concrete feedback to the same child session so it keeps context. If abandoning the approach, discard only that child's scoped changes/worktree.
-8. **Integrate and verify:** combine accepted work, resolve conflicts, run the full relevant verification, and report what changed, what was tested, and what remains open.
+Do not create one subagent or worktree per numbered task by default.
 
 ## Choosing an execution mode
 
 | Situation | Recommended mode |
 |---|---|
-| Read-only discovery, audits, reviews | Parallel read-only subagents in the same checkout |
-| Independent edits touching disjoint files | Parallel implementer subagents in the same checkout with explicit file ownership |
-| Independent, long-running, or conflict-prone write workstreams | Separate worktree per workstream (or isolated background worktree job) |
-| Task B depends on files/behavior created by Task A | Sequential: finish and integrate A, then launch B from the updated branch |
-| Heavy shared files (parent component, shared types, styles, hooks) | One writer owns shared files, or scaffold the split first, then parallelize behind disjoint files |
-| Many coupled changes in one flow | Sequential single-agent work; do not force parallelism |
+| Small/medium tasks, including several listed independent items | Single agent, direct work |
+| Task list spans frontend and backend but items are small or share docs/types | Single agent, batch edits |
+| User explicitly asks for subagents or parallel agents | Follow request, keep swarm small |
+| 3+ large independent workstreams, wall-clock matters more than token cost | Orchestrate with 1-3 children; isolate only overlapping writes |
+| One huge self-contained read-only investigation | One `explore` child |
+| High-risk change with explicit review request | One `reviewer` child |
+| Tightly coupled changes, shared files, one feature flow | Single agent, sequential |
+| Task B depends on files or behavior from Task A | Sequential: finish and integrate A first |
 
-When in doubt, isolate writers in separate worktrees and let the orchestrator merge in dependency order.
+## Roles and lightweight orchestration
 
-## Subagent prompt template
+| Role | Access | Responsibilities |
+|---|---|---|
+| Orchestrator | Full session | Plan, route docs, map files, split minimally, review diffs, verify, integrate |
+| Explorer | Read-only | Locate code, tests, and docs; return paths, line references, and risks |
+| Implementer | Write inside assigned files/worktree | Implement one scoped workstream; run targeted checks; report changes and results |
+| Reviewer / Verifier | Read-only, may run shell checks | Inspect diff against acceptance criteria; run targeted tests/build; report findings |
 
-```text
-Role: <implementer | explorer | reviewer>
-Goal: <one sentence outcome>
-Owned files (edit only these): <exact paths or globs>
-Forbidden files: <paths the child must not touch>
-Context to read first: <AGENTS.md, relevant docs, key source files>
-Requirements / constraints: <behavior, style, compatibility rules>
-Acceptance criteria: <observable outcomes>
-Verification: <exact commands to run and expected result>
-Report back with:
-- Summary of changes
-- Files changed
-- Commands run and their results
-- Open questions or risks
-Do not commit, push, merge, or touch anything outside your scope unless the job contract explicitly requires a commit in your isolated worktree.
-```
+A child does not share the parent conversation. Keep every child prompt short and self-contained: goal, owned files, forbidden files, docs to read first, constraints, acceptance criteria, exact verification commands, and report format (summary, files changed, commands/results, risks). Remind children of repo rules and not to commit or push unless their isolated job contract explicitly requires a worktree commit.
 
-For read-only reviewers, add: "Do not edit files. List findings in severity order with `file:line` references."
+### Orchestration loop
+
+1. **Plan:** read routed docs once, restate goals, inspect the active branch and working tree, and pick verification commands.
+2. **Map:** use CodeGraph and targeted reads; spawn a read-only explorer only when the search space is genuinely large or unknown.
+3. **Split minimally:** independent units only. Shared files belong to the orchestrator or one writer.
+4. **Launch:** run only independent units in parallel and keep the swarm small (usually 1-2 children; up to 3-5 only for clearly large work).
+5. **Keep moving:** while children run, handle shared files or integration prep; do not duplicate a child's work.
+6. **Review:** inspect each child's actual diff and verification output. Treat summaries as claims, not evidence. Child completion notifications are mandatory inbox items.
+7. **Accept, revise, or reject:** accept only after verification. Send concrete feedback to the same child session for revisions; discard only that child's scoped changes/worktree when abandoning.
+8. **Integrate and verify:** combine accepted work, resolve conflicts, rerun affected checks, clean up, and report changes, checks, and open risks.
 
 ## Isolation and worktrees
 
-- **One writer per worktree**, or strictly disjoint file ownership inside a shared worktree. Two writers touching the same file in one checkout create races and unreviewable diffs.
-- **Base branch:** detect the active branch instead of hardcoding one. Use the branch the user names, otherwise the branch checked out in the main/canonical checkout (`git worktree list` identifies it; `git branch --show-current` there). Start new branches/worktrees from that active branch.
-- **Environment:** a fresh worktree may not contain untracked dependencies (`.venv`, `frontend/node_modules`, `.codegraph`). Reuse or symlink them for speed when safe.
-- **Import check in Python worktrees:** verify that tests import the worktree checkout, not the main editable install:
-  ```bash
-  .venv/bin/python -c "import abogen.bootstrap; print(abogen.bootstrap.__file__)"
-  ```
-  The path must be inside the worktree. Prefer `.venv/bin/python -m pytest ...` from the worktree root for that reason.
-- **Frontend build output:** `frontend/` edits require `npm run build` in that worktree. Do not rely on stale built assets copied from the main checkout.
-- **No shared background services:** test servers must use free ports, never be left running, and never kill a server another agent or the user started.
-- **Cleanup:** remove temporary files, stop your test servers, and remove finished worktrees after their branch is integrated or rejected.
+- Same checkout is the default for read-only children and for implementers with disjoint owned files when parallelism is worth it. Never let two writers edit the same file in one checkout.
+- Use a separate worktree per write workstream only when writes would overlap, work is long-running/conflict-prone, or the user asks for isolation.
+- Worktree setup details live in the `swarm-orchestration` skill: create the worktree, move the child session there, verify `pwd` before edits, symlink/reuse `.venv`, `frontend/node_modules`, `.codegraph` when safe, and check imports resolve to the worktree with `.venv/bin/python -c "import abogen.bootstrap; print(abogen.bootstrap.__file__)"`. Prefer `.venv/bin/python -m pytest ...` from the worktree root and run `npm run build` inside the worktree after `frontend/` edits.
+- **Base branch:** use the branch the user names, otherwise the branch checked out in the main/canonical checkout (`git worktree list` identifies it; run `git branch --show-current` there), not a task worktree.
+- **No shared background services:** test servers use free ports, are never left running, and never kill a server another agent or the user started.
+- **Cleanup:** remove temporary files, stop your test servers, and remove finished worktrees/branches after integration or rejection.
 
 ## Git policy in parallel work
 
 - **Main checkout:** never commit automatically. Ask the user for confirmation first.
-- **Isolated worktree job with a commit-based job contract:** commit only the job's own files to that job branch so the orchestrator can review and integrate the work. Never push, and never treat that commit as authorization to modify or commit in the main checkout.
-- **Integration target:** once child work is accepted, the orchestrator applies/merges it into the user's current branch working tree as uncommitted changes so it appears in the current checkout's `git diff`. Do not leave accepted work only on a side branch or worktree, and do not create a commit unless the user asks.
-- **Showing new files in `git diff`:** plain `git diff` omits untracked files. After applying accepted work, run `git add -N <new-files>` (intent-to-add) so new files appear in `git diff` while remaining uncommitted.
-- **Review before integrate:** the orchestrator inspects the diff, applies/merges in dependency order, resolves conflicts without discarding the user's existing uncommitted work, reruns verification after conflicts, removes finished side worktrees, and reports the result to the user. If the current checkout has overlapping uncommitted changes, apply with a 3-way check or stop and ask before overwriting anything.
+- **Isolated worktree job with a commit-based contract:** the child commits only its own files to its job branch so the orchestrator can review and integrate. Never push, and never treat that commit as authorization to commit in the main checkout.
+- **Integration target:** once child work is accepted, apply/merge it into the user's current branch working tree as uncommitted changes so it appears in the current checkout's `git diff`. Do not leave accepted work only on a side branch or worktree, and do not create a commit unless the user asks.
+- **Showing new files in `git diff`:** plain `git diff` omits untracked files. After applying accepted work, run `git add -N <new-files>` so new files appear in `git diff` while remaining uncommitted.
+- **Review before integrate:** inspect the diff, apply/merge in dependency order, resolve conflicts without discarding existing uncommitted work (if edits overlap, use a 3-way check or stop and ask), rerun affected verification after conflicts, remove finished side worktrees, and report the result.
 
 ## Repository verification matrix
 
@@ -108,13 +91,13 @@ For read-only reviewers, add: "Do not edit files. List findings in severity orde
 | Security-sensitive code | `.venv/bin/python -m pytest tests/test_security_hardening.py -q` |
 | Before finishing a broad change | `.venv/bin/pytest tests/ -q` |
 
-## Example decomposition
+## Anti-patterns that raise cost and time
 
-For a request containing several mixed tasks (UI fixes, loading-state fixes, and a backend memory-management change):
-
-1. An explorer maps which frontend pages/components and backend model/runtime files each task touches.
-2. The orchestrator groups tasks with overlapping files under one writer, and separates backend work that does not touch frontend files into another workstream.
-3. Independent workstreams run in parallel (in separate worktrees if their files may overlap during development).
-4. Each implementer runs targeted tests and the frontend build.
-5. The orchestrator (or a read-only reviewer) checks diffs against each task's acceptance criteria and runs final verification after integration.
-6. Rejected work gets concrete feedback in the same child session or is discarded with its worktree; accepted work is merged and the final summary lists changes and checks.
+- One subagent per numbered task for small or medium lists.
+- Spawning explorer children when CodeGraph or targeted reads locate files immediately.
+- Spawning a reviewer child on every change; the main agent can inspect the diff and run targeted checks itself.
+- Creating a worktree per task and symlinking dependencies or running builds in each when edits are small or sequential.
+- Loading heavy orchestration instructions when working directly.
+- Large swarms (3-5+) for routine work; each worker rereads instructions and re-explores code.
+- Orchestrator and children duplicating the same exploration or doc reads.
+- Long multi-stage review cycles before reporting; report concise facts once verified.
