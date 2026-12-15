@@ -2027,6 +2027,10 @@ class RuntimeManager:
         env["HUGGINGFACE_HUB_CACHE"] = str(hf_hub_cache)
         env["TRANSFORMERS_CACHE"] = str(hf_hub_cache)
         env["PYTHONUNBUFFERED"] = "1"
+        # Keep glibc's allocator arenas bounded so a disposed worker returns
+        # its host RAM promptly instead of holding per-thread arenas.
+        if sys.platform.startswith("linux"):
+            env.setdefault("MALLOC_ARENA_MAX", "2")
         env["TOKENIZERS_PARALLELISM"] = "false"
         env["HF_HUB_DISABLE_TELEMETRY"] = "1"
         env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"

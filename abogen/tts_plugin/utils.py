@@ -193,9 +193,16 @@ class Pipeline:
             audio = segment.audio
     """
 
-    def __init__(self, engine: Any, **engine_kwargs: Any) -> None:
+    def __init__(
+        self,
+        engine: Any,
+        *,
+        owns_engine: bool = False,
+        **engine_kwargs: Any,
+    ) -> None:
         self._engine = engine
         self._engine_kwargs = engine_kwargs
+        self._owns_engine = bool(owns_engine)
         self._session: Any = None
 
     def _ensure_session(self) -> Any:
@@ -278,6 +285,15 @@ class Pipeline:
             except Exception:
                 pass
             self._session = None
+        if self._owns_engine and self._engine is not None:
+            engine = self._engine
+            self._engine = None
+            dispose = getattr(engine, "dispose", None)
+            if callable(dispose):
+                try:
+                    dispose()
+                except Exception:
+                    pass
 
     def __del__(self) -> None:
         self.dispose()
@@ -339,7 +355,8 @@ def create_pipeline(
                     plugin_id,
                     device=device,
                     default_language=language.value if hasattr(language, "value") else str(language),
-                )
+                ),
+                owns_engine=True,
             )
     except Exception as exc:
         # A broken runtime should surface on first use with a repair action,
@@ -438,4 +455,4 @@ def create_pipeline(
     )
 
     engine = manager.create_engine(plugin_id, context=ctx, model_path=resolved_path, config=config)
-    return Pipeline(engine)
+    return Pipeline(engine, owns_engine=True)

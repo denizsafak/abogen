@@ -50,6 +50,7 @@ import {
   Popover,
   ProgressBar,
   SearchInput,
+  SkeletonRows,
   UnderlineTabs,
   cn,
   useDialog,
@@ -84,12 +85,32 @@ const CAPABILITY_FILTERS = [
 
 /** Shared human size label for storage and GPU readouts. */
 function formatBytes(bytes: number): string {
-  if (!bytes) return "0 MB";
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
   if (bytes >= 1024 ** 3) {
     const value = bytes / 1024 ** 3;
     return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
   }
   return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/** Fall back through reported, measured and estimated model memory. */
+function modelMemoryBytes(model: {
+  memory_bytes?: number;
+  measured_bytes?: number;
+  estimated_bytes?: number;
+}): number {
+  return (
+    model.memory_bytes ||
+    model.measured_bytes ||
+    model.estimated_bytes ||
+    0
+  );
+}
+
+/** Clamp a usage ratio to [0, 1] so progress bars never overflow. */
+function usageRatio(used: number, total: number): number {
+  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.max(0, Math.min(1, used / total));
 }
 
 /** Quiet pill used for the header's storage and Hugging Face controls. */
@@ -157,12 +178,12 @@ export function ModelsPage({
     null,
   );
 
-  const { data: providersData } = useQuery({
+  const { data: providersData, isLoading: providersLoading } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
   });
 
-  const { data: catalogData } = useQuery({
+  const { data: catalogData, isLoading: catalogLoading } = useQuery({
     queryKey: ["models-catalog"],
     queryFn: api.getModelsCatalog,
   });
@@ -757,12 +778,10 @@ export function ModelsPage({
                         </div>
                         <ProgressBar
                           className="h-1"
-                          value={
-                            memory.gpu_total_bytes > 0
-                              ? memory.gpu_used_by_abogen_bytes /
-                                memory.gpu_total_bytes
-                              : 0
-                          }
+                          value={usageRatio(
+                            memory.gpu_used_by_abogen_bytes,
+                            memory.gpu_total_bytes,
+                          )}
                         />
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
                           <span>
@@ -797,7 +816,7 @@ export function ModelsPage({
                               <span className="min-w-0 truncate text-[var(--c-ink-2)]">
                                 {model.variant_name}
                                 <span className="ml-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                                  {formatBytes(model.memory_bytes || model.measured_bytes)}
+                                  {formatBytes(modelMemoryBytes(model))}
                                 </span>
                               </span>
                               <button
@@ -830,7 +849,7 @@ export function ModelsPage({
                             <span className="min-w-0 truncate text-[var(--c-ink-2)]">
                               {holder.variant_name}
                               <span className="ml-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                                {formatBytes(holder.memory_bytes || holder.measured_bytes)}
+                                {formatBytes(modelMemoryBytes(holder))}
                               </span>
                             </span>
                             <span className="shrink-0 text-[10.5px] text-[var(--c-ink-3)]">
@@ -1160,7 +1179,7 @@ export function ModelsPage({
           choice live in the engine dialog. */}
       {tab === "local" && (
         <div className="space-y-4">
-          {localInstalledCount === 0 && (catalogData?.engines?.length ?? 0) > 0 && (
+          {!catalogLoading && localInstalledCount === 0 && (catalogData?.engines?.length ?? 0) > 0 && (
             <div className="space-y-1.5 rounded-lg border border-[var(--c-border)] px-4 py-3">
               <div className="text-[12.5px] font-medium text-[var(--c-ink)]">
                 Start with Kokoro 82M
@@ -1185,7 +1204,14 @@ export function ModelsPage({
           )}
 
           <ListSection>
-            {engineGroups.map((engine) => {
+            {catalogLoading && (
+              <SkeletonRows
+                rows={5}
+                label="Loading local models..."
+                className="px-4 py-2 sm:px-5"
+              />
+            )}
+            {!catalogLoading && engineGroups.map((engine) => {
             const provider = localProvidersById.get(engine.id);
             const engineLabel = provider ? formatProviderName(provider) : engine.name;
             const live = findEngineActivityProgress({
@@ -1305,7 +1331,7 @@ export function ModelsPage({
               </ListSectionRow>
             );
           })}
-            {engineGroups.length === 0 && (
+            {!catalogLoading && engineGroups.length === 0 && (
               <div className="py-10 text-center text-xs text-[var(--c-ink-3)]">
                 No local engines match the current search or filters.
               </div>
@@ -1327,7 +1353,14 @@ export function ModelsPage({
             </>
           }
         >
-          {filteredCloud.map((item) => {
+          {providersLoading && (
+            <SkeletonRows
+              rows={4}
+              label="Loading API providers..."
+              className="px-4 py-2 sm:px-5"
+            />
+          )}
+          {!providersLoading && filteredCloud.map((item) => {
             const configured = item.configured;
             const preset = item.preset;
             const title = configured?.name || preset?.name || "API Provider";
@@ -1461,7 +1494,14 @@ export function ModelsPage({
           </Alert>
 
           <ListSection>
-            {filteredSpacy.map((entry) => {
+            {catalogLoading && (
+              <SkeletonRows
+                rows={4}
+                label="Loading spaCy languages..."
+                className="px-4 py-2 sm:px-5"
+              />
+            )}
+            {!catalogLoading && filteredSpacy.map((entry) => {
               const taskId = `spacy:${entry.id}`;
               const isRowActive = activeModelId === taskId || busyId === taskId;
               return (

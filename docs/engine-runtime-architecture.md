@@ -278,12 +278,47 @@ engine and variant. Normal narration of a saved voice uses that variant.
 
 ### Model memory
 
+Engines are loaded strictly on demand: starting Abogen, browsing Models,
+expanding an engine in Voices or switching tabs never loads weights. The first
+preview, design/clone run, narration job or reader session that actually needs
+a voice asks the residency manager for a lease. The worker and its weights are
+reclaimed when the lease ends, after the configured idle time or when another
+model needs the device.
+
+The memory budget follows llama.cpp's model-loading approach rather than a
+static manifest guess:
+
+- `abogen/application/engines/memory_budget.py` reads the installed weight
+  files on disk (GGUF shards, safetensors, ONNX, PyTorch checkpoints) and adds
+  a device-specific working-set overhead. Symlinks, hardlinks and generated
+  `.audiocpp.gguf` aliases are counted once. A missing path falls back to the
+  manifest estimate only as a last resort.
+- Admission probes the memory that is actually free right now (`nvidia-smi`,
+  `rocm-smi`, `xpu-smi`, torch when already loaded, psutil or `/proc/meminfo`),
+  subtracts other loading reservations, and evicts idle models in
+  least-recently-used order before refusing a load.
+- After every successful load the residency manager records the worker's real
+  VRAM/RSS measurement (or the live free-memory delta for native child
+  servers) and uses that measurement for later admissions in the same session.
+- Out-of-memory failures reclaim idle workers and the CUDA cache, then retry
+  once with a real allocation instead of trusting an over-conservative guess.
+- Isolated worker environments bound glibc allocator arenas and enable
+  expandable CUDA segments where supported, so a disposed worker returns host
+  and GPU memory promptly. Native GGUF runtimes keep their mmap-backed loading.
+- Native `audio.cpp` server runtimes are closed whenever an engine is disposed
+  (unload, eviction, cancelled design take, shutdown), terminating the
+  supervised server process and its process group. Startup and server launch
+  also clean up orphaned `audiocpp_server` processes left by a dead Abogen
+  process. Unloading also clears every cached preview pipeline; owned pipelines
+  dispose their engine, not only their session.
+- The memory status payload exposes each loaded entry's `memory_bytes` and
+  caps `gpu_used_by_abogen_bytes` at the live GPU usage delta, so the sidebar
+  and Models popover can never display more memory used than the card holds.
+
 At most one heavy variant stays loaded by default (`max_loaded_models`,
-configurable). Switching variants unloads the previous runtime; the worker
-also unloads after the configured idle time. The Models page shows expected
-VRAM/RAM before install and while a variant is loaded. The residency manager
-described below owns that policy; it is the only component that loads, reuses
-or evicts a heavy model.
+configurable). The Models page shows expected VRAM/RAM before install and while
+a variant is loaded. The residency manager described below owns that policy; it
+is the only component that loads, reuses or evicts a heavy model.
 
 ## Runtime audit: variant resolution, residency and shutdown
 
@@ -378,6 +413,10 @@ the single owner of loaded models, keyed by engine, variant and device:
 - It probes memory through `nvidia-smi` for the GPU and psutil (or
   `/proc/meminfo`) for RAM, then keeps a short-lived snapshot so one admission
   does not shell out repeatedly.
+- The pre-load budget comes from the actual installed weight files in
+  `memory_budget.py`, not only from static manifest numbers. Measured VRAM
+  and RSS are cached separately for dedicated GPUs, unified-memory MPS and
+  CPU workers after each load.
 - A warm entry is reused across requests. A second identical preview never
   reloads the weights.
 - Admission measures free memory with a safety margin and the memory already
@@ -392,7 +431,8 @@ the single owner of loaded models, keyed by engine, variant and device:
 - If a load raises an out-of-memory error, idle models are evicted, the CUDA
   cache is flushed and the load is retried exactly once. A second OOM raises
   `OutOfMemoryError` with the engine and variant. An OOM during synthesis is
-  handled the same way by the lease.
+  handled the same way by the lease, and the failed entry is disposed so a
+  partially allocated native server cannot linger.
 - `model_idle_unload_minutes` controls the idle reaper; expired idle entries are
   unloaded and their workers release CUDA memory.
 - `status()` reports GPU/RAM totals, usage, usage by Abogen and every loaded

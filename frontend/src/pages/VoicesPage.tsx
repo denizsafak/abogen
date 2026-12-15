@@ -16,6 +16,7 @@ import {
   Input,
   PageHeader,
   PresetButtons,
+  SkeletonRows,
   Textarea,
   UnderlineTabs,
   useDialog,
@@ -85,7 +86,7 @@ export function VoicesPage() {
   const [cfgName, setCfgName] = useState("");
   const [cfgLang, setCfgLang] = useState("en-US");
 
-  const { data: providersData } = useQuery({
+  const { data: providersData, isLoading: providersLoading } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
     staleTime: 60_000,
@@ -106,12 +107,12 @@ export function VoicesPage() {
     queryFn: api.getVoiceProfiles,
   });
 
-  const { data: speakerConfigsData } = useQuery({
+  const { data: speakerConfigsData, isLoading: speakerConfigsLoading } = useQuery({
     queryKey: ["speaker-configs"],
     queryFn: api.getSpeakerConfigs,
   });
 
-  const { data: clonesData } = useQuery({
+  const { data: clonesData, isLoading: clonesLoading } = useQuery({
     queryKey: ["cloned-voices"],
     queryFn: api.getClonedVoices,
   });
@@ -415,6 +416,7 @@ export function VoicesPage() {
       {tab === "catalog" && (
         <VoiceCatalog
           providers={visibleProviders}
+          loading={providersLoading}
           profiles={profiles}
           selectedProviderId={providersData ? defaultProviderId : undefined}
           selectedVoiceId={providersData ? defaultVoiceId : undefined}
@@ -473,7 +475,14 @@ export function VoicesPage() {
           </div>
 
           <ListSection>
-            {(speakerConfigsData?.configs ?? []).map((cfg) => (
+            {speakerConfigsLoading && (
+              <SkeletonRows
+                rows={3}
+                label="Loading cast presets..."
+                className="px-4 py-2 sm:px-5"
+              />
+            )}
+            {!speakerConfigsLoading && (speakerConfigsData?.configs ?? []).map((cfg) => (
               <ListSectionRow key={cfg.name}>
                 <div className="min-w-0 space-y-0.5">
                   <div className="text-sm font-medium text-[var(--c-ink)]">{cfg.name}</div>
@@ -494,7 +503,7 @@ export function VoicesPage() {
                 </Button>
               </ListSectionRow>
             ))}
-            {(speakerConfigsData?.configs ?? []).length === 0 && (
+            {!speakerConfigsLoading && (speakerConfigsData?.configs ?? []).length === 0 && (
               <div className="py-10 text-center text-xs text-[var(--c-ink-3)]">
                 No cast presets saved yet.
               </div>
@@ -524,7 +533,14 @@ export function VoicesPage() {
             </Button>
           }
         >
-          {(clonesData?.voices ?? []).map((clone) => {
+          {clonesLoading && (
+            <SkeletonRows
+              rows={3}
+              label="Loading cloned voices..."
+              className="px-4 py-2 sm:px-5"
+            />
+          )}
+          {!clonesLoading && (clonesData?.voices ?? []).map((clone) => {
             const engineName = clone.engine_id
               ? providers.find((provider) => provider.id === clone.engine_id)?.name ??
                 clone.engine_id
@@ -595,7 +611,7 @@ export function VoicesPage() {
               </ListSectionRow>
             );
           })}
-          {(clonesData?.voices ?? []).length === 0 && (
+          {!clonesLoading && (clonesData?.voices ?? []).length === 0 && (
             <div className="space-y-1 px-4 py-8 sm:px-5">
               <p className="text-xs text-[var(--c-ink-3)]">
                 No local reference voices saved yet.

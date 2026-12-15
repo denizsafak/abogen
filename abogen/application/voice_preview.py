@@ -941,9 +941,14 @@ def generate_preview_wav(
                     )
                 except Exception:
                     with _preview_pipeline_lock:
-                        _other_preview_pipelines.pop(
+                        failed = _other_preview_pipelines.pop(
                             (provider, device, tts_model.strip()), None
                         )
+                    if failed is not None:
+                        try:
+                            failed.dispose()
+                        except Exception:
+                            pass
                     raise
 
             def _run_resident(device: str) -> List[Any]:

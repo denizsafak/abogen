@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import importlib.util
 import io
+import os
 import sys
 import threading
 import wave
@@ -20,6 +21,10 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 from abogen.domain.audio_helpers import to_float32
+from abogen.domain.voice_direction import (
+    filter_provider_direction_params,
+    normalize_voice_directions,
+)
 from abogen.tts_plugin.capabilities import VoiceLister
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError, ModelNotFoundError
@@ -208,15 +213,25 @@ class OptionalLocalSession(EngineSession):
         runtime = self._engine.ensure_runtime_for_voice(selection_key)
 
         merged_params: dict[str, Any] = {}
+        saved_directions: Dict[str, Dict[str, str]] = {}
         try:
             from abogen.utils import load_config
 
-            saved_cfg = load_config()
-            saved_all = (saved_cfg or {}).get("provider_params")
+            saved_cfg = load_config() or {}
+            saved_all = saved_cfg.get("provider_params")
             if isinstance(saved_all, dict):
                 saved_engine = saved_all.get(self._engine.plugin_id)
                 if isinstance(saved_engine, dict):
-                    merged_params.update(saved_engine)
+                    # Engines with per-voice directions ignore a legacy
+                    # model-wide direction so it cannot override every voice.
+                    merged_params.update(
+                        filter_provider_direction_params(
+                            self._engine.plugin_id, saved_engine
+                        )
+                    )
+            saved_directions = normalize_voice_directions(
+                saved_cfg.get("voice_directions")
+            )
         except Exception:
             pass
 
@@ -227,6 +242,17 @@ class OptionalLocalSession(EngineSession):
         )
         merged_params.update(dict(req_params))
         explicit_instruct = str(req_params.get("instruct") or "").strip()
+        if (
+            not clone_wav
+            and not design_instruct
+            and not raw_voice.lower().startswith(("clone:", "design:"))
+            and not explicit_instruct
+        ):
+            preset_direction = saved_directions.get(
+                self._engine.plugin_id, {}
+            ).get(raw_voice.strip(), "")
+            if preset_direction:
+                merged_params["instruct"] = preset_direction
         if clone_instruct and not explicit_instruct:
             # The saved voice carries its own direction; an explicit request
             # value still wins so a one-off preview can override it.
@@ -308,6 +334,65 @@ class OptionalLocalEngine(Engine, VoiceLister):
         del sourceId
         return list(self._voices)
 
+    @property
+    def alive(self) -> bool:
+        """True while the engine's active runtime process (if any) is alive.
+
+        A lazy engine that has not created its runtime yet is considered alive;
+        once a subprocess-backed runtime exists, the residency manager can drop
+        the entry and retry when that runtime dies unexpectedly.
+        """
+        runtime = self._runtime
+        if runtime is None:
+            return True
+        alive = getattr(runtime, "alive", None)
+        if alive is None:
+            return True
+        try:
+            return bool(alive() if callable(alive) else alive)
+        except Exception:
+            return False
+
+    @property
+    def last_memory_stats(self) -> Dict[str, int]:
+        """Best-effort memory reading for native/in-process runtimes.
+
+        Worker-backed engines report their own VRAM/RSS; a native server
+        runtime keeps its weights in a child process, so read that child's
+        resident set when it can be found.
+        """
+        runtime = self._runtime
+        stats = getattr(runtime, "last_memory_stats", None)
+        if callable(stats):
+            try:
+                stats = stats()
+            except Exception:
+                stats = None
+        if isinstance(stats, dict):
+            return dict(stats)
+        pid = getattr(runtime, "pid", 0)
+        if not pid:
+            proc = getattr(runtime, "_proc", None)
+            pid = getattr(proc, "pid", 0)
+        rss = 0
+        try:
+            if pid and sys.platform.startswith("linux"):
+                with open(f"/proc/{int(pid)}/statm", "r", encoding="ascii") as handle:
+                    fields = handle.read().split()
+                if len(fields) >= 2:
+                    rss = int(fields[1]) * int(os.sysconf("SC_PAGE_SIZE"))
+        except Exception:
+            rss = 0
+        if not rss:
+            try:
+                import psutil  # type: ignore[import-not-found]
+
+                if pid:
+                    rss = int(psutil.Process(int(pid)).memory_info().rss)
+            except Exception:
+                rss = 0
+        return {"vram_bytes": 0, "rss_bytes": max(0, int(rss))}
+
     def ensure_runtime(self) -> Any:
         with self._lock:
             if self._disposed:
@@ -333,6 +418,19 @@ class OptionalLocalEngine(Engine, VoiceLister):
                 dispose(runtime)
             except Exception:
                 pass
+        else:
+            # Subprocess-backed or resource-owning runtimes often expose a
+            # ``close``/``dispose`` method even when the plugin did not pass a
+            # custom disposer. Call it so unloading an engine cannot leak a
+            # native server process that still holds GPU memory.
+            closer = getattr(runtime, "close", None)
+            if not callable(closer):
+                closer = getattr(runtime, "dispose", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:
+                    pass
         try:
             gc.collect()
         except Exception:

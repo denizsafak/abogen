@@ -645,3 +645,80 @@ test("AppShell does not toast foreground voice activity twice", () => {
   const toastIndex = shell.indexOf("toastSuccess(item.title");
   assert.ok(skipIndex > 0 && toastIndex > skipIndex, "the skip guards both toasts");
 });
+
+test("Voices and Models pages show loading skeletons instead of empty states", () => {
+  const models = readSrc("pages/ModelsPage.tsx");
+  assert.ok(
+    models.includes("isLoading: catalogLoading"),
+    "ModelsPage tracks the first catalog request",
+  );
+  assert.ok(models.includes("SkeletonRows"), "ModelsPage renders skeleton rows");
+  assert.ok(
+    models.includes("!catalogLoading && engineGroups.length === 0"),
+    "the local empty state only renders after the catalog loaded",
+  );
+  assert.ok(
+    models.includes("!providersLoading && filteredCloud.map"),
+    "API providers wait for the first provider response",
+  );
+
+  const voices = readSrc("pages/VoicesPage.tsx");
+  assert.ok(voices.includes("isLoading: providersLoading"), "VoicesPage tracks provider loading");
+  assert.ok(voices.includes("loading={providersLoading}"), "VoicesPage passes loading to the catalog");
+  assert.ok(voices.includes("SkeletonRows"), "VoicesPage renders skeleton rows for secondary tabs");
+
+  const catalog = readSrc("components/voices/VoiceCatalog.tsx");
+  assert.ok(catalog.includes("loading?: boolean"), "the shared catalog accepts a loading state");
+  assert.ok(
+    catalog.includes("loading && providers.length === 0"),
+    "the catalog shows a skeleton before the empty state",
+  );
+  assert.ok(catalog.includes("Loading voices..."), "the loading skeleton is labelled");
+});
+
+test("engines load on demand and are never warmed while browsing", () => {
+  const catalog = readSrc("components/voices/VoiceCatalog.tsx");
+  const client = readSrc("api/client.ts");
+  assert.equal(catalog.includes("warmupVoiceEngine"), false, "browsing does not request a warmup");
+  assert.equal(catalog.includes("/api/voices/warmup"), false, "expanding a group does not load weights");
+  assert.equal(client.includes("warmupVoiceEngine"), false, "the unused warmup client call is gone");
+  assert.ok(
+    catalog.includes("Engines stay unloaded until a preview, design, clone or job"),
+    "the lazy-loading contract is documented next to the catalog",
+  );
+});
+
+test("model settings hide model-wide directions and preset voices edit their own", () => {
+  const providerModal = readSrc("components/voices/ProviderSettingsModal.tsx");
+  assert.ok(
+    providerModal.includes('const PER_VOICE_DIRECTION_PARAMS = new Set(["instruct", "emo_text"])'),
+    "direction parameters are identified once",
+  );
+  assert.ok(
+    providerModal.includes("modelLevelParams(provider)"),
+    "both seeding and saving use the filtered model-level parameter list",
+  );
+  assert.ok(
+    providerModal.includes("Voice direction is set per voice"),
+    "the popup explains where direction is edited",
+  );
+
+  const catalog = readSrc("components/voices/VoiceCatalog.tsx");
+  assert.ok(catalog.includes("PresetVoiceDirectionModal"), "preset voices open the direction dialog");
+  assert.ok(catalog.includes("providerSupportsVoiceDirection"), "the row action follows engine support");
+  assert.ok(catalog.includes("savePresetDirection"), "per-preset directions persist to settings");
+  assert.ok(catalog.includes("voice_directions"), "the shared setting stores per-voice directions");
+  assert.ok(catalog.includes('label: v.instruct?.trim()'), "the row action label reflects a saved direction");
+
+  const modal = readSrc("components/voices/PresetVoiceDirectionModal.tsx");
+  assert.ok(modal.includes('id="preset-voice-direction"'), "the direction field is labelled");
+  assert.ok(modal.includes("Save direction"), "the dialog can save a direction");
+  assert.ok(modal.includes("Clear direction"), "the dialog can clear a direction");
+});
+
+test("sidebar memory panel groups usage and per-model actions cleanly", () => {
+  const shell = readSrc("components/layout/AppShell.tsx");
+  assert.ok(shell.includes("used by Abogen"), "the redesigned panel names Abogen's usage");
+  assert.ok(shell.includes("aria-label={`Unload ${label}`}"), "each model gets an accessible unload label");
+  assert.ok(shell.includes("rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]"), "the panel uses the shared flat card surface");
+});

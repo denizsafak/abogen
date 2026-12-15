@@ -1464,6 +1464,54 @@ export function Alert({
   );
 }
 
+/** Flat skeleton block used while a page's first data request is pending. */
+export function Skeleton({ className }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cn(
+        "animate-pulse rounded-md bg-[var(--c-elevated)] motion-reduce:animate-none",
+        className,
+      )}
+    />
+  );
+}
+
+/**
+ * List-shaped loading placeholder. It mirrors the flat ListSection rows
+ * (leading icon, title, description, trailing action) so pages never flash
+ * their empty state while the first request is still in flight.
+ */
+export function SkeletonRows({
+  rows = 4,
+  label = "Loading...",
+  className,
+}: {
+  rows?: number;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div role="status" aria-live="polite" className={cn("space-y-1 px-4 py-3 sm:px-5", className)}>
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: Math.max(1, rows) }, (_, index) => (
+        <div key={index} className="flex items-start gap-3 py-2.5 first:pt-1 last:pb-1">
+          <Skeleton className="mt-0.5 h-4 w-4 shrink-0 rounded-full" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <Skeleton className="h-3.5 w-2/5 min-w-24" />
+            <Skeleton className="h-3 w-4/5 max-w-md" />
+            <div className="flex gap-2">
+              <Skeleton className="h-3 w-16 rounded-full" />
+              <Skeleton className="h-3 w-20 rounded-full" />
+            </div>
+          </div>
+          <Skeleton className="h-8 w-20 shrink-0" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** Accessible loading indicator matching Abogen's calm minimal rhythm. */
 export function LoadingState({
   label = "Loading...",

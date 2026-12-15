@@ -294,6 +294,12 @@ class VoxCPMEngine(OptionalLocalEngine):
                     self.model_id, self.model_path, self.device
                 )
             ),
+            # Releasing the engine must stop the supervised audio.cpp server.
+            # Otherwise an unloaded Voice Designer or preview leaves a 2-3 GB
+            # server process behind and the next design/clone OOMs the GPU.
+            dispose_runtime=lambda runtime: (
+                runtime.close() if hasattr(runtime, "close") else None
+            ),
         )
 
     def synthesize_with_runtime(

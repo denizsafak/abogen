@@ -18,8 +18,10 @@ import logging
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -118,6 +120,88 @@ def _search_server_binary(root: Path) -> Optional[Path]:
         except OSError:
             continue
     return None
+
+
+def _cleanup_orphaned_audiocpp_servers() -> int:
+    """Terminate audio.cpp servers left behind by a dead Abogen process.
+
+    Old builds could drop a supervised runtime without stopping its server;
+    because the server runs in its own session it survived app restarts and
+    kept holding GPU memory. Only servers whose parent is no longer an Abogen
+    process (reparented after a crash/restart) and whose config lives in our
+    ``abogen-audiocpp-*`` temp folder are touched.
+    """
+    if not sys.platform.startswith("linux"):
+        return 0
+    proc_root = Path("/proc")
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return 0
+    cleaned: List[int] = []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == os.getpid():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+            argv = [
+                part.decode("utf-8", "replace")
+                for part in raw.split(b"\0")
+                if part
+            ]
+        except OSError:
+            continue
+        if not argv or Path(argv[0]).name not in BREEZE_SERVER_NAMES:
+            continue
+        config_path = ""
+        for index, argument in enumerate(argv):
+            if argument == "--config" and index + 1 < len(argv):
+                config_path = argv[index + 1]
+                break
+        if not config_path:
+            continue
+        config_file = Path(config_path)
+        if (
+            config_file.name != "server.json"
+            or not config_file.parent.name.startswith("abogen-audiocpp-")
+        ):
+            continue
+        try:
+            stat_text = (entry / "stat").read_text(
+                encoding="utf-8", errors="replace"
+            )
+            fields = stat_text.rsplit(")", 1)[1].split()
+            ppid = int(fields[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        parent_alive = False
+        if ppid > 1:
+            try:
+                parent_cmdline = (
+                    (proc_root / str(ppid) / "cmdline")
+                    .read_bytes()
+                    .decode("utf-8", "replace")
+                    .lower()
+                )
+                parent_alive = "abogen" in parent_cmdline
+            except OSError:
+                parent_alive = False
+        if parent_alive:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            cleaned.append(pid)
+        except OSError:
+            continue
+    if cleaned:
+        _log.warning(
+            "Cleaned up orphaned audio.cpp server process(es): %s",
+            ", ".join(str(item) for item in cleaned),
+        )
+    return len(cleaned)
 
 
 def _runtime_dir_binary(engine_id: str = BREEZE_ENGINE_ID) -> Optional[Path]:
@@ -499,6 +583,25 @@ class AudioCppServerRuntime:
             raise
         return self
 
+    @property
+    def alive(self) -> bool:
+        """True while the supervised server process is running."""
+        proc = self._proc
+        if proc is None:
+            return not self._closed
+        try:
+            return proc.poll() is None
+        except Exception:
+            return False
+
+    def __del__(self) -> None:  # pragma: no cover - interpreter cleanup safety net
+        proc = getattr(self, "_proc", None)
+        if proc is not None:
+            try:
+                self._terminate_process(proc)
+            except Exception:
+                pass
+
     def close(self) -> None:
         """Unload models, terminate the server and remove the temp folder."""
         with self._lock:
@@ -511,7 +614,14 @@ class AudioCppServerRuntime:
             self._temp_dir = None
             config_path = self._config_path
             self._config_path = None
-        self._best_effort_unload()
+        proc_alive = False
+        if proc is not None:
+            try:
+                proc_alive = proc.poll() is None
+            except Exception:
+                proc_alive = False
+        if proc_alive:
+            self._best_effort_unload()
         if proc is not None:
             self._terminate_process(proc)
         reader = self._reader
@@ -622,6 +732,7 @@ class AudioCppServerRuntime:
         return config_path
 
     def _spawn(self, server_bin: Path) -> None:
+        _cleanup_orphaned_audiocpp_servers()
         command = [str(server_bin), "--config", str(self._config_path)]
         self._log.info(
             "[model:%s] Launching audio.cpp server "
@@ -693,25 +804,46 @@ class AudioCppServerRuntime:
         except Exception:
             pass
 
+    @staticmethod
+    def _send_process_signal(proc: subprocess.Popen[str], terminate: bool) -> None:
+        """Signal the supervised server, preferring its own process group."""
+        pid = 0
+        try:
+            pid = int(proc.pid or 0)
+        except Exception:
+            pid = 0
+        if os.name != "nt" and pid > 0:
+            try:
+                pgid = os.getpgid(pid)
+                if pgid == pid and pgid != os.getpgrp():
+                    os.killpg(
+                        pgid,
+                        signal.SIGTERM if terminate else signal.SIGKILL,
+                    )
+                    return
+            except OSError:
+                pass
+        try:
+            if terminate:
+                proc.terminate()
+            else:
+                proc.kill()
+        except Exception:
+            pass
+
     def _terminate_process(self, proc: subprocess.Popen[str]) -> None:
         try:
             if proc.poll() is not None:
                 return
         except Exception:
             pass
-        try:
-            proc.terminate()
-        except Exception:
-            pass
+        self._send_process_signal(proc, True)
         try:
             proc.wait(timeout=5.0)
             return
         except Exception:
             pass
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        self._send_process_signal(proc, False)
         try:
             proc.wait(timeout=5.0)
         except Exception:

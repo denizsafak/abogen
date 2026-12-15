@@ -374,15 +374,6 @@ export const api = {
       body: JSON.stringify(payload),
       signal,
     }),
-  warmupVoiceEngine: (payload: {
-    engine_id: string;
-    variant_id?: string;
-    language?: string;
-  }) =>
-    apiFetch<{ ok: boolean; engine_id: string; warmed?: boolean; skipped?: boolean }>(
-      "/api/voices/warmup",
-      { method: "POST", body: JSON.stringify(payload) }
-    ),
   getSpeakerConfigs: () =>
     apiFetch<{ configs: SpeakerConfigEntry[] }>("/api/speakers/configs"),
   saveSpeakerConfig: (name: string, config: Record<string, unknown>) =>

@@ -701,6 +701,146 @@ def _lease_model(manager, tmp_path: Path):
     )
 
 
+def test_pipeline_only_disposes_an_engine_it_owns() -> None:
+    from abogen.tts_plugin.utils import Pipeline
+
+    class _Engine:
+        def __init__(self) -> None:
+            self.disposed = 0
+
+        def createSession(self):
+            raise AssertionError("not needed")
+
+        def dispose(self) -> None:
+            self.disposed += 1
+
+    owned_engine = _Engine()
+    owned = Pipeline(owned_engine, owns_engine=True)
+    owned.dispose()
+    owned.dispose()
+    assert owned_engine.disposed == 1
+
+    borrowed_engine = _Engine()
+    borrowed = Pipeline(borrowed_engine)
+    borrowed.dispose()
+    assert borrowed_engine.disposed == 0
+
+
+def test_optional_engine_disposes_subprocess_runtime_without_custom_disposer() -> None:
+    from abogen.tts_plugin.optional_engine import OptionalLocalEngine
+
+    closed: list[bool] = []
+
+    class _Runtime:
+        alive = True
+
+        def close(self) -> None:
+            closed.append(True)
+            self.alive = False
+
+    runtime = _Runtime()
+    engine = OptionalLocalEngine(voices=(), runtime_factory=lambda: runtime)
+    assert engine.ensure_runtime() is runtime
+    assert engine.alive is True
+    engine.dispose()
+    assert closed == [True]
+    assert engine._runtime is None
+
+
+def test_voxcpm_engine_dispose_closes_supervised_server() -> None:
+    from plugins.voxcpm.engine import VoxCPMEngine
+
+    closed: list[bool] = []
+
+    class _Runtime:
+        alive = True
+
+        def close(self) -> None:
+            closed.append(True)
+            self.alive = False
+
+    runtime = _Runtime()
+    engine = VoxCPMEngine(runtime_factory=lambda: runtime)
+    assert engine.ensure_runtime() is runtime
+    engine.dispose()
+    assert closed == [True]
+    assert engine._runtime is None
+
+
+def test_voxcpm_engine_reports_a_dead_server_runtime_as_not_alive() -> None:
+    from plugins.voxcpm.engine import VoxCPMEngine
+
+    class _Runtime:
+        alive = False
+
+    engine = VoxCPMEngine(runtime_factory=lambda: _Runtime())
+    assert engine.alive is True  # runtime not created yet
+    engine.ensure_runtime()
+    assert engine.alive is False
+
+
+def test_oom_during_a_leased_request_disposes_the_failed_engine(
+    tmp_path: Path,
+) -> None:
+    factory = _EngineFactory()
+    manager = _manager(factory, _probe())
+
+    with pytest.raises(residency_module.OutOfMemoryError):
+        with manager.acquire(
+            "qwen3_tts",
+            "",
+            tmp_path / "weights",
+            "preset_voices",
+            "cuda",
+            priority="preview",
+            language="en-US",
+            timeout=5.0,
+        ):
+            raise RuntimeError("CUDA out of memory. Tried to allocate 64.00 MiB")
+
+    assert ("dispose", 0) in factory.events
+    assert manager.status()["loaded_models"] == []
+    assert manager._entries == {}
+
+
+def test_unload_endpoint_clears_cached_preview_pipelines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from abogen.adapters.http.routers import models as models_router
+    from abogen.application import voice_preview
+
+    manager = _RecordingManager()
+    monkeypatch.setattr(
+        residency_module, "get_residency_manager", lambda: manager
+    )
+    disposed: list[str] = []
+
+    class _Pipeline:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def dispose(self) -> None:
+            disposed.append(self.tag)
+
+    voice_preview._other_preview_pipelines[("qwen3_tts", "cpu", "")] = _Pipeline(
+        "qwen3_tts"
+    )
+    app = FastAPI()
+    app.include_router(models_router.router)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/models/unload", json={})
+        assert response.status_code == 200
+        assert disposed == ["qwen3_tts"]
+        assert voice_preview._other_preview_pipelines == {}
+    finally:
+        voice_preview.clear_preview_pipelines()
+        voice_preview.clear_preview_cache()
+
+
 def test_plain_unload_skips_a_model_with_an_active_lease(tmp_path: Path) -> None:
     factory = _EngineFactory()
     manager = _manager(factory, _probe())

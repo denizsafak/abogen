@@ -498,6 +498,12 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
 
     providers: List[Dict[str, Any]] = []
     seen_ids: set[str] = set()
+    from abogen.domain.voice_direction import (
+        engine_supports_voice_direction,
+        normalize_voice_directions,
+    )
+
+    saved_directions = normalize_voice_directions(settings.get("voice_directions"))
     for manifest in manager.list_plugins():
         seen_ids.add(manifest.id)
         voices = _serialize_provider_voices(manifest.id, manifest, kokoro_catalog)
@@ -508,6 +514,18 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             # Local voices point at the exact weights that can speak them, so
             # the UI never maps a preset speaker onto a cloning checkpoint.
             _annotate_local_voices(manifest.id, voices)
+        if source != "api":
+            provider_directions = saved_directions.get(manifest.id, {})
+            for voice in voices:
+                voice_id = str(voice.get("id") or "")
+                if (
+                    voice_id
+                    and not voice_id.startswith(("clone:", "design:"))
+                    and not voice.get("instruct")
+                ):
+                    saved = provider_directions.get(voice_id, "")
+                    if saved:
+                        voice["instruct"] = saved
         plugin_info = manager.get_plugin(manifest.id) or {}
         avail_fn = getattr(plugin_info.get("module"), "is_available", None)
         is_avail = bool(avail_fn()) if callable(avail_fn) else True
@@ -603,6 +621,13 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
         else:
             enabled = available
 
+        variant_direction_support = any(
+            bool(variant.get("supports_clone_direction"))
+            for variant in (engine_catalog.get(manifest.id, {}).get("variants") or [])
+        )
+        supports_voice_direction = source != "api" and engine_supports_voice_direction(
+            manifest.id, variant_supports=variant_direction_support
+        )
         entry: Dict[str, Any] = {
             "id": manifest.id,
             "name": manifest.name,
@@ -622,6 +647,7 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             "supported_languages": _provider_supported_languages(manifest.id, kokoro_catalog),
             "available": available,
             "enabled": enabled,
+            "supports_voice_direction": supports_voice_direction,
         }
         engine_entry = catalog_entry
         if engine_entry is not None:

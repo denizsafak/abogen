@@ -19,12 +19,22 @@ _SEED_MASK = 0xFFFFFFFF
 _OOM_MARKERS = (
     "out of memory",
     "outofmemoryerror",
+    "outofdevicememory",
+    "erroroutofdevicememory",
+    "out of device memory",
     "cuda error: out of memory",
     "mps backend out of memory",
     "not enough memory",
+    "not enough gpu memory",
+    "not enough ram",
     "insufficient memory",
     "allocation on device",
     "cublas_status_alloc_failed",
+    "failed to allocate",
+    "device memory allocation",
+    "alloc_tensor_range",
+    "failed to allocate vulkan",
+    "vk::device::allocatememory",
 )
 
 _KERNEL_MARKERS = (

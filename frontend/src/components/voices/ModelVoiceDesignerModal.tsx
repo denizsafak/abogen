@@ -1156,11 +1156,13 @@ export function ModelVoiceDesignerModal({
         </div>
 
         {queue.length === 0 ? (
-          <p className="rounded-md border border-dashed border-[var(--c-border)] px-3 py-4 text-center text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-            {isEditing
-              ? "Keep your existing voice parameters, or generate a new preview to re-audition."
-              : "No preview yet. Generate one to hear this voice."}
-          </p>
+          <div className="flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed border-[var(--c-border)] px-4 py-4 text-center">
+            <p className="max-w-xs text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+              {isEditing
+                ? "Keep your existing voice parameters, or generate a new preview to re-audition."
+                : "No preview yet. Generate one to hear this voice."}
+            </p>
+          </div>
         ) : (
           <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
             {queue.map((item) => {
@@ -1385,11 +1387,11 @@ export function ModelVoiceDesignerModal({
             model instead.
           </Alert>
         ) : (
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            <div className="min-w-0 border-b border-[var(--c-border)] pb-5 md:border-b-0 md:border-r md:pb-0 md:pr-5">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:h-full md:min-h-0 md:py-2">
+            <div className="min-w-0 border-b border-[var(--c-border)] pb-5 md:min-h-0 md:border-b-0 md:border-r md:border-[var(--c-border)] md:pb-0 md:pr-5">
               {leftColumn}
             </div>
-            <div className="min-w-0 md:h-full">{rightColumn}</div>
+            <div className="min-w-0 md:h-full md:min-h-0">{rightColumn}</div>
           </div>
         )}
       </div>

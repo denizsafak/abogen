@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from abogen.application.engines.memory_budget import estimate_working_set_bytes
 from abogen.domain.engine_manifest import get_variant
 from abogen.tts_plugin.errors import (
     EngineError,
@@ -447,6 +448,8 @@ class LoadedModelEntry:
     device: str = "cpu"
     estimated_bytes: int = 0
     measured_bytes: int = 0
+    #: Where ``estimated_bytes`` came from: installed-files, manifest, measured.
+    estimate_source: str = ""
     loaded_at: float = 0.0
     last_used_at: float = 0.0
     active_leases: int = 0
@@ -475,6 +478,8 @@ class LoadedModelEntry:
             "device": self.device,
             "estimated_bytes": int(self.estimated_bytes),
             "measured_bytes": int(self.measured_bytes),
+            "memory_bytes": int(self.memory_bytes()),
+            "estimate_source": self.estimate_source,
             "loaded_at": float(self.loaded_at),
             "last_used_at": float(self.last_used_at),
             "active_leases": int(self.active_leases),
@@ -498,6 +503,7 @@ class ModelResidencyManager:
         start_reaper: bool = True,
         reaper_interval: float = REAPER_INTERVAL_SECONDS,
     ) -> None:
+        self._uses_default_engine_factory = engine_factory is None
         self._engine_factory = engine_factory or self._default_engine_factory
         self._probe = memory_probe if memory_probe is not None else _DEFAULT_MEMORY_PROBE
         self._clock = clock
@@ -505,10 +511,12 @@ class ModelResidencyManager:
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._entries: Dict[Tuple[str, str, str], LoadedModelEntry] = {}
-        #: VRAM actually measured after a successful GPU load, keyed by
-        #: ``(engine_id, variant_id)``. A real measurement beats the static
-        #: manifest estimate for every later admission in this session.
+        #: VRAM actually measured after a successful dedicated-GPU load, keyed
+        #: by ``(engine_id, variant_id)``. A real measurement beats the weight
+        #: size estimate for every later admission in this session.
         self._measured_vram: Dict[Tuple[str, str], int] = {}
+        #: RSS actually measured for CPU and unified-memory (MPS) loads.
+        self._measured_ram: Dict[Tuple[str, str], int] = {}
         self._snapshot_cache: Optional[MemorySnapshot] = None
         self._snapshot_at = 0.0
         self._snapshot_ttl = 2.0
@@ -523,7 +531,12 @@ class ModelResidencyManager:
 
     @staticmethod
     def _default_engine_factory(
-        engine_id: str, *, device: str = "cpu", language: str = "en-US"
+        engine_id: str,
+        *,
+        device: str = "cpu",
+        language: str = "en-US",
+        variant_id: str = "",
+        model_path: Any = None,
     ) -> Any:
         from abogen.domain.engine_manifest import get_engine
 
@@ -535,7 +548,11 @@ class ModelResidencyManager:
         )
         if manifest is not None and native_runtime:
             return ModelResidencyManager._create_native_engine(
-                engine_id, device=device, language=language
+                engine_id,
+                device=device,
+                language=language,
+                variant_id=variant_id,
+                model_path=model_path,
             )
         from abogen.tts_plugin.worker_client import WorkerEngine
 
@@ -543,7 +560,12 @@ class ModelResidencyManager:
 
     @staticmethod
     def _create_native_engine(
-        engine_id: str, *, device: str = "cpu", language: str = "en-US"
+        engine_id: str,
+        *,
+        device: str = "cpu",
+        language: str = "en-US",
+        variant_id: str = "",
+        model_path: Any = None,
     ) -> Any:
         """Create an in-process plugin for an engine with no Python runtime."""
         import logging
@@ -558,12 +580,17 @@ class ModelResidencyManager:
 
         resolved_model, resolved_path = resolve_model_target(engine_id, None)
         try:
-            local = ensure_local_weights(engine_id, "")
+            local = ensure_local_weights(engine_id, variant_id or "")
         except Exception:
             local = None
         if local:
             resolved_model = local
             resolved_path = Path(local)
+        if model_path is not None and str(model_path).strip():
+            candidate_path = Path(str(model_path)).expanduser()
+            if candidate_path.exists():
+                resolved_path = candidate_path
+                resolved_model = str(candidate_path)
         ctx = HostContext(
             config_dir=Path(tempfile.gettempdir()),
             logger=logging.getLogger(f"abogen.residency.{engine_id}"),
@@ -890,6 +917,14 @@ class ModelResidencyManager:
             reason = self._entry_is_stale(entry)
             if not reason:
                 continue
+            if entry.state == "loading" and entry.load_error is None and entry.active_leases > 0:
+                # A freshly created load reservation can briefly look dead
+                # between engine construction and the worker entering its
+                # loading state. Let the loader publish its real result or
+                # failure before reclaiming the slot as an orphan.
+                since = entry.loading_since or 0.0
+                if since > 0 and (time.monotonic() - since) < 2.0:
+                    continue
             _log.warning(
                 "Dropping stale model reservation %s/%s on %s because %s",
                 entry.engine_id,
@@ -1451,9 +1486,17 @@ class ModelResidencyManager:
         progress_cb: Optional[Callable[..., Any]],
         cancel_event: Any,
     ) -> None:
-        engine = self._engine_factory(
-            entry.engine_id, device=entry.device, language=language
-        )
+        factory_kwargs: Dict[str, Any] = {
+            "device": entry.device,
+            "language": language,
+        }
+        if self._uses_default_engine_factory:
+            # Native/in-process engines resolve their weights during creation,
+            # so hand the exact requested variant instead of re-resolving the
+            # active/default one.
+            factory_kwargs["variant_id"] = entry.variant_id
+            factory_kwargs["model_path"] = model_path
+        engine = self._engine_factory(entry.engine_id, **factory_kwargs)
         entry.engine = engine
         if progress_cb is not None:
             # Optional worker-level progress forwarding.
@@ -1481,23 +1524,35 @@ class ModelResidencyManager:
     ) -> None:
         engine = entry.engine
         stats = getattr(engine, "last_memory_stats", None)
+        unified = _is_mps_device(entry.device)
+        dedicated_gpu = _is_gpu_device(entry.device) and not unified
         measured = 0
         if isinstance(stats, dict):
-            key = "vram_bytes" if _is_gpu_device(entry.device) else "rss_bytes"
+            key = "vram_bytes" if dedicated_gpu else "rss_bytes"
             try:
                 measured = int(stats.get(key) or 0)
             except (TypeError, ValueError):
                 measured = 0
-        if measured <= 0 and _is_gpu_device(entry.device):
-            delta = int(after.gpu_used_bytes) - int(before.gpu_used_bytes)
+        if measured <= 0:
+            if dedicated_gpu:
+                delta = int(after.gpu_used_bytes) - int(before.gpu_used_bytes)
+            else:
+                # CPU workers and unified-memory hosts use system RAM. The
+                # live free-RAM delta also captures native child servers that
+                # do not self-report RSS.
+                delta = int(before.ram_free_bytes) - int(after.ram_free_bytes)
             if delta > 0:
                 measured = delta
         if measured > 0:
             entry.measured_bytes = measured
-            if _is_gpu_device(entry.device):
+            if dedicated_gpu:
                 # Remember the real footprint for this session so repeat loads
-                # do not fall back to the conservative static estimate.
+                # use the measured size instead of the pre-load estimate.
                 self._measured_vram[(entry.engine_id, entry.variant_id)] = int(
+                    measured
+                )
+            else:
+                self._measured_ram[(entry.engine_id, entry.variant_id)] = int(
                     measured
                 )
 
@@ -1583,10 +1638,13 @@ class ModelResidencyManager:
 
         variant = get_variant(variant_id) if variant_id else None
         variant_name = variant[1].name if variant is not None else variant_id
-        estimated = 0
-        if variant is not None:
-            estimated = int(variant[1].required_memory_bytes(device))
         path = Path(str(model_path)) if model_path else Path("")
+        estimated = 0
+        estimate_source = "unknown"
+        if variant is not None:
+            plan = estimate_working_set_bytes(variant[1], device, path)
+            estimated = int(plan.total_bytes)
+            estimate_source = plan.source
 
         while True:
             waited_entry: Optional[LoadedModelEntry] = None
@@ -1609,6 +1667,7 @@ class ModelResidencyManager:
                         requested_timeout = float(timeout)
                         wait_budget = _loading_wait_budget(requested_timeout)
                         deadline = time.monotonic() + max(0.0, wait_budget)
+                        stale_wait_until = 0.0
                         try:
                             while existing.state == "loading" and time.monotonic() < deadline:
                                 if _cancel_requested(cancel_event):
@@ -1616,9 +1675,25 @@ class ModelResidencyManager:
                                 if existing.load_error is not None:
                                     break
                                 if self._entry_is_stale(existing):
-                                    # The loading worker died: prune it now instead of
-                                    # sitting here until the full timeout expires.
+                                    # A dying worker may be unwinding and about to
+                                    # publish its real load error on this same entry.
+                                    # Give that handler a short grace period to record
+                                    # it before pruning the reservation as an orphan.
+                                    if stale_wait_until <= 0.0:
+                                        stale_wait_until = time.monotonic() + 0.5
+                                    if time.monotonic() < stale_wait_until:
+                                        self._condition.wait(timeout=0.05)
+                                        continue
                                     self._prune_stale_entries_locked()
+                                    if (
+                                        self._entries.get(key) is existing
+                                        and existing.state == "loading"
+                                    ):
+                                        # Still inside the loader start/unwind
+                                        # grace window; keep waiting for its real
+                                        # result instead of failing generically.
+                                        self._condition.wait(timeout=0.05)
+                                        continue
                                     break
                                 self._condition.wait(timeout=0.05)
                             if existing.state == "loaded" and existing.engine is not None:
@@ -1651,11 +1726,16 @@ class ModelResidencyManager:
                 else:
                     # No existing entry: reserve a new loading slot atomically
                     # while still holding self._condition.
-                    measured = self._measured_vram.get((engine_id, variant_id))
+                    measured = (
+                        self._measured_vram.get((engine_id, variant_id))
+                        if _is_gpu_device(device) and not _is_mps_device(device)
+                        else self._measured_ram.get((engine_id, variant_id))
+                    )
                     if measured:
-                        # A real measurement from an earlier successful GPU load is
-                        # more accurate than the static manifest estimate.
+                        # A real measurement from an earlier successful load is
+                        # more accurate than the weight-size estimate.
                         estimated = int(measured)
+                        estimate_source = "measured"
                     ready = self._make_room_locked(
                         engine_id=engine_id,
                         variant_id=variant_id,
@@ -1676,6 +1756,7 @@ class ModelResidencyManager:
                         variant_name=variant_name,
                         device=device,
                         estimated_bytes=estimated,
+                        estimate_source=estimate_source,
                         loaded_at=self._clock(),
                         last_used_at=self._clock(),
                         active_leases=1,
@@ -1873,11 +1954,19 @@ class ModelResidencyManager:
                 if _is_gpu_device(entry.device)
                 and (entry.active_leases > 0 or entry.state == "loading")
             ]
-        used_by_abogen = sum(
-            entry.memory_bytes()
-            for entry in entries
-            if _is_gpu_device(entry.device)
-        )
+            used_by_abogen = sum(
+                entry.memory_bytes()
+                for entry in entries
+                if _is_gpu_device(entry.device)
+            )
+        if reading.gpu_available and reading.gpu_total_bytes > 0:
+            # Estimates can be conservative or a model can fail allocation
+            # after its reservation is created. Never show Abogen using more
+            # GPU memory than the device is actually using.
+            live_used = max(
+                0, int(reading.gpu_total_bytes) - int(reading.gpu_free_bytes)
+            )
+            used_by_abogen = min(max(0, used_by_abogen), live_used)
         return {
             "gpu_available": bool(reading.gpu_available),
             "gpu_name": reading.gpu_name,
@@ -1911,10 +2000,10 @@ class ModelResidencyManager:
                 _log.debug("Idle model reaper failed", exc_info=True)
 
     def close(self) -> None:
-        """Stop the reaper and unload every idle model."""
+        """Stop the reaper and release every model, including leased ones."""
         self._closed = True
         self._reaper_stop.set()
-        self.unload_all()
+        self.unload_all(force=True)
         with self._condition:
             self._condition.notify_all()
 
@@ -1982,6 +2071,16 @@ class _ResidencyLease:
                         self._manager._evict_all_idle_except_locked(
                             entry.key if entry is not None else ("", "", "")
                         )
+                        if entry is not None:
+                            current = self._manager._entries.get(entry.key)
+                            if current is entry and entry.active_leases <= 1:
+                                # A request that failed to allocate (for example
+                                # a native server's step graph) may leave a
+                                # partially allocated server behind. Dispose it
+                                # so the retry starts from clean memory.
+                                self._manager._dispose_entry_locked(
+                                    entry, soft_unload=False
+                                )
                         self._manager._flush_cuda_locked()
                         self._manager._invalidate_snapshot()
                 except Exception:

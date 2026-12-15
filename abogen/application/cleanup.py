@@ -57,7 +57,7 @@ def unload_residency_models() -> None:
     except Exception:
         return
     try:
-        get_residency_manager().unload_all()
+        get_residency_manager().unload_all(force=True)
     except Exception:
         pass
 

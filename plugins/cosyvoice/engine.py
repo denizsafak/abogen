@@ -290,16 +290,26 @@ class CosyVoiceEngine(OptionalLocalEngine):
         transcript = str(clone_transcript or "").strip()
         is_v3 = _is_v3_runtime(runtime)
 
-        if instruct and clone_audio:
+        if instruct:
             run = getattr(runtime, "inference_instruct2", None)
             if not callable(run):
                 raise ModelLoadError(
                     "This CosyVoice runtime does not support delivery instructions."
                 )
+            prompt_audio = clone_audio or (
+                str(self._default_prompt_audio())
+                if self._default_prompt_audio() is not None
+                else ""
+            )
+            if not prompt_audio:
+                raise ModelLoadError(
+                    "CosyVoice needs its bundled reference clip to apply a voice direction "
+                    "to a preset voice. Reinstall the model from Models."
+                )
             chunks = run(
                 text,
                 _format_instruct(instruct, is_v3),
-                clone_audio,
+                prompt_audio,
                 stream=False,
             )
         elif clone_audio and transcript:

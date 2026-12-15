@@ -173,6 +173,29 @@ def _preview(store, tmp_path: Path, monkeypatch, *, text: str = "Hello preview",
     return wav, pipeline, path
 
 
+def test_audio_cpp_vulkan_allocation_failure_is_classified_as_oom() -> None:
+    from abogen.tts_plugin.errors import ModelLoadError
+    from abogen.tts_plugin.seeding import is_oom_error
+
+    error = ModelLoadError(
+        'The audio.cpp server rejected the request (500): {"error":{"message":'
+        '"failed to allocate VoxCPM2 MiniCPM step graph","type":"server_error"}}'
+        " last output: ggml_vulkan: Device memory allocation of size 6398288 failed. |"
+        " ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory |"
+        " alloc_tensor_range: failed to allocate Vulkan0 buffer of size 6398288"
+    )
+    assert is_oom_error(error) is True
+
+    from abogen.tts_plugin.errors import OutOfMemoryError
+
+    lowered = OutOfMemoryError(
+        "Not enough GPU memory for Q8_0. Unload other models or switch to CPU.",
+        engine_id="voxcpm",
+        variant_id="voxcpm-2-q8",
+    )
+    assert is_oom_error(lowered) is True
+
+
 # ---------------------------------------------------------------------------
 # variant resolution
 # ---------------------------------------------------------------------------

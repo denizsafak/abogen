@@ -130,12 +130,16 @@ class AppRuntime:
                     get_residency_manager,
                 )
 
-                get_residency_manager().unload_all()
+                get_residency_manager().unload_all(force=True)
             except Exception:
                 pass
             try:
-                from abogen.application.voice_preview import clear_preview_cache
+                from abogen.application.voice_preview import (
+                    clear_preview_cache,
+                    clear_preview_pipelines,
+                )
 
+                clear_preview_pipelines()
                 clear_preview_cache()
             except Exception:
                 pass
@@ -208,6 +212,12 @@ def create_default_runtime(
     )
     ephemeral_reader = EphemeralReaderManager(event_bus)
     progress_store = PlaybackProgressStore(resolved_db.parent / "playback_progress.json")
+    try:
+        from plugins.breeze_tts_2.engine import _cleanup_orphaned_audiocpp_servers
+
+        _cleanup_orphaned_audiocpp_servers()
+    except Exception:
+        pass
 
     return AppRuntime(
         store=store,

@@ -13,6 +13,22 @@ export interface ProviderSettingsModalProps {
 }
 
 /**
+ * Direction parameters belong to each voice (clones and designs save their own
+ * direction; preset voices edit theirs on the voice row), so they never appear
+ * as one model-wide control that would override every voice.
+ */
+const PER_VOICE_DIRECTION_PARAMS = new Set(["instruct", "emo_text"]);
+
+function modelLevelParams(provider: ProviderDescriptor) {
+  return (provider.parameters ?? []).filter((param) => {
+    const id = String(param.id || param.name || "").trim().toLowerCase();
+    if (!id || id === "speed") return false;
+    if (PER_VOICE_DIRECTION_PARAMS.has(id)) return false;
+    return true;
+  });
+}
+
+/**
  * Provider-specific configuration modal launched from a provider's Settings button.
  * Reads and persists per-engine parameters under `provider_params[provider.id]` in
  * the shared settings registry (Supertonic quality steps use `supertonic_total_steps`
@@ -37,9 +53,9 @@ export function ProviderSettingsModal({
         : {};
     const savedForProvider = savedAll[provider.id] ?? {};
     const initialExtra: Record<string, unknown> = {};
-    for (const param of provider.parameters ?? []) {
+    for (const param of modelLevelParams(provider)) {
       const pKey = String(param.id || param.name || "");
-      if (!pKey || pKey === "speed") continue;
+      if (!pKey) continue;
       if (pKey in savedForProvider) {
         initialExtra[pKey] = savedForProvider[pKey];
       } else {
@@ -55,8 +71,15 @@ export function ProviderSettingsModal({
 
   const isSupertonic = provider.id === "supertonic";
   const displayName = formatProviderName(provider);
-  const providerParams = (provider.parameters ?? []).filter((param) => param.id !== "speed");
+  const providerParams = modelLevelParams(provider);
   const isBuiltIn = isSupertonic;
+  const hasPerVoiceDirections =
+    Boolean(provider.supports_voice_direction) ||
+    (provider.parameters ?? []).some((param) =>
+      PER_VOICE_DIRECTION_PARAMS.has(
+        String(param.id || param.name || "").trim().toLowerCase(),
+      ),
+    );
 
   const handleResetDefaults = () => {
     const defaults: Record<string, unknown> = {};
@@ -241,6 +264,13 @@ export function ProviderSettingsModal({
             ) : (
               <p className="text-xs text-[var(--c-ink-3)] border-t border-[var(--c-border)] pt-3">
                 This engine uses the global Speech Speed, Language, and Hardware Acceleration settings.
+              </p>
+            )}
+            {hasPerVoiceDirections && (
+              <p className="border-t border-[var(--c-border)] pt-3 text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+                Voice direction is set per voice. Edit a cloned or designed
+                voice in its studio, or use the voice row menu in Voices to set
+                a preset voice's direction.
               </p>
             )}
           </div>

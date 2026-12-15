@@ -40,12 +40,14 @@ import {
   Input,
   ListRow,
   SegmentedControl,
+  SkeletonRows,
   cn,
   useDialog,
 } from "../ui";
 import { ListSection } from "../ui/primitives";
 import { LanguageSelect } from "./LanguageSelect";
 import { NoPresetVoicesNotice } from "./NoPresetVoicesNotice";
+import { PresetVoiceDirectionModal } from "./PresetVoiceDirectionModal";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import {
   ApiVoiceBadge,
@@ -57,17 +59,19 @@ import {
 import {
   extractAvailableLanguages,
   groupAndFilterVoices,
-  isApiProvider,
   isPlaceholderVoice,
   isVoiceSelected,
   makeVoiceKey,
   providerSupportsCapability,
+  providerSupportsVoiceDirection,
   type EnrichedVoiceItem,
   type KokoroProfileEntry,
 } from "./voiceUtils";
 
 export interface VoiceCatalogProps {
   providers: ProviderDescriptor[];
+  /** True while the first providers request is still pending. */
+  loading?: boolean;
   profiles?: Record<string, KokoroProfileEntry>;
   selectedProviderId?: string;
   selectedVoiceId?: string;
@@ -122,6 +126,7 @@ function stageLabel(isLoading: boolean, stage: string | null): string {
  */
 export function VoiceCatalog({
   providers,
+  loading = false,
   profiles = {},
   selectedProviderId,
   selectedVoiceId,
@@ -144,7 +149,7 @@ export function VoiceCatalog({
   const queryClient = useQueryClient();
   const { confirm, prompt } = useDialog();
   const { success, error: toastError } = useToast();
-  const { values: settingValues } = useSettings();
+  const { values: settingValues, setValue: setSetting } = useSettings();
   const appLanguage = String(settingValues.language || "en-US");
   const {
     playingKey,
@@ -210,6 +215,11 @@ export function VoiceCatalog({
   // Per-provider chosen model for multi-model API providers (the Models
   // dropdown in each group header, using the shared Dropdown component).
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
+  // Preset voice whose individual delivery direction is being edited.
+  const [directionTarget, setDirectionTarget] = useState<{
+    provider: ProviderDescriptor;
+    voice: EnrichedVoiceItem;
+  } | null>(null);
 
   // Saved clones carry the record the replace-sample flow needs; the catalog
   // also manages them in place through the row action menu.
@@ -362,26 +372,51 @@ export function VoiceCatalog({
     return voice.language || appLanguage;
   };
 
-  // Expanding a local engine preloads its weights in the background so the
-  // first preview starts generating instead of loading. Failures stay silent:
-  // warm-up is an optimization, never a visible error.
-  const warmUpProvider = (provider: ProviderDescriptor) => {
-    if (isApiProvider(provider)) return;
-    const variants = provider.variants ?? [];
-    const target =
-      variants.find((variant) => variant.id === provider.active_variant && variant.ready) ??
-      variants.find((variant) => variant.ready) ??
-      variants.find((variant) => variant.installed);
-    if (!target) return;
-    void api
-      .warmupVoiceEngine({ engine_id: provider.id, variant_id: target.id })
-      .catch(() => undefined);
-  };
-
+  // Engines stay unloaded until a preview, design, clone or job actually
+  // runs. Expanding a group or browsing its voices only shows metadata.
   const handleToggleGroup = (provider: ProviderDescriptor, isExpanded: boolean) => {
     const next = !isExpanded;
     setExpandedMap((prev) => ({ ...prev, [provider.id]: next }));
-    if (next) warmUpProvider(provider);
+  };
+
+  const savePresetDirection = async (
+    provider: ProviderDescriptor,
+    voice: EnrichedVoiceItem,
+    value: string,
+  ) => {
+    const raw =
+      settingValues.voice_directions &&
+      typeof settingValues.voice_directions === "object"
+        ? (settingValues.voice_directions as Record<string, Record<string, string>>)
+        : {};
+    const next: Record<string, Record<string, string>> = {};
+    for (const [providerId, entries] of Object.entries(raw)) {
+      if (entries && typeof entries === "object") {
+        next[providerId] = { ...entries };
+      }
+    }
+    next[provider.id] = { ...(next[provider.id] ?? {}) };
+    const clean = value.trim();
+    if (clean) {
+      next[provider.id][voice.id] = clean;
+    } else {
+      delete next[provider.id][voice.id];
+      if (Object.keys(next[provider.id]).length === 0) {
+        delete next[provider.id];
+      }
+    }
+    const ok = await setSetting("voice_directions", next, { notify: false });
+    if (!ok) {
+      toastError("Could not save this voice direction");
+      return;
+    }
+    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    success(
+      clean
+        ? `Saved voice direction for ${voice.display_name || voice.id}.`
+        : `Cleared voice direction for ${voice.display_name || voice.id}.`,
+    );
+    setDirectionTarget(null);
   };
 
   // Saved clones and designed voices belong to one model. Their row menu
@@ -668,7 +703,15 @@ export function VoiceCatalog({
       </div>
 
       {/* Collapsible Provider Sections on Unified Surface Card */}
-      {groups.length === 0 ? (
+      {loading && providers.length === 0 ? (
+        <ListSection>
+          <SkeletonRows
+            rows={4}
+            label="Loading voices..."
+            className="px-4 py-2 sm:px-5"
+          />
+        </ListSection>
+      ) : groups.length === 0 ? (
         <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] py-10 text-center space-y-1.5">
           <p className="text-sm font-medium text-[var(--c-ink)]">No voices match your filters</p>
           <p className="text-xs text-[var(--c-ink-2)]">
@@ -1057,7 +1100,8 @@ export function VoiceCatalog({
                                 </span>
                               )}
                             </div>
-                            {v.id.startsWith("clone:") && v.instruct?.trim() && (
+                            {((v.id.startsWith("clone:") && v.instruct?.trim()) ||
+                              v.instruct?.trim()) && (
                               <span
                                 className="mt-0.5 block truncate text-[11px] text-[var(--c-ink-3)]"
                                 title={v.instruct}
@@ -1182,6 +1226,47 @@ export function VoiceCatalog({
                               </div>
                             )}
 
+                            {!v.isProfile &&
+                              !v.id.startsWith("clone:") &&
+                              !v.id.startsWith("design:") &&
+                              providerSupportsVoiceDirection(group.provider) && (
+                                <div onClick={(e) => e.stopPropagation()}>
+                                  <ActionMenu
+                                    ariaLabel={`Actions for "${v.display_name || v.id}"`}
+                                    triggerClassName="h-7 w-7 rounded-sm"
+                                    items={[
+                                      {
+                                        id: "direction",
+                                        label: v.instruct?.trim()
+                                          ? "Edit voice direction"
+                                          : "Set voice direction",
+                                        icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
+                                        onSelect: () =>
+                                          setDirectionTarget({
+                                            provider: group.provider,
+                                            voice: v,
+                                          }),
+                                      },
+                                      ...(v.instruct?.trim()
+                                        ? [
+                                            {
+                                              id: "clear-direction",
+                                              label: "Clear voice direction",
+                                              icon: <X className="h-3.5 w-3.5" />,
+                                              onSelect: () =>
+                                                void savePresetDirection(
+                                                  group.provider,
+                                                  v,
+                                                  "",
+                                                ),
+                                            },
+                                          ]
+                                        : []),
+                                    ]}
+                                  />
+                                </div>
+                              )}
+
                             {onToggleFavorite && (
                               <button
                                 type="button"
@@ -1216,6 +1301,22 @@ export function VoiceCatalog({
           })}
         </ListSection>
       )}
+
+      <PresetVoiceDirectionModal
+        open={directionTarget !== null}
+        voiceName={directionTarget?.voice.display_name || directionTarget?.voice.id || ""}
+        engineName={directionTarget?.provider.name || ""}
+        initialValue={directionTarget?.voice.instruct ?? ""}
+        onClose={() => setDirectionTarget(null)}
+        onSave={async (value) => {
+          if (!directionTarget) return;
+          await savePresetDirection(
+            directionTarget.provider,
+            directionTarget.voice,
+            value,
+          );
+        }}
+      />
     </div>
   );
 }

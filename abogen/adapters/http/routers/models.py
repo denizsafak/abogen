@@ -159,8 +159,12 @@ def models_unload(
     that are still in use or wedged, which is how a stuck GPU worker gets its
     VRAM back.
     """
+    from abogen.application.cleanup import flush_cuda
     from abogen.application.engines.residency import get_residency_manager
-    from abogen.application.voice_preview import clear_preview_cache
+    from abogen.application.voice_preview import (
+        clear_preview_cache,
+        clear_preview_pipelines,
+    )
 
     manager = get_residency_manager()
     engine_id = (payload.engine_id.strip() if payload is not None else "") or None
@@ -170,7 +174,11 @@ def models_unload(
         unloaded = manager.unload(engine_id, variant_id, force=force)
     else:
         unloaded = manager.unload_all(force=force)
+    # Cached non-resident preview pipelines also own engines/workers; dispose
+    # them so an explicit Unload releases every process holding memory.
+    clear_preview_pipelines()
     clear_preview_cache()
+    flush_cuda()
     status = manager.status()
     status["unloaded"] = unloaded
     status["forced"] = force

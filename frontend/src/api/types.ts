@@ -325,6 +325,8 @@ export interface ProviderDescriptor {
     internet?: boolean | null;
   };
   parameters: ProviderParameterSchema[];
+  /** True when the local engine takes a per-voice direction prompt. */
+  supports_voice_direction?: boolean;
   models?: ProviderModelItem[];
   default_model?: string;
   voices: VoiceCatalogItem[];

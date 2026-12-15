@@ -59,6 +59,7 @@ from abogen.domain.designed_voices import (
     serialize_designed_voice,
 )
 from abogen.domain.voice_catalog import build_voice_catalog
+from abogen.domain.voice_direction import filter_provider_direction_params
 from abogen.speaker_configs import delete_config, list_configs, load_configs, save_configs
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
@@ -324,7 +325,7 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
         if variant_path is not None:
             effective_model = str(variant_path)
     provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
-    merged_extra = dict(provider_extra or {})
+    merged_extra = filter_provider_direction_params(provider_id_clean, provider_extra)
     if payload.instruct and payload.instruct.strip():
         merged_extra["instruct"] = payload.instruct.strip()
     try:
@@ -573,7 +574,9 @@ async def preview_draft_cloned_voice(
 
     all_provider_params = settings.get("provider_params") if isinstance(settings.get("provider_params"), dict) else {}
     provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
-    merged_extra: Dict[str, Any] = dict(provider_extra or {})
+    merged_extra: Dict[str, Any] = filter_provider_direction_params(
+        provider_id_clean, provider_extra
+    )
 
     tmp_wav_path: Optional[Path] = None
     try:

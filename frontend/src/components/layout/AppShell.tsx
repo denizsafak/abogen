@@ -69,12 +69,32 @@ function readStoredCollapsed(): boolean {
 
 /** Compact byte label shared by the sidebar memory readout. */
 function formatMemoryBytes(bytes: number): string {
-  if (!bytes) return "0 MB";
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
   if (bytes >= 1024 ** 3) {
     const value = bytes / 1024 ** 3;
     return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
   }
   return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/** Fall back through reported, measured and estimated model memory. */
+function modelMemoryBytes(model: {
+  memory_bytes?: number;
+  measured_bytes?: number;
+  estimated_bytes?: number;
+}): number {
+  return (
+    model.memory_bytes ||
+    model.measured_bytes ||
+    model.estimated_bytes ||
+    0
+  );
+}
+
+/** Clamp a usage ratio to [0, 1] so progress bars never overflow. */
+function usageRatio(used: number, total: number): number {
+  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) return 0;
+  return Math.max(0, Math.min(1, used / total));
 }
 
 const NAV_ITEMS = [
@@ -453,52 +473,96 @@ export function AppShell({
       {!collapsed && loadedCount > 0 && memoryData && (
         <section
           aria-label="Loaded models"
-          className="mx-2 mb-1.5 space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-2.5"
+          className="mx-2 mb-2 overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]"
         >
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-[10.5px] font-medium text-[var(--c-ink-2)]">
-              <MemoryStick
-                className="h-3 w-3 shrink-0 text-[var(--c-ink-3)]"
-                aria-hidden="true"
+          <div className="flex items-start gap-2.5 px-3 pt-3">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)] text-[var(--c-ink-2)]">
+              <MemoryStick className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                  {memoryData.gpu_available ? "GPU memory" : "Memory"}
+                </span>
+                <span className="shrink-0 text-[10.5px] font-medium tabular-nums text-[var(--c-ink-2)]">
+                  {memoryData.gpu_available
+                    ? `${formatMemoryBytes(memoryData.gpu_used_by_abogen_bytes)} / ${formatMemoryBytes(memoryData.gpu_total_bytes)}`
+                    : `${formatMemoryBytes(memoryData.ram_free_bytes)} free`}
+                </span>
+              </div>
+              <ProgressBar
+                className="h-1"
+                value={
+                  memoryData.gpu_available
+                    ? usageRatio(
+                        memoryData.gpu_used_by_abogen_bytes,
+                        memoryData.gpu_total_bytes,
+                      )
+                    : usageRatio(
+                        memoryData.ram_used_bytes,
+                        memoryData.ram_total_bytes,
+                      )
+                }
               />
-              {memoryData.gpu_available ? "GPU memory" : "Memory"}
-            </span>
-            <span className="shrink-0 text-[10px] tabular-nums text-[var(--c-ink-3)]">
-              {memoryData.gpu_available
-                ? `${formatMemoryBytes(memoryData.gpu_used_by_abogen_bytes)} / ${formatMemoryBytes(memoryData.gpu_total_bytes)}`
-                : `${formatMemoryBytes(memoryData.ram_free_bytes)} free`}
-            </span>
+              <div className="flex items-center justify-between gap-2 text-[10px] tabular-nums text-[var(--c-ink-3)]">
+                <span className="truncate">
+                  {memoryData.gpu_available
+                    ? `${formatMemoryBytes(memoryData.gpu_used_by_abogen_bytes)} used by Abogen`
+                    : `${formatMemoryBytes(memoryData.ram_used_bytes)} used`}
+                </span>
+                <span className="shrink-0">
+                  {memoryData.gpu_available
+                    ? `${formatMemoryBytes(memoryData.gpu_free_bytes)} free`
+                    : `${formatMemoryBytes(memoryData.ram_free_bytes)} free`}
+                </span>
+              </div>
+            </div>
           </div>
-          <ProgressBar
-            className="h-0.5"
-            value={
-              memoryData.gpu_available
-                ? memoryData.gpu_total_bytes > 0
-                  ? memoryData.gpu_used_by_abogen_bytes / memoryData.gpu_total_bytes
-                  : 0
-                : memoryData.ram_total_bytes > 0
-                  ? memoryData.ram_used_bytes / memoryData.ram_total_bytes
-                  : 0
-            }
-          />
-          <ul className="space-y-1">
+          <ul className="mt-2.5 space-y-0.5 border-t border-[var(--c-border)] p-1.5">
             {loadedModels.map((model) => {
               const key = `${model.engine_id}:${model.variant_id}:${model.device || "gpu"}`;
               const isCpu = String(model.device || "").toLowerCase().startsWith("cpu");
               const label = isCpu ? `${model.variant_name} (CPU)` : model.variant_name;
+              const loading = model.state === "loading";
               return (
-                <li key={key} className="flex items-center justify-between gap-2">
-                  <span
-                    className="min-w-0 truncate text-[11px] text-[var(--c-ink-2)]"
-                    title={label}
-                  >
-                    {label}
+                <li
+                  key={key}
+                  className="flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--c-hover)]"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-[var(--c-elevated)] text-[var(--c-ink-3)]">
+                    {isCpu ? (
+                      <Cpu className="h-3 w-3" aria-hidden="true" />
+                    ) : (
+                      <MemoryStick className="h-3 w-3" aria-hidden="true" />
+                    )}
                   </span>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="truncate text-[11px] font-medium leading-4 text-[var(--c-ink)]"
+                      title={label}
+                    >
+                      {model.variant_name}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[10px] tabular-nums leading-4 text-[var(--c-ink-3)]">
+                      <span>{isCpu ? "CPU" : "GPU"}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {formatMemoryBytes(modelMemoryBytes(model))}
+                      </span>
+                      {loading && (
+                        <span className="text-[var(--c-accent)]">Loading</span>
+                      )}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={() => void handleSidebarUnload(model)}
-                    disabled={unloadingMemoryKey === `${model.engine_id}:${model.variant_id}`}
-                    className="shrink-0 cursor-pointer rounded-xs px-1 text-[10px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
+                    disabled={
+                      unloadingMemoryKey === `${model.engine_id}:${model.variant_id}`
+                    }
+                    aria-label={`Unload ${label}`}
+                    title={`Unload ${label}`}
+                    className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-[10px] font-medium text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-active)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     Unload
                   </button>

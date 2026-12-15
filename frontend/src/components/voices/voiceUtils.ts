@@ -120,6 +120,27 @@ export function providerSupportsCapability(
 }
 
 /**
+ * True when a local engine accepts a per-voice delivery direction prompt.
+ * The backend flag is authoritative; variant/manifest data is the fallback.
+ */
+export function providerSupportsVoiceDirection(
+  provider?: ProviderDescriptor | null,
+): boolean {
+  if (!provider || isApiProvider(provider)) return false;
+  if (provider.supports_voice_direction) return true;
+  if (
+    (provider.variants ?? []).some(
+      (variant) => variant.supports_clone_direction === true,
+    )
+  ) {
+    return true;
+  }
+  return new Set(["breeze_tts_2", "cosyvoice", "index_tts", "voxcpm", "qwen3_tts"]).has(
+    provider.id,
+  );
+}
+
+/**
  * Normalize provider display labels into calm human-readable names.
  */
 export function formatProviderName(provider: ProviderDescriptor): string {
