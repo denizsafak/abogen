@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request, Response
 
+from abogen.adapters.http.deps import get_runtime, no_store_headers
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import SettingsPatchRequest
 from abogen.domain.settings_core import SETTINGS_CATEGORIES, SETTINGS_SECTIONS
@@ -18,13 +19,9 @@ from abogen.domain.settings_core import integration_defaults
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
-
-
 @router.get("")
 def get_settings(request: Request) -> dict:
-    return {"settings": _get_runtime(request).settings_service.get_public_all()}
+    return {"settings": get_runtime(request).settings_service.get_public_all()}
 
 
 def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -> None:
@@ -58,7 +55,7 @@ def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -
 
 @router.patch("")
 def patch_settings(payload: SettingsPatchRequest, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     svc = runtime.settings_service
     values = dict(payload.values or {})
     _assert_settings_paths_jailed(runtime, values)
@@ -81,7 +78,7 @@ def patch_settings(payload: SettingsPatchRequest, request: Request) -> dict:
 
 @router.post("/reset")
 def reset_settings(request: Request) -> dict:
-    svc = _get_runtime(request).settings_service
+    svc = get_runtime(request).settings_service
     svc.reset()
     return {"settings": svc.get_public_all()}
 
@@ -91,7 +88,7 @@ def get_settings_schema(
     request: Request,
     scope: Optional[str] = Query(default=None),
 ) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     effective_scope = scope or ("desktop" if runtime.host_mode == "desktop" else "server")
     # Integration settings live outside the main registry as one nested
     # object; include their defaults so the UI can offer the same
@@ -107,7 +104,7 @@ def get_settings_schema(
 @router.get("/export")
 def export_settings(request: Request) -> Response:
     """Export all settings, voice mixes, cast presets, and pronunciations (excluding secrets)."""
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     payload = export_settings_backup(runtime.settings_service)
     data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
     return Response(
@@ -115,7 +112,7 @@ def export_settings(request: Request) -> Response:
         media_type="application/json",
         headers={
             "Content-Disposition": 'attachment; filename="abogen-settings-backup.json"',
-            "Cache-Control": "no-store",
+            **no_store_headers(),
         },
     )
 
@@ -126,7 +123,7 @@ def import_settings(
     payload: Dict[str, Any] = Body(...),
 ) -> dict:
     """Validate and atomically import a settings backup JSON payload."""
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if isinstance(payload, dict):
         candidate_settings = payload.get("settings")
         if not isinstance(candidate_settings, dict):

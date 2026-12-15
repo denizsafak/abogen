@@ -17,6 +17,12 @@ import numpy as np
 
 from abogen.tts_plugin.errors import ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine
+from abogen.tts_plugin.utils import (
+    find_gguf_weight,
+    raise_model_load_error,
+    require_runtime_available,
+    resolve_gguf_model_path,
+)
 from plugins.breeze_tts_2.engine import (
     AudioCppServerRuntime,
     _as_float,
@@ -77,31 +83,11 @@ def _bounded_max_len(value: Any) -> int:
 
 def _find_gguf_file(model_path: Path) -> Path:
     """Return the VoxCPM 2 GGUF file inside ``model_path`` (file or folder)."""
-    path = Path(model_path).expanduser()
-    if path.is_file():
-        if path.suffix.lower() != ".gguf":
-            raise ModelNotFoundError(
-                f"VoxCPM 2 expects a .gguf weight file, got: {path.name}"
-            )
-        return path
-    if not path.is_dir():
-        raise ModelNotFoundError(
-            f"VoxCPM 2 weights were not found: {path}. Install the model from Models."
-        )
-    candidates = [item for item in path.rglob("*.gguf") if item.is_file()]
-    if not candidates:
-        raise ModelNotFoundError(
-            f"No .gguf weights were found in {path}. Install the model from Models."
-        )
-
-    def _rank(item: Path) -> Tuple[int, str]:
-        name = item.name.lower()
-        for index, preferred in enumerate(VOXCPM_GGUF_PREFERENCES):
-            if name == preferred:
-                return index, name
-        return len(VOXCPM_GGUF_PREFERENCES), name
-
-    return sorted(candidates, key=_rank)[0]
+    return find_gguf_weight(
+        model_path,
+        VOXCPM_GGUF_PREFERENCES,
+        label="VoxCPM 2",
+    )
 
 
 def _materialize_voxcpm_gguf(model_path: Path) -> Path:
@@ -230,20 +216,11 @@ class VoxCPMAudioCppRuntime(AudioCppServerRuntime):
 
 def _resolve_model_path(model_id: str, model_path: Optional[Path]) -> Path:
     """Return a local GGUF file or weights folder for the runtime."""
-    if model_path is not None:
-        candidate = Path(model_path).expanduser()
-        if candidate.exists():
-            return candidate
-        raise ModelNotFoundError(
-            f"VoxCPM 2 weights were not found: {candidate}. Install the model from Models."
-        )
-    target = (model_id or VOXCPM_DEFAULT_MODEL).partition("::")[0].strip()
-    candidate = Path(target).expanduser()
-    if candidate.exists():
-        return candidate
-    raise ModelNotFoundError(
-        "VoxCPM 2 weights are not installed. Install a GGUF variant from "
-        "Models before selecting this engine."
+    return resolve_gguf_model_path(
+        model_id,
+        model_path,
+        default_model=VOXCPM_DEFAULT_MODEL,
+        label="VoxCPM 2",
     )
 
 
@@ -252,11 +229,11 @@ def _default_runtime_factory(
     model_path: Optional[Path] = None,
     device: str = "cpu",
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "The VoxCPM 2 audio.cpp runtime is not installed. Install it from "
-            "Models in the sidebar."
-        )
+    require_runtime_available(
+        is_available(),
+        "The VoxCPM 2 audio.cpp runtime is not installed. Install it from "
+        "Models in the sidebar.",
+    )
     try:
         source = _resolve_model_path(model_id, model_path)
         gguf_path = _materialize_voxcpm_gguf(source)
@@ -264,7 +241,7 @@ def _default_runtime_factory(
     except (ModelNotFoundError, ModelLoadError):
         raise
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load the VoxCPM 2 runtime: {exc}") from exc
+        raise_model_load_error("the VoxCPM 2 runtime", exc)
 
 
 class VoxCPMEngine(OptionalLocalEngine):

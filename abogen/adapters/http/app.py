@@ -30,6 +30,7 @@ from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.security import AbogenSecurityMiddleware, SecurityConfig
 from abogen.adapters.http.sse import router as sse_router
 from abogen.constants import VERSION
+from abogen.domain.path_utils import is_path_within
 
 DEFAULT_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -209,6 +210,7 @@ def create_api_app(
     app.include_router(sse_router)
 
     resolved_static = Path(static_dir) if static_dir is not None else DEFAULT_STATIC_DIR
+    resolved_static_root = resolved_static.resolve()
     index_file = resolved_static / "index.html"
 
     if index_file.exists():
@@ -224,7 +226,7 @@ def create_api_app(
             if (
                 full_path
                 and candidate.is_file()
-                and candidate.is_relative_to(resolved_static.resolve())
+                and is_path_within(candidate, resolved_static_root)
             ):
                 return FileResponse(candidate)
             return FileResponse(index_file)

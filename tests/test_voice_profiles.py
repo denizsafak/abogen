@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abogen.domain.enums import Language
-from abogen.voice_profiles import resolve_profile_language
+from abogen.domain.voice_profiles import resolve_profile_language
 
 
 class TestResolveProfileLanguage:
@@ -31,11 +31,11 @@ class TestReorderProfiles:
     def test_reorder_writes_key_order_into_file(self, tmp_path, monkeypatch) -> None:
         import json
 
-        from abogen.voice_profiles import load_profiles, reorder_profiles, save_profiles
+        from abogen.domain.voice_profiles import load_profiles, reorder_profiles, save_profiles
 
         path = tmp_path / "voice_profiles.json"
         monkeypatch.setattr(
-            "abogen.voice_profiles._get_profiles_path", lambda: str(path)
+            "abogen.domain.voice_profiles._get_profiles_path", lambda: str(path)
         )
         save_profiles({"a": {"v": 1}, "b": {"v": 2}, "c": {"v": 3}})
 
@@ -49,11 +49,11 @@ class TestReorderProfiles:
     def test_reorder_ignores_unknown_and_duplicate_names(
         self, tmp_path, monkeypatch
     ) -> None:
-        from abogen.voice_profiles import reorder_profiles, save_profiles
+        from abogen.domain.voice_profiles import reorder_profiles, save_profiles
 
         path = tmp_path / "voice_profiles.json"
         monkeypatch.setattr(
-            "abogen.voice_profiles._get_profiles_path", lambda: str(path)
+            "abogen.domain.voice_profiles._get_profiles_path", lambda: str(path)
         )
         save_profiles({"a": {"v": 1}, "b": {"v": 2}})
 
@@ -71,11 +71,11 @@ class TestPyQtAndWebMixInteroperability:
         from abogen.adapters.http.app import create_api_app
         from abogen.adapters.http.runtime import create_default_runtime
         from abogen.application.settings_service import SettingsService
-        from abogen.voice_profiles import load_profiles, save_profiles
+        from abogen.domain.voice_profiles import load_profiles, save_profiles
 
         profiles_path = tmp_path / "voice_profiles.json"
         monkeypatch.setattr(
-            "abogen.voice_profiles._get_profiles_path", lambda: str(profiles_path)
+            "abogen.domain.voice_profiles._get_profiles_path", lambda: str(profiles_path)
         )
         # PyQt writes a mix with a legacy Kokoro language code ("e" = Spanish).
         save_profiles({"PyQtMix": {"language": "e", "voices": [["af_heart", 0.7], ["af_bella", 0.3]]}})

@@ -8,9 +8,13 @@ from typing import Any, Callable, Optional, Tuple
 import numpy as np
 
 from abogen.domain.model_paths import resolve_hf_home
-from abogen.tts_plugin.errors import ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+)
 
 KITTEN_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="Bella", name="Bella", tags=("en", "female")),
@@ -34,7 +38,7 @@ def is_available() -> bool:
     wheel is a 2 KB stub with no usable ONNX runtime, so silently accepting it
     only produced a confusing failure during synthesis.
     """
-    return is_package_installed("kittenml")
+    return packages_installed(is_package_installed, "kittenml")
 
 
 def _default_runtime_factory(
@@ -42,10 +46,10 @@ def _default_runtime_factory(
     cache_dir: Path,
     model_path: Optional[Path] = None,
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "KittenTTS runtime is not installed. Install it from Settings > Providers & Models."
-        )
+    require_runtime_available(
+        is_available(),
+        "KittenTTS runtime is not installed. Install it from Settings > Providers & Models.",
+    )
     try:
         from kittenml import KittenTTS  # type: ignore[import-not-found]
 
@@ -53,7 +57,7 @@ def _default_runtime_factory(
         target = str(model_path) if model_path is not None else model_id
         return KittenTTS(target, cache_dir=str(cache_dir))
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load KittenTTS '{model_id}': {exc}") from exc
+        raise_model_load_error("KittenTTS", exc, target=model_id)
 
 
 class KittenTTSEngine(OptionalLocalEngine):

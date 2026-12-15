@@ -46,7 +46,7 @@ def _default_settings_dir() -> Path:
 
 def _default_uploads_and_outputs() -> tuple[Path, Path]:
     uploads_override = os.environ.get("ABOGEN_UPLOAD_ROOT")
-    outputs_override = os.environ.get("ABOGEN_OUTPUT_ROOT")
+    outputs_override = os.environ.get("ABOGEN_OUTPUT_DIR")
     uploads = (
         Path(uploads_override).expanduser().resolve()
         if uploads_override
@@ -143,7 +143,30 @@ class AppRuntime:
                 clear_preview_cache()
             except Exception:
                 pass
-            self.job_manager.shutdown()
+            try:
+                from abogen.application.voice_design_service import clear_take_cache
+
+                clear_take_cache()
+            except Exception:
+                pass
+            try:
+                self.activity.cleanup()
+            except Exception:
+                pass
+            try:
+                self.draft_service.cleanup()
+            except Exception:
+                pass
+            try:
+                self.job_manager.shutdown()
+            except Exception:
+                pass
+            try:
+                from abogen.adapters.http.security import cleanup_ephemeral_upload_dir
+
+                cleanup_ephemeral_upload_dir()
+            except Exception:
+                pass
         finally:
             self.store.close()
 
@@ -165,6 +188,12 @@ def create_default_runtime(
     shutdown_callback: Optional[Callable[[], None]] = None,
 ) -> AppRuntime:
     """Build a wired :class:`AppRuntime` with a dynamic folder-based library."""
+    try:
+        from abogen.adapters.http.security import sweep_stale_ephemeral_upload_dirs
+
+        sweep_stale_ephemeral_upload_dirs()
+    except Exception:
+        pass
     settings_dir = _default_settings_dir()
     resolved_db = Path(db_path) if db_path is not None else (settings_dir / "abogen.db")
 

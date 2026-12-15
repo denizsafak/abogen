@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from abogen.chunking import chunk_text
+from abogen.domain.chunking import chunk_text
 from abogen.domain.voice_resolution import chunk_voice_spec
 from abogen.domain.chunk_utils import group_chunks_by_chapter
 

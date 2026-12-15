@@ -177,12 +177,16 @@ def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
         if ev_type == "job.log":
             lvl = str(data.get("level") or "info").lower()
             msg = str(data.get("message") or "")
+            # Job logs can carry book text previews (title intro, chunk
+            # previews). Keep them on the console, never in the persistent
+            # file log.
+            console_only = {"abogen_console_only": True}
             if lvl == "error":
-                _runtime_log.error("Job [%s] %s", short_id, msg)
+                _runtime_log.error("Job [%s] %s", short_id, msg, extra=console_only)
             elif lvl == "warning":
-                _runtime_log.warning("Job [%s] %s", short_id, msg)
+                _runtime_log.warning("Job [%s] %s", short_id, msg, extra=console_only)
             else:
-                _runtime_log.debug("Job [%s] %s", short_id, msg)
+                _runtime_log.debug("Job [%s] %s", short_id, msg, extra=console_only)
             return
 
         if ev_type == "job.progress":

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from abogen.voice_formulas import get_new_voice
+from abogen.domain.voice_formulas import get_new_voice
 
 
 class VoiceCache:

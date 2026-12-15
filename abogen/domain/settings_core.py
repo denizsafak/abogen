@@ -7,11 +7,13 @@ Both Web UI and Desktop GUI must reference this registry.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import re
+import threading
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, Tuple
 
 from abogen.constants import (
     LANGUAGE_LABELS,
@@ -20,7 +22,7 @@ from abogen.constants import (
     SUPPORTED_SOUND_FORMATS,
 )
 from abogen.tts_plugin.utils import get_default_voice
-from abogen.normalization_settings import (
+from abogen.domain.normalization.normalization_settings import (
     DEFAULT_LLM_PROMPT,
     environment_llm_defaults,
 )
@@ -1199,7 +1201,7 @@ def is_setting_visible(key: str, values_by_key: Mapping[str, Any]) -> bool:
 
 
 def has_output_override() -> bool:
-    return bool(os.environ.get("ABOGEN_OUTPUT_DIR") or os.environ.get("ABOGEN_OUTPUT_ROOT"))
+    return bool(os.environ.get("ABOGEN_OUTPUT_DIR"))
 
 
 # ── Defaults ─────────────────────────────────────────────────────────
@@ -1256,15 +1258,75 @@ def settings_schema(*, scope: Optional[str] = None) -> list[Dict[str, Any]]:
     return entries
 
 
+_SETTINGS_CACHE_LOCK = threading.RLock()
+_SETTINGS_CACHE: Optional[Tuple[Tuple[Any, ...], Dict[str, Any]]] = None
+
+
+def clear_settings_cache() -> None:
+    """Drop the normalized settings cache (after a config save or test reset)."""
+    global _SETTINGS_CACHE
+    with _SETTINGS_CACHE_LOCK:
+        _SETTINGS_CACHE = None
+
+
+def _settings_cache_key() -> Tuple[Any, ...]:
+    from abogen.utils import get_user_config_path
+
+    path = get_user_config_path()
+    try:
+        info = os.stat(path)
+        file_key: Tuple[Any, ...] = (
+            path,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+            info.st_size,
+            info.st_ino,
+        )
+    except OSError:
+        file_key = (path, None)
+    env_key = tuple(
+        sorted(
+            (
+                key,
+                os.environ.get(key, ""),
+            )
+            for key in (
+                "ABOGEN_OUTPUT_DIR",
+                "ABOGEN_LLM_BASE_URL",
+                "ABOGEN_LLM_API_KEY",
+                "ABOGEN_LLM_MODEL",
+                "ABOGEN_LLM_TIMEOUT",
+                "ABOGEN_LLM_PROMPT",
+                "ABOGEN_LLM_CONTEXT_MODE",
+            )
+        )
+    )
+    return (file_key, env_key)
+
+
 def load_settings() -> Dict[str, Any]:
-    """Load and normalize settings from config file."""
+    """Load and normalize settings from config file.
+
+    The normalized result is cached by config file revision and relevant
+    environment overrides, so hot paths such as per-sentence variant selection
+    do not re-read and re-normalize every setting each time.
+    """
+    global _SETTINGS_CACHE
+    key = _settings_cache_key()
+    with _SETTINGS_CACHE_LOCK:
+        cached = _SETTINGS_CACHE
+        if cached is not None and cached[0] == key:
+            return copy.deepcopy(cached[1])
     from abogen.utils import load_config
+
     defaults = settings_defaults()
     cfg = load_config() or {}
     settings: Dict[str, Any] = {}
-    for key, default in defaults.items():
-        raw_value = cfg.get(key, default)
-        settings[key] = normalize_setting_value(key, raw_value, defaults)
+    for key_name, default in defaults.items():
+        raw_value = cfg.get(key_name, default)
+        settings[key_name] = normalize_setting_value(key_name, raw_value, defaults)
+    with _SETTINGS_CACHE_LOCK:
+        _SETTINGS_CACHE = (key, copy.deepcopy(settings))
     return settings
 
 

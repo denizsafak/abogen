@@ -212,12 +212,138 @@ class ExportService:
         
         if log_callback:
             log_callback("Embedded metadata and chapters into M4B output", "info")
-        
-        if has_cover:
-            self._write_m4b_freeform_tags(audio_path, metadata, log_callback)
 
-        # Apply chapters via Mutagen for better compatibility
-        self._apply_m4b_chapters_mutagen(audio_path, chapters, log_callback)
+        # Cover exports cannot use use_metadata_tags, so freeform tags and any
+        # writable chapter atoms are applied in one mutagen open/save pass
+        # instead of two full-file rewrites. Without custom tags and with the
+        # usual read-only mutagen chapter API, no rewrite happens at all.
+        self._finalize_m4b_mutagen(
+            audio_path,
+            metadata,
+            chapters,
+            write_freeform=has_cover,
+            log_callback=log_callback,
+        )
+
+    def _finalize_m4b_mutagen(
+        self,
+        audio_path: Path,
+        metadata: Dict[str, Any],
+        chapters: List[Dict[str, Any]],
+        *,
+        write_freeform: bool,
+        log_callback: Optional[callable] = None,
+    ) -> None:
+        custom: Dict[str, str] = {}
+        if write_freeform:
+            for key, value in (metadata or {}).items():
+                if value in (None, ""):
+                    continue
+                key_str = str(key).strip()
+                if key_str:
+                    custom[key_str] = str(value)
+
+        chapter_list = [entry for entry in (chapters or []) if isinstance(entry, Mapping)]
+        if not custom and not chapter_list:
+            return
+
+        try:
+            from mutagen.mp4 import MP4
+        except ImportError:
+            if log_callback:
+                log_callback(
+                    "Unable to write custom M4B tags because mutagen is not installed.",
+                    "warning",
+                )
+                if chapter_list:
+                    log_callback(
+                        "Unable to write MP4 chapter atoms because mutagen is not installed.",
+                        "warning",
+                    )
+            return
+
+        # Probe the optional writable chapter API once. Current mutagen
+        # releases expose no MP4Chapter; ffmpeg already wrote the chapter
+        # atoms, so no extra full-file save is needed just to log that.
+        chapter_cls = None
+        try:
+            from mutagen.mp4 import MP4Chapter as chapter_cls  # type: ignore[attr-defined]
+        except ImportError:
+            chapter_cls = None
+        if chapter_list and chapter_cls is None:
+            if log_callback:
+                try:
+                    import mutagen  # noqa: F401
+                except ImportError:
+                    log_callback(
+                        "Unable to write MP4 chapter atoms because mutagen is not installed.",
+                        "warning",
+                    )
+                else:
+                    log_callback(
+                        "Skipping the mutagen chapter pass: installed mutagen "
+                        f"({getattr(mutagen, 'version_string', 'unknown')}) exposes no "
+                        "writable MP4 chapter API. Chapters were already written by "
+                        "ffmpeg, so the output is fully chaptered.",
+                        "debug",
+                    )
+
+        if not custom and chapter_cls is None:
+            return
+
+        mp4 = None
+        try:
+            mp4 = MP4(str(audio_path))
+        except Exception as exc:
+            if log_callback:
+                log_callback(f"Failed to open m4b for metadata embedding: {exc}", "warning")
+            return
+
+        changed = False
+        if custom:
+            try:
+                from mutagen.mp4 import AtomDataType, MP4FreeForm
+
+                if mp4.tags is None:
+                    mp4.add_tags()
+                for key_str, value in custom.items():
+                    mp4.tags[f"----:com.apple.iTunes:{key_str}"] = [
+                        MP4FreeForm(value.encode("utf-8"), dataformat=AtomDataType.UTF8)
+                    ]
+                changed = True
+            except Exception as exc:
+                if log_callback:
+                    log_callback(
+                        f"Failed to write custom M4B tags: {exc}", "warning"
+                    )
+
+        chapters_applied = 0
+        if chapter_list and chapter_cls is not None:
+            try:
+                from abogen.domain.audio_helpers import build_m4b_chapter_atoms
+
+                chapter_objects = build_m4b_chapter_atoms(chapter_list, chapter_cls)
+                if chapter_objects:
+                    mp4.chapters = chapter_objects
+                    changed = True
+                    chapters_applied = len(chapter_objects)
+            except Exception as exc:
+                if log_callback:
+                    log_callback(
+                        f"Failed to persist MP4 chapter atoms: {exc}", "warning"
+                    )
+
+        if changed:
+            try:
+                mp4.save()
+                if chapters_applied and log_callback:
+                    log_callback(
+                        f"Applied {chapters_applied} chapter markers via mutagen",
+                        "info",
+                    )
+            except Exception as exc:
+                if log_callback:
+                    log_callback(f"Failed to persist M4B metadata: {exc}", "warning")
 
     def _write_m4b_freeform_tags(
         self,
@@ -267,89 +393,15 @@ class ExportService:
         chapters: List[Dict[str, Any]],
         log_callback: Optional[callable] = None,
     ) -> bool:
-        """Apply chapter atoms using Mutagen."""
-        if not chapters:
-            return False
-        
-        try:
-            from fractions import Fraction
-            from mutagen.mp4 import MP4, MP4Chapter
-        except ImportError:
-            # Distinguish a genuinely missing mutagen from a present mutagen
-            # that simply lacks a writable MP4 chapter API. The latter is the
-            # expected case: current mutagen releases (>=1.47) only expose a
-            # read-only Chapter/MP4Chapters API and have no MP4Chapter symbol,
-            # so this import can never succeed. That is not a real error -
-            # ffmpeg has already written the chpl/chap chapter atoms (and a
-            # timed-text chapter track) earlier in embed_m4b_metadata, so the
-            # output is fully chaptered either way.
-            try:
-                import mutagen  # noqa: F401
-            except ImportError:
-                if log_callback:
-                    log_callback(
-                        "Unable to write MP4 chapter atoms because mutagen is not installed.",
-                        "warning",
-                    )
-            else:
-                if log_callback:
-                    log_callback(
-                        "Skipping the mutagen chapter pass: installed mutagen "
-                        f"({getattr(mutagen, 'version_string', 'unknown')}) exposes no "
-                        "writable MP4 chapter API. Chapters were already written by "
-                        "ffmpeg, so the output is fully chaptered.",
-                        "debug",
-                    )
-            return False
-        
-        try:
-            mp4 = MP4(str(audio_path))
-        except Exception as exc:
-            if log_callback:
-                log_callback(f"Failed to open m4b for chapter embedding: {exc}", "warning")
-            return False
-        
-        chapter_objects = []
-        for index, entry in enumerate(sorted(chapters, key=lambda item: float(item.get("start") or 0.0))):
-            start_raw = entry.get("start")
-            if start_raw is None:
-                continue
-            try:
-                start_seconds = max(0.0, float(start_raw))
-            except (TypeError, ValueError):
-                continue
-            
-            title_value = entry.get("title")
-            title_text = str(title_value) if title_value else f"Chapter {index + 1}"
-            
-            start_fraction = Fraction(int(round(start_seconds * 1000)), 1000)
-            chapter_atom = MP4Chapter(start_fraction, title_text)
-            
-            end_raw = entry.get("end")
-            if end_raw is not None:
-                try:
-                    end_seconds = float(end_raw)
-                except (TypeError, ValueError):
-                    end_seconds = None
-                if end_seconds is not None and end_seconds > start_seconds:
-                    chapter_atom.end = Fraction(int(round(end_seconds * 1000)), 1000)
-            
-            chapter_objects.append(chapter_atom)
-        
-        if not chapter_objects:
-            return False
-        
-        try:
-            mp4.chapters = chapter_objects
-            mp4.save()
-        except Exception as exc:
-            if log_callback:
-                log_callback(f"Failed to persist MP4 chapter atoms: {exc}", "warning")
-            return False
-        
-        if log_callback:
-            log_callback(f"Applied {len(chapter_objects)} chapter markers via mutagen", "info")
-        return True
+        """Apply chapter atoms using the shared domain helper."""
+        from abogen.domain.audio_helpers import apply_m4b_chapters_with_mutagen
+
+        callback = log_callback or (lambda _message, _level: None)
+        return apply_m4b_chapters_with_mutagen(
+            audio_path,
+            chapters,
+            log_callback=callback,
+        )
     
     # ----------------------------------------------------------------------
     # EPUB3 Export

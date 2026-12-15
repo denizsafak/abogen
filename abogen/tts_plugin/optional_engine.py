@@ -29,6 +29,7 @@ from abogen.tts_plugin.capabilities import VoiceLister
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
+from abogen.tts_plugin.offload import empty_torch_cuda_cache
 from abogen.tts_plugin.speed import SpeedRange, apply_tempo, split_speed
 from abogen.tts_plugin.types import (
     AudioFormat,
@@ -59,17 +60,45 @@ def _voice_kind(voice_key: str) -> str:
     return "preset"
 
 
-def _empty_torch_cuda_cache() -> None:
-    """Drop the CUDA cache without importing torch into the main process."""
-    torch = sys.modules.get("torch")
-    if torch is None:
-        return
-    try:
-        cuda = getattr(torch, "cuda", None)
-        if cuda is not None and cuda.is_available():
-            cuda.empty_cache()
-    except Exception:
-        pass
+#: Keys in stored provider_params that point at host paths or can override
+#: reference inputs. Saved settings must never smuggle those into an engine.
+_UNTRUSTED_PROVIDER_PARAM_KEYS = frozenset(
+    {
+        "clone_audio_path",
+        "clone_transcript",
+        "model_path",
+        "model_dir",
+        "weights_path",
+        "reference_audio_path",
+        "ref_audio",
+        "audio_path",
+        "anchor_audio_path",
+        "voice_path",
+        "design_path",
+        "config_path",
+    }
+)
+
+
+def _is_unsafe_saved_param_key(key: Any) -> bool:
+    lowered = str(key or "").strip().lower()
+    if not lowered:
+        return True
+    if lowered in _UNTRUSTED_PROVIDER_PARAM_KEYS:
+        return True
+    if lowered in {"path", "file", "dir", "directory", "reference_audio", "clone_audio"}:
+        return True
+    return lowered.endswith(("_path", "_dir", "_file", "_directory"))
+
+
+def _sanitize_saved_provider_params(params: Any) -> Dict[str, Any]:
+    if not isinstance(params, dict):
+        return {}
+    return {
+        str(key): value
+        for key, value in params.items()
+        if not _is_unsafe_saved_param_key(key)
+    }
 
 
 def _detect_clone_transcript(
@@ -226,7 +255,8 @@ class OptionalLocalSession(EngineSession):
                     # model-wide direction so it cannot override every voice.
                     merged_params.update(
                         filter_provider_direction_params(
-                            self._engine.plugin_id, saved_engine
+                            self._engine.plugin_id,
+                            _sanitize_saved_provider_params(saved_engine),
                         )
                     )
             saved_directions = normalize_voice_directions(
@@ -241,6 +271,10 @@ class OptionalLocalSession(EngineSession):
             else (request.parameters or {})
         )
         merged_params.update(dict(req_params))
+        # Reference audio/transcript are passed through the dedicated
+        # clone_wav/clone_transcript arguments, not as arbitrary parameters.
+        for unsafe_key in ("clone_audio_path", "clone_transcript"):
+            merged_params.pop(unsafe_key, None)
         explicit_instruct = str(req_params.get("instruct") or "").strip()
         if (
             not clone_wav
@@ -435,7 +469,7 @@ class OptionalLocalEngine(Engine, VoiceLister):
             gc.collect()
         except Exception:
             pass
-        _empty_torch_cuda_cache()
+        empty_torch_cuda_cache()
 
     def _dispose_current_runtime_locked(self) -> None:
         """Dispose the warm runtime while the lock is held."""

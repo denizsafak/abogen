@@ -334,3 +334,24 @@ test("surface wiring: animation, FLIP and drag rules are in place", () => {
   assert.ok(source.includes("MAX_VISIBLE_TOASTS = 4"), "the stack cap is explicit");
   assert.ok(source.includes('"entering" | "visible" | "paused" | "exiting" | "removed"'));
 });
+
+test("toast stack clears the player bar and mobile navigation with a safe-area offset", () => {
+  const container = readFileSync(
+    new URL("../components/ui/ToastContainer.tsx", import.meta.url),
+    "utf8",
+  );
+  for (const marker of [
+    'aria-label="Audiobook Player"',
+    'aria-label="Mobile navigation"',
+    "measureBottomBarInset",
+    "useBottomBarInset",
+    "ResizeObserver",
+    "MutationObserver",
+    "var(--space-4)",
+    "env(safe-area-inset-bottom, 0px)",
+    "calc(${bottomBarInset}px",
+  ]) {
+    assert.ok(container.includes(marker), `ToastContainer must provide ${marker}`);
+  }
+  assert.ok(!container.includes("bottom-20"), "no hardcoded legacy bottom offset over the player bar");
+});

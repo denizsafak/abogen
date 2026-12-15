@@ -33,6 +33,17 @@ FORBIDDEN_IN_DOMAIN = (
     "abogen.infrastructure",
 )
 
+ROOT_MODULE_ALLOWLIST = {
+    "__init__.py",
+    "bootstrap.py",
+    "check_cuda.py",
+    "constants.py",
+    "is_nvidia.py",
+    "offline_mode.py",
+    "shutdown.py",
+    "utils.py",
+}
+
 
 def _iter_py_files(subdir: str) -> Iterable[Path]:
     target = ABOGEN_ROOT / subdir
@@ -71,6 +82,38 @@ def test_core_layers_never_import_ui_or_adapters() -> None:
                     violations.append(f"{rel}: imports {imp}")
 
     assert not violations, "Core layer UI/adapter import violations:\n" + "\n".join(violations)
+
+
+def test_root_modules_stay_within_allowlist() -> None:
+    actual = {
+        path.name
+        for path in ABOGEN_ROOT.iterdir()
+        if path.is_file() and path.suffix == ".py"
+    }
+    unexpected = sorted(actual - ROOT_MODULE_ALLOWLIST)
+    assert not unexpected, (
+        "Unexpected root-level Python modules; place feature modules in a layer "
+        f"instead: {unexpected}"
+    )
+
+
+def test_root_modules_never_import_adapters_or_web_frameworks() -> None:
+    forbidden = (
+        "abogen.adapters",
+        "abogen.pyqt",
+        "flask",
+        "fastapi",
+        "starlette",
+        "webview",
+    )
+    violations: List[str] = []
+    for path in sorted(ABOGEN_ROOT.glob("*.py")):
+        if path.name not in ROOT_MODULE_ALLOWLIST:
+            continue
+        for imp in _extract_imports(path):
+            if _matches_forbidden(imp, forbidden):
+                violations.append(f"{path.name}: imports {imp}")
+    assert not violations, "Root module boundary violations:\n" + "\n".join(violations)
 
 
 def test_domain_never_imports_application_or_infrastructure() -> None:

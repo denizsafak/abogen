@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from abogen.adapters.http.runtime import AppRuntime
+from abogen.adapters.http.deps import get_runtime
 from abogen.adapters.http.schemas import (
     NormalizationPreviewRequest,
     PronunciationOverrideCreate,
 )
-from abogen.kokoro_text_normalization import normalize_for_pipeline
-from abogen.normalization_settings import build_apostrophe_config
-from abogen.pronunciation_store import (
+from abogen.domain.normalization.kokoro_text_normalization import normalize_for_pipeline
+from abogen.domain.normalization.normalization_settings import build_apostrophe_config
+from abogen.infrastructure.pronunciation_store import (
     all_overrides,
     delete_override,
     get_override_stats,
@@ -19,10 +19,6 @@ from abogen.pronunciation_store import (
 )
 
 router = APIRouter(tags=["overrides"])
-
-
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
 
 
 @router.get("/api/overrides/pronunciations")
@@ -65,7 +61,7 @@ def remove_pronunciation(
 def preview_normalization(payload: NormalizationPreviewRequest, request: Request) -> dict:
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="Sample text is required")
-    settings = _get_runtime(request).settings_service.get_all()
+    settings = get_runtime(request).settings_service.get_all()
     apostrophe_cfg = build_apostrophe_config(settings=settings)
     try:
         normalized_text = normalize_for_pipeline(

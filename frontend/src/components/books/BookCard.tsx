@@ -1,3 +1,4 @@
+import React from "react";
 import { Link } from "react-router-dom";
 import {
   BookOpen,
@@ -11,8 +12,9 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { STRINGS, t } from "../../i18n/strings";
+import { formatDuration, formatShortDate } from "../../lib/format";
 import { BookCover } from "./BookCover";
-import { Badge, Button, ProgressBar, StatusBadge, cn } from "../ui";
+import { Badge, Button, ButtonLink, ProgressBar, StatusBadge, cn } from "../ui";
 
 export interface BookCardModel {
   id: string;
@@ -49,27 +51,11 @@ export interface BookCardModel {
   onRetry?: () => void;
 }
 
-export function formatDurationShort(seconds?: number | null): string {
-  if (!seconds || seconds <= 0) return "";
-  const totalMins = Math.max(1, Math.round(seconds / 60));
-  const hrs = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  if (hrs > 0) return `${hrs}h ${mins}m`;
-  return `${mins}m`;
-}
-
-function formatDateShort(ts?: number): string {
-  if (!ts) return "";
-  const d = new Date(ts * 1000);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 /**
  * Minimal, scannable Library row (default) or grid item.
  * Shows an inline loading indicator strictly while a book is actively processing.
  */
-export function BookCard({
+export const BookCard = React.memo(function BookCard({
   book,
   viewMode,
 }: {
@@ -85,8 +71,11 @@ export function BookCard({
     book.playbackProgress > 0.005 &&
     book.playbackProgress < 0.99;
 
-  const durationLabel = formatDurationShort(book.durationSeconds);
-  const dateLabel = formatDateShort(book.createdAt);
+  const durationLabel =
+    book.durationSeconds && book.durationSeconds > 0
+      ? formatDuration(book.durationSeconds)
+      : "";
+  const dateLabel = formatShortDate(book.createdAt);
   const chaptersLabel =
     book.chapterCount && book.chapterCount > 1
       ? t(STRINGS.library.chaptersCount, { count: book.chapterCount })
@@ -102,37 +91,52 @@ export function BookCard({
     dateLabel,
   ].filter(Boolean);
 
+  const progressPct = Math.round((book.progress ?? 0) * 100);
+  const playbackPct = Math.round((book.playbackProgress ?? 0) * 100);
+
   const coverNode = (size: "sm" | "md") => {
-    const img = (
+    const cover = (
       <BookCover
         title={book.title}
         author={book.author}
         coverUrl={book.coverUrl}
         size={size}
+        decorative
       />
     );
     const targetUrl = book.detailUrl || book.readerUrl;
     if (targetUrl) {
       return (
-        <Link to={targetUrl} className="shrink-0">
-          {img}
+        <Link
+          to={targetUrl}
+          className="shrink-0 rounded-xs ds-focus"
+          tabIndex={-1}
+          aria-hidden="true"
+        >
+          {cover}
         </Link>
       );
     }
-    return <div className="shrink-0">{img}</div>;
+    return <div className="shrink-0">{cover}</div>;
   };
 
   const titleLink = (className: string) => {
     if (book.detailUrl) {
       return (
-        <Link to={book.detailUrl} className={cn(className, "hover:underline")}>
+        <Link
+          to={book.detailUrl}
+          className={cn(className, "rounded-sm ds-focus hover:underline")}
+        >
           {book.title}
         </Link>
       );
     }
     if (book.readerUrl) {
       return (
-        <Link to={book.readerUrl} className={cn(className, "hover:underline")}>
+        <Link
+          to={book.readerUrl}
+          className={cn(className, "rounded-sm ds-focus hover:underline")}
+        >
           {book.title}
         </Link>
       );
@@ -154,11 +158,11 @@ export function BookCard({
         onClick={book.onToggleFinished}
       >
         {book.finishedBusy ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         ) : book.finished ? (
-          <CheckCheck className="h-3.5 w-3.5" />
+          <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
         ) : (
-          <Check className="h-3.5 w-3.5" />
+          <Check className="h-3.5 w-3.5" aria-hidden="true" />
         )}
         {book.finished ? STRINGS.library.finished : STRINGS.library.markFinished}
       </Button>
@@ -175,7 +179,7 @@ export function BookCard({
           onClick={book.onPlay}
           className={cn(fullWidth && "flex-1")}
         >
-          <Pause className="h-3.5 w-3.5" />
+          <Pause className="h-3.5 w-3.5" aria-hidden="true" />
           Pause
         </Button>
       );
@@ -187,7 +191,7 @@ export function BookCard({
         onClick={book.onPlay}
         className={cn(fullWidth && "flex-1")}
       >
-        <Play className="h-3.5 w-3.5 fill-current" />
+        <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
         {hasResume ? STRINGS.library.resume : STRINGS.library.playBook}
       </Button>
     );
@@ -209,11 +213,11 @@ export function BookCard({
               )}
               {isProcessing && (
                 <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--c-accent)]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                   <span>
                     {book.status === "pending"
                       ? "Waiting in queue"
-                      : `Adding to library · ${Math.round((book.progress ?? 0) * 100)}%`}
+                      : `Adding to library · ${progressPct}%`}
                   </span>
                 </span>
               )}
@@ -229,65 +233,69 @@ export function BookCard({
               )}
               {book.author && metaParts.length > 0 && <span aria-hidden="true">·</span>}
               {metaParts.length > 0 && (
-                <span className="truncate">{metaParts.join(" · ")}</span>
+                <span className="truncate tabular-nums">{metaParts.join(" · ")}</span>
               )}
             </div>
 
             {isActive && (
               <div className="pt-1 space-y-1 max-w-md">
-                <ProgressBar value={book.progress ?? 0} accent />
+                <ProgressBar
+                  value={book.progress ?? 0}
+                  accent
+                  label={`Conversion progress for ${book.title}`}
+                  valueText={`${progressPct}%`}
+                />
                 <div className="flex items-center justify-between gap-3 text-[11px] text-[var(--c-ink-3)]">
                   <span className="truncate">
                     {book.currentChapter || (book.status === "pending" ? "Queued" : "Preparing audio...")}
                   </span>
-                  {book.etrStr && <span className="shrink-0 font-mono">{book.etrStr} left</span>}
+                  {book.etrStr && (
+                    <span className="shrink-0 font-mono tabular-nums">{book.etrStr} left</span>
+                  )}
                 </div>
               </div>
             )}
 
             {!isActive && hasResume && (
               <div className="pt-1 flex items-center gap-2.5 max-w-xs">
-                <div className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--c-border-strong)]/60">
-                  <div
-                    className="h-full rounded-full bg-[var(--c-accent)]"
-                    style={{
-                      width: `${Math.round((book.playbackProgress ?? 0) * 100)}%`,
-                    }}
+                <div className="flex-1">
+                  <ProgressBar
+                    value={book.playbackProgress ?? 0}
+                    accent
+                    label={`Listening progress for ${book.title}`}
+                    valueText={`${playbackPct}% listened`}
+                    className="h-1"
                   />
                 </div>
-                <span className="text-[11px] font-mono text-[var(--c-ink-3)]">
-                  {Math.round((book.playbackProgress ?? 0) * 100)}%
+                <span className="text-[11px] font-mono tabular-nums text-[var(--c-ink-3)]">
+                  {playbackPct}%
                 </span>
               </div>
             )}
 
             {book.warning && (
-              <p className="text-[11px] text-amber-500 line-clamp-1">{book.warning}</p>
+              <p className="text-[11px] text-[var(--c-warning)] line-clamp-1">{book.warning}</p>
             )}
             {book.error && (
-              <p className="text-xs text-red-500 line-clamp-1">{book.error}</p>
+              <p className="text-xs text-[var(--c-danger)] line-clamp-1">{book.error}</p>
             )}
           </div>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {(book.status === "running" || book.status === "paused") && book.readerUrl && (
-            <Link to={book.readerUrl}>
-              <Button size="sm" variant="accent">
-                <Headphones className="h-3.5 w-3.5" />
-                {STRINGS.library.listenLive}
-              </Button>
-            </Link>
+            <ButtonLink to={book.readerUrl} size="sm" variant="accent">
+              <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
+              {STRINGS.library.listenLive}
+            </ButtonLink>
           )}
           {renderPrimaryPlayButton(false)}
           {renderFinishedToggle(false)}
           {isReady && book.readerUrl && (
-            <Link to={book.readerUrl}>
-              <Button size="sm" variant="secondary">
-                <BookOpen className="h-3.5 w-3.5" />
-                {STRINGS.library.readBook}
-              </Button>
-            </Link>
+            <ButtonLink to={book.readerUrl} size="sm" variant="secondary">
+              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              {STRINGS.library.readBook}
+            </ButtonLink>
           )}
           {book.source === "folder_source" && book.onStage && (
             <Button
@@ -297,16 +305,16 @@ export function BookCard({
               onClick={book.onStage}
             >
               {book.isStaging ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
-                <PlusCircle className="h-3.5 w-3.5" />
+                <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
               )}
               {book.isStaging ? "Opening..." : STRINGS.library.stageInStudio}
             </Button>
           )}
           {(book.status === "failed" || book.status === "cancelled") && book.onRetry && (
             <Button size="sm" variant="secondary" onClick={book.onRetry}>
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               {STRINGS.library.retry}
             </Button>
           )}
@@ -332,9 +340,7 @@ export function BookCard({
                   </Badge>
                 )}
               </div>
-              {isProcessing && (
-                <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[var(--c-accent)]" />
-              )}
+              {isProcessing && <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin motion-reduce:animate-none text-[var(--c-accent)]" aria-hidden="true" />}
               {(isPausedJob || book.status === "failed" || book.status === "cancelled") && (
                 <StatusBadge status={book.status} />
               )}
@@ -347,7 +353,7 @@ export function BookCard({
             )}
 
             {metaParts.length > 0 && (
-              <p className="line-clamp-2 pt-0.5 text-[11.5px] text-[var(--c-ink-3)]">
+              <p className="line-clamp-2 pt-0.5 text-[11.5px] tabular-nums text-[var(--c-ink-3)]">
                 {metaParts.join(" · ")}
               </p>
             )}
@@ -356,14 +362,19 @@ export function BookCard({
 
         {isActive && (
           <div className="space-y-1 pt-1">
-            <ProgressBar value={book.progress ?? 0} accent />
+            <ProgressBar
+              value={book.progress ?? 0}
+              accent
+              label={`Conversion progress for ${book.title}`}
+              valueText={`${progressPct}%`}
+            />
             <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--c-ink-3)]">
               <span className="truncate">
-                {Math.round((book.progress ?? 0) * 100)}%
+                {progressPct}%
                 {book.currentChapter ? ` · ${book.currentChapter}` : ""}
               </span>
               {book.etrStr && (
-                <span className="shrink-0 font-mono">{book.etrStr} left</span>
+                <span className="shrink-0 font-mono tabular-nums">{book.etrStr} left</span>
               )}
             </div>
           </div>
@@ -371,46 +382,43 @@ export function BookCard({
 
         {!isActive && hasResume && (
           <div className="flex items-center gap-2 pt-1">
-            <div className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--c-border-strong)]/60">
-              <div
-                className="h-full rounded-full bg-[var(--c-accent)]"
-                style={{
-                  width: `${Math.round((book.playbackProgress ?? 0) * 100)}%`,
-                }}
+            <div className="flex-1">
+              <ProgressBar
+                value={book.playbackProgress ?? 0}
+                accent
+                label={`Listening progress for ${book.title}`}
+                valueText={`${playbackPct}% listened`}
+                className="h-1"
               />
             </div>
-            <span className="text-[10.5px] font-mono text-[var(--c-ink-3)]">
-              {Math.round((book.playbackProgress ?? 0) * 100)}%
+            <span className="text-[10.5px] font-mono tabular-nums text-[var(--c-ink-3)]">
+              {playbackPct}%
             </span>
           </div>
         )}
 
         {book.warning && (
-          <p className="text-[11px] text-amber-500 line-clamp-2">{book.warning}</p>
+          <p className="text-[11px] text-[var(--c-warning)] line-clamp-2">{book.warning}</p>
         )}
         {book.error && (
-          <p className="text-[11.5px] text-red-500 line-clamp-2">{book.error}</p>
+          <p className="text-[11.5px] text-[var(--c-danger)] line-clamp-2">{book.error}</p>
         )}
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-[var(--c-border)]/70 pt-3">
         {(book.status === "running" || book.status === "paused") && book.readerUrl && (
-          <Link to={book.readerUrl} className="flex-1">
-            <Button size="sm" variant="accent" className="w-full">
-              <Headphones className="h-3.5 w-3.5" />
-              {STRINGS.library.listenLive}
-            </Button>
-          </Link>
+          <ButtonLink to={book.readerUrl} size="sm" variant="accent" className="flex-1">
+            <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
+            {STRINGS.library.listenLive}
+          </ButtonLink>
         )}
         {renderPrimaryPlayButton(true)}
         {renderFinishedToggle(true)}
         {isReady && book.readerUrl && (
-          <Link to={book.readerUrl}>
-            <Button size="sm" variant="secondary">
-              <BookOpen className="h-3.5 w-3.5" />
-              {STRINGS.library.readBook}
-            </Button>
-          </Link>
+          <ButtonLink to={book.readerUrl} size="sm" variant="secondary">
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            {STRINGS.library.readBook}
+          </ButtonLink>
         )}
         {book.source === "folder_source" && book.onStage && (
           <Button
@@ -421,9 +429,9 @@ export function BookCard({
             className="w-full"
           >
             {book.isStaging ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
-              <PlusCircle className="h-3.5 w-3.5" />
+              <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             {book.isStaging ? "Opening..." : STRINGS.library.stageInStudio}
           </Button>
@@ -435,11 +443,11 @@ export function BookCard({
             onClick={book.onRetry}
             className="flex-1"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             {STRINGS.library.retry}
           </Button>
         )}
       </div>
     </article>
   );
-}
+});

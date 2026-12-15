@@ -7,7 +7,6 @@ a JSON manifest atomically so the browser Reader can stream chapters in real tim
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import threading
 from pathlib import Path
@@ -17,17 +16,11 @@ import numpy as np
 
 from abogen.application.memory_audio import encode_pcm_to_wav_bytes
 from abogen.domain.audio_buffer import SAMPLE_RATE
+from abogen.infrastructure.json_store import atomic_write_bytes, write_json
 
 FIRST_CHUNK_SECONDS = 1.5
 SUBSEQUENT_CHUNK_SECONDS = 5.0
 MAX_MEMORY_BYTES = 128 * 1024 * 1024
-
-
-def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, target)
 
 
 _ATTACHING_PUNCT = set(".,!?;:%)]}\u201d\u2019\u00bb\u203a\u2026")
@@ -325,9 +318,7 @@ class LiveStreamRecorder:
 
         if self._dir is not None:
             target = self._dir / filename
-            tmp = self._dir / f"{filename}.tmp"
-            tmp.write_bytes(wav_bytes)
-            os.replace(tmp, target)
+            atomic_write_bytes(target, wav_bytes)
 
         duration = samples.shape[0] / float(self._sample_rate)
         chunk_start = self._pending_start
@@ -387,7 +378,7 @@ class LiveStreamRecorder:
     def _write_manifest_locked(self) -> None:
         if self._dir is None:
             return
-        _atomic_write_json(
+        write_json(
             self._dir / "live_manifest.json",
             {
                 "job_id": self._job_id,
@@ -395,6 +386,8 @@ class LiveStreamRecorder:
                 "chunks": list(self._chunks),
                 "cues": list(self._cues),
             },
+            ensure_ascii=False,
+            separators=(",", ":"),
         )
 
     def get_manifest(self) -> Dict[str, Any]:
@@ -430,13 +423,16 @@ class LiveStreamRecorder:
                 self._chunk_bytes_total -= len(removed)
 
     def clear_audio(self) -> None:
-        """Drop all buffered PCM and encoded WAV chunks from memory."""
+        """Drop buffered PCM/WAV chunks and manifest metadata from memory."""
         with self._lock:
             self._chunk_bytes.clear()
             self._chunk_bytes_total = 0
             self._pending_audio.clear()
             self._pending_cues.clear()
             self._pending_samples = 0
+            self._chapters.clear()
+            self._chunks.clear()
+            self._cues.clear()
 
     def get_chunk_path(self, chunk_index: int) -> Optional[Path]:
         with self._lock:

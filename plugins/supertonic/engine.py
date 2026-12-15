@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 
@@ -17,7 +17,7 @@ from abogen.tts_plugin.capabilities import VoiceLister
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.manifest import VoiceManifest
-from abogen.tts_plugin.speed import apply_tempo, split_speed
+from abogen.tts_plugin.speed import apply_tempo, apply_tempo_many, split_speed
 from abogen.tts_plugin.types import (
     AudioFormat,
     AudioSegment,
@@ -101,14 +101,10 @@ class SuperTonicSession:
         self._pipeline = pipeline
         self._disposed = False
 
-    def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
-        """Synthesize audio from text using SuperTonic."""
+    def _iter_segments(self, request: SynthesisRequest) -> Iterator[AudioSegment]:
         if self._disposed:
             raise EngineError("Session disposed")
-
         try:
-            import soundfile as sf
-
             voice = request.voice.key
             # Global speed: native part (0.7-2.0) here, remainder as tempo below.
             speed, residual_tempo = split_speed(
@@ -116,12 +112,12 @@ class SuperTonicSession:
             )
             total_steps = request.parameters.values.get("total_steps", None)
             split_pattern = request.parameters.values.get("split_pattern", None)
-
             if total_steps is not None:
                 total_steps = int(total_steps)
 
-            audio_parts: list[np.ndarray] = []
-            segments: list[AudioSegment] = []
+            sample_rate = int(self._pipeline.sample_rate)
+            raw_parts: list[np.ndarray] = []
+            graphemes: list[str] = []
             for segment in self._pipeline(
                 request.text,
                 voice=voice,
@@ -132,29 +128,53 @@ class SuperTonicSession:
                 audio = np.asarray(segment.audio, dtype="float32")
                 if audio.size == 0:
                     continue
-                audio = apply_tempo(audio, residual_tempo, self._pipeline.sample_rate)
-                audio_parts.append(audio)
-                segments.append(
-                    AudioSegment(
-                        graphemes=str(getattr(segment, "graphemes", "") or ""),
-                        audio=audio.tobytes(),
-                        sample_rate=self._pipeline.sample_rate,
-                    )
-                )
+                raw_parts.append(audio)
+                graphemes.append(str(getattr(segment, "graphemes", "") or ""))
 
-            if not audio_parts:
+            if not raw_parts:
+                return
+            if len(raw_parts) == 1:
+                tempoed = [apply_tempo(raw_parts[0], residual_tempo, sample_rate)]
+            elif abs(residual_tempo - 1.0) >= 0.01:
+                tempoed = apply_tempo_many(raw_parts, residual_tempo, sample_rate)
+            else:
+                tempoed = raw_parts
+            for text, audio in zip(graphemes, tempoed):
+                yield AudioSegment(
+                    graphemes=text,
+                    audio=audio.tobytes(),
+                    sample_rate=sample_rate,
+                )
+        except EngineError:
+            raise
+        except Exception as e:
+            raise EngineError(f"Synthesis failed: {e}") from e
+
+    def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
+        """Synthesize audio from text using SuperTonic."""
+        if self._disposed:
+            raise EngineError("Session disposed")
+        try:
+            import soundfile as sf
+
+            segments = list(self._iter_segments(request))
+            if not segments:
                 return SynthesizedAudio(
                     data=b"",
                     format=AudioFormat(mime="audio/wav", extension="wav"),
                     duration=Duration(seconds=0.0),
                 )
-
-            combined = np.concatenate(audio_parts).astype("float32", copy=False)
+            sample_rate = segments[0].sample_rate
+            pcm_bytes = (
+                segments[0].audio
+                if len(segments) == 1
+                else b"".join(segment.audio for segment in segments)
+            )
+            combined = np.frombuffer(pcm_bytes, dtype=np.float32)
             buf = io.BytesIO()
-            sf.write(buf, combined, self._pipeline.sample_rate, format="WAV")
+            sf.write(buf, combined, sample_rate, format="WAV")
             audio_bytes = buf.getvalue()
-            duration_seconds = len(combined) / self._pipeline.sample_rate
-
+            duration_seconds = combined.shape[0] / float(sample_rate)
             return SynthesizedAudio(
                 data=audio_bytes,
                 format=AudioFormat(mime="audio/wav", extension="wav"),
@@ -165,6 +185,16 @@ class SuperTonicSession:
             raise
         except Exception as e:
             raise EngineError(f"Synthesis failed: {e}") from e
+
+    def synthesizeBatch(
+        self, requests: Iterable[SynthesisRequest]
+    ) -> Iterator[tuple[int, AudioSegment]]:
+        """Synthesize requests sequentially in order with exact boundaries."""
+        if self._disposed:
+            raise EngineError("Session disposed")
+        for index, request in enumerate(requests):
+            for segment in self._iter_segments(request):
+                yield index, segment
 
     def dispose(self) -> None:
         """Release session resources. Idempotent."""

@@ -9,7 +9,7 @@ from typing import Any, Callable, Optional, Tuple
 import numpy as np
 
 from abogen.offline_mode import is_offline_mode
-from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.offload import (
     accelerate_available,
@@ -21,6 +21,13 @@ from abogen.tts_plugin.offload import (
     release_offload_dir,
 )
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    existing_local_path,
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+    require_weights_or_offline,
+)
 from abogen.tts_plugin.precision import select_runtime_dtype
 from abogen.tts_plugin.seeding import apply_seed
 
@@ -33,7 +40,7 @@ AUDIO8_SAMPLE_RATE = 44100
 
 def is_available() -> bool:
     """Return True when the Transformers runtime and torch are installed."""
-    return is_package_installed("transformers") and is_package_installed("torch")
+    return packages_installed(is_package_installed, "transformers", "torch")
 
 
 def _dispose_audio8_runtime(runtime: Any) -> None:
@@ -53,17 +60,18 @@ def _default_runtime_factory(
     device: str,
     model_path: Optional[Path] = None,
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "Audio8 TTS runtime is not installed. Install it from Settings > Providers & Models."
-        )
-    if model_path is None and is_offline_mode():
-        raise ModelNotFoundError(
-            "Audio8 TTS weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
+    require_runtime_available(
+        is_available(),
+        "Audio8 TTS runtime is not installed. Install it from Settings > Providers & Models.",
+    )
+    require_weights_or_offline(
+        model_path,
+        "Audio8 TTS weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads.",
+        is_offline=is_offline_mode,
+    )
     target = str(model_path or model_id)
-    is_local = model_path is not None and Path(model_path).expanduser().exists()
+    is_local = existing_local_path(model_path)
     try:
         import torch
         from transformers import AutoModel, AutoProcessor  # type: ignore[import-not-found]
@@ -134,7 +142,7 @@ def _default_runtime_factory(
         attach_offload_dir(runtime, offload_dir)
         return runtime
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load Audio8 TTS '{target}': {exc}") from exc
+        raise_model_load_error("Audio8 TTS", exc, target=target)
 
 
 class Audio8TTSEngine(OptionalLocalEngine):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import inspect
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -11,7 +10,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
-from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.offload import (
     accelerate_available,
@@ -23,6 +22,13 @@ from abogen.tts_plugin.offload import (
     release_offload_dir,
 )
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    accepts_keyword,
+    existing_local_path,
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+)
 from abogen.tts_plugin.precision import (
     cuda_supports_native_bf16,
     select_runtime_dtype,
@@ -61,7 +67,7 @@ _LANG_MAP = {
 
 def is_available() -> bool:
     """Return True when ``qwen_tts`` and ``torch`` are installed."""
-    return is_package_installed("qwen_tts") and is_package_installed("torch")
+    return packages_installed(is_package_installed, "qwen_tts", "torch")
 
 
 def _resolve_device(device: str) -> str:
@@ -82,32 +88,6 @@ def _has_meta_parameters(module: Any) -> bool:
     return False
 
 
-def _accepts_keyword(func: Any, name: str) -> bool:
-    """Return True when a callable declares ``name`` (or takes ``**kwargs``)."""
-    try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return True
-    if name in parameters:
-        return True
-    return any(
-        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
-    )
-
-
-def _declares_keyword(func: Any, name: str) -> bool:
-    """Return True only when a callable declares ``name`` explicitly.
-
-    Unlike :func:`_accepts_keyword` this ignores ``**kwargs``: a keyword the
-    loader only forwards blindly is not proof that it reaches the model.
-    """
-    try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-    return name in parameters
-
-
 def _attn_implementation(loader: Any) -> str:
     """Return the attention backend to request from the model loader.
 
@@ -121,7 +101,7 @@ def _attn_implementation(loader: Any) -> str:
             return ""
     except Exception:
         pass
-    if _accepts_keyword(loader, "attn_implementation"):
+    if accepts_keyword(loader, "attn_implementation", on_error=True):
         return "sdpa"
     return ""
 
@@ -256,13 +236,7 @@ def _dispose_qwen_runtime(runtime: Any) -> None:
             prompts.clear()
     except Exception:
         pass
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
+    clear_cuda_cache()
 
 
 def _load_qwen_model(loader: Any, model_path: str, kwargs: dict) -> Any:
@@ -334,12 +308,12 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
     engine manifest is required; any other combination is repaired from
     Models instead of failing during synthesis.
     """
-    if not is_available():
-        raise ModelNotFoundError(
-            "Qwen3-TTS runtime is not installed. Install it from Models."
-        )
+    require_runtime_available(
+        is_available(),
+        "Qwen3-TTS runtime is not installed. Install it from Models.",
+    )
     target = _resolve_device(device)
-    is_local = Path(model_path).expanduser().exists()
+    is_local = existing_local_path(model_path)
     load_dtype: Any = None
     offload_dir: Optional[Path] = None
     try:
@@ -365,7 +339,7 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
         attn_implementation = _attn_implementation(loader)
         if attn_implementation:
             kwargs["attn_implementation"] = attn_implementation
-        if not _accepts_keyword(loader, "low_cpu_mem_usage"):
+        if not accepts_keyword(loader, "low_cpu_mem_usage", on_error=True):
             kwargs.pop("low_cpu_mem_usage", None)
         runtime, offload_dir = _load_qwen_model_with_offload(
             loader, model_path, kwargs, target=target
@@ -434,7 +408,7 @@ def load_qwen_runtime(model_path: str, device: str) -> Any:
         raise
     except Exception as exc:
         cleanup_offload_dir(offload_dir)
-        raise ModelLoadError(f"Failed to load Qwen3-TTS '{model_path}': {exc}") from exc
+        raise_model_load_error("Qwen3-TTS", exc, target=model_path)
 
 
 class Qwen3TTSEngine(OptionalLocalEngine):
@@ -552,7 +526,7 @@ class Qwen3TTSEngine(OptionalLocalEngine):
         def _call_kwargs(method: Any) -> dict[str, Any]:
             """Per-method kwargs, adding the generation cap when supported."""
             kwargs = dict(extra)
-            if _accepts_keyword(method, "max_new_tokens"):
+            if accepts_keyword(method, "max_new_tokens", on_error=True):
                 kwargs["max_new_tokens"] = max_new_tokens
             return kwargs
 

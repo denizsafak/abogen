@@ -20,11 +20,10 @@ import json
 import logging
 import os
 import re
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 from urllib import parse
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -32,12 +31,24 @@ import httpx
 import numpy as np
 import soundfile as sf
 
-from abogen.domain.audio_buffer import SAMPLE_RATE
-from abogen.domain.url_guard import strip_userinfo, validate_base_url
+from abogen.application.settings_service import (
+    env_reference_name as _env_reference_name,
+    is_env_reference as _shared_is_env_reference,
+)
+from abogen.domain.audio_buffer import SAMPLE_RATE, resample_audio_array
+from abogen.domain.audio_decode import AudioDecodeError, decode_audio_to_mono
+from abogen.domain.url_guard import (
+    assert_fetch_url,
+    join_api_url,
+    origin_changed,
+    strip_userinfo,
+    validate_base_url,
+    with_bearer_auth,
+)
 from abogen.tts_plugin.engine import Engine, EngineSession
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.host_context import HostContext
-from abogen.tts_plugin.speed import apply_tempo, split_speed
+from abogen.tts_plugin.speed import apply_tempo, apply_tempo_many, split_speed
 from abogen.tts_plugin.manifest import (
     AudioFormatManifest,
     EngineManifest,
@@ -57,8 +68,6 @@ from abogen.tts_plugin.types import (
 )
 
 _VALID_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{1,47}$")
-_ENV_BRACE_RE = re.compile(r"^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$")
-_ENV_DOLLAR_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
 _SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?。！？])\s+")
 
 
@@ -647,8 +656,7 @@ _warned_blocked_env: set = set()
 
 def is_env_reference(raw: str) -> bool:
     """True when ``raw`` is exactly a ``{env:VAR}`` or ``$VAR`` reference."""
-    trimmed = (raw or "").strip()
-    return bool(_ENV_BRACE_RE.match(trimmed) or _ENV_DOLLAR_RE.match(trimmed))
+    return _shared_is_env_reference(raw)
 
 
 def _resolve_env_name(name: str) -> str:
@@ -673,13 +681,30 @@ def resolve_secret_value(raw: str) -> str:
     trimmed = (raw or "").strip()
     if not trimmed:
         return ""
-    m = _ENV_BRACE_RE.match(trimmed)
-    if m:
-        return _resolve_env_name(m.group(1))
-    m = _ENV_DOLLAR_RE.match(trimmed)
-    if m:
-        return _resolve_env_name(m.group(1))
+    name = _env_reference_name(trimmed)
+    if name:
+        return _resolve_env_name(name)
     return trimmed
+
+
+def provider_secret_env_references(
+    api_key: Any = "",
+    headers: Optional[Mapping[str, Any]] = None,
+) -> List[str]:
+    """Return any secret fields that are environment variable references.
+
+    Provider API writes and imported backups reject these so untrusted
+    input cannot point a provider at arbitrary host environment variables.
+    The resolver remains available for operator-owned local config files.
+    """
+    fields: List[str] = []
+    if is_env_reference(str(api_key or "")):
+        fields.append("api_key")
+    if isinstance(headers, Mapping):
+        for name, value in headers.items():
+            if is_env_reference(str(value or "")):
+                fields.append(f"headers.{name}")
+    return fields
 
 
 _SENSITIVE_HEADER_TOKENS = frozenset({
@@ -721,7 +746,7 @@ def mask_secret(raw: str) -> str:
     trimmed = (raw or "").strip()
     if not trimmed:
         return ""
-    if _ENV_BRACE_RE.match(trimmed) or _ENV_DOLLAR_RE.match(trimmed):
+    if is_env_reference(trimmed):
         return trimmed
     if len(trimmed) <= 8:
         return "••••"
@@ -738,16 +763,7 @@ def _normalize_slug(raw_id: str) -> str:
 
 
 def _build_url(base_url: str, path: str) -> str:
-    trimmed = (base_url or "").strip()
-    if not trimmed:
-        raise ValueError("Base URL is required")
-    if not trimmed.endswith("/"):
-        trimmed += "/"
-    trimmed_path = path.lstrip("/")
-    parsed = parse.urlparse(trimmed)
-    if parsed.path.rstrip("/").lower().endswith("/v1") and trimmed_path.startswith("v1/"):
-        trimmed_path = trimmed_path[len("v1/") :]
-    return parse.urljoin(trimmed, trimmed_path)
+    return join_api_url(base_url, path)
 
 
 def _build_headers(api_key: str, extra_headers: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
@@ -759,10 +775,7 @@ def _build_headers(api_key: str, extra_headers: Optional[Mapping[str, str]] = No
         for k, v in extra_headers.items():
             if str(k).strip():
                 headers[str(k).strip()] = resolve_secret_value(str(v))
-    token = resolve_secret_value(api_key)
-    if token and "authorization" not in {k.lower() for k in headers}:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
+    return with_bearer_auth(headers, resolve_secret_value(api_key))
 
 
 def _coerce_max_chars(raw: Any) -> int:
@@ -1085,39 +1098,84 @@ class ApiProviderStore:
         raw = self._read_raw()
         providers = dict(raw.get("providers") or {})
         prev = providers.get(config.id)
-        if preserve_existing_key and isinstance(prev, Mapping):
-            prev_key = str(prev.get("api_key") or "").strip()
-            incoming_key = str(config.api_key or "").strip()
-            # Empty or masked round-trips keep the stored secret; only
-            # an explicitly entered new key replaces it.
-            if prev_key and (
-                not incoming_key
-                or "•" in incoming_key
-                or incoming_key == mask_secret(prev_key)
-            ):
-                config.api_key = prev_key
-            # Secret-looking headers round-trip through masked public
-            # payloads: an empty, masked, or omitted value means "keep
-            # the stored secret", never "store the mask".
-            prev_headers = prev.get("headers")
-            if isinstance(prev_headers, Mapping):
-                merged_headers = dict(config.headers)
-                for h_name, h_value in prev_headers.items():
-                    if not is_sensitive_header_name(str(h_name)):
-                        continue
-                    stored = str(h_value or "")
-                    incoming = str(merged_headers.get(h_name) or "")
-                    if (
-                        not incoming.strip()
-                        or "•" in incoming
-                        or incoming == mask_secret(stored)
-                    ):
-                        merged_headers[str(h_name)] = stored
-                config.headers = merged_headers
+        prev_map = prev if isinstance(prev, Mapping) else {}
+        has_prev = bool(prev_map)
+        changed_origin = (not has_prev) or origin_changed(
+            str(prev_map.get("base_url") or ""),
+            config.base_url,
+        )
+        incoming_key = str(config.api_key or "").strip()
+        prev_key = str(prev_map.get("api_key") or "").strip()
+        prev_headers_raw = prev_map.get("headers") if has_prev else None
+        prev_headers = (
+            {str(k): str(v or "") for k, v in prev_headers_raw.items()}
+            if isinstance(prev_headers_raw, Mapping)
+            else {}
+        )
+        prev_headers_ci = {k.lower(): v for k, v in prev_headers.items()}
+        if is_env_reference(incoming_key) and (
+            changed_origin or prev_key != incoming_key
+        ):
+            raise ValueError(
+                "Environment variable references are not allowed for provider "
+                "secrets submitted through the API."
+            )
+        for h_name, h_value in (config.headers or {}).items():
+            incoming_header = str(h_value or "").strip()
+            if not is_env_reference(incoming_header):
+                continue
+            stored_header = prev_headers_ci.get(str(h_name).lower())
+            if changed_origin or stored_header != incoming_header:
+                raise ValueError(
+                    "Environment variable references are not allowed for provider "
+                    "secrets submitted through the API."
+                )
+        if preserve_existing_key and has_prev:
+            if not changed_origin:
+                # Same-origin updates keep the stored secret on empty or
+                # masked round-trips; only an explicitly entered new key
+                # replaces it.
+                if prev_key and (
+                    not incoming_key
+                    or "•" in incoming_key
+                    or incoming_key == mask_secret(prev_key)
+                ):
+                    config.api_key = prev_key
+                # Secret-looking headers round-trip through masked public
+                # payloads: an empty, masked, or omitted value means "keep
+                # the stored secret", never "store the mask".
+                if isinstance(prev_headers_raw, Mapping):
+                    merged_headers = dict(config.headers)
+                    for h_name, h_value in prev_headers_raw.items():
+                        if not is_sensitive_header_name(str(h_name)):
+                            continue
+                        stored = str(h_value or "")
+                        incoming = str(merged_headers.get(h_name) or "")
+                        if stored and (
+                            not incoming.strip()
+                            or "•" in incoming
+                            or incoming == mask_secret(stored)
+                        ):
+                            merged_headers[str(h_name)] = stored
+                        elif "•" in incoming:
+                            merged_headers[str(h_name)] = ""
+                    config.headers = merged_headers
+            else:
+                # A new origin never inherits credentials bound to the old
+                # one. Masked placeholders from the old public view are not
+                # secrets and must be cleared instead of stored literally.
+                if "•" in incoming_key:
+                    config.api_key = ""
+                if isinstance(prev_headers_raw, Mapping):
+                    cleaned_headers = dict(config.headers)
+                    for h_name, h_value in list(cleaned_headers.items()):
+                        if is_sensitive_header_name(str(h_name)) and "•" in str(h_value):
+                            cleaned_headers[h_name] = ""
+                    config.headers = cleaned_headers
             # Public payloads do not expose provider parameters, so an
             # update that omits them must keep the stored values.
             if not config.provider_params:
-                prev_params = prev.get("provider_params")
+                prev_params = prev_map.get("provider_params")
                 if isinstance(prev_params, Mapping):
                     config.provider_params = dict(prev_params)
         providers[config.id] = config.to_storage_dict()
@@ -1163,17 +1221,60 @@ class ApiProviderStore:
             if not cfg.base_url:
                 raise ValueError(f"Provider '{cfg.id}' is missing 'base_url'.")
             prev = existing_on_disk.get(cfg.id)
-            if (not cfg.api_key or "•" in cfg.api_key) and isinstance(prev, Mapping):
-                prev_key = str(prev.get("api_key") or "").strip()
-                if prev_key:
-                    cfg.api_key = prev_key
-            if isinstance(prev, Mapping) and isinstance(prev.get("headers"), Mapping):
-                for h_name, h_value in prev["headers"].items():
-                    if not is_sensitive_header_name(str(h_name)):
-                        continue
-                    incoming = str((cfg.headers or {}).get(h_name) or "")
-                    if not incoming.strip() or "•" in incoming:
-                        cfg.headers[str(h_name)] = str(h_value or "")
+            prev_map = prev if isinstance(prev, Mapping) else {}
+            has_prev = bool(prev_map)
+            changed_origin = (not has_prev) or origin_changed(
+                str(prev_map.get("base_url") or ""),
+                cfg.base_url,
+            )
+            incoming_key = str(cfg.api_key or "").strip()
+            prev_key = str(prev_map.get("api_key") or "").strip()
+            prev_headers_raw = prev_map.get("headers") if has_prev else None
+            prev_headers = (
+                {str(k): str(v or "") for k, v in prev_headers_raw.items()}
+                if isinstance(prev_headers_raw, Mapping)
+                else {}
+            )
+            prev_headers_ci = {k.lower(): v for k, v in prev_headers.items()}
+            if is_env_reference(incoming_key) and (
+                changed_origin or prev_key != incoming_key
+            ):
+                raise ValueError(
+                    "Environment variable references are not allowed for provider "
+                    "secrets submitted through the API."
+                )
+            for h_name, h_value in (cfg.headers or {}).items():
+                incoming_header = str(h_value or "").strip()
+                if not is_env_reference(incoming_header):
+                    continue
+                stored_header = prev_headers_ci.get(str(h_name).lower())
+                if changed_origin or stored_header != incoming_header:
+                    raise ValueError(
+                        "Environment variable references are not allowed for provider "
+                        "secrets submitted through the API."
+                    )
+            if has_prev:
+                if not changed_origin:
+                    if (not incoming_key or "•" in incoming_key) and prev_key:
+                        cfg.api_key = prev_key
+                    if isinstance(prev_headers_raw, Mapping):
+                        for h_name, h_value in prev_headers_raw.items():
+                            if not is_sensitive_header_name(str(h_name)):
+                                continue
+                            stored = str(h_value or "")
+                            incoming = str((cfg.headers or {}).get(h_name) or "")
+                            if stored and (not incoming.strip() or "•" in incoming):
+                                cfg.headers[str(h_name)] = stored
+                            elif "•" in incoming:
+                                cfg.headers[str(h_name)] = ""
+                else:
+                    if "•" in incoming_key:
+                        cfg.api_key = ""
+                    cleaned_headers = dict(cfg.headers)
+                    for h_name, h_value in list(cleaned_headers.items()):
+                        if is_sensitive_header_name(str(h_name)) and "•" in str(h_value):
+                            cleaned_headers[h_name] = ""
+                    cfg.headers = cleaned_headers
             current[cfg.id] = cfg.to_storage_dict()
             imported.append(cfg)
 
@@ -1424,6 +1525,120 @@ class ApiAdapter:
         """Discover (models, voices) for the connection test. Raises ApiDiscoveryError."""
         raise NotImplementedError
 
+    # -- shared HTTP helpers ------------------------------------------------
+    def _http_error(
+        self,
+        cfg: "ApiProviderConfig",
+        response: Any,
+        *,
+        provider_name: Optional[str] = None,
+    ) -> str:
+        return _friendly_http_error(
+            provider_name or cfg.name,
+            int(getattr(response, "status_code", 0) or 0),
+            getattr(response, "text", "") or "",
+            secret=resolve_secret_value(cfg.api_key),
+        )
+
+    def _raise_for_status(
+        self,
+        cfg: "ApiProviderConfig",
+        response: Any,
+        *,
+        provider_name: Optional[str] = None,
+    ) -> None:
+        if int(getattr(response, "status_code", 0) or 0) >= 400:
+            raise EngineError(
+                self._http_error(cfg, response, provider_name=provider_name)
+            )
+
+    def _request_checked(
+        self,
+        cfg: "ApiProviderConfig",
+        call: Callable[[], Any],
+        *,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+    ) -> Any:
+        response = _request_with_retries(call, is_cancelled=is_cancelled)
+        self._raise_for_status(cfg, response)
+        return response
+
+    def _post_checked(
+        self,
+        client: httpx.Client,
+        cfg: "ApiProviderConfig",
+        url: str,
+        *,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+        **request_kwargs: Any,
+    ) -> Any:
+        return self._request_checked(
+            cfg,
+            lambda: client.post(url, **request_kwargs),
+            is_cancelled=is_cancelled,
+        )
+
+    def _discovery_error(
+        self,
+        cfg: "ApiProviderConfig",
+        response: Any,
+        *,
+        default_name: str = "Provider",
+    ) -> ApiDiscoveryError:
+        return ApiDiscoveryError(
+            int(getattr(response, "status_code", 0) or 0),
+            self._http_error(
+                cfg, response, provider_name=cfg.name or default_name
+            ),
+        )
+
+    def _discovery_get(
+        self,
+        client: httpx.Client,
+        cfg: "ApiProviderConfig",
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        timeout: float,
+        default_name: str = "Provider",
+    ) -> Any:
+        response = client.get(url, headers=headers, timeout=timeout)
+        if int(getattr(response, "status_code", 0) or 0) >= 400:
+            raise self._discovery_error(
+                cfg, response, default_name=default_name
+            )
+        return response
+
+    def _discovery_json(self, response: Any, *, error_message: str) -> Any:
+        try:
+            return response.json()
+        except Exception as exc:
+            raise ApiDiscoveryError(
+                int(getattr(response, "status_code", 0) or 0),
+                error_message,
+            ) from exc
+
+    def _discovery_get_json(
+        self,
+        client: httpx.Client,
+        cfg: "ApiProviderConfig",
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        timeout: float,
+        default_name: str = "Provider",
+        json_error_message: str,
+    ) -> Any:
+        response = self._discovery_get(
+            client,
+            cfg,
+            url,
+            headers=headers,
+            timeout=timeout,
+            default_name=default_name,
+        )
+        return self._discovery_json(response, error_message=json_error_message)
+
 
 class OpenAICompatibleAdapter(ApiAdapter):
     """Any ``/v1/audio/speech`` endpoint (OpenAI, Kokoro-FastAPI, Speaches, Groq, custom)."""
@@ -1457,12 +1672,14 @@ class OpenAICompatibleAdapter(ApiAdapter):
             # gpt-4o-mini-tts steers delivery through this field; servers
             # that do not understand it simply ignore the extra key.
             payload["instructions"] = prompt
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=headers, json=payload),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=headers,
+            json=payload,
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         return resp.content
 
     def discover(self, client, cfg, *, timeout):
@@ -1481,18 +1698,15 @@ class OpenAICompatibleAdapter(ApiAdapter):
                 "(no /v1/models endpoint); using the configured model list."
             )
         elif resp.status_code >= 400:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                _friendly_http_error(cfg.name or "Provider", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
-            )
+            raise self._discovery_error(cfg, resp)
         else:
-            try:
-                payload = resp.json()
-            except Exception as exc:
-                raise ApiDiscoveryError(
-                    resp.status_code,
-                    f"{cfg.name or 'Provider'}: unexpected response format from {url} (expected JSON model list)",
-                ) from exc
+            payload = self._discovery_json(
+                resp,
+                error_message=(
+                    f"{cfg.name or 'Provider'}: unexpected response format from "
+                    f"{url} (expected JSON model list)"
+                ),
+            )
             data = payload.get("data") if isinstance(payload, Mapping) else None
             if isinstance(data, list):
                 for entry in data:
@@ -1603,12 +1817,14 @@ class ElevenLabsAdapter(ApiAdapter):
         lang = (language_code or "").strip()
         if lang:
             payload["language_code"] = lang
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            json=payload,
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         return resp.content
 
     def discover(self, client, cfg, *, timeout):
@@ -1617,29 +1833,30 @@ class ElevenLabsAdapter(ApiAdapter):
         # Paginate the account voice list (100 per page, up to 5 pages)
         # via next_page_token so large accounts are fully discovered.
         next_page_token: Optional[str] = None
-        status_code = 200
         for _page in range(5):
             url = f"{self._root(cfg)}/v2/voices?page_size=100"
             if next_page_token:
                 url += f"&next_page_token={parse.quote(next_page_token)}"
             resp = client.get(url, headers=headers, timeout=timeout)
-            status_code = resp.status_code
             if resp.status_code >= 400:
                 if not voices:
-                    raise ApiDiscoveryError(
-                        resp.status_code,
-                        _friendly_http_error(cfg.name or "ElevenLabs", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
+                    raise self._discovery_error(
+                        cfg, resp, default_name="ElevenLabs"
                     )
                 break
-            try:
-                payload = resp.json()
-            except Exception as exc:
-                if voices:
+            if voices:
+                try:
+                    payload = resp.json()
+                except Exception:
                     break
-                raise ApiDiscoveryError(
-                    resp.status_code,
-                    "ElevenLabs: unexpected response format (expected a JSON voice list)",
-                ) from exc
+            else:
+                payload = self._discovery_json(
+                    resp,
+                    error_message=(
+                        "ElevenLabs: unexpected response format "
+                        "(expected a JSON voice list)"
+                    ),
+                )
             raw = payload.get("voices") if isinstance(payload, Mapping) else None
             if isinstance(raw, list):
                 for entry in raw:
@@ -1650,7 +1867,6 @@ class ElevenLabsAdapter(ApiAdapter):
             next_page_token = payload.get("next_page_token")
             if not next_page_token:
                 break
-        del status_code
         models: List[Dict[str, str]] = []
         try:
             m_resp = client.get(
@@ -1713,12 +1929,14 @@ class AzureSpeechAdapter(ApiAdapter):
             f'<voice name="{_xml_escape(voice_id, {chr(34): "&quot;"})}">{escaped}</voice></speak>'
         )
         url = f"{self._root(cfg)}/cognitiveservices/v1"
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg), content=ssml.encode("utf-8")),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            content=ssml.encode("utf-8"),
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         return resp.content
 
     def discover(self, client, cfg, *, timeout):
@@ -1727,19 +1945,17 @@ class AzureSpeechAdapter(ApiAdapter):
         token = resolve_secret_value(cfg.api_key)
         if token:
             headers["Ocp-Apim-Subscription-Key"] = token
-        resp = client.get(url, headers=headers, timeout=timeout)
-        if resp.status_code >= 400:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                _friendly_http_error(cfg.name or "Azure Speech", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
-            )
-        try:
-            payload = resp.json()
-        except Exception as exc:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                "Azure Speech: unexpected response format (expected a JSON voice list)",
-            ) from exc
+        resp, payload = self._discovery_get_json(
+            client,
+            cfg,
+            url,
+            headers=headers,
+            timeout=timeout,
+            default_name="Azure Speech",
+            json_error_message=(
+                "Azure Speech: unexpected response format (expected a JSON voice list)"
+            ),
+        )
         voices: List[str] = []
         if isinstance(payload, list):
             for entry in payload:
@@ -1781,12 +1997,14 @@ class GoogleCloudAdapter(ApiAdapter):
             },
         }
         url = f"{self._root(cfg)}/v1/text:synthesize"
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            json=payload,
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         try:
             payload_json = resp.json()
             audio_content = payload_json.get("audioContent") if isinstance(payload_json, Mapping) else None
@@ -1801,19 +2019,17 @@ class GoogleCloudAdapter(ApiAdapter):
     def discover(self, client, cfg, *, timeout):
         url = f"{self._root(cfg)}/v1/voices"
         headers = self._headers(cfg)
-        resp = client.get(url, headers=headers, timeout=timeout)
-        if resp.status_code >= 400:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                _friendly_http_error(cfg.name or "Google Cloud", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
-            )
-        try:
-            payload = resp.json()
-        except Exception as exc:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                "Google Cloud: unexpected response format (expected a JSON voice list)",
-            ) from exc
+        resp, payload = self._discovery_get_json(
+            client,
+            cfg,
+            url,
+            headers=headers,
+            timeout=timeout,
+            default_name="Google Cloud",
+            json_error_message=(
+                "Google Cloud: unexpected response format (expected a JSON voice list)"
+            ),
+        )
         voices: List[str] = []
         raw = payload.get("voices") if isinstance(payload, Mapping) else None
         if isinstance(raw, list):
@@ -1876,12 +2092,14 @@ class GoogleAiStudioAdapter(ApiAdapter):
             },
         }
         url = f"{self._root(cfg)}/v1beta/interactions"
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            json=payload,
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         try:
             payload_json = resp.json()
         except Exception as exc:
@@ -1917,7 +2135,6 @@ class GoogleAiStudioAdapter(ApiAdapter):
     def discover(self, client, cfg, *, timeout):
         headers = self._headers(cfg)
         root = self._root(cfg)
-        name = cfg.name or "Google AI Studio"
         # Voices: Extended Voice Library (custom voices first, then the
         # prebuilt catalogue). Fall back to the documented prebuilt list
         # when the library endpoint is unavailable for this key.
@@ -1925,12 +2142,12 @@ class GoogleAiStudioAdapter(ApiAdapter):
         voices_url = f"{root}/v1beta/voices?page_size=100"
         page_token: Optional[str] = None
         voices_status = 0
-        voices_error_text = ""
+        last_voices_response: Any = None
         for _page in range(3):
             url = voices_url + (f"&page_token={parse.quote(page_token)}" if page_token else "")
             resp = client.get(url, headers=headers, timeout=timeout)
+            last_voices_response = resp
             voices_status = resp.status_code
-            voices_error_text = resp.text
             if resp.status_code >= 400:
                 break
             try:
@@ -1952,9 +2169,10 @@ class GoogleAiStudioAdapter(ApiAdapter):
                 break
         if not voices:
             if voices_status >= 400 and voices_status != 404:
-                raise ApiDiscoveryError(
-                    voices_status,
-                    _friendly_http_error(name, voices_status, voices_error_text, secret=resolve_secret_value(cfg.api_key)),
+                raise self._discovery_error(
+                    cfg,
+                    last_voices_response,
+                    default_name="Google AI Studio",
                 )
             voices = list(self.PREBUILT_VOICES)
         # Models: list endpoint, filtered to TTS models. Empty on any
@@ -2021,12 +2239,14 @@ class CartesiaAdapter(ApiAdapter):
             "generation_config": {"speed": max(0.6, min(1.5, speed))},
         }
         url = f"{self._root(cfg)}/tts/bytes"
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            json=payload,
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         return resp.content
 
     def discover(self, client, cfg, *, timeout):
@@ -2039,18 +2259,14 @@ class CartesiaAdapter(ApiAdapter):
             resp = client.get(url, headers=headers, timeout=timeout)
             if resp.status_code >= 400:
                 if not voices:
-                    raise ApiDiscoveryError(
-                        resp.status_code,
-                        _friendly_http_error(cfg.name or "Cartesia", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
-                    )
+                    raise self._discovery_error(cfg, resp, default_name="Cartesia")
                 break
-            try:
-                payload = resp.json()
-            except Exception as exc:
-                raise ApiDiscoveryError(
-                    resp.status_code,
-                    "Cartesia: unexpected response format (expected a JSON voice list)",
-                ) from exc
+            payload = self._discovery_json(
+                resp,
+                error_message=(
+                    "Cartesia: unexpected response format (expected a JSON voice list)"
+                ),
+            )
             raw = payload.get("data") if isinstance(payload, Mapping) else None
             if isinstance(raw, list):
                 for entry in raw:
@@ -2088,12 +2304,14 @@ class DeepgramAdapter(ApiAdapter):
     def synthesize_chunk(self, client, cfg, *, model_id, voice_id, text, speed, is_cancelled=None):
         del model_id, speed  # Aura carries no speed control; voice name is the model.
         url = self._speak_url(cfg, voice_id)
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg), json={"text": text}),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            json={"text": text},
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         return resp.content
 
     def discover(self, client, cfg, *, timeout):
@@ -2112,10 +2330,7 @@ class DeepgramAdapter(ApiAdapter):
             timeout=timeout,
         )
         if resp.status_code >= 400:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                _friendly_http_error(cfg.name or "Deepgram", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
-            )
+            raise self._discovery_error(cfg, resp, default_name="Deepgram")
         preset = API_PROVIDER_PRESETS.get("deepgram", {})
         voices = [str(v) for v in preset.get("voices", []) if v]
         models = [
@@ -2156,12 +2371,14 @@ class ReplicateAdapter(ApiAdapter):
             url = f"{root}/v1/models/{owner_name}/predictions"
             body = {"input": input_payload}
 
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg, wait=True), json=body),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg, wait=True),
+            json=body,
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         data = resp.json()
         poll_url = str((data.get("urls") or {}).get("get") or "").strip()
         deadline = time.monotonic() + max(30.0, float(cfg.timeout or 60.0))
@@ -2170,10 +2387,18 @@ class ReplicateAdapter(ApiAdapter):
                 raise EngineError("Cancelled")
             if time.monotonic() > deadline:
                 raise EngineError(f"{cfg.name}: Replicate prediction timed out.")
+            # The poll URL comes from the remote response. Never attach the
+            # provider Authorization header to a different origin or a
+            # blocked metadata/link-local target.
+            try:
+                poll_target = assert_fetch_url(poll_url, cfg.base_url)
+            except ValueError as exc:
+                raise EngineError(
+                    f"{cfg.name}: Replicate prediction returned an unsafe poll URL."
+                ) from exc
             time.sleep(0.8)
-            poll_resp = client.get(poll_url, headers=self._headers(cfg), timeout=min(30.0, float(cfg.timeout or 60.0)))
-            if poll_resp.status_code >= 400:
-                raise EngineError(_friendly_http_error(cfg.name, poll_resp.status_code, poll_resp.text, secret=resolve_secret_value(cfg.api_key)))
+            poll_resp = client.get(poll_target, headers=self._headers(cfg), timeout=min(30.0, float(cfg.timeout or 60.0)))
+            self._raise_for_status(cfg, poll_resp)
             data = poll_resp.json()
         if data.get("status") in {"failed", "canceled"}:
             raise EngineError(f"{cfg.name}: prediction {data.get('status')}: {data.get('error') or 'unknown error'}")
@@ -2206,12 +2431,14 @@ class ReplicateAdapter(ApiAdapter):
 
     def discover(self, client, cfg, *, timeout):
         url = f"{self._root(cfg)}/v1/account"
-        resp = client.get(url, headers=self._headers(cfg), timeout=timeout)
-        if resp.status_code >= 400:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                _friendly_http_error(cfg.name or "Replicate", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
-            )
+        self._discovery_get(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            timeout=timeout,
+            default_name="Replicate",
+        )
         preset = get_api_provider_preset(cfg.preset or "replicate_kokoro") or API_PROVIDER_PRESETS["replicate_kokoro"]
         voices = [str(v) for v in preset.get("voices", []) if v]
         models = [
@@ -2248,23 +2475,27 @@ class BreezeApiAdapter(ApiAdapter):
         voice_seg = parse.quote(voice_id or "default", safe="")
         url = f"{self._root(cfg)}/v1/text-to-speech/{voice_seg}"
         payload = {"text": text, "model_id": model_id or "breeze-tts-2"}
-        resp = _request_with_retries(
-            lambda: client.post(url, headers=self._headers(cfg), json=payload),
+        resp = self._post_checked(
+            client,
+            cfg,
+            url,
+            headers=self._headers(cfg),
+            json=payload,
             is_cancelled=is_cancelled,
         )
-        if resp.status_code >= 400:
-            raise EngineError(_friendly_http_error(cfg.name, resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)))
         return resp.content
 
     def discover(self, client, cfg, *, timeout):
         root = self._root(cfg)
         headers = {**self._headers(cfg), "Accept": "application/json"}
-        resp = client.get(f"{root}/v1/models", headers=headers, timeout=timeout)
-        if resp.status_code >= 400:
-            raise ApiDiscoveryError(
-                resp.status_code,
-                _friendly_http_error(cfg.name or "BreezeBlue", resp.status_code, resp.text, secret=resolve_secret_value(cfg.api_key)),
-            )
+        resp = self._discovery_get(
+            client,
+            cfg,
+            f"{root}/v1/models",
+            headers=headers,
+            timeout=timeout,
+            default_name="BreezeBlue",
+        )
         models: List[Dict[str, str]] = []
         try:
             m_data = resp.json()
@@ -2412,6 +2643,7 @@ def test_api_provider(
     preset: str = "",
     provider_name: str = "",
     default_voice: str = "",
+    allow_env_references: bool = False,
 ) -> Dict[str, Any]:
     """Test a speech endpoint via its adapter and discover models/voices.
 
@@ -2421,6 +2653,16 @@ def test_api_provider(
     """
     if not (base_url or "").strip():
         return {"ok": False, "message": "Base URL is required.", "models": [], "voices": []}
+    if not allow_env_references and provider_secret_env_references(api_key, headers):
+        return {
+            "ok": False,
+            "message": (
+                "Environment variable references are not allowed for provider "
+                "secrets submitted through the API."
+            ),
+            "models": [],
+            "voices": [],
+        }
     try:
         base_url = validate_base_url(base_url)
     except ValueError as exc:
@@ -2454,7 +2696,10 @@ def test_api_provider(
 
     adapter.last_discovery_note = ""
     try:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+        # Do not follow redirects with provider secrets attached. httpx
+        # strips Authorization cross-origin but custom secret headers are
+        # not removed per hop, and redirects could also target metadata.
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
             discovered_models, discovered_voices = adapter.discover(
                 client, probe_cfg, timeout=timeout
             )
@@ -2556,106 +2801,23 @@ def _split_api_text(text: str, split_pattern: Optional[str], max_chars: int = 38
 
 
 def _resample_audio(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.ndarray:
-    """Resample mono float32 audio with anti-aliasing.
-
-    Cloud providers return 44.1/48 kHz audio. Linear interpolation folds
-    content above the new Nyquist frequency back into the audible band,
-    so prefer ``scipy.signal.resample_poly`` (a polyphase FIR resampler)
-    and fall back to a windowed-sinc low-pass plus interpolation when
-    scipy is unavailable.
-    """
-    samples = np.asarray(audio, dtype=np.float32)
-    if samples.size == 0 or src_rate == dst_rate:
-        return samples
-    if src_rate <= 0 or dst_rate <= 0:
-        return samples
-
-    try:
-        from scipy.signal import resample_poly
-
-        common = int(np.gcd(int(src_rate), int(dst_rate)))
-        up = int(dst_rate) // common
-        down = int(src_rate) // common
-        resampled = resample_poly(samples, up, down)
-        return np.ascontiguousarray(resampled, dtype=np.float32)
-    except Exception:
-        pass
-
-    ratio = float(dst_rate) / float(src_rate)
-    filtered = samples
-    if ratio < 1.0:
-        # Windowed-sinc low-pass at 95% of the destination Nyquist,
-        # expressed in cycles per source sample.
-        taps = 63
-        cutoff = 0.5 * ratio * 0.95
-        offsets = np.arange(taps, dtype=np.float64) - (taps - 1) / 2.0
-        kernel = np.sinc(2.0 * cutoff * offsets) * np.hamming(taps)
-        kernel_sum = float(kernel.sum())
-        if kernel_sum:
-            kernel = (kernel / kernel_sum).astype(np.float32)
-            filtered = np.convolve(samples, kernel, mode="same")
-    target_len = max(1, int(round(samples.shape[0] * ratio)))
-    old_idx = np.linspace(0.0, 1.0, num=samples.shape[0], endpoint=False)
-    new_idx = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-    return np.interp(new_idx, old_idx, filtered).astype(np.float32)
+    """Delegate to the single shared anti-aliased resampler."""
+    return np.ascontiguousarray(
+        resample_audio_array(audio, src_rate, dst_rate), dtype=np.float32
+    )
 
 
 def _decode_audio_to_24k_mono(raw_bytes: bytes) -> np.ndarray:
     """Decode WAV/FLAC/MP3/OGG bytes into mono float32 samples at 24000 Hz."""
-    audio: Optional[np.ndarray] = None
-    sr = SAMPLE_RATE
     try:
-        data, read_sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=False)
-        audio = np.asarray(data, dtype=np.float32)
-        sr = int(read_sr)
-    except Exception:
-        try:
-            from abogen.domain.audio_sink import _ensure_ffmpeg
-
-            _ensure_ffmpeg()
-        except Exception:
-            pass
-        proc = subprocess.Popen(
-            [
-                "ffmpeg",
-                "-y",
-                "-i",
-                "pipe:0",
-                "-f",
-                "f32le",
-                "-ar",
-                str(SAMPLE_RATE),
-                "-ac",
-                "1",
-                "pipe:1",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+        return decode_audio_to_mono(
+            raw_bytes,
+            SAMPLE_RATE,
+            ffmpeg_timeout=600.0,
+            error_prefix="Failed to decode API audio response",
         )
-        try:
-            out, err = proc.communicate(input=raw_bytes, timeout=600)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            raise EngineError("Failed to decode API audio response: ffmpeg timed out")
-        if proc.returncode != 0 or not out:
-            # ffmpeg prints its banner first; the actual failure reason is
-            # at the tail of stderr, so surface the end, not the start.
-            err_text = err.decode("utf-8", "ignore").strip()
-            detail = err_text[-300:] if err_text else "empty response"
-            raise EngineError(f"Failed to decode API audio response: {detail}")
-        return np.frombuffer(out, dtype=np.float32)
-
-    if audio.ndim > 1:
-        audio = audio.mean(axis=1).astype(np.float32)
-    else:
-        audio = audio.astype(np.float32)
-
-    if sr != SAMPLE_RATE and audio.size > 0:
-        audio = _resample_audio(audio, sr, SAMPLE_RATE)
-
-    return np.ascontiguousarray(audio, dtype=np.float32)
+    except AudioDecodeError as exc:
+        raise EngineError(str(exc)) from exc
 
 
 def _extract_voice_settings(extra: Mapping[str, Any]) -> Dict[str, Any]:
@@ -2720,7 +2882,9 @@ class ApiProviderSession(EngineSession):
         self._adapter = adapter or get_adapter(config)
         self._default_model = (default_model or config.default_model or config.resolved_models()[0].id).strip()
         self._provider_params = self._load_provider_params(config)
-        self._client = httpx.Client(timeout=config.timeout, follow_redirects=True)
+        # Never auto-follow redirects with provider secrets attached;
+        # custom auth headers would otherwise be forwarded cross-origin.
+        self._client = httpx.Client(timeout=config.timeout, follow_redirects=False)
 
     @staticmethod
     def _load_provider_params(config: ApiProviderConfig) -> Dict[str, Any]:
@@ -2744,7 +2908,9 @@ class ApiProviderSession(EngineSession):
         merged.update(dict(config.provider_params or {}))
         return merged
 
-    def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
+    def _synthesize_segments(
+        self, request: SynthesisRequest
+    ) -> Tuple[List[AudioSegment], float]:
         params = request.parameters.values
         # One global speed: the adapter's native range gets what it can
         # take, the rest is applied as a tempo change after synthesis.
@@ -2775,17 +2941,10 @@ class ApiProviderSession(EngineSession):
             self._config, request.text, split_pattern, model_id=model_id
         )
         if not chunks:
-            return SynthesizedAudio(
-                data=b"",
-                format=AudioFormat(mime="audio/pcm", extension="pcm"),
-                duration=Duration(seconds=0.0),
-                segments=(),
-            )
+            return [], 0.0
 
-        segments: List[AudioSegment] = []
-        audio_parts: List[np.ndarray] = []
-        total_seconds = 0.0
-
+        raw_parts: List[np.ndarray] = []
+        chunk_texts: List[str] = []
         for index, chunk_text in enumerate(chunks):
             _check_not_cancelled(is_cancelled)
             chunk_kwargs: Dict[str, Any] = {}
@@ -2823,11 +2982,21 @@ class ApiProviderSession(EngineSession):
                     )
                 ) from exc
 
-            samples = _decode_audio_to_24k_mono(raw_audio)
-            samples = apply_tempo(samples, residual_tempo, SAMPLE_RATE)
+            raw_parts.append(_decode_audio_to_24k_mono(raw_audio))
+            chunk_texts.append(chunk_text)
+
+        if len(raw_parts) == 1:
+            tempoed = [apply_tempo(raw_parts[0], residual_tempo, SAMPLE_RATE)]
+        elif abs(residual_tempo - 1.0) >= 0.01:
+            tempoed = apply_tempo_many(raw_parts, residual_tempo, SAMPLE_RATE)
+        else:
+            tempoed = raw_parts
+
+        segments: List[AudioSegment] = []
+        total_seconds = 0.0
+        for chunk_text, samples in zip(chunk_texts, tempoed):
             pcm = samples.tobytes()
             total_seconds += samples.shape[0] / float(SAMPLE_RATE)
-            audio_parts.append(samples)
             segments.append(
                 AudioSegment(
                     graphemes=chunk_text,
@@ -2836,14 +3005,35 @@ class ApiProviderSession(EngineSession):
                     tokens=(),
                 )
             )
+        return segments, total_seconds
 
-        merged_pcm = np.concatenate(audio_parts).tobytes() if audio_parts else b""
+    def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
+        segments, total_seconds = self._synthesize_segments(request)
+        if not segments:
+            return SynthesizedAudio(
+                data=b"",
+                format=AudioFormat(mime="audio/pcm", extension="pcm"),
+                duration=Duration(seconds=0.0),
+                segments=(),
+            )
+        if len(segments) == 1:
+            merged_pcm = segments[0].audio
+        else:
+            merged_pcm = b"".join(segment.audio for segment in segments)
         return SynthesizedAudio(
             data=merged_pcm,
             format=AudioFormat(mime="audio/pcm", extension="pcm"),
             duration=Duration(seconds=total_seconds),
             segments=tuple(segments),
         )
+
+    def synthesizeBatch(
+        self, requests: Iterable[SynthesisRequest]
+    ) -> Iterator[tuple[int, AudioSegment]]:
+        for index, request in enumerate(requests):
+            segments, _total_seconds = self._synthesize_segments(request)
+            for segment in segments:
+                yield index, segment
 
     def dispose(self) -> None:
         try:
@@ -3095,6 +3285,7 @@ __all__ = [
     "voice_language_tag",
     "voice_models_for",
     "mask_secret",
+    "provider_secret_env_references",
     "resolve_secret_value",
     "test_api_provider",
 ]

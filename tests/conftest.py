@@ -30,7 +30,7 @@ def _isolate_settings_dir(tmp_path_factory: pytest.TempPathFactory):
         pass
 
     try:
-        from abogen.normalization_settings import clear_cached_settings
+        from abogen.domain.normalization.normalization_settings import clear_cached_settings
 
         clear_cached_settings()
     except Exception:

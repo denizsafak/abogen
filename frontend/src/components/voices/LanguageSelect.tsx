@@ -12,6 +12,10 @@ export interface LanguageSelectProps {
   onChange: (value: string) => void;
   options: LanguageSelectOption[];
   ariaLabel?: string;
+  /** Id of a visible label element for the trigger button. */
+  ariaLabelledBy?: string;
+  /** Id of a visible description element for the trigger button. */
+  ariaDescribedBy?: string;
   /** Id for the trigger button, so a visible label can point at it. */
   id?: string;
   disabled?: boolean;
@@ -23,7 +27,7 @@ function OptionIcon({ code, label }: { code: string; label: string }) {
   if (code.toLowerCase() === "all") {
     return <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />;
   }
-  return <LanguageFlagIcon code={code} label={label} />;
+  return <LanguageFlagIcon code={code} label={label} decorative />;
 }
 
 /**
@@ -36,6 +40,8 @@ export function LanguageSelect({
   onChange,
   options,
   ariaLabel = "Select language",
+  ariaLabelledBy,
+  ariaDescribedBy,
   id,
   disabled,
   className,
@@ -46,6 +52,8 @@ export function LanguageSelect({
       value={value}
       onValueChange={onChange}
       ariaLabel={ariaLabel}
+      ariaLabelledBy={ariaLabelledBy}
+      ariaDescribedBy={ariaDescribedBy}
       id={id}
       disabled={disabled}
       className={className}

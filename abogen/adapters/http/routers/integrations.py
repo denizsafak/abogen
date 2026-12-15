@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from abogen.adapters.http.deps import get_runtime
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
     AudiobookshelfTestRequest,
@@ -18,19 +19,16 @@ from abogen.adapters.http.schemas import (
     LLMPreviewRequest,
 )
 from abogen.adapters.http.security import get_ephemeral_upload_dir
+from abogen.application.settings_service import is_env_reference
 from abogen.domain.metadata_overrides import normalize_opds_metadata
 from abogen.domain.url_guard import same_origin, strip_userinfo
 from abogen.integrations.audiobookshelf import AudiobookshelfClient, AudiobookshelfConfig
 from abogen.integrations.calibre_opds import CalibreOPDSClient, CalibreOPDSError
-from abogen.kokoro_text_normalization import normalize_for_pipeline
-from abogen.llm_client import LLMClientError, list_models
-from abogen.normalization_settings import apply_overrides, build_apostrophe_config, build_llm_configuration
+from abogen.domain.normalization.kokoro_text_normalization import normalize_for_pipeline
+from abogen.integrations.llm import LLMClientError, list_models
+from abogen.domain.normalization.normalization_settings import apply_overrides, build_apostrophe_config, build_llm_configuration
 
 router = APIRouter(prefix="/api/integrations", tags=["integrations"])
-
-
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
 
 
 def _safe_detail(exc: Exception) -> str:
@@ -44,16 +42,29 @@ def _require_saved_secret_origin(base_url: str, saved_base_url: str) -> None:
     Test endpoints accept a caller-supplied ``base_url``; falling back
     to the stored secret for a URL the operator did not configure
     would send that secret to an arbitrary server (credential theft).
-    An explicitly entered secret may be used with any URL - it is the
-    caller's own credential for that server.
+    A saved secret with no configured origin is treated as unsafe to
+    reuse. An explicitly entered secret may be used with any URL - it is
+    the caller's own credential for that server.
     """
-    if saved_base_url and not same_origin(base_url, saved_base_url):
+    saved = (saved_base_url or "").strip()
+    if not saved or not same_origin(base_url, saved):
         raise HTTPException(
             status_code=400,
             detail=(
                 "Saved credentials can only be used with the configured "
                 "server URL. Enter the credential explicitly to test a "
                 "different server."
+            ),
+        )
+
+
+def _reject_env_reference(value: Any, field: str) -> None:
+    if is_env_reference(value):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{field} cannot be an environment variable reference. "
+                "Enter a literal credential for this request."
             ),
         )
 
@@ -65,7 +76,7 @@ def calibre_feed(
     q: Optional[str] = Query(default=None),
     letter: Optional[str] = Query(default=None),
 ) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     calibre_cfg = runtime.settings_service.get_all().get("integrations", {}).get("calibre_opds", {})
     base_url = str(calibre_cfg.get("base_url") or "").strip()
     if not base_url:
@@ -94,15 +105,17 @@ def calibre_feed(
 
 @router.post("/calibre/test")
 def calibre_test(payload: CalibreTestRequest, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     saved = runtime.settings_service.get_all().get("integrations", {}).get("calibre_opds", {})
     base_url = (payload.base_url or saved.get("base_url") or "").strip()
     if not base_url:
         raise HTTPException(status_code=400, detail="Base URL is required")
+    _reject_env_reference(payload.password, "Calibre password")
+    saved_password = str(saved.get("password") or "").strip()
     password = payload.password
-    if (not password) and payload.use_saved_password:
+    if (not password) and payload.use_saved_password and saved_password:
         _require_saved_secret_origin(base_url, str(saved.get("base_url") or ""))
-        password = saved.get("password")
+        password = saved_password
 
     try:
         client = CalibreOPDSClient(
@@ -120,7 +133,7 @@ def calibre_test(payload: CalibreTestRequest, request: Request) -> dict:
 
 @router.post("/calibre/import", response_model=DraftResponse, status_code=201)
 def calibre_import(payload: CalibreImportRequest, request: Request) -> DraftResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     href = payload.href.strip()
     if not href:
         raise HTTPException(status_code=400, detail="Download href is required")
@@ -166,13 +179,15 @@ def calibre_import(payload: CalibreImportRequest, request: Request) -> DraftResp
 
 @router.post("/audiobookshelf/test")
 def audiobookshelf_test(payload: AudiobookshelfTestRequest, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     saved = runtime.settings_service.get_all().get("integrations", {}).get("audiobookshelf", {})
     base_url = (payload.base_url or saved.get("base_url") or "").strip()
     api_token = (payload.api_token or "").strip()
-    if not api_token and payload.use_saved_token:
+    _reject_env_reference(api_token, "Audiobookshelf API token")
+    saved_token = str(saved.get("api_token") or "").strip()
+    if not api_token and payload.use_saved_token and saved_token:
         _require_saved_secret_origin(base_url, str(saved.get("base_url") or ""))
-        api_token = str(saved.get("api_token") or "").strip()
+        api_token = saved_token
     if not base_url or not api_token:
         raise HTTPException(status_code=400, detail="Base URL and API token are required")
     try:
@@ -185,13 +200,15 @@ def audiobookshelf_test(payload: AudiobookshelfTestRequest, request: Request) ->
 
 @router.post("/audiobookshelf/folders")
 def audiobookshelf_folders(payload: AudiobookshelfTestRequest, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     saved = runtime.settings_service.get_all().get("integrations", {}).get("audiobookshelf", {})
     base_url = (payload.base_url or saved.get("base_url") or "").strip()
     api_token = (payload.api_token or "").strip()
-    if not api_token and payload.use_saved_token:
+    _reject_env_reference(api_token, "Audiobookshelf API token")
+    saved_token = str(saved.get("api_token") or "").strip()
+    if not api_token and payload.use_saved_token and saved_token:
         _require_saved_secret_origin(base_url, str(saved.get("base_url") or ""))
-        api_token = str(saved.get("api_token") or "").strip()
+        api_token = saved_token
     library_id = (payload.library_id or saved.get("library_id") or "").strip()
     if not base_url or not api_token or not library_id:
         raise HTTPException(status_code=400, detail="Base URL, API token, and library ID are required")
@@ -209,7 +226,7 @@ def audiobookshelf_folders(payload: AudiobookshelfTestRequest, request: Request)
 def llm_status(request: Request) -> dict:
     from abogen.domain.settings_core import llm_state
 
-    return llm_state(_get_runtime(request).settings_service.get_all())
+    return llm_state(get_runtime(request).settings_service.get_all())
 
 
 def _record_llm_result(
@@ -232,12 +249,13 @@ def _record_llm_result(
 
 @router.post("/llm/models")
 def llm_models(payload: LLMModelsRequest, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     base_url = (payload.base_url or settings.get("llm_base_url") or "").strip()
     if not base_url:
         raise HTTPException(status_code=400, detail="LLM base URL is required")
     explicit_key = payload.api_key or payload.api_token or ""
+    _reject_env_reference(explicit_key, "LLM API key")
     api_key = explicit_key or settings.get("llm_api_key") or ""
     if not explicit_key and api_key:
         _require_saved_secret_origin(
@@ -266,10 +284,11 @@ def llm_models(payload: LLMModelsRequest, request: Request) -> dict:
 def llm_preview(payload: LLMPreviewRequest, request: Request) -> dict:
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="Text is required")
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     preview_base_url = (payload.base_url or settings.get("llm_base_url") or "").strip()
-    if payload.api_key is None:
+    _reject_env_reference(payload.api_key, "LLM API key")
+    if payload.api_key is None and str(settings.get("llm_api_key") or "").strip():
         _require_saved_secret_origin(
             preview_base_url, str(settings.get("llm_base_url") or "")
         )

@@ -58,9 +58,7 @@ def resample_audio_array(audio: np.ndarray, src_rate: int, dst_rate: int) -> np.
         pass
 
     ratio = dst_rate / float(src_rate)
-    new_len = int(round(arr.size * ratio))
-    if new_len <= 1:
-        return np.zeros(0, dtype="float32")
+    new_len = max(1, int(round(arr.size * ratio)))
 
     work = arr.astype("float64", copy=False)
     if dst_rate < src_rate:
@@ -171,6 +169,24 @@ def ensure_buffer_size(
     new_buffer = np.zeros(min_samples, dtype="float32")
     new_buffer[:len(buffer)] = buffer
     return new_buffer
+
+
+def grow_audio_buffer(buffer: np.ndarray, min_samples: int) -> np.ndarray:
+    """Grow an audio buffer geometrically while keeping existing samples.
+
+    Unlike ``ensure_buffer_size`` (which allocates exactly ``min_samples``),
+    this is intended for repeated appends: each growth doubles capacity so a
+    long sequence of mixes stays linear instead of copying the whole buffer on
+    every entry.
+    """
+    if len(buffer) >= min_samples:
+        return buffer
+    current = max(1, len(buffer))
+    new_length = max(int(min_samples), current * 2)
+    grown = np.zeros(new_length, dtype="float32")
+    if len(buffer):
+        grown[: len(buffer)] = buffer
+    return grown
 
 
 def concatenate_audio(*buffers: np.ndarray) -> np.ndarray:

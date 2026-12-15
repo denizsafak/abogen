@@ -1,4 +1,4 @@
-from abogen.speaker_analysis import analyze_speakers
+from abogen.domain.speaker_analysis import analyze_speakers
 
 
 def _chapters():

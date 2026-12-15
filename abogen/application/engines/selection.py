@@ -8,10 +8,12 @@ touched.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
+from abogen.domain.path_utils import is_path_within
 from abogen.domain.engine_manifest import (
     CAPABILITY_PRESET_VOICES,
     CAPABILITY_VOICE_BLEND,
@@ -24,6 +26,10 @@ from abogen.domain.engine_manifest import (
     get_variant,
     variant_supports,
 )
+
+
+class InvalidModelPathError(ValueError):
+    """Raised when a caller supplies a local model path outside allowed roots."""
 
 
 class CapabilityUnavailableError(RuntimeError):
@@ -91,28 +97,38 @@ def voice_capability(voice_key: str) -> str:
     return CAPABILITY_PRESET_VOICES
 
 
-def _settings_preferences() -> Mapping[str, Any]:
+_PATH_CACHE_LOCK = threading.RLock()
+_PATH_CACHE: Dict[Tuple[int, int, str], Path] = {}
+
+
+def _load_runtime_settings() -> Mapping[str, Any]:
     try:
         from abogen.domain.settings_core import load_settings
 
         settings = load_settings() or {}
+        return settings if isinstance(settings, Mapping) else {}
     except Exception:
         return {}
+
+
+def _preferences_from(settings: Mapping[str, Any]) -> Mapping[str, Any]:
     prefs = settings.get("engine_variant_preferences")
     return prefs if isinstance(prefs, Mapping) else {}
 
 
-def _legacy_active_variant(engine_id: str) -> str:
-    try:
-        from abogen.domain.settings_core import load_settings
-
-        settings = load_settings() or {}
-    except Exception:
-        return ""
+def _legacy_from(settings: Mapping[str, Any], engine_id: str) -> str:
     active = settings.get("engine_models")
     if isinstance(active, Mapping):
         return str(active.get(engine_id) or "").strip()
     return ""
+
+
+def _settings_preferences() -> Mapping[str, Any]:
+    return _preferences_from(_load_runtime_settings())
+
+
+def _legacy_active_variant(engine_id: str) -> str:
+    return _legacy_from(_load_runtime_settings(), engine_id)
 
 
 def _record_path(variant_id: str) -> Optional[Path]:
@@ -121,7 +137,10 @@ def _record_path(variant_id: str) -> Optional[Path]:
     A broken or unavailable record must never hand a path to a loader: the
     recorded path may exist while files are missing, truncated or on an
     unplugged drive. Returning ``None`` lets resolution raise the structured
-    error instead of loading a half-broken checkpoint.
+    error instead of loading a half-broken checkpoint. Positive results are
+    cached per store revision so per-sentence resolution does not re-stat each
+    installed file; the store clears the revision on every install, remove,
+    verify, move or folder switch.
     """
     from .model_store import (
         INSTALL_STATE_BROKEN,
@@ -130,6 +149,17 @@ def _record_path(variant_id: str) -> Optional[Path]:
     )
 
     store = get_model_store()
+    revision = getattr(store, "cache_revision", None)
+    cache_key: Optional[Tuple[int, int, str]] = None
+    if revision is not None:
+        cache_key = (id(store), int(revision), variant_id)
+        with _PATH_CACHE_LOCK:
+            cached = _PATH_CACHE.get(cache_key)
+        if cached is not None:
+            if cached.exists():
+                return cached
+            with _PATH_CACHE_LOCK:
+                _PATH_CACHE.pop(cache_key, None)
     record = store.get_record(variant_id)
     if record is None:
         return None
@@ -140,7 +170,15 @@ def _record_path(variant_id: str) -> Optional[Path]:
     ):
         return None
     path = Path(record.installed_path)
-    return path if path.exists() else None
+    if not path.exists():
+        return None
+    if cache_key is not None:
+        with _PATH_CACHE_LOCK:
+            # Keep the tiny cache bounded when tests create many stores.
+            if len(_PATH_CACHE) > 512:
+                _PATH_CACHE.clear()
+            _PATH_CACHE[cache_key] = path
+    return path
 
 
 def _installed_variant(engine: EngineManifest, variant: VariantManifest) -> Optional[Path]:
@@ -183,7 +221,12 @@ def resolve_variant_for_capability(
             capability=capability,
         )
 
-    prefs = preferences if preferences is not None else _settings_preferences()
+    settings = _load_runtime_settings()
+    prefs = (
+        preferences
+        if preferences is not None
+        else _preferences_from(settings)
+    )
     preferred = ""
     if isinstance(prefs, Mapping):
         engine_prefs = prefs.get(engine.id)
@@ -195,7 +238,7 @@ def resolve_variant_for_capability(
         match = next((v for v in candidates if v.id == preferred), None)
         if match is not None:
             ordered.append(match)
-    legacy = _legacy_active_variant(engine.id)
+    legacy = _legacy_from(settings, engine.id)
     if legacy:
         match = next((v for v in candidates if v.id == legacy), None)
         if match is not None and match not in ordered:
@@ -319,6 +362,12 @@ def resolve_variant_for_voice(
     raw_voice = str(voice_spec or "").strip()
     lowered = raw_voice.lower()
     explicit = str(explicit_model or "").strip()
+    if explicit and _path_looks_like_local_path(explicit) and not is_allowed_model_path(
+        Path(explicit).expanduser()
+    ):
+        raise InvalidModelPathError(
+            "Model paths must be inside the configured model folders."
+        )
 
     capability: str
     preferred_variant = ""
@@ -385,6 +434,147 @@ def resolve_variant_for_voice(
     )
 
 
+def _allowed_model_roots() -> Tuple[Path, ...]:
+    """Directories that may contain operator-installed local weights."""
+    roots: list[Path] = []
+    try:
+        from abogen.domain.model_paths import (
+            iter_hf_hub_cache_dirs,
+            iter_supertonic_cache_dirs,
+            load_configured_model_folders,
+            resolve_active_model_folder,
+            resolve_hf_home,
+            resolve_models_dir,
+        )
+
+        candidates: list[Any] = [
+            resolve_models_dir(),
+            resolve_hf_home(),
+            resolve_active_model_folder(),
+            *load_configured_model_folders(),
+            *iter_hf_hub_cache_dirs(),
+            *iter_supertonic_cache_dirs(),
+        ]
+        for item in candidates:
+            try:
+                roots.append(Path(item).expanduser().resolve())
+            except (OSError, ValueError):
+                continue
+    except Exception:
+        pass
+    try:
+        from .model_store import get_model_store
+
+        store = get_model_store()
+        try:
+            roots.append(Path(store.models_dir).expanduser().resolve())
+        except (OSError, ValueError):
+            pass
+    except Exception:
+        pass
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for root in roots:
+        key = str(root)
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return tuple(unique)
+
+
+def _known_installed_paths() -> Tuple[Path, ...]:
+    try:
+        from .model_store import get_model_store
+
+        paths: list[Path] = []
+        for record in get_model_store().list_records():
+            if not record.installed_path:
+                continue
+            try:
+                paths.append(Path(record.installed_path).expanduser().resolve())
+            except (OSError, ValueError):
+                continue
+        return tuple(paths)
+    except Exception:
+        return ()
+
+
+def is_allowed_model_path(path: Path) -> bool:
+    """True when ``path`` is inside an allowed model folder or install record."""
+    try:
+        resolved = Path(path).expanduser().resolve()
+    except (OSError, ValueError):
+        return False
+    for root in _allowed_model_roots():
+        if is_path_within(resolved, root):
+            return True
+    for installed in _known_installed_paths():
+        if is_path_within(resolved, installed):
+            return True
+    return False
+
+
+def _path_looks_like_local_path(raw: str) -> bool:
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    if text.startswith(("/", "\\", "~", "./", "../", ".\\", "..\\")):
+        return True
+    try:
+        parts = Path(text).parts
+    except (OSError, ValueError):
+        return True
+    if ".." in parts or "\\" in text:
+        return True
+    try:
+        return Path(text).expanduser().exists()
+    except OSError:
+        return False
+
+
+def validate_model_selector(engine_id: str, model: Optional[str]) -> str:
+    """Validate a caller-supplied model selector before queueing or loading.
+
+    Manifest engines accept catalogue/variant IDs, repository IDs they
+    advertise, or an existing local path that stays inside allowed model
+    roots. Non-manifest engines (API providers and user plugins) accept model
+    names, never host filesystem paths.
+    """
+    raw = str(model or "").strip()
+    if not raw:
+        return ""
+    engine = get_engine(engine_id)
+    if engine is None:
+        if _path_looks_like_local_path(raw):
+            raise InvalidModelPathError(
+                "Local model paths are not accepted for this provider."
+            )
+        return raw
+    pair = get_variant(raw)
+    if pair is not None and pair[0].id == engine.id:
+        return raw
+    if raw.startswith("hf:") or "/" in raw:
+        if any(v.repo_id and v.repo_id == raw for v in engine.variants):
+            return raw
+    candidate = Path(raw).expanduser()
+    try:
+        exists = candidate.exists()
+    except OSError:
+        exists = False
+    if exists:
+        resolved = candidate.resolve()
+        if not is_allowed_model_path(resolved):
+            raise InvalidModelPathError(
+                "Model paths must be inside the configured model folders."
+            )
+        return str(resolved)
+    if _path_looks_like_local_path(raw):
+        raise InvalidModelPathError(
+            "Model paths must be inside the configured model folders."
+        )
+    return raw
+
+
 def ensure_local_weights(
     engine_id: str,
     model_id: str = "",
@@ -398,14 +588,14 @@ def ensure_local_weights(
     path. It raises before loading when nothing suitable is installed.
     """
     engine = get_engine(engine_id)
-    if engine is None:
-        raw = (model_id or "").strip()
-        return raw or None
     raw = (model_id or "").strip()
+    if engine is None:
+        if raw and _path_looks_like_local_path(raw):
+            raise InvalidModelPathError(
+                "Local model paths are not accepted for this provider."
+            )
+        return raw or None
     if raw:
-        candidate = Path(raw).expanduser()
-        if candidate.exists():
-            return str(candidate.resolve())
         pair = get_variant(raw)
         if pair is not None and pair[0].id == engine.id:
             path = resolve_variant_path(engine.id, pair[1].id)
@@ -432,6 +622,22 @@ def ensure_local_weights(
                         required_variants=(match,),
                     )
                 return str(path)
+        candidate = Path(raw).expanduser()
+        try:
+            exists = candidate.exists()
+        except OSError:
+            exists = False
+        if exists:
+            resolved = candidate.resolve()
+            if not is_allowed_model_path(resolved):
+                raise InvalidModelPathError(
+                    "Model paths must be inside the configured model folders."
+                )
+            return str(resolved)
+        if _path_looks_like_local_path(raw):
+            raise InvalidModelPathError(
+                "Model paths must be inside the configured model folders."
+            )
 
     if capability:
         return str(resolve_variant_for_capability(engine.id, capability).path)
@@ -467,10 +673,16 @@ def resolve_variant_path(engine_id: str, variant_id: str) -> Optional[Path]:
     engine, variant = pair
     if engine.id != (engine_id or "").strip().lower():
         return None
+    store = get_model_store()
+    # This function is the explicit "is this exact variant loadable" check and
+    # must observe a file modified moments ago even if the hot path cache has a
+    # recent positive entry.
+    invalidate = getattr(store, "invalidate_variant", None)
+    if callable(invalidate):
+        invalidate(variant.id)
     path = _record_path(variant.id)
     if path is not None:
         return path
-    store = get_model_store()
     record = store.get_record(variant.id)
     if record is not None:
         state = store.state_for_record(record)
@@ -524,12 +736,15 @@ def normalize_preferences(raw: Any) -> Dict[str, Dict[str, str]]:
 
 __all__ = [
     "CapabilityUnavailableError",
+    "InvalidModelPathError",
     "VariantSelection",
     "ensure_local_weights",
+    "is_allowed_model_path",
     "normalize_preferences",
     "preferred_variant_for_engine",
     "resolve_variant_for_capability",
     "resolve_variant_for_voice",
     "resolve_variant_path",
+    "validate_model_selector",
     "voice_capability",
 ]

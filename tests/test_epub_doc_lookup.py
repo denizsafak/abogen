@@ -12,8 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from abogen.book_parser import EpubParser
-from abogen.text_extractor import EpubExtractor
+from abogen.pyqt.book_parser import EpubParser
+from abogen.domain.text_extractor import EpubExtractor
 
 
 def _orders(hrefs):

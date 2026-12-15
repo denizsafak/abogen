@@ -413,9 +413,9 @@ class TestNoCompatLayer:
 
     def test_consumers_use_plugin_architecture_directly(self):
         """Key consumers import from abogen.tts_plugin.utils, not compat."""
-        import inspect, abogen.voice_profiles, abogen.voice_formulas, abogen.voice_cache
+        import inspect, abogen.domain.voice_profiles, abogen.domain.voice_formulas, abogen.domain.voice_cache
 
-        for mod in (abogen.voice_profiles, abogen.voice_formulas, abogen.voice_cache):
+        for mod in (abogen.domain.voice_profiles, abogen.domain.voice_formulas, abogen.domain.voice_cache):
             source = inspect.getsource(mod)
             assert "tts_plugin.compat" not in source, (
                 f"{mod.__name__} still references tts_plugin.compat"

@@ -1,4 +1,5 @@
 import type { ChapterEntry } from "../../api/types";
+import { formatDuration } from "../../lib/format.ts";
 
 /**
  * Count words in a chapter text block.
@@ -23,12 +24,9 @@ export function estimateDurationSeconds(characters: number, speed = 1.0): number
  */
 export function formatEstimatedDuration(seconds: number): string {
   if (seconds <= 0) return "0m";
-  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 60) return formatDuration(seconds);
   const totalMins = Math.max(1, Math.round(seconds / 60));
-  const hrs = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  if (hrs > 0) return `${hrs}h ${mins}m`;
-  return `${mins}m`;
+  return formatDuration(totalMins * 60).replace(/ 0s$/, "");
 }
 
 /**

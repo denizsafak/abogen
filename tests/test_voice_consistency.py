@@ -91,7 +91,7 @@ _CACHE_ENV_VARS = (
 def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
     """Keep legacy weight discovery out of the host's real caches.
 
-    ``abogen.bootstrap`` (imported through ``abogen.hf_tracker``) writes
+    ``abogen.bootstrap`` (imported through ``abogen.infrastructure.huggingface``) writes
     ``HF_HOME``, ``HF_HUB_CACHE`` and ``SUPERTONIC_CACHE_DIR`` into
     ``os.environ`` at import time. In a full session that happens before the
     settings isolation fixture exists, so the real user cache stays visible and

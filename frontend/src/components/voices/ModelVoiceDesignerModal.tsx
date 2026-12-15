@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
 import { Anchor, Cpu, Loader2, Pause, Play, Square, Wand2 } from "lucide-react";
 import {
   api,
@@ -24,9 +23,11 @@ import {
   cn,
   useDialog,
 } from "../ui";
+import { useModelSetup } from "../models/ModelSetupProvider";
 import { LanguageSelect } from "./LanguageSelect";
 import { TagPromptInput } from "./TagPromptInput";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
+import { invalidateVoices } from "../../lib/queryInvalidation";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 
@@ -163,16 +164,32 @@ export interface ModelVoiceDesignerModalProps {
 export function ModelVoiceDesignerModal({
   open,
   onClose,
-  provider,
-  initialVoice = null,
+  provider: providerProp,
+  initialVoice: initialVoiceProp = null,
   onSaved,
   onUseVoice,
 }: ModelVoiceDesignerModalProps) {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
+  const { openEngineSetup } = useModelSetup();
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
   const { values: settingValues } = useSettings();
+
+  // Keep the last open provider/voice snapshot so the shared Modal can play
+  // its exit animation after the caller clears its selection state.
+  const [exitSnapshot, setExitSnapshot] = useState<{
+    provider: ProviderDescriptor | null;
+    initialVoice: DesignedVoiceRecord | null;
+  }>({ provider: providerProp, initialVoice: initialVoiceProp });
+  useEffect(() => {
+    if (open) {
+      setExitSnapshot({ provider: providerProp, initialVoice: initialVoiceProp });
+    }
+  }, [open, providerProp, initialVoiceProp]);
+  const provider = open ? providerProp : providerProp ?? exitSnapshot.provider;
+  const initialVoice = open
+    ? initialVoiceProp
+    : initialVoiceProp ?? exitSnapshot.initialVoice;
 
   const appLanguage = String(settingValues.language || "en-US");
   const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
@@ -842,8 +859,7 @@ export function ModelVoiceDesignerModal({
           : undefined,
         generate_anchor: true,
       });
-      await queryClient.invalidateQueries({ queryKey: ["designed-voices", provider!.id] });
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await invalidateVoices(queryClient);
       setSavedVoiceId(res.voice.id);
       setName(res.voice.name);
       setPromptText(res.voice.instruct);
@@ -913,6 +929,7 @@ export function ModelVoiceDesignerModal({
         </label>
         <Input
           id="designer-voice-name"
+          data-autofocus
           value={name}
           onChange={(event) => {
             setName(event.target.value);
@@ -1131,11 +1148,7 @@ export function ModelVoiceDesignerModal({
           {statusMessage}
         </p>
 
-        {errors.general && (
-          <p className="text-xs leading-relaxed text-[var(--c-danger)]">
-            {errors.general}
-          </p>
-        )}
+        {errors.general && <Alert tone="danger">{errors.general}</Alert>}
       </section>
 
       <section
@@ -1312,10 +1325,11 @@ export function ModelVoiceDesignerModal({
               size="sm"
               variant="secondary"
               className={TOUCH_TARGET}
-              onClick={() => {
-                onClose();
-                navigate("/models");
-              }}
+              onClick={() =>
+                openEngineSetup(anchorUpgrade.engine_id || provider.id, {
+                  variantId: anchorUpgrade.variant_id,
+                })
+              }
             >
               Install model
             </Button>
@@ -1375,7 +1389,11 @@ export function ModelVoiceDesignerModal({
               {provider.name} needs its voice design weights installed before it can
               create a voice.
             </p>
-            <Button variant="accent" className={TOUCH_TARGET} onClick={() => navigate("/models")}>
+            <Button
+              variant="accent"
+              className={TOUCH_TARGET}
+              onClick={() => openEngineSetup(provider.id)}
+            >
               Install model
             </Button>
           </div>
@@ -1387,8 +1405,8 @@ export function ModelVoiceDesignerModal({
             model instead.
           </Alert>
         ) : (
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:h-full md:min-h-0 md:py-2">
-            <div className="min-w-0 border-b border-[var(--c-border)] pb-5 md:min-h-0 md:border-b-0 md:border-r md:border-[var(--c-border)] md:pb-0 md:pr-5">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:h-full md:min-h-0">
+            <div className="min-w-0 border-b border-[var(--c-border)] pb-5 md:h-full md:min-h-0 md:border-b-0 md:border-r md:border-[var(--c-border)] md:pb-0 md:pr-5">
               {leftColumn}
             </div>
             <div className="min-w-0 md:h-full md:min-h-0">{rightColumn}</div>

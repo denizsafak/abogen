@@ -586,7 +586,7 @@ def test_epub_archive_guardrails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 def test_llm_replacement_caps_and_prefilter(monkeypatch: pytest.MonkeyPatch) -> None:
-    from abogen import kokoro_text_normalization as ktx
+    from abogen.domain.normalization import kokoro_text_normalization as ktx
 
     many = [{"pattern": "a", "replacement": "b"}] * 30
     assert len(ktx._coerce_replacement_list({"replacements": many})) == 20
@@ -620,7 +620,7 @@ def test_llm_replacement_caps_and_prefilter(monkeypatch: pytest.MonkeyPatch) -> 
         calls["count"] += 1
         return _Completion()
 
-    monkeypatch.setattr("abogen.llm_client.generate_completion", fake_generate)
+    monkeypatch.setattr("abogen.integrations.llm.generate_completion", fake_generate)
     settings = {"llm_base_url": "http://localhost:11434", "llm_model": "test-model"}
     out = ktx._normalize_with_llm(
         "No apostrophes in this sentence.",

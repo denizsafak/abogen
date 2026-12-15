@@ -35,7 +35,7 @@ from abogen.tts_plugin.utils import get_voices
 import re
 import platform
 from abogen.utils import get_resource_path
-from abogen.voice_profiles import (
+from abogen.domain.voice_profiles import (
     load_profiles,
     save_profiles,
     delete_profile,
@@ -948,7 +948,7 @@ class VoiceFormulaDialog(QDialog):
         lang = state.get("language") if isinstance(state, dict) else None
         # apply language selection
         if lang:
-            from abogen.voice_profiles import resolve_profile_language
+            from abogen.domain.voice_profiles import resolve_profile_language
 
             i = self.language_combo.findData(resolve_profile_language(state))
             if i >= 0:
@@ -1234,7 +1234,7 @@ class VoiceFormulaDialog(QDialog):
             self, "Import Profiles", "", "JSON Files (*.json)"
         )
         if path:
-            from abogen.voice_profiles import load_profiles, save_profiles
+            from abogen.domain.voice_profiles import load_profiles, save_profiles
 
             # Try to read the file and count profiles
             try:

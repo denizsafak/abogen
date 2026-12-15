@@ -38,14 +38,14 @@ def test_settings_service_get_update_secret_preservation_and_reset() -> None:
         "speed": 1.25,
         "integrations": {
             "audiobookshelf": {
-                "base_url": "https://abs.new",
+                "base_url": "https://abs.local/v2",
                 "api_token": "",
             }
         },
     })
     assert updated["output_format"] == "mp3"
     assert updated["speed"] == 1.25
-    assert updated["integrations"]["audiobookshelf"]["base_url"] == "https://abs.new"
+    assert updated["integrations"]["audiobookshelf"]["base_url"] == "https://abs.local/v2"
     assert updated["integrations"]["audiobookshelf"]["api_token"] == "secret-token-123"
 
     # Explicit clear removes secret

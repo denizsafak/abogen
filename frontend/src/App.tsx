@@ -1,22 +1,41 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ModelDownloadNotice } from "./api/sse";
 import { AppShell } from "./components/layout/AppShell";
 import { ScrollManager } from "./components/layout/ScrollManager";
 import { ConnectionGate } from "./components/layout/ConnectionGate";
-import { DialogProvider, ToastContainer } from "./components/ui";
+import { ModelSetupProvider } from "./components/models/ModelSetupProvider";
+import { DialogProvider, LoadingState, ToastContainer } from "./components/ui";
 import { BookPlayerProvider } from "./lib/bookPlayer";
 import { SettingsProvider } from "./lib/settings";
 import { ThemeProvider } from "./lib/theme";
 import { ToastProvider } from "./lib/toast";
-import { ActivityPage } from "./pages/ActivityPage";
-import { BookDetailPage } from "./pages/BookDetailPage";
-import { LibraryPage } from "./pages/LibraryPage";
-import { ModelsPage } from "./pages/ModelsPage";
-import { NewAudiobookPage } from "./pages/NewAudiobookPage";
-import { ReaderPage } from "./pages/ReaderPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { VoicesPage } from "./pages/VoicesPage";
+
+const ActivityPage = lazy(() =>
+  import("./pages/ActivityPage").then((m) => ({ default: m.ActivityPage })),
+);
+const BookDetailPage = lazy(() =>
+  import("./pages/BookDetailPage").then((m) => ({ default: m.BookDetailPage })),
+);
+const LibraryPage = lazy(() =>
+  import("./pages/LibraryPage").then((m) => ({ default: m.LibraryPage })),
+);
+const ModelsPage = lazy(() =>
+  import("./pages/ModelsPage").then((m) => ({ default: m.ModelsPage })),
+);
+const NewAudiobookPage = lazy(() =>
+  import("./pages/NewAudiobookPage").then((m) => ({ default: m.NewAudiobookPage })),
+);
+const ReaderPage = lazy(() =>
+  import("./pages/ReaderPage").then((m) => ({ default: m.ReaderPage })),
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
+const VoicesPage = lazy(() =>
+  import("./pages/VoicesPage").then((m) => ({ default: m.VoicesPage })),
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -39,6 +58,10 @@ function LegacyJobRedirect({ reader = false }: { reader?: boolean }) {
   return <Navigate to={reader ? `${base}/reader` : base} replace />;
 }
 
+function RouteLoadingFallback() {
+  return <LoadingState label="Loading page..." className="py-16" />;
+}
+
 function AppRoutes({
   connected,
   modelNotice,
@@ -49,31 +72,33 @@ function AppRoutes({
   return (
     <AppShell sseConnected={connected}>
       <ScrollManager />
-      <Routes>
-        <Route path="/" element={<NewAudiobookPage />} />
-        {/* Routes render only behind the connection gate (see App). */}
-        <Route path="/new" element={<NewAudiobookPage />} />
-        <Route path="/new/:draftId" element={<NewAudiobookPage />} />
-        <Route path="/library" element={<LibraryPage />} />
-        <Route path="/library/reader" element={<ReaderPage />} />
-        <Route path="/listen/:sessionId" element={<ReaderPage mode="listen-only" />} />
-        <Route path="/books/:jobId" element={<BookDetailPage />} />
-        <Route path="/books/:jobId/reader" element={<ReaderPage />} />
-        <Route path="/voices" element={<VoicesPage />} />
-        <Route path="/activity" element={<ActivityPage />} />
-        <Route path="/models" element={<ModelsPage modelNotice={modelNotice} />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="/settings/:section" element={<SettingsPage />} />
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <Routes>
+          <Route path="/" element={<NewAudiobookPage />} />
+          {/* Routes render only behind the connection gate (see App). */}
+          <Route path="/new" element={<NewAudiobookPage />} />
+          <Route path="/new/:draftId" element={<NewAudiobookPage />} />
+          <Route path="/library" element={<LibraryPage />} />
+          <Route path="/library/reader" element={<ReaderPage />} />
+          <Route path="/listen/:sessionId" element={<ReaderPage mode="listen-only" />} />
+          <Route path="/books/:jobId" element={<BookDetailPage />} />
+          <Route path="/books/:jobId/reader" element={<ReaderPage />} />
+          <Route path="/voices" element={<VoicesPage />} />
+          <Route path="/activity" element={<ActivityPage />} />
+          <Route path="/models" element={<ModelsPage modelNotice={modelNotice} />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/settings/:section" element={<SettingsPage />} />
 
-        {/* Backward-compatible legacy route redirects */}
-        <Route path="/queue" element={<Navigate to="/library" replace />} />
-        <Route path="/studio/:draftId" element={<LegacyStudioRedirect />} />
-        <Route path="/jobs/:jobId" element={<LegacyJobRedirect />} />
-        <Route path="/jobs/:jobId/reader" element={<LegacyJobRedirect reader />} />
-        <Route path="/overrides" element={<Navigate to="/settings?section=pronunciations" replace />} />
-        <Route path="/books" element={<Navigate to="/new?source=calibre" replace />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+          {/* Backward-compatible legacy route redirects */}
+          <Route path="/queue" element={<Navigate to="/library" replace />} />
+          <Route path="/studio/:draftId" element={<LegacyStudioRedirect />} />
+          <Route path="/jobs/:jobId" element={<LegacyJobRedirect />} />
+          <Route path="/jobs/:jobId/reader" element={<LegacyJobRedirect reader />} />
+          <Route path="/overrides" element={<Navigate to="/settings?section=pronunciations" replace />} />
+          <Route path="/books" element={<Navigate to="/new?source=calibre" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
     </AppShell>
   );
 }
@@ -104,7 +129,9 @@ export function App() {
                 <ConnectionGate>
                   {({ connected, modelNotice }) => (
                     <BrowserRouter>
-                      <AppRoutes connected={connected} modelNotice={modelNotice} />
+                      <ModelSetupProvider>
+                        <AppRoutes connected={connected} modelNotice={modelNotice} />
+                      </ModelSetupProvider>
                     </BrowserRouter>
                   )}
                 </ConnectionGate>

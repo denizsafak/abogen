@@ -1,17 +1,16 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 import html
 import re
-import shutil
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Pattern, Sequence, Tuple
 import zipfile
 
-from abogen.text_extractor import ExtractedChapter, ExtractionResult
+from abogen.domain.text_extractor import ExtractedChapter, ExtractionResult
 from abogen.domain.metadata_helpers import normalize_metadata_map
 
 if TYPE_CHECKING:
@@ -86,72 +85,76 @@ class EPUB3PackageBuilder:
             raise FileNotFoundError(f"Audio asset missing: {self.audio_path}")
 
         chapter_documents = self._build_chapter_documents()
+        audio_filename = self.audio_path.name
+        stylesheet_href = Path("styles") / "style.css"
 
-        with TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
-            oebps = root / "OEBPS"
-            text_dir = oebps / "text"
-            smil_dir = oebps / "smil"
-            audio_dir = oebps / "audio"
-            image_dir = oebps / "images"
-            stylesheet_dir = oebps / "styles"
+        opf_xml = self._render_opf(
+            chapter_documents,
+            audio_filename,
+            has_cover=self.cover_image_path is not None,
+            stylesheet_path=stylesheet_href,
+        )
 
-            for directory in (oebps, text_dir, smil_dir, audio_dir, stylesheet_dir):
-                directory.mkdir(parents=True, exist_ok=True)
-            if self.cover_image_path:
-                image_dir.mkdir(parents=True, exist_ok=True)
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(
+            self.output_path, "w", compression=zipfile.ZIP_DEFLATED
+        ) as archive:
+            # EPUB requires an uncompressed first mimetype entry. Generated
+            # text uses deflate; already-compressed audio/cover media is
+            # streamed directly from disk with ZIP_STORED without a temp copy.
+            info = zipfile.ZipInfo("mimetype")
+            info.compress_type = zipfile.ZIP_STORED
+            archive.writestr(info, b"application/epub+zip")
 
-            _write_mimetype(root)
-            _write_container_xml(root)
-
-            audio_filename = self.audio_path.name
-            embedded_audio = audio_dir / audio_filename
-            shutil.copy2(self.audio_path, embedded_audio)
-
-            if self.cover_image_path:
-                shutil.copy2(self.cover_image_path, image_dir / self.cover_image_path.name)
-
-            stylesheet_path = stylesheet_dir / "style.css"
-            stylesheet_path.write_text(_DEFAULT_STYLESHEET, encoding="utf-8")
-
-            for chapter in chapter_documents:
-                chapter_path = text_dir / chapter.xhtml_name
-                chapter_path.write_text(
-                    self._render_chapter_xhtml(chapter),
-                    encoding="utf-8",
-                )
-                smil_path = smil_dir / chapter.smil_name
-                smil_path.write_text(
-                    self._render_chapter_smil(chapter, f"audio/{audio_filename}"),
-                    encoding="utf-8",
-                )
-
-            nav_path = oebps / "nav.xhtml"
-            nav_path.write_text(self._render_nav(chapter_documents), encoding="utf-8")
-
-            opf_path = oebps / "content.opf"
-            opf_path.write_text(
-                self._render_opf(
-                    chapter_documents,
-                    audio_filename,
-                    has_cover=self.cover_image_path is not None,
-                    stylesheet_path=stylesheet_path.relative_to(oebps),
+            archive.writestr(
+                "META-INF/container.xml",
+                (
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n"
+                    "  <rootfiles>\n"
+                    "    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n"
+                    "  </rootfiles>\n"
+                    "</container>\n"
                 ),
-                encoding="utf-8",
+                compress_type=zipfile.ZIP_DEFLATED,
             )
-
-            self.output_path.parent.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(self.output_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                # Ensure mimetype is the first entry and stored without compression
-                mimetype_path = root / "mimetype"
-                info = zipfile.ZipInfo("mimetype")
-                info.compress_type = zipfile.ZIP_STORED
-                archive.writestr(info, mimetype_path.read_bytes())
-
-                for file_path in sorted(root.rglob("*")):
-                    if file_path == mimetype_path or file_path.is_dir():
-                        continue
-                    archive.write(file_path, file_path.relative_to(root))
+            archive.writestr(
+                f"OEBPS/{stylesheet_href.as_posix()}",
+                _DEFAULT_STYLESHEET,
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+            for chapter in chapter_documents:
+                archive.writestr(
+                    f"OEBPS/text/{chapter.xhtml_name}",
+                    self._render_chapter_xhtml(chapter),
+                    compress_type=zipfile.ZIP_DEFLATED,
+                )
+                archive.writestr(
+                    f"OEBPS/smil/{chapter.smil_name}",
+                    self._render_chapter_smil(chapter, f"audio/{audio_filename}"),
+                    compress_type=zipfile.ZIP_DEFLATED,
+                )
+            archive.writestr(
+                "OEBPS/nav.xhtml",
+                self._render_nav(chapter_documents),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+            archive.writestr(
+                "OEBPS/content.opf",
+                opf_xml,
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+            if self.cover_image_path:
+                archive.write(
+                    self.cover_image_path,
+                    f"OEBPS/images/{self.cover_image_path.name}",
+                    compress_type=zipfile.ZIP_STORED,
+                )
+            archive.write(
+                self.audio_path,
+                f"OEBPS/audio/{audio_filename}",
+                compress_type=zipfile.ZIP_STORED,
+            )
 
         return self.output_path
 
@@ -807,17 +810,21 @@ def _search_original_span(source: str, normalized: str, start: int) -> Optional[
     return match.start(1), match.end(1)
 
 
-_CHUNK_REGEX_CACHE: Dict[str, Pattern[str]] = {}
+_CHUNK_REGEX_CACHE_MAX = 512
+_CHUNK_REGEX_CACHE: "OrderedDict[str, Pattern[str]]" = OrderedDict()
 
 
 def _build_chunk_pattern(text: str) -> Pattern[str]:
     cached = _CHUNK_REGEX_CACHE.get(text)
     if cached is not None:
+        _CHUNK_REGEX_CACHE.move_to_end(text)
         return cached
     escaped = re.escape(text)
     escaped = escaped.replace(r"\ ", r"\s+")
     pattern = re.compile(r"(\s*" + escaped + r"\s*)", re.DOTALL)
     _CHUNK_REGEX_CACHE[text] = pattern
+    while len(_CHUNK_REGEX_CACHE) > _CHUNK_REGEX_CACHE_MAX:
+        _CHUNK_REGEX_CACHE.popitem(last=False)
     return pattern
 
 

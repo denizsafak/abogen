@@ -12,8 +12,8 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional, Set, Tuple
 
 from abogen.tts_plugin.utils import get_voices, get_default_voice
-from abogen.voice_formulas import extract_voice_ids, pairs_to_formula
-from abogen.voice_cache import ensure_voice_assets
+from abogen.domain.voice_formulas import extract_voice_ids, pairs_to_formula
+from abogen.domain.voice_cache import ensure_voice_assets
 
 
 def spec_to_voice_ids(spec: Any) -> Set[str]:
@@ -253,7 +253,7 @@ def resolve_profile_voice(
         return "", None
     source = profiles if isinstance(profiles, Mapping) else None
     if source is None:
-        from abogen.voice_profiles import load_profiles
+        from abogen.domain.voice_profiles import load_profiles
         source = load_profiles()
     entry = source.get(profile_name) if isinstance(source, Mapping) else None
     if not isinstance(entry, Mapping):
@@ -320,7 +320,7 @@ def resolve_voice_choice(
     Returns:
         (resolved_voice, resolved_language, selected_profile)
     """
-    from abogen.voice_profiles import normalize_profile_entry
+    from abogen.domain.voice_profiles import normalize_profile_entry
 
     resolved_voice = base_voice
     resolved_language = language

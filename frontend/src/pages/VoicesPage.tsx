@@ -1,16 +1,19 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { Copy, Download, Mic, Pencil, PlugZap, Plus, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Loader2, Mic, Pencil, PlugZap, Plus, Trash2, Upload } from "lucide-react";
 import {
   api,
   type ClonedVoiceRecord,
   type DesignedVoiceRecord,
   type ProviderDescriptor,
+  type SpeakerConfigEntry,
 } from "../api/client";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
+import { useModelSetup } from "../components/models/ModelSetupProvider";
 import {
   ActionMenu,
+  Alert,
   Badge,
   Button,
   Input,
@@ -31,7 +34,8 @@ import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModa
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "../components/voices/VoiceCatalog";
 import {
-  makeVoiceKey,
+  buildVoicePayload,
+  providerDeclaresCapability,
   providerSupportsCapability,
   type EnrichedVoiceItem,
   type KokoroProfileEntry,
@@ -42,6 +46,9 @@ import {
   requiresLicenseAcceptance,
   type EngineLicenseInfo,
 } from "../lib/engineLicenses";
+import { errorMessage } from "../lib/errors";
+import { invalidateProviders, invalidateVoices } from "../lib/queryInvalidation";
+import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
@@ -63,10 +70,12 @@ const PREVIEW_SAMPLES = [
 export function VoicesPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { openEngineSetup } = useModelSetup();
   const { success, error: toastError } = useToast();
   const { confirm, prompt } = useDialog();
 
   const [tab, setTab] = useState<VoicesTab>("catalog");
+  useScrollMemoryKey(`voices:${tab}`);
   const [sampleText, setSampleText] = useState(DEFAULT_PREVIEW_TEXT);
 
   const [apiModalOpen, setApiModalOpen] = useState(false);
@@ -85,8 +94,16 @@ export function VoicesPage() {
   // Cast preset state
   const [cfgName, setCfgName] = useState("");
   const [cfgLang, setCfgLang] = useState("en-US");
+  const [savingCast, setSavingCast] = useState(false);
+  const [deletingCast, setDeletingCast] = useState<string | null>(null);
 
-  const { data: providersData, isLoading: providersLoading } = useQuery({
+  const {
+    data: providersData,
+    isLoading: providersLoading,
+    isError: providersError,
+    error: providersErrorValue,
+    refetch: refetchProviders,
+  } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
     staleTime: 60_000,
@@ -99,7 +116,13 @@ export function VoicesPage() {
     schemaByKey,
   } = useSettings();
 
-  const { data: profilesData } = useQuery({
+  const {
+    data: profilesData,
+    isLoading: profilesLoading,
+    isError: profilesError,
+    error: profilesErrorValue,
+    refetch: refetchProfiles,
+  } = useQuery({
     queryKey: ["voice-profiles"],
     // Profile order is object key order; structural sharing would reuse
     // the old object for reorder-only changes and hide the new order.
@@ -107,12 +130,24 @@ export function VoicesPage() {
     queryFn: api.getVoiceProfiles,
   });
 
-  const { data: speakerConfigsData, isLoading: speakerConfigsLoading } = useQuery({
+  const {
+    data: speakerConfigsData,
+    isLoading: speakerConfigsLoading,
+    isError: speakerConfigsError,
+    error: speakerConfigsErrorValue,
+    refetch: refetchSpeakerConfigs,
+  } = useQuery({
     queryKey: ["speaker-configs"],
     queryFn: api.getSpeakerConfigs,
   });
 
-  const { data: clonesData, isLoading: clonesLoading } = useQuery({
+  const {
+    data: clonesData,
+    isLoading: clonesLoading,
+    isError: clonesError,
+    error: clonesErrorValue,
+    refetch: refetchClones,
+  } = useQuery({
     queryKey: ["cloned-voices"],
     queryFn: api.getClonedVoices,
   });
@@ -147,6 +182,16 @@ export function VoicesPage() {
   const speechSpeed =
     typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
 
+  const castLanguageLabel = (value?: unknown) => {
+    const code = String(value || "en-US");
+    const labels = schemaByKey.get("language")?.option_labels ?? {};
+    return (
+      labels[code] ??
+      castLanguageOptions.find((option) => option.code === code)?.label ??
+      code
+    );
+  };
+
   const handleUseAsCurrent = async (voice: EnrichedVoiceItem) => {
     const info = requiresLicenseAcceptance(
       voice.providerId,
@@ -171,7 +216,7 @@ export function VoicesPage() {
       { notify: false },
     );
     if (ok) {
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await invalidateProviders(queryClient);
       success(`Active narrator set to ${voice.display_name || voice.id} (${voice.providerName}).`);
     } else {
       toastError("Failed to update narrator voice");
@@ -184,7 +229,7 @@ export function VoicesPage() {
       : [...favoriteVoices, voiceKey];
     // Silent store write: the star toggle itself is the feedback.
     await setSetting("favorite_voices", next, { notify: false });
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await invalidateProviders(queryClient);
   };
 
   const handleDeleteProfile = async (profileName: string) => {
@@ -199,10 +244,51 @@ export function VoicesPage() {
     if (!ok) return;
     try {
       await api.deleteVoiceProfile(profileName);
-      await queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
+      await invalidateVoices(queryClient);
       success(`Deleted mix "${profileName}".`);
     } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to delete voice profile");
+      toastError(errorMessage(err, "Failed to delete voice profile"));
+    }
+  };
+
+  const handleSaveCastPreset = async () => {
+    const name = cfgName.trim();
+    if (!name || savingCast) return;
+    setSavingCast(true);
+    try {
+      await api.saveSpeakerConfig(name, {
+        language: cfgLang,
+        speakers: {
+          narrator: { provider: defaultProviderId, voice: defaultVoiceId },
+        },
+      });
+      setCfgName("");
+      await invalidateVoices(queryClient);
+      success("Cast preset saved.");
+    } catch (err) {
+      toastError(errorMessage(err, "Failed to save cast preset"));
+    } finally {
+      setSavingCast(false);
+    }
+  };
+
+  const handleDeleteCastPreset = async (cfg: SpeakerConfigEntry) => {
+    const ok = await confirm({
+      title: `Delete cast preset "${cfg.name}"?`,
+      description: "The saved cast preset will be permanently deleted. This cannot be undone.",
+      confirmLabel: "Delete cast preset",
+      destructive: true,
+    });
+    if (!ok) return;
+    setDeletingCast(cfg.name);
+    try {
+      await api.deleteSpeakerConfig(cfg.name);
+      await invalidateVoices(queryClient);
+      success(`Removed cast preset "${cfg.name}".`);
+    } catch (err) {
+      toastError(errorMessage(err, "Failed to delete cast preset"));
+    } finally {
+      setDeletingCast(null);
     }
   };
 
@@ -220,10 +306,8 @@ export function VoicesPage() {
   const readyCloningProviders = providers.filter((provider) =>
     providerSupportsCapability(provider, "voice_cloning"),
   );
-  const declaredCloningProviders = providers.filter(
-    (provider) =>
-      (provider.capabilities ?? []).includes("voice_cloning") ||
-      (provider.all_capabilities ?? []).includes("voice_cloning"),
+  const declaredCloningProviders = providers.filter((provider) =>
+    providerDeclaresCapability(provider, "voice_cloning"),
   );
   const cloningProviders = [
     ...readyCloningProviders,
@@ -232,13 +316,18 @@ export function VoicesPage() {
         !readyCloningProviders.some((ready) => ready.id === provider.id),
     ),
   ];
-  // Start on the active narrator when it can clone; otherwise use the first
-  // ready cloning engine before any engine that is only declared capable.
+  // Start on the active narrator when it can clone; otherwise use a ready
+  // cloning engine before any engine that only declares the capability.
   const cloningProvider =
-    cloningProviders.find((provider) => provider.id === defaultProviderId) ??
+    readyCloningProviders.find((provider) => provider.id === defaultProviderId) ??
     readyCloningProviders[0] ??
+    cloningProviders.find((provider) => provider.id === defaultProviderId) ??
     cloningProviders[0] ??
     null;
+  const cloningEngineSetUp = Boolean(
+    cloningProvider &&
+      providerSupportsCapability(cloningProvider, "voice_cloning"),
+  );
 
   const openCloner = (
     provider: ProviderDescriptor | null,
@@ -273,8 +362,7 @@ export function VoicesPage() {
   };
 
   const refreshClones = async () => {
-    await queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await invalidateVoices(queryClient);
   };
 
   const handleRenameClone = async (clone: ClonedVoiceRecord) => {
@@ -291,7 +379,7 @@ export function VoicesPage() {
       await refreshClones();
       success(`Renamed to "${res.voice.name}".`);
     } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to rename cloned voice");
+      toastError(errorMessage(err, "Failed to rename cloned voice"));
     }
   };
 
@@ -307,7 +395,7 @@ export function VoicesPage() {
       await refreshClones();
       success(`Duplicated "${clone.name}" as "${res.voice.name}".`);
     } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to duplicate cloned voice");
+      toastError(errorMessage(err, "Failed to duplicate cloned voice"));
     }
   };
 
@@ -334,7 +422,7 @@ export function VoicesPage() {
       await refreshClones();
       success(`Removed cloned voice "${clone.name}".`);
     } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to delete cloned voice");
+      toastError(errorMessage(err, "Failed to delete cloned voice"));
     }
   };
 
@@ -350,55 +438,57 @@ export function VoicesPage() {
             variant="accent"
             onClick={() => navigate("/models")}
           >
-            <PlugZap className="h-3.5 w-3.5" />
+            <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
             Manage providers
           </Button>
         }
       />
 
-      {/* Preview sentence editor: shared Textarea, character count, samples. */}
-      <div className="space-y-2">
-        <div className="flex items-baseline justify-between gap-2">
-          <label
-            htmlFor="voices-preview-text"
-            className="text-[11px] font-medium uppercase tracking-wider text-[var(--c-ink-3)]"
-          >
-            Preview sentence
-          </label>
-          <span className="text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-            {sampleText.length}/500
-          </span>
-        </div>
-        <Textarea
-          id="voices-preview-text"
-          value={sampleText}
-          onChange={(e) => setSampleText(e.target.value.slice(0, 500))}
-          rows={3}
-          maxLength={500}
-          placeholder={STRINGS.voices.samplePlaceholder}
-          aria-label="Preview sample sentence"
-        />
-        <PresetButtons
-          ariaLabel="Preview sentence presets"
-          maxLabelLength={34}
-          presets={PREVIEW_SAMPLES.map((sentence) => ({
-            id: sentence,
-            label: sentence,
-            active: sampleText === sentence,
-            onClick: () => setSampleText(sentence),
-          }))}
-          trailingAction={
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 text-[11px]"
-              onClick={() => setSampleText(DEFAULT_PREVIEW_TEXT)}
+      {/* Preview sentence editor: catalog previews only. */}
+      {tab === "catalog" && (
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <label
+              htmlFor="voices-preview-text"
+              className="text-[11px] font-medium uppercase tracking-wider text-[var(--c-ink-3)]"
             >
-              Reset
-            </Button>
-          }
-        />
-      </div>
+              Preview sentence
+            </label>
+            <span className="text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+              {sampleText.length}/500
+            </span>
+          </div>
+          <Textarea
+            id="voices-preview-text"
+            value={sampleText}
+            onChange={(e) => setSampleText(e.target.value.slice(0, 500))}
+            rows={3}
+            maxLength={500}
+            placeholder={STRINGS.voices.samplePlaceholder}
+            aria-label="Preview sample sentence"
+          />
+          <PresetButtons
+            ariaLabel="Preview sentence presets"
+            maxLabelLength={34}
+            presets={PREVIEW_SAMPLES.map((sentence) => ({
+              id: sentence,
+              label: sentence,
+              active: sampleText === sentence,
+              onClick: () => setSampleText(sentence),
+            }))}
+            trailingAction={
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-[11px]"
+                onClick={() => setSampleText(DEFAULT_PREVIEW_TEXT)}
+              >
+                Reset
+              </Button>
+            }
+          />
+        </div>
+      )}
 
       {/* Subtle Underline Tabs */}
       <UnderlineTabs
@@ -414,63 +504,115 @@ export function VoicesPage() {
       />
 
       {tab === "catalog" && (
-        <VoiceCatalog
-          providers={visibleProviders}
-          loading={providersLoading}
-          profiles={profiles}
-          selectedProviderId={providersData ? defaultProviderId : undefined}
-          selectedVoiceId={providersData ? defaultVoiceId : undefined}
-          favoriteVoices={favoriteVoices}
-          sampleText={sampleText}
-          supertonicSteps={supertonicSteps}
-          speechSpeed={speechSpeed}
-          mode="page"
-          onSelectVoice={(v) => void handleUseAsCurrent(v)}
-          onToggleFavorite={(k) => void handleToggleFavorite(k)}
-          onOpenVoiceMixer={(name) => {
-            setMixerProfileName(name ?? null);
-            setMixerOpen(true);
-          }}
-          onOpenVoiceCloner={(prov, initialVoice) => openCloner(prov, initialVoice ?? null)}
-          onOpenVoiceDesigner={(prov, initialVoice) => openDesigner(prov, initialVoice ?? null)}
-          onDeleteProfile={(name) => void handleDeleteProfile(name)}
-          onConfigureProvider={handleConfigureProvider}
-        />
+        <div className="space-y-4">
+          {profilesLoading && (
+            <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]">
+              <SkeletonRows
+                rows={1}
+                label="Loading custom voice mixes..."
+                className="px-4 py-2 sm:px-5"
+              />
+            </div>
+          )}
+          {profilesError && (
+            <Alert
+              tone="danger"
+              title="Could not load custom voice mixes"
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="min-h-11 sm:min-h-0"
+                  onClick={() => void refetchProfiles()}
+                >
+                  Retry
+                </Button>
+              }
+            >
+              {errorMessage(profilesErrorValue, "Custom voice mixes could not be loaded.")}
+            </Alert>
+          )}
+          <VoiceCatalog
+            providers={visibleProviders}
+            loading={providersLoading}
+            error={
+              providersError
+                ? errorMessage(providersErrorValue, "Could not load voice providers.")
+                : null
+            }
+            onRetry={() => void refetchProviders()}
+            profiles={profiles}
+            selectedProviderId={providersData ? defaultProviderId : undefined}
+            selectedVoiceId={providersData ? defaultVoiceId : undefined}
+            favoriteVoices={favoriteVoices}
+            sampleText={sampleText}
+            supertonicSteps={supertonicSteps}
+            speechSpeed={speechSpeed}
+            mode="page"
+            onSelectVoice={(v) => void handleUseAsCurrent(v)}
+            onToggleFavorite={(k) => void handleToggleFavorite(k)}
+            onOpenVoiceMixer={(name) => {
+              setMixerProfileName(name ?? null);
+              setMixerOpen(true);
+            }}
+            onOpenVoiceCloner={(prov, initialVoice) => openCloner(prov, initialVoice ?? null)}
+            onOpenVoiceDesigner={(prov, initialVoice) => openDesigner(prov, initialVoice ?? null)}
+            onDeleteProfile={(name) => void handleDeleteProfile(name)}
+            onConfigureProvider={handleConfigureProvider}
+          />
+        </div>
       )}
 
       {tab === "cast" && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              value={cfgName}
-              onChange={(e) => setCfgName(e.target.value)}
-              placeholder="New cast preset name (e.g. Mystery Novel Cast)"
-              className="flex-1 min-w-52"
-            />
-            <LanguageSelect
-              value={cfgLang}
-              onChange={(val) => setCfgLang(val)}
-              options={castLanguageOptions}
-              ariaLabel="Cast preset language"
-              className="w-48"
-            />
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-52 flex-1 space-y-1.5">
+              <label
+                htmlFor="cast-preset-name"
+                className="block text-xs font-medium text-[var(--c-ink-2)]"
+              >
+                Cast preset name
+              </label>
+              <Input
+                id="cast-preset-name"
+                value={cfgName}
+                onChange={(e) => setCfgName(e.target.value)}
+                disabled={savingCast}
+                placeholder="New cast preset name (e.g. Mystery Novel Cast)"
+                className="min-w-52"
+              />
+            </div>
+            <div className="w-48 space-y-1.5">
+              <label
+                htmlFor="cast-preset-language"
+                className="block text-xs font-medium text-[var(--c-ink-2)]"
+              >
+                Language
+              </label>
+              <LanguageSelect
+                id="cast-preset-language"
+                value={cfgLang}
+                onChange={(val) => setCfgLang(val)}
+                options={castLanguageOptions}
+                ariaLabel="Cast preset language"
+                disabled={savingCast}
+              />
+            </div>
             <Button
               variant="accent"
-              disabled={!cfgName.trim()}
-              onClick={async () => {
-                await api.saveSpeakerConfig(cfgName.trim(), {
-                  language: cfgLang,
-                  speakers: {
-                    narrator: { provider: defaultProviderId, voice: defaultVoiceId },
-                  },
-                });
-                setCfgName("");
-                await queryClient.invalidateQueries({ queryKey: ["speaker-configs"] });
-                success("Cast preset saved.");
-              }}
+              disabled={!cfgName.trim() || savingCast}
+              onClick={() => void handleSaveCastPreset()}
+              className="min-h-11 sm:min-h-0"
             >
-              <Plus className="h-4 w-4" />
-              Save Cast Preset
+              {savingCast ? (
+                <Loader2
+                  className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              ) : (
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              )}
+              {savingCast ? "Saving..." : "Save Cast Preset"}
             </Button>
           </div>
 
@@ -482,28 +624,63 @@ export function VoicesPage() {
                 className="px-4 py-2 sm:px-5"
               />
             )}
+            {speakerConfigsError && (
+              <div className="px-4 py-3 sm:px-5">
+                <Alert
+                  tone="danger"
+                  title="Could not load cast presets"
+                  action={
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="min-h-11 sm:min-h-0"
+                      onClick={() => void refetchSpeakerConfigs()}
+                    >
+                      Retry
+                    </Button>
+                  }
+                >
+                  {errorMessage(
+                    speakerConfigsErrorValue,
+                    "Cast presets could not be loaded.",
+                  )}
+                </Alert>
+              </div>
+            )}
             {!speakerConfigsLoading && (speakerConfigsData?.configs ?? []).map((cfg) => (
               <ListSectionRow key={cfg.name}>
                 <div className="min-w-0 space-y-0.5">
                   <div className="text-sm font-medium text-[var(--c-ink)]">{cfg.name}</div>
                   <div className="text-xs text-[var(--c-ink-3)]">
-                    Language: {String(cfg.language || "en-US")}
+                    Language: {castLanguageLabel(cfg.language)}
                   </div>
                 </div>
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={async () => {
-                    await api.deleteSpeakerConfig(cfg.name);
-                    await queryClient.invalidateQueries({ queryKey: ["speaker-configs"] });
-                    success(`Removed cast preset "${cfg.name}".`);
-                  }}
+                  disabled={deletingCast !== null || savingCast}
+                  aria-label={`Delete cast preset "${cfg.name}"`}
+                  title={`Delete cast preset "${cfg.name}"`}
+                  className="min-h-11 min-w-11 text-[var(--c-danger)] hover:bg-[var(--c-danger-soft)] hover:text-[var(--c-danger)] sm:min-h-0 sm:min-w-0"
+                  onClick={() => void handleDeleteCastPreset(cfg)}
                 >
-                  <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                  {deletingCast === cfg.name ? (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Trash2
+                      className="h-3.5 w-3.5 text-[var(--c-danger)]"
+                      aria-hidden="true"
+                    />
+                  )}
                 </Button>
               </ListSectionRow>
             ))}
-            {!speakerConfigsLoading && (speakerConfigsData?.configs ?? []).length === 0 && (
+            {!speakerConfigsLoading &&
+              !speakerConfigsError &&
+              (speakerConfigsData?.configs ?? []).length === 0 && (
               <div className="py-10 text-center text-xs text-[var(--c-ink-3)]">
                 No cast presets saved yet.
               </div>
@@ -528,7 +705,7 @@ export function VoicesPage() {
               variant="secondary"
               onClick={() => openCloner(cloningProvider)}
             >
-              <Mic className="h-3.5 w-3.5" />
+              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
               New reference voice
             </Button>
           }
@@ -539,6 +716,26 @@ export function VoicesPage() {
               label="Loading cloned voices..."
               className="px-4 py-2 sm:px-5"
             />
+          )}
+          {clonesError && (
+            <div className="px-4 py-3 sm:px-5">
+              <Alert
+                tone="danger"
+                title="Could not load cloned voices"
+                action={
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="min-h-11 sm:min-h-0"
+                    onClick={() => void refetchClones()}
+                  >
+                    Retry
+                  </Button>
+                }
+              >
+                {errorMessage(clonesErrorValue, "Cloned voices could not be loaded.")}
+              </Alert>
+            </div>
           )}
           {!clonesLoading && (clonesData?.voices ?? []).map((clone) => {
             const engineName = clone.engine_id
@@ -573,36 +770,46 @@ export function VoicesPage() {
                 </div>
                 <ActionMenu
                   ariaLabel={`Actions for "${clone.name}"`}
-                  triggerClassName="h-7 w-7 rounded-sm"
+                  triggerClassName="h-7 w-7 min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
                   items={[
                     {
                       id: "rename",
                       label: "Rename",
-                      icon: <Pencil className="h-3.5 w-3.5" />,
+                      icon: (
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      ),
                       onSelect: () => void handleRenameClone(clone),
                     },
                     {
                       id: "replace",
                       label: "Replace sample",
-                      icon: <Upload className="h-3.5 w-3.5" />,
+                      icon: (
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      ),
                       onSelect: () => handleReplaceCloneSample(clone),
                     },
                     {
                       id: "duplicate",
                       label: "Duplicate",
-                      icon: <Copy className="h-3.5 w-3.5" />,
+                      icon: (
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      ),
                       onSelect: () => void handleDuplicateClone(clone),
                     },
                     {
                       id: "export",
                       label: "Export WAV",
-                      icon: <Download className="h-3.5 w-3.5" />,
+                      icon: (
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      ),
                       onSelect: () => handleExportClone(clone),
                     },
                     {
                       id: "delete",
                       label: "Delete",
-                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                      icon: (
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      ),
                       destructive: true,
                       onSelect: () => void handleDeleteClone(clone),
                     },
@@ -611,15 +818,19 @@ export function VoicesPage() {
               </ListSectionRow>
             );
           })}
-          {!clonesLoading && (clonesData?.voices ?? []).length === 0 && (
+          {!clonesLoading && !clonesError && (clonesData?.voices ?? []).length === 0 && (
             <div className="space-y-1 px-4 py-8 sm:px-5">
               <p className="text-xs text-[var(--c-ink-3)]">
                 No local reference voices saved yet.
               </p>
               <NoPresetVoicesNotice
                 engineName={cloningProvider?.name}
-                isSetUp={cloningProvider !== null}
-                onSetUp={() => navigate("/models")}
+                isSetUp={cloningEngineSetUp}
+                onSetUp={() =>
+                  cloningProvider
+                    ? openEngineSetup(cloningProvider.id)
+                    : navigate("/models")
+                }
                 onCloneVoice={() => openCloner(cloningProvider)}
               />
             </div>
@@ -640,7 +851,7 @@ export function VoicesPage() {
             { notify: false },
           );
           if (ok) {
-            await queryClient.invalidateQueries({ queryKey: ["providers"] });
+            await invalidateProviders(queryClient);
             success(`Active narrator set to ${profileName} (Kokoro).`);
           }
         }}
@@ -679,26 +890,12 @@ export function VoicesPage() {
         initialVoice={clonerInitial}
         onClose={closeCloner}
         onSaved={() => {
-          void queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
-          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+          void invalidateVoices(queryClient);
         }}
         onUseVoice={(voiceId, displayName) => {
           const prov = clonerProvider ?? cloningProvider;
           if (!prov) return;
-          void handleUseAsCurrent({
-            id: voiceId,
-            key: makeVoiceKey(prov.id, voiceId),
-            display_name: displayName,
-            gender: "neutral",
-            language: "en-US",
-            language_label: "English (US)",
-            providerId: prov.id,
-            providerName: prov.name,
-            providerKind: prov.kind === "openai-compatible" ? "openai-compatible" : "local",
-            modelId: prov.default_model || "",
-            accentLabel: "",
-            isFavorite: false,
-          });
+          void handleUseAsCurrent(buildVoicePayload(prov, voiceId, displayName));
         }}
       />
 
@@ -708,30 +905,13 @@ export function VoicesPage() {
         initialVoice={designerInitial}
         onClose={closeDesigner}
         onSaved={() => {
-          if (designerProvider) {
-            void queryClient.invalidateQueries({
-              queryKey: ["designed-voices", designerProvider.id],
-            });
-          }
-          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+          void invalidateVoices(queryClient);
         }}
         onUseVoice={(voiceId, displayName) => {
           if (!designerProvider) return;
-          void handleUseAsCurrent({
-            id: voiceId,
-            key: makeVoiceKey(designerProvider.id, voiceId),
-            display_name: displayName,
-            gender: "neutral",
-            language: "en-US",
-            language_label: "English (US)",
-            providerId: designerProvider.id,
-            providerName: designerProvider.name,
-            providerKind:
-              designerProvider.kind === "openai-compatible" ? "openai-compatible" : "local",
-            modelId: designerProvider.default_model || "",
-            accentLabel: "",
-            isFavorite: false,
-          });
+          void handleUseAsCurrent(
+            buildVoicePayload(designerProvider, voiceId, displayName),
+          );
         }}
       />
 
@@ -741,7 +921,7 @@ export function VoicesPage() {
         presets={presets}
         editingProvider={editingProvider}
         onSaved={() => {
-          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+          void invalidateProviders(queryClient);
           success("API provider updated.");
         }}
       />

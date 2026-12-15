@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 import shutil
 import sys
 from ebooklib import epub
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock
 # Ensure import path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from abogen.book_parser import get_book_parser
+from abogen.pyqt.book_parser import get_book_parser
 
 
 class TestEpubStandardNav(unittest.TestCase):
@@ -19,15 +20,12 @@ class TestEpubStandardNav(unittest.TestCase):
     """
 
     def setUp(self):
-        self.test_dir = "tests/test_data_standard_nav"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-")
         self.epub_path = os.path.join(self.test_dir, "standard_nav_test.epub")
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def _create_and_load_epub(self):
         """Helper to create a basic EPUB and return a loaded parser."""

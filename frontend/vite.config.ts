@@ -8,6 +8,26 @@ export default defineConfig({
     outDir: "../abogen/adapters/http/static",
     emptyOutDir: true,
     chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (/node_modules[\\/](epubjs|jszip)[\\/]/.test(id)) {
+            return "reader-epub";
+          }
+          if (
+            /node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler|@tanstack)[\\/]/.test(
+              id,
+            )
+          ) {
+            return "react-vendor";
+          }
+          if (/node_modules[\\/]lucide-react[\\/]/.test(id)) {
+            return "icons";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from abogen.adapters.http.deps import get_runtime
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.application.book_folders import configured_book_folders, scan_book_folders_detailed
 from abogen.application.book_sidecar import (
@@ -17,8 +20,51 @@ from abogen.application.book_sidecar import (
     sidecar_path_for_audio,
     update_book_sidecar_progress,
 )
+from abogen.domain.path_utils import is_path_within
+from abogen.infrastructure.json_store import write_json
 
 router = APIRouter(prefix="/api/progress", tags=["progress"])
+
+_PROGRESS_CACHE_LOCK = threading.RLock()
+_ROOTS_CACHE: Dict[Tuple[Any, ...], Tuple[Path, ...]] = {}
+_AUDIO_LOOKUP_CACHE: "OrderedDict[Tuple[Any, ...], Path]" = OrderedDict()
+_AUDIO_LOOKUP_CACHE_MAX = 512
+
+
+def _roots_cache_key(runtime: AppRuntime) -> Tuple[Any, ...]:
+    try:
+        raw_folders = runtime.settings_service.get_all().get("book_folders") or []
+    except Exception:
+        raw_folders = []
+    folders_key = tuple(str(item or "") for item in raw_folders)
+    try:
+        jail_key = tuple(str(Path(root).expanduser()) for root in runtime.fs_roots)
+    except Exception:
+        jail_key = ()
+    return (bool(runtime.local_machine), folders_key, jail_key)
+
+
+def _lookup_cached(key: Tuple[Any, ...]) -> Optional[Path]:
+    with _PROGRESS_CACHE_LOCK:
+        cached = _AUDIO_LOOKUP_CACHE.get(key)
+        if cached is not None:
+            _AUDIO_LOOKUP_CACHE.move_to_end(key)
+    if cached is not None:
+        try:
+            if cached.is_file():
+                return cached
+        except OSError:
+            pass
+    return None
+
+
+def _lookup_store(key: Tuple[Any, ...], path: Path) -> Path:
+    with _PROGRESS_CACHE_LOCK:
+        _AUDIO_LOOKUP_CACHE[key] = path
+        _AUDIO_LOOKUP_CACHE.move_to_end(key)
+        while len(_AUDIO_LOOKUP_CACHE) > _AUDIO_LOOKUP_CACHE_MAX:
+            _AUDIO_LOOKUP_CACHE.popitem(last=False)
+    return path
 
 
 class ProgressUpsertRequest(BaseModel):
@@ -36,10 +82,6 @@ class ProgressUpsertRequest(BaseModel):
     completed: bool = False
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
-
-
 def _library_roots(runtime: AppRuntime) -> List[Path]:
     """Configured book folders a progress write may target.
 
@@ -47,6 +89,11 @@ def _library_roots(runtime: AppRuntime) -> List[Path]:
     count, so this endpoint cannot create sidecars next to arbitrary
     files on the host.
     """
+    cache_key = _roots_cache_key(runtime)
+    with _PROGRESS_CACHE_LOCK:
+        cached = _ROOTS_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
     folders = configured_book_folders(runtime.settings_service.get_all())
     roots: List[Path] = []
     for folder in folders:
@@ -56,11 +103,13 @@ def _library_roots(runtime: AppRuntime) -> List[Path]:
             continue
         if not runtime.local_machine:
             jail = [Path(r).resolve() for r in runtime.fs_roots]
-            if not any(
-                resolved == root or resolved.is_relative_to(root) for root in jail
-            ):
+            if not any(is_path_within(resolved, root) for root in jail):
                 continue
         roots.append(resolved)
+    with _PROGRESS_CACHE_LOCK:
+        _ROOTS_CACHE[cache_key] = tuple(roots)
+        if len(_ROOTS_CACHE) > 32:
+            _ROOTS_CACHE.pop(next(iter(_ROOTS_CACHE)))
     return roots
 
 
@@ -68,16 +117,23 @@ def _resolve_audio_path_for_progress(
     runtime: AppRuntime,
     payload: ProgressUpsertRequest,
 ) -> Optional[Path]:
+    roots = _library_roots(runtime)
+    roots_key = _roots_cache_key(runtime)
+    job_id = (payload.job_id or "").strip()
+    if not job_id and payload.book_id.startswith("job:"):
+        job_id = payload.book_id[4:]
     if payload.audio_path:
         from abogen.application.book_folders import SUPPORTED_AUDIO_EXTENSIONS
 
-        p = Path(payload.audio_path).expanduser()
+        raw_audio = str(payload.audio_path)
+        cache_key = ("audio", roots_key, raw_audio)
+        cached = _lookup_cached(cache_key)
+        if cached is not None:
+            return cached
+        p = Path(raw_audio).expanduser()
         try:
             resolved = p.resolve()
-            inside = any(
-                resolved == root or resolved.is_relative_to(root)
-                for root in _library_roots(runtime)
-            )
+            inside = any(is_path_within(resolved, root) for root in roots)
         except OSError:
             inside = False
         if (
@@ -85,23 +141,50 @@ def _resolve_audio_path_for_progress(
             and resolved.is_file()
             and resolved.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
         ):
+            _lookup_store(cache_key, resolved)
+            if payload.book_id:
+                _lookup_store(("book", roots_key, payload.book_id, job_id), resolved)
+                if job_id:
+                    _lookup_store(("book", roots_key, payload.book_id, ""), resolved)
             return resolved
-
-    job_id = (payload.job_id or "").strip()
-    if not job_id and payload.book_id.startswith("job:"):
-        job_id = payload.book_id[4:]
+    job_cache_key = ("job", roots_key, job_id)
     if job_id:
+        cached_job = _lookup_cached(job_cache_key)
+        if cached_job is not None:
+            return cached_job
         job = runtime.job_manager.get_job(job_id)
         if job and job.result.audio_path and Path(job.result.audio_path).is_file():
-            return Path(job.result.audio_path)
+            return _lookup_store(job_cache_key, Path(job.result.audio_path))
+
+    book_cache_key = ("book", roots_key, payload.book_id, job_id)
+    cached_book = _lookup_cached(book_cache_key)
+    if cached_book is not None:
+        return cached_book
 
     # Search configured folders for matching book_id
-    folders = [str(p) for p in _library_roots(runtime)]
+    folders = [str(p) for p in roots]
     if folders:
         scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
         for item in scan.books:
             if item.book_id == payload.book_id or (job_id and item.job_id == job_id):
-                return Path(item.path)
+                return _lookup_store(book_cache_key, Path(item.path))
+    return None
+
+
+def _find_audio_for_book_id(runtime: AppRuntime, book_id: str) -> Optional[Path]:
+    roots = _library_roots(runtime)
+    roots_key = _roots_cache_key(runtime)
+    cache_key = ("book", roots_key, book_id, "")
+    cached = _lookup_cached(cache_key)
+    if cached is not None:
+        return cached
+    folders = [str(p) for p in roots]
+    if not folders:
+        return None
+    scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
+    for item in scan.books:
+        if item.book_id == book_id:
+            return _lookup_store(cache_key, Path(item.path))
     return None
 
 
@@ -130,7 +213,7 @@ def _collect_folder_progress(runtime: AppRuntime) -> Dict[str, Dict[str, Any]]:
 
 @router.get("")
 async def list_progress(request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     items = await asyncio.to_thread(_collect_folder_progress, runtime)
     recent = sorted(
         items.values(),
@@ -146,7 +229,7 @@ async def list_progress(request: Request) -> Dict[str, Any]:
 @router.put("")
 @router.post("")
 async def save_progress(payload: ProgressUpsertRequest, request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     book_id = str(payload.book_id or "").strip()
     if not book_id:
         raise HTTPException(status_code=400, detail="book_id is required")
@@ -193,7 +276,7 @@ async def save_progress(payload: ProgressUpsertRequest, request: Request) -> Dic
 
 @router.get("/{book_id:path}")
 async def get_progress(book_id: str, request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     items = await asyncio.to_thread(_collect_folder_progress, runtime)
     entry = items.get(book_id)
     if entry is None:
@@ -203,7 +286,7 @@ async def get_progress(book_id: str, request: Request) -> Dict[str, Any]:
 
 @router.delete("/{book_id:path}")
 async def delete_progress(book_id: str, request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     deleted = False
     with runtime.ephemeral_progress_lock:
         if book_id in runtime.ephemeral_progress:
@@ -211,26 +294,24 @@ async def delete_progress(book_id: str, request: Request) -> Dict[str, Any]:
             deleted = True
 
     def _clear_sidecar() -> bool:
-        folders = [str(p) for p in _library_roots(runtime)]
-        if not folders:
+        audio = _find_audio_for_book_id(runtime, book_id)
+        if audio is None:
             return False
-        scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
-        for book in scan.books:
-            if book.book_id == book_id:
-                audio = Path(book.path)
-                sc_path = sidecar_path_for_audio(audio)
-                sc_data = read_book_sidecar(audio)
-                if sc_data and "progress" in sc_data:
-                    import json, os, uuid
-                    cleaned = {
-                        k: v
-                        for k, v in sc_data.items()
-                        if k not in {"progress", "sidecar_path", "subtitle_path", "epub_path", "cover_path"}
-                    }
-                    tmp = sc_path.with_name(f".{sc_path.name}.{uuid.uuid4().hex[:8]}.tmp")
-                    tmp.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
-                    os.replace(tmp, sc_path)
-                    return True
+        sc_data = read_book_sidecar(audio)
+        if sc_data and "progress" in sc_data:
+            cleaned = {
+                k: v
+                for k, v in sc_data.items()
+                if k not in {"progress", "sidecar_path", "subtitle_path", "epub_path", "cover_path"}
+            }
+            write_json(
+                sidecar_path_for_audio(audio),
+                cleaned,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                fsync=True,
+            )
+            return True
         return False
 
     if await asyncio.to_thread(_clear_sidecar):

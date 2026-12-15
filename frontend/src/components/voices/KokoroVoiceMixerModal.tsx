@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   ArrowDown,
@@ -29,11 +30,14 @@ import {
 } from "../../lib/listSelection";
 import { MOTION, prefersReducedMotion } from "../../lib/motion";
 import { usePresence } from "../../hooks/usePresence";
+import { invalidateVoices } from "../../lib/queryInvalidation";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
+import { presentVoicePreviewFailure } from "../../lib/voicePreviewErrors";
 import {
   ActionMenu,
+  Alert,
   Button,
   Checkbox,
   IconButton,
@@ -48,7 +52,9 @@ import {
   useDialog,
   type ActionMenuItem,
 } from "../ui";
+import { useModelSetup } from "../models/ModelSetupProvider";
 import { SettingsField } from "../settings/SettingsField";
+import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { GenderIcon, LanguageFlagIcon } from "./VoiceIcons";
 import { buildKokoroFormula, type KokoroProfileEntry } from "./voiceUtils";
 
@@ -157,13 +163,24 @@ export function KokoroVoiceMixerModal({
   onUseProfile,
 }: KokoroVoiceMixerModalProps) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const { openEngineSetup } = useModelSetup();
   const { values: settingValues, schemaByKey } = useSettings();
   const appLanguage = String(settingValues.language || "en-US");
   const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
   const { success, error: toastError, toasts } = useToast();
   const hasToast = toasts.some((t) => !t.closing);
   const { confirm, alert, prompt } = useDialog();
-  const { playingKey, loadingKey, togglePreview } = useVoicePreview();
+  const {
+    playingKey,
+    loadingKey,
+    error: previewError,
+    structuredError,
+    errorId,
+    togglePreview,
+    consumeError,
+    retryWithCpuFallback,
+  } = useVoicePreview();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [mixerSettingsOpen, setMixerSettingsOpen] = useState(false);
 
@@ -270,11 +287,41 @@ export function KokoroVoiceMixerModal({
     return `New Mix ${n}`;
   };
 
+  // One failed preview produces at most one toast/fallback prompt across the
+  // app; the first surface to claim the ticket presents it.
+  useEffect(() => {
+    if (!open) return;
+    if (!previewError && !structuredError) return;
+    if (!consumeError(errorId)) return;
+    void presentVoicePreviewFailure(previewError, structuredError, {
+      toastError,
+      openEngineSetup,
+      openModels: () => navigate("/models"),
+      confirm,
+      retryWithCpuFallback,
+      extractGpuFallback,
+      confirmCpuFallback,
+      plainTitle: "Could not preview this mix",
+    });
+  }, [
+    open,
+    previewError,
+    structuredError,
+    errorId,
+    consumeError,
+    toastError,
+    navigate,
+    openEngineSetup,
+    confirm,
+    retryWithCpuFallback,
+  ]);
+
   // Fresh session state on every open: select the requested (or first)
   // saved mix, or seed one pristine unsaved mix when nothing is saved.
   useEffect(() => {
     if (!open) {
       setImportError(null);
+      setMixerSettingsOpen(false);
       return;
     }
     setDrafts({});
@@ -910,7 +957,7 @@ export function KokoroVoiceMixerModal({
     if (nextProfiles) {
       queryClient.setQueryData(["voice-profiles"], { profiles: nextProfiles });
     }
-    void queryClient.invalidateQueries({ queryKey: ["voice-profiles"] });
+    void invalidateVoices(queryClient);
   };
 
   /**
@@ -1399,7 +1446,7 @@ export function KokoroVoiceMixerModal({
     unsavedKeys.length > 0 ? (
       <span
         role="status"
-        className="flex items-center gap-1.5 font-medium text-amber-600 dark:text-amber-400"
+        className="flex items-center gap-1.5 font-medium text-[var(--c-warning)]"
       >
         <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         Unsaved changes in: {unsavedKeys.join(", ")}
@@ -1447,11 +1494,20 @@ export function KokoroVoiceMixerModal({
       className="h-9 text-xs"
     >
       {loadingKey === "kokoro-mixer-preview" ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <Loader2
+          className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+          aria-hidden="true"
+        />
       ) : playingKey === "kokoro-mixer-preview" ? (
-        <Square className="h-3 w-3 fill-current text-[var(--c-accent)]" />
+        <Square
+          className="h-3 w-3 fill-current text-[var(--c-accent)]"
+          aria-hidden="true"
+        />
       ) : (
-        <Play className="h-3.5 w-3.5 fill-current text-[var(--c-accent)]" />
+        <Play
+          className="h-3.5 w-3.5 fill-current text-[var(--c-accent)]"
+          aria-hidden="true"
+        />
       )}
       {playingKey === "kokoro-mixer-preview" ? "Stop" : "Preview Mix"}
     </Button>
@@ -1463,18 +1519,28 @@ export function KokoroVoiceMixerModal({
         ariaLabel="Import and export actions"
         title="Import / Export"
         orientation="horizontal"
-        triggerClassName="h-[var(--control-height-icon)] w-[var(--control-height-icon)] rounded-sm"
+        triggerClassName="h-[var(--control-height-icon)] w-[var(--control-height-icon)] min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
         items={[
           {
             id: "import",
             label: "Import",
-            icon: <Upload className="h-3.5 w-3.5 shrink-0" />,
+            icon: (
+              <Upload
+                className="h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+              />
+            ),
             onSelect: () => fileInputRef.current?.click(),
           },
           {
             id: "export-all",
             label: exporting ? "Exporting..." : "Export All",
-            icon: <Download className="h-3.5 w-3.5 shrink-0" />,
+            icon: (
+              <Download
+                className="h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+              />
+            ),
             disabled: exporting || savedNames.length === 0,
             onSelect: () => void handleExportAll(),
           },
@@ -1484,7 +1550,7 @@ export function KokoroVoiceMixerModal({
         onClick={() => setMixerSettingsOpen(true)}
         title="Mixer settings"
         aria-label="Mixer settings"
-        className="rounded-sm"
+        className="min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
       >
         <Settings className="h-4 w-4" aria-hidden="true" />
       </IconButton>
@@ -1534,8 +1600,13 @@ export function KokoroVoiceMixerModal({
               <span className="text-[11px] uppercase tracking-wider text-[var(--c-ink-3)]">
                 Custom Mixes ({savedNames.length})
               </span>
-              <Button size="sm" variant="ghost" onClick={() => void handleNewMix()} className="px-2 text-xs">
-                <Plus className="h-3.5 w-3.5" />
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void handleNewMix()}
+                className="min-h-11 px-2 text-xs sm:min-h-0"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 New
               </Button>
             </div>
@@ -1657,7 +1728,7 @@ export function KokoroVoiceMixerModal({
                           onClick={(e) => e.stopPropagation()}
                           title="Drag to reorder"
                           aria-label={`Drag to reorder ${name}`}
-                          className="flex h-8 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] active:cursor-grabbing ds-focus"
+                          className="flex h-8 w-6 min-h-11 min-w-11 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] active:cursor-grabbing ds-focus sm:min-h-0 sm:min-w-0"
                         >
                           <GripVertical className="h-4 w-4" aria-hidden="true" />
                         </button>
@@ -1689,7 +1760,7 @@ export function KokoroVoiceMixerModal({
                             }}
                             title={isNew ? `Discard "${name}"` : `Discard changes to "${name}"`}
                             aria-label={isNew ? `Discard ${name}` : `Discard changes to ${name}`}
-                            className="h-7 shrink-0 px-2 text-[11px]"
+                            className="h-7 min-h-11 shrink-0 px-2 text-[11px] sm:min-h-0"
                           >
                             Cancel
                           </Button>
@@ -1701,7 +1772,7 @@ export function KokoroVoiceMixerModal({
                               e.stopPropagation();
                               void saveMix(name);
                             }}
-                            className="h-7 shrink-0 px-2 text-[11px]"
+                            className="h-7 min-h-11 shrink-0 px-2 text-[11px] sm:min-h-0"
                           >
                             {savingKey === name ? "Saving..." : "Save"}
                           </Button>
@@ -1718,7 +1789,7 @@ export function KokoroVoiceMixerModal({
                           visible. It stays visible while its menu is open. */}
                       {!dirty && (
                       <span className={cn(
-                        "flex shrink-0 items-center gap-0.5 md:absolute md:inset-y-0 md:right-2.5 md:pointer-events-none md:opacity-0 md:transition-opacity md:duration-[var(--duration-fast)] md:ease-[var(--ease-out)] md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:focus-within:pointer-events-auto md:focus-within:opacity-100 [@media(hover:none)]:static! [@media(hover:none)]:opacity-100! [@media(hover:none)]:pointer-events-auto!",
+                        "flex shrink-0 items-center gap-0.5 md:absolute md:inset-y-0 md:right-2.5 md:pointer-events-none md:opacity-0 md:transition-opacity md:duration-[var(--duration-fast)] md:ease-[var(--ease-out)] md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:focus-within:pointer-events-auto md:focus-within:opacity-100 [@media(hover:none)]:static! [@media(hover:none)]:opacity-100! [@media(hover:none)]:pointer-events-auto! motion-reduce:transition-none",
                         menuOpen && "md:pointer-events-auto md:opacity-100",
                       )}>
                         <ActionMenu
@@ -1727,7 +1798,7 @@ export function KokoroVoiceMixerModal({
                           orientation="horizontal"
                           open={menuOpen}
                           onOpenChange={(next) => setOpenMixMenu(next ? name : null)}
-                          triggerClassName="h-7 w-7 rounded-sm"
+                          triggerClassName="h-7 w-7 min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
                           items={mixMenuItems}
                         />
                       </span>
@@ -1792,7 +1863,10 @@ export function KokoroVoiceMixerModal({
             <div className="shrink-0 border-b border-[var(--c-border)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]"
+                    aria-hidden="true"
+                  />
                   <Input
                     value={voiceFilter}
                     onChange={(e) => setVoiceFilter(e.target.value)}
@@ -1806,14 +1880,20 @@ export function KokoroVoiceMixerModal({
                       onClick={() => setVoiceFilter("")}
                       aria-label="Clear voice search"
                       title="Clear search"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] ds-focus"
+                      className="absolute right-2 top-1/2 inline-flex min-h-11 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0 sm:min-w-0"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   )}
                 </div>
                 {activePairs.length > 0 && (
-                  <Button size="sm" variant="ghost" onClick={() => void handleReset()} className="shrink-0 text-xs">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    title="Reset voices in this mix"
+                    onClick={() => void handleReset()}
+                    className="min-h-11 shrink-0 text-xs sm:min-h-0"
+                  >
                     Reset
                   </Button>
                 )}
@@ -1821,20 +1901,22 @@ export function KokoroVoiceMixerModal({
             </div>
 
             {importError && (
-              <div className="mx-4 mt-3 flex shrink-0 items-start justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{importError}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setImportError(null)}
-                  aria-label="Dismiss import error"
-                  className="shrink-0 cursor-pointer opacity-70 hover:opacity-100"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <Alert
+                tone="danger"
+                className="mx-4 mt-3 shrink-0"
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setImportError(null)}
+                    aria-label="Dismiss import error"
+                    className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0 sm:min-w-0"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                }
+              >
+                {importError}
+              </Alert>
             )}
 
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1861,7 +1943,11 @@ export function KokoroVoiceMixerModal({
                       />
                       <div className="flex w-44 min-w-0 items-center gap-1.5 sm:w-52">
                         <GenderIcon gender={v.gender} className="h-3.5 w-3.5" />
-                        <LanguageFlagIcon code={v.language} label={v.language_label} />
+                        <LanguageFlagIcon
+                          code={v.language}
+                          label={v.language_label}
+                          decorative
+                        />
                         <div className="min-w-0">
                           <div className="truncate font-medium text-[var(--c-ink)]">
                             {v.display_name || v.id}
@@ -1908,7 +1994,7 @@ export function KokoroVoiceMixerModal({
                     : "animate-nav-pill-above-in"
                 )}
               >
-                <ArrowUp className="h-4 w-4" />
+                <ArrowUp className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
             {belowPill.mounted && (
@@ -1921,7 +2007,7 @@ export function KokoroVoiceMixerModal({
                 tabIndex={belowPill.closing ? -1 : undefined}
                 title="Scroll to enabled voices below"
                 className={cn(
-                  "absolute left-1/2 z-10 h-8 w-8 -translate-x-1/2 rounded-full px-0 transition-[bottom] duration-[var(--duration-normal)] ease-[var(--ease-out)]",
+                  "absolute left-1/2 z-10 h-8 w-8 -translate-x-1/2 rounded-full px-0 transition-[bottom] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
                   belowPill.closing
                     ? "animate-nav-pill-below-out pointer-events-none"
                     : "animate-nav-pill-below-in",
@@ -1930,7 +2016,7 @@ export function KokoroVoiceMixerModal({
                   hasToast ? "bottom-24" : "bottom-2"
                 )}
               >
-                <ArrowDown className="h-4 w-4" />
+                <ArrowDown className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
             </div>
@@ -1949,14 +2035,18 @@ export function KokoroVoiceMixerModal({
     </Modal>
 
     <Modal
-      open={mixerSettingsOpen}
+      open={open && mixerSettingsOpen}
       onClose={() => setMixerSettingsOpen(false)}
       title="Mixer Settings"
       subtitle="Shared language and speech speed used across Abogen and mixer previews."
       maxWidth="max-w-lg"
       footer={
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setMixerSettingsOpen(false)}>
+          <Button
+            variant="secondary"
+            className="min-h-11 sm:min-h-0"
+            onClick={() => setMixerSettingsOpen(false)}
+          >
             Close
           </Button>
         </ModalFooter>

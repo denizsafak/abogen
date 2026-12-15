@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import bisect
 import json
 import mimetypes
+import threading
+from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
+from abogen.adapters.http.deps import get_runtime, private_cache_headers, no_store_headers
 from abogen.adapters.http.runtime import AppRuntime
-from abogen.voice_profiles import resolve_web_effective_language
+from abogen.domain.voice_profiles import resolve_web_effective_language
 from abogen.adapters.http.schemas import (
     BatchCreateJobsRequest,
     CreateJobRequest,
     JobEventsResponse,
     JobListResponse,
     JobResponse,
+    JobSummaryResponse,
     RegenerateChapterRequest,
     ReorderJobRequest,
 )
@@ -32,6 +37,7 @@ from abogen.application.conversion_config import (
     SubtitleInputConfig,
     WordSubstitutionConfig,
 )
+from abogen.application.book_folders import parse_subtitle_file_cached
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.job_manager import JobStatus, ManagedJob
 from abogen.application.storage import (
@@ -47,23 +53,115 @@ from abogen.application.storage import (
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
+_METADATA_CACHE_LOCK = threading.RLock()
+_METADATA_JSON_CACHE: "OrderedDict[Tuple[str, int, int], Dict[str, Any]]" = OrderedDict()
+_METADATA_JSON_CACHE_MAX = 256
 
 
 def _load_job_metadata_json(job: ManagedJob) -> Dict[str, Any]:
     meta_path = job.result.artifacts.get("metadata")
-    if meta_path and Path(meta_path).is_file():
+    if not meta_path:
+        return {}
+    path = Path(meta_path)
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    cache_key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+    with _METADATA_CACHE_LOCK:
+        cached = _METADATA_JSON_CACHE.get(cache_key)
+        if cached is not None:
+            _METADATA_JSON_CACHE.move_to_end(cache_key)
+            return cached
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    with _METADATA_CACHE_LOCK:
+        _METADATA_JSON_CACHE[cache_key] = data
+        _METADATA_JSON_CACHE.move_to_end(cache_key)
+        while len(_METADATA_JSON_CACHE) > _METADATA_JSON_CACHE_MAX:
+            _METADATA_JSON_CACHE.popitem(last=False)
+    return data
+
+
+def _public_path(value: Any, runtime: Optional[AppRuntime]) -> Any:
+    if value is None:
+        return None
+    raw = str(value)
+    if not raw:
+        return raw
+    if runtime is None or runtime.local_machine:
+        return raw
+    path = Path(raw)
+    if not path.is_absolute():
+        return raw
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return path.name or "."
+    best: Optional[tuple[int, str]] = None
+    for root in runtime.fs_roots:
         try:
-            data = json.loads(Path(meta_path).read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
-    return {}
+            root_path = Path(root).resolve()
+        except OSError:
+            continue
+        if resolved == root_path:
+            candidate = (len(root_path.parts), root_path.name or ".")
+            if best is None or candidate[0] > best[0]:
+                best = candidate
+        elif resolved.is_relative_to(root_path):
+            rel = resolved.relative_to(root_path).as_posix()
+            candidate = (len(root_path.parts), rel)
+            if best is None or candidate[0] > best[0]:
+                best = candidate
+    if best is not None:
+        return best[1]
+    return path.name or "."
 
 
-def _build_book_meta(job: ManagedJob) -> Dict[str, Any]:
+def _sanitize_job_payload(
+    payload: Dict[str, Any], runtime: Optional[AppRuntime]
+) -> Dict[str, Any]:
+    if runtime is None or runtime.local_machine:
+        return payload
+    result = payload.get("result")
+    if isinstance(result, dict):
+        result["audio_path"] = _public_path(result.get("audio_path"), runtime)
+        result["epub_path"] = _public_path(result.get("epub_path"), runtime)
+        if isinstance(result.get("subtitle_paths"), list):
+            result["subtitle_paths"] = [
+                _public_path(item, runtime) for item in result["subtitle_paths"]
+            ]
+        if isinstance(result.get("chapter_paths"), list):
+            result["chapter_paths"] = [
+                _public_path(item, runtime) for item in result["chapter_paths"]
+            ]
+        if isinstance(result.get("artifacts"), dict):
+            result["artifacts"] = {
+                str(k): _public_path(v, runtime)
+                for k, v in result["artifacts"].items()
+            }
+    request_payload = payload.get("request")
+    if isinstance(request_payload, dict):
+        if request_payload.get("source_path"):
+            request_payload["source_path"] = _public_path(
+                request_payload.get("source_path"), runtime
+            )
+        cover = request_payload.get("cover")
+        if isinstance(cover, dict) and cover.get("path"):
+            cover["path"] = _public_path(cover.get("path"), runtime)
+        save = request_payload.get("save")
+        if isinstance(save, dict) and save.get("output_folder"):
+            save["output_folder"] = _public_path(
+                save.get("output_folder"), runtime
+            )
+    return payload
+
+
+def _build_book_meta(job: ManagedJob, runtime: Optional[AppRuntime] = None) -> Dict[str, Any]:
     tags = dict(job.request.metadata_tags or {})
     raw_name = job.request.original_filename or "Untitled Book"
     title = str(tags.get("title") or Path(raw_name).stem or raw_name).strip()
@@ -104,6 +202,8 @@ def _build_book_meta(job: ManagedJob) -> Dict[str, Any]:
         folder_path = str(Path(job.result.audio_path).parent)
     elif job.request.source_path:
         folder_path = str(Path(job.request.source_path).parent)
+    if runtime is not None and not runtime.local_machine:
+        folder_path = _public_path(folder_path, runtime)
 
     return {
         "title": title,
@@ -117,10 +217,67 @@ def _build_book_meta(job: ManagedJob) -> Dict[str, Any]:
     }
 
 
-def _to_job_response(job: ManagedJob) -> JobResponse:
+_HEAVY_CHAPTER_TEXT_KEYS = frozenset(
+    {
+        "text",
+        "raw_text",
+        "original_text",
+        "normalized_text",
+        "display_text",
+        "processed_text",
+    }
+)
+
+
+def _slim_chapter_entry(entry: Any) -> Any:
+    if not isinstance(entry, dict):
+        return entry
+    return {
+        key: value
+        for key, value in entry.items()
+        if key not in _HEAVY_CHAPTER_TEXT_KEYS
+    }
+
+
+def _slim_request_payload(request_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip full book/chapter text from a job list request payload."""
+    slim = dict(request_payload)
+    slim.pop("direct_text", None)
+    chapter_chunk = slim.get("chapter_chunk")
+    if isinstance(chapter_chunk, dict):
+        chunk_payload = dict(chapter_chunk)
+        overrides = chunk_payload.get("chapter_overrides")
+        if isinstance(overrides, list):
+            chunk_payload["chapter_overrides"] = [
+                _slim_chapter_entry(item) for item in overrides
+            ]
+        chunks = chunk_payload.get("chunks")
+        if isinstance(chunks, list):
+            chunk_payload["chunks"] = [_slim_chapter_entry(item) for item in chunks]
+        slim["chapter_chunk"] = chunk_payload
+    return slim
+
+
+def _to_job_response(
+    job: ManagedJob,
+    runtime: Optional[AppRuntime] = None,
+    *,
+    slim: bool = False,
+) -> JobResponse:
     payload = job.to_dict()
-    payload["book_meta"] = _build_book_meta(job)
+    if slim:
+        payload["request"] = _slim_request_payload(payload.get("request") or {})
+    payload["book_meta"] = _build_book_meta(job, runtime)
+    payload = _sanitize_job_payload(payload, runtime)
+    if slim:
+        return JobSummaryResponse(**payload)
     return JobResponse(**payload)
+
+
+def _to_job_summary(
+    job: ManagedJob, runtime: Optional[AppRuntime] = None
+) -> JobSummaryResponse:
+    return _to_job_response(job, runtime, slim=True)  # type: ignore[return-value]
 
 
 def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) -> ConversionRequest:
@@ -140,10 +297,25 @@ def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) ->
     output_folder: Optional[Path] = None
     if payload.output_folder:
         output_folder = resolve_allowed_path(payload.output_folder, runtime)
+    elif source_path is None and (payload.save_mode or "").strip().lower() != "save_to_desktop":
+        # Direct text has no source folder: never fall back to the process
+        # working directory. Route to the runtime's configured outputs root,
+        # validated through the same jail in remote mode.
+        output_folder = resolve_allowed_path(str(runtime.outputs_dir), runtime)
 
     cover_path: Optional[Path] = None
     if payload.cover_image_path:
         cover_path = resolve_allowed_path(payload.cover_image_path, runtime)
+
+    from abogen.application.engines.selection import validate_model_selector
+
+    try:
+        validated_tts_model = validate_model_selector(
+            (payload.tts_provider or "kokoro").strip().lower() or "kokoro",
+            payload.tts_model,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     subtitle_input = None
     if payload.is_subtitle_input or payload.is_timestamp_text or (
@@ -181,7 +353,7 @@ def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) ->
         original_filename=original_filename,
         language=_parse_language(effective_language),
         tts_provider=payload.tts_provider,
-        tts_model=payload.tts_model,
+        tts_model=validated_tts_model,
         voice=payload.voice,
         voice_profile=payload.voice_profile,
         speed=payload.speed,
@@ -245,7 +417,7 @@ def list_jobs(
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ) -> JobListResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     status_enum: Optional[JobStatus] = None
     if status:
         try:
@@ -253,40 +425,43 @@ def list_jobs(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"Invalid status: {status}") from exc
     jobs = runtime.job_manager.list_jobs(status=status_enum, limit=limit, offset=offset)
-    return JobListResponse(jobs=[_to_job_response(j) for j in jobs])
+    return JobListResponse(jobs=[_to_job_summary(j, runtime) for j in jobs])
 
 
 @router.post("", response_model=JobResponse, status_code=201)
 def create_job(payload: CreateJobRequest, request: Request) -> JobResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     conv_req = _build_conversion_request(payload, runtime)
     job = runtime.job_manager.enqueue(conv_req)
-    return _to_job_response(job)
+    return _to_job_summary(job, runtime)
 
 
 @router.post("/batch", response_model=JobListResponse, status_code=201)
 def create_batch_jobs(payload: BatchCreateJobsRequest, request: Request) -> JobListResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if not payload.jobs:
         raise HTTPException(status_code=400, detail="jobs list must not be empty")
     reqs = [_build_conversion_request(item, runtime) for item in payload.jobs]
     jobs = runtime.job_manager.enqueue_batch(reqs)
-    return JobListResponse(jobs=[_to_job_response(j) for j in jobs])
+    return JobListResponse(
+        jobs=[_to_job_summary(j, runtime) for j in jobs]
+    )
 
 
 @router.post("/clear-finished")
 def clear_finished_jobs(request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     removed = runtime.job_manager.clear_finished()
     return {"removed": removed}
 
 
 @router.get("/{job_id}", response_model=JobResponse)
 def get_job(job_id: str, request: Request) -> JobResponse:
-    job = _get_runtime(request).job_manager.get_job(job_id)
+    runtime = get_runtime(request)
+    job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    return _to_job_response(job)
+    return _to_job_response(job, runtime)
 
 
 @router.get("/{job_id}/events", response_model=JobEventsResponse)
@@ -296,7 +471,7 @@ def get_job_events(
     since_seq: int = Query(default=0, ge=0),
     limit: int = Query(default=500, ge=1, le=2000),
 ) -> JobEventsResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if runtime.job_manager.get_job(job_id) is None:
         raise HTTPException(status_code=404, detail="Job not found")
     events = runtime.job_manager.get_job_events(job_id, since_seq=since_seq, limit=limit)
@@ -305,36 +480,37 @@ def get_job_events(
 
 @router.post("/{job_id}/pause")
 def pause_job(job_id: str, request: Request) -> dict:
-    if not _get_runtime(request).job_manager.pause(job_id):
+    if not get_runtime(request).job_manager.pause(job_id):
         raise HTTPException(status_code=404, detail="Job not found or not pausable")
     return {"status": "ok"}
 
 
 @router.post("/{job_id}/resume")
 def resume_job(job_id: str, request: Request) -> dict:
-    if not _get_runtime(request).job_manager.resume(job_id):
+    if not get_runtime(request).job_manager.resume(job_id):
         raise HTTPException(status_code=404, detail="Job not found or not resumable")
     return {"status": "ok"}
 
 
 @router.post("/{job_id}/cancel")
 def cancel_job(job_id: str, request: Request) -> dict:
-    if not _get_runtime(request).job_manager.cancel(job_id):
+    if not get_runtime(request).job_manager.cancel(job_id):
         raise HTTPException(status_code=404, detail="Job not found or already finished")
     return {"status": "ok"}
 
 
 @router.post("/{job_id}/retry", response_model=JobResponse, status_code=201)
 def retry_job(job_id: str, request: Request) -> JobResponse:
-    new_job = _get_runtime(request).job_manager.retry(job_id)
+    runtime = get_runtime(request)
+    new_job = runtime.job_manager.retry(job_id)
     if new_job is None:
         raise HTTPException(status_code=404, detail="Job cannot be retried")
-    return _to_job_response(new_job)
+    return _to_job_response(new_job, runtime)
 
 
 @router.delete("/{job_id}")
 def delete_job(job_id: str, request: Request) -> dict:
-    if not _get_runtime(request).job_manager.delete(job_id):
+    if not get_runtime(request).job_manager.delete(job_id):
         raise HTTPException(status_code=409, detail="Job not found or currently active")
     return {"deleted": True}
 
@@ -344,7 +520,7 @@ def reorder_job(job_id: str, payload: ReorderJobRequest, request: Request) -> di
     direction = payload.direction.strip().lower()
     if direction not in {"up", "down"}:
         raise HTTPException(status_code=400, detail="direction must be 'up' or 'down'")
-    ok = _get_runtime(request).job_manager.reorder_pending(job_id, direction)
+    ok = get_runtime(request).job_manager.reorder_pending(job_id, direction)
     if not ok:
         raise HTTPException(status_code=400, detail="Job cannot be moved in that direction")
     return {"status": "ok"}
@@ -352,7 +528,7 @@ def reorder_job(job_id: str, payload: ReorderJobRequest, request: Request) -> di
 
 @router.get("/{job_id}/cover")
 def get_job_cover(job_id: str, request: Request) -> Response:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -365,7 +541,7 @@ def get_job_cover(job_id: str, request: Request) -> Response:
             media_type=safe_cover_media_type(
                 job.request.cover.mime, job.request.cover.data
             ),
-            headers={"Cache-Control": "no-store"},
+            headers=no_store_headers(),
         )
 
     if job.request.cover.path and Path(job.request.cover.path).is_file():
@@ -373,7 +549,7 @@ def get_job_cover(job_id: str, request: Request) -> Response:
         return Response(
             content=cover_data,
             media_type=safe_cover_media_type(job.request.cover.mime, cover_data),
-            headers={"Cache-Control": "no-store"},
+            headers=no_store_headers(),
         )
 
     if job.request.source_path and Path(job.request.source_path).is_file():
@@ -392,7 +568,7 @@ def get_job_cover(job_id: str, request: Request) -> Response:
                     return Response(
                         content=cover_bytes,
                         media_type="image/jpeg",
-                        headers={"Cache-Control": "no-store"},
+                        headers=no_store_headers(),
                     )
             except Exception:
                 pass
@@ -432,18 +608,29 @@ def _merge_job_chapters(job: ManagedJob, meta_json: Dict[str, Any], live_data: D
             }
         ]
 
+    completed_by_index: Dict[int, Dict[str, Any]] = {}
+    for chapter in completed_chapters:
+        try:
+            chapter_key = int(chapter.get("chapter_index", chapter.get("index", 0)))
+        except (TypeError, ValueError):
+            continue
+        completed_by_index.setdefault(chapter_key, chapter)
+    live_by_index: Dict[int, Dict[str, Any]] = {}
+    for chapter in live_chapters:
+        try:
+            live_key = int(chapter.get("index", -1))
+        except (TypeError, ValueError):
+            continue
+        live_by_index.setdefault(live_key, chapter)
+
     chapters_out: List[Dict[str, Any]] = []
     for idx in range(count):
         req_ch = req_chapters[idx] if idx < len(req_chapters) else {}
-        comp_ch = next(
-            (
-                c
-                for c in completed_chapters
-                if int(c.get("chapter_index", c.get("index", 0))) == idx
-            ),
+        comp_ch = completed_by_index.get(
+            idx,
             completed_chapters[idx] if idx < len(completed_chapters) else None,
         )
-        live_ch = next((c for c in live_chapters if int(c.get("index", -1)) == idx), None)
+        live_ch = live_by_index.get(idx)
 
         title = str(
             (comp_ch or {}).get("title")
@@ -489,7 +676,7 @@ def _merge_job_chapters(job: ManagedJob, meta_json: Dict[str, Any], live_data: D
 
 @router.get("/{job_id}/chapters")
 def get_job_chapters(job_id: str, request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -506,7 +693,7 @@ def regenerate_job_chapter(
     payload: RegenerateChapterRequest,
     request: Request,
 ) -> JobResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -531,13 +718,22 @@ def regenerate_job_chapter(
     if payload.tts_provider:
         req_dict["tts_provider"] = payload.tts_provider
     if payload.tts_model is not None:
-        req_dict["tts_model"] = payload.tts_model
+        from abogen.application.engines.selection import validate_model_selector
+
+        try:
+            req_dict["tts_model"] = validate_model_selector(
+                str(req_dict.get("tts_provider") or "kokoro").strip().lower()
+                or "kokoro",
+                payload.tts_model,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payload.voice and not overrides:
         req_dict["voice"] = payload.voice
 
     new_req = request_from_dict(req_dict)
     new_job = runtime.job_manager.enqueue(new_req)
-    return _to_job_response(new_job)
+    return _to_job_response(new_job, runtime)
 
 
 def _resolve_artifact_path(job: ManagedJob, kind: str) -> Optional[Path]:
@@ -552,7 +748,7 @@ def _resolve_artifact_path(job: ManagedJob, kind: str) -> Optional[Path]:
 
 @router.get("/{job_id}/artifacts/{kind}")
 def download_artifact(job_id: str, kind: str, request: Request) -> FileResponse:
-    job = _get_runtime(request).job_manager.get_job(job_id)
+    job = get_runtime(request).job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     path = _resolve_artifact_path(job, kind)
@@ -564,24 +760,89 @@ def download_artifact(job_id: str, kind: str, request: Request) -> FileResponse:
         path=resolved,
         filename=resolved.name,
         media_type=media_type or "application/octet-stream",
+        headers=private_cache_headers(),
     )
+
+
+def _build_cue_chapter_matcher(
+    chapters: List[Dict[str, Any]],
+) -> Callable[[float], Dict[str, Any]]:
+    """Match cue timestamps to chapters in O(log chapters) for sorted intervals."""
+    if not chapters:
+        return lambda _t: {}
+
+    starts: List[float] = []
+    ends: List[float] = []
+    for chapter in chapters:
+        start_raw = chapter.get("start")
+        end_raw = chapter.get("end")
+        starts.append(float(start_raw) if start_raw is not None else 0.0)
+        ends.append(float(end_raw) if end_raw is not None else 1e12)
+
+    sorted_non_overlapping = all(
+        starts[i] <= starts[i + 1] and ends[i] <= starts[i + 1]
+        for i in range(len(chapters) - 1)
+    )
+    if not sorted_non_overlapping:
+        def _linear(t: float) -> Dict[str, Any]:
+            for idx, chapter in enumerate(chapters):
+                start = starts[idx]
+                end = ends[idx]
+                if start <= t <= end:
+                    return chapter
+            return chapters[0]
+
+        return _linear
+
+    def _binary(t: float) -> Dict[str, Any]:
+        pos = bisect.bisect_right(starts, t) - 1
+        if pos >= 0 and starts[pos] <= t <= ends[pos]:
+            # Inclusive interval boundaries prefer the earlier chapter.
+            if (
+                pos > 0
+                and starts[pos] == t
+                and starts[pos - 1] <= t <= ends[pos - 1]
+            ):
+                return chapters[pos - 1]
+            return chapters[pos]
+        # Preserve the legacy first-chapter fallback for out-of-range cues.
+        return chapters[0]
+
+    return _binary
+
+
+def _parse_completed_subtitle_cues(
+    job: ManagedJob, chapters: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    if not job.result.subtitle_paths:
+        return []
+    sub_path = Path(job.result.subtitle_paths[0])
+    if not sub_path.is_file():
+        return []
+    parsed_cues = parse_subtitle_file_cached(sub_path)
+    if chapters:
+        matcher = _build_cue_chapter_matcher(chapters)
+        for cue in parsed_cues:
+            t = float(cue.get("start", 0.0))
+            ch_match = matcher(t)
+            cue["chapter_index"] = max(
+                0,
+                int(ch_match.get("chapter_index", ch_match.get("index", 0))),
+            )
+    else:
+        for cue in parsed_cues:
+            cue["chapter_index"] = 0
+    return parsed_cues
 
 
 @router.get("/{job_id}/reader/manifest")
 def reader_manifest(job_id: str, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    metadata_payload: dict = {}
-    meta_path = job.result.artifacts.get("metadata")
-    if meta_path and Path(meta_path).exists():
-        try:
-            metadata_payload = json.loads(Path(meta_path).read_text(encoding="utf-8"))
-        except Exception:
-            metadata_payload = {}
-
+    metadata_payload = _load_job_metadata_json(job)
     live_data = runtime.job_manager.get_live_manifest(job_id)
     live_chunks = list(live_data.get("chunks") or [])
     chapters = _merge_job_chapters(job, metadata_payload, live_data)
@@ -589,63 +850,13 @@ def reader_manifest(job_id: str, request: Request) -> dict:
 
     # For completed jobs, prefer final parsed subtitle cues over live chunk cues.
     if job.state.status == JobStatus.COMPLETED and job.result.subtitle_paths:
-        sub_path = Path(job.result.subtitle_paths[0])
-        if sub_path.is_file():
-            from abogen.domain.subtitle_parser import parse_subtitle_file
-
-            parsed_cues = parse_subtitle_file(sub_path)
-            if chapters:
-                for cue in parsed_cues:
-                    t = float(cue.get("start", 0.0))
-                    ch_match = next(
-                        (
-                            ch
-                            for ch in chapters
-                            if float(ch.get("start") if ch.get("start") is not None else 0.0)
-                            <= t
-                            <= float(ch.get("end") if ch.get("end") is not None else 1e12)
-                        ),
-                        chapters[0],
-                    )
-                    cue["chapter_index"] = max(
-                        0,
-                        int(ch_match.get("chapter_index", ch_match.get("index", 0))),
-                    )
-            else:
-                for cue in parsed_cues:
-                    cue["chapter_index"] = 0
-            cues = parsed_cues
+        cues = _parse_completed_subtitle_cues(job, chapters)
 
     if not cues:
         cues = list(live_data.get("cues") or [])
 
     if not cues and job.result.subtitle_paths:
-        sub_path = Path(job.result.subtitle_paths[0])
-        if sub_path.is_file():
-            from abogen.domain.subtitle_parser import parse_subtitle_file
-
-            parsed_cues = parse_subtitle_file(sub_path)
-            if chapters:
-                for cue in parsed_cues:
-                    t = float(cue.get("start", 0.0))
-                    ch_match = next(
-                        (
-                            ch
-                            for ch in chapters
-                            if float(ch.get("start") if ch.get("start") is not None else 0.0)
-                            <= t
-                            <= float(ch.get("end") if ch.get("end") is not None else 1e12)
-                        ),
-                        chapters[0],
-                    )
-                    cue["chapter_index"] = max(
-                        0,
-                        int(ch_match.get("chapter_index", ch_match.get("index", 0))),
-                    )
-            else:
-                for cue in parsed_cues:
-                    cue["chapter_index"] = 0
-            cues = parsed_cues
+        cues = _parse_completed_subtitle_cues(job, chapters)
 
     is_live = job.state.status in {JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED}
     return {
@@ -679,7 +890,7 @@ def reader_manifest(job_id: str, request: Request) -> dict:
 
 @router.get("/{job_id}/reader/chunks/{chunk_index}")
 def reader_live_chunk(job_id: str, chunk_index: int, request: Request) -> Response:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     job = runtime.job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -689,13 +900,13 @@ def reader_live_chunk(job_id: str, chunk_index: int, request: Request) -> Respon
     return Response(
         content=chunk_bytes,
         media_type="audio/wav",
-        headers={"Cache-Control": "no-store"},
+        headers=no_store_headers(),
     )
 
 
 @router.post("/{job_id}/audiobookshelf")
 def send_to_audiobookshelf(job_id: str, request: Request) -> dict:
-    job = _get_runtime(request).job_manager.get_job(job_id)
+    job = get_runtime(request).job_manager.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.state.status != JobStatus.COMPLETED or not job.result.audio_path:

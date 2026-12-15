@@ -103,7 +103,7 @@ def cleanup_worker_temp_dirs() -> None:
 def _clear_global_voice_cache() -> None:
     """Reset the global voice download cache state."""
     try:
-        from abogen.voice_cache import clear_voice_cache
+        from abogen.domain.voice_cache import clear_voice_cache
         clear_voice_cache()
     except Exception:
         pass

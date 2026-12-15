@@ -94,6 +94,12 @@ class TestSecretHelpers:
         assert mask_secret("sk-1234567890abcd") == "sk-•••abcd"
         assert mask_secret("short") == "••••"
         assert mask_secret("") == ""
+        # Only the full anchored env-reference grammar is exempt.
+        assert mask_secret("$2y$10$abcdefghijklmnopqrstuv") != "$2y$10$abcdefghijklmnopqrstuv"
+        assert "•" in mask_secret("$2y$10$abcdefghijklmnopqrstuv")
+        assert mask_secret("$ecret") != "$ecret"
+        assert "•" in mask_secret("$ecret")
+        assert resolve_secret_value("$ecret") == "$ecret"
 
 
 class TestApiProviderStore:
@@ -328,7 +334,7 @@ class TestPluginManagerAndHttpApi:
                         "id": "custom_openai",
                         "name": "Custom OpenAI",
                         "base_url": "https://api.openai.com/v1",
-                        "api_key": "{env:OPENAI_API_KEY}",
+                        "api_key": "sk-custom-openai-key-123456",
                         "default_model": "gpt-4o-mini-tts",
                         "default_voice": "nova",
                         "models": [{"id": "gpt-4o-mini-tts", "name": "GPT-4o Mini TTS"}],
@@ -341,7 +347,10 @@ class TestPluginManagerAndHttpApi:
                 custom = next(p for p in up_data["providers"] if p["id"] == "custom_openai")
                 assert custom["source"] == "api"
                 assert custom["kind"] == "openai-compatible"
-                assert custom["api_key_masked"] == "{env:OPENAI_API_KEY}"
+                assert custom["api_key_masked"] == "sk-•••3456"
+                assert ApiProviderStore().get_provider("custom_openai").api_key == (
+                    "sk-custom-openai-key-123456"
+                )
 
                 # Set default provider + model + voice
                 r_def = client.post(

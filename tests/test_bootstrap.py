@@ -6,7 +6,7 @@ import os
 from unittest.mock import patch
 
 import abogen.bootstrap as bootstrap
-import abogen.hf_tracker as hf_tracker
+import abogen.infrastructure.huggingface as hf_tracker
 
 
 def test_bootstrap_process_sets_env_and_is_idempotent(monkeypatch, tmp_path) -> None:

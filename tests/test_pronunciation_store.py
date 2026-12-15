@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from abogen import pronunciation_store
+from abogen.infrastructure import pronunciation_store
 
 
 @pytest.fixture

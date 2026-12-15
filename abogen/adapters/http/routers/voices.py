@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from abogen.adapters.http.errors import map_tts_exception
-from abogen.adapters.http.runtime import AppRuntime
+from abogen.adapters.http.deps import get_runtime, no_store_headers, private_cache_headers
 from abogen.adapters.http.schemas import (
     SpeakerConfigSaveRequest,
     VoicePreviewRequest,
@@ -60,11 +60,11 @@ from abogen.domain.designed_voices import (
 )
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.domain.voice_direction import filter_provider_direction_params
-from abogen.speaker_configs import delete_config, list_configs, load_configs, save_configs
+from abogen.domain.speaker_configs import delete_config, list_configs, load_configs, save_configs
 from abogen.tts_plugin.errors import EngineError
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
 from abogen.tts_plugin.utils import get_voices, is_plugin_registered
-from abogen.voice_profiles import (
+from abogen.domain.voice_profiles import (
     delete_profile,
     export_profiles_payload,
     import_profiles_detailed,
@@ -82,10 +82,84 @@ _log = logging.getLogger("abogen.http.voices")
 
 #: Reference recordings are capped so a huge upload cannot exhaust memory.
 MAX_REFERENCE_AUDIO_BYTES = 50 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+_UNTRUSTED_PROVIDER_PARAM_KEYS = frozenset(
+    {
+        "clone_audio_path",
+        "clone_transcript",
+        "model_path",
+        "model_dir",
+        "weights_path",
+        "reference_audio_path",
+        "ref_audio",
+        "audio_path",
+        "anchor_audio_path",
+        "voice_path",
+        "design_path",
+        "config_path",
+    }
+)
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
+async def _read_upload_limited(file: UploadFile) -> bytes:
+    """Read an uploaded reference recording in bounded chunks with a hard cap.
+
+    Stops as soon as the cap is exceeded, raises HTTP 413, and always closes
+    the upload so its spool file is released immediately.
+    """
+    limit = max(0, int(MAX_REFERENCE_AUDIO_BYTES))
+    chunks: List[bytes] = []
+    total = 0
+    try:
+        while True:
+            remaining = limit - total
+            read_size = min(_UPLOAD_CHUNK_BYTES, max(1, remaining + 1))
+            chunk = await file.read(read_size)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                max_mb = max(1, limit // (1024 * 1024))
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Reference audio file must be under {max_mb} MB.",
+                )
+            chunks.append(chunk)
+    finally:
+        try:
+            await file.close()
+        except Exception:
+            pass
+    return b"".join(chunks)
+
+
+def _is_unsafe_provider_key(key: Any) -> bool:
+    lowered = str(key or "").strip().lower()
+    if not lowered:
+        return True
+    if lowered in _UNTRUSTED_PROVIDER_PARAM_KEYS:
+        return True
+    if lowered in {"path", "file", "dir", "directory", "reference_audio", "clone_audio"}:
+        return True
+    return lowered.endswith(("_path", "_dir", "_file", "_directory"))
+
+
+def _safe_provider_params(provider_id: str, params: Any) -> Dict[str, Any]:
+    cleaned = filter_provider_direction_params(provider_id, params)
+    return {
+        str(key): value
+        for key, value in cleaned.items()
+        if not _is_unsafe_provider_key(key)
+    }
+
+
+def _validated_model_selector(provider_id: str, model: str) -> str:
+    from abogen.application.engines.selection import validate_model_selector
+
+    try:
+        return validate_model_selector(provider_id, model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _error_response(exc: Exception) -> JSONResponse:
@@ -297,14 +371,14 @@ def export_voice_profiles(names: str | None = Query(default=None)) -> Response:
         media_type="application/json",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-store",
+            **no_store_headers(),
         },
     )
 
 
 @router.post("/api/voices/preview")
 def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     use_gpu = bool(settings.get("use_gpu", True)) if payload.use_gpu is None else payload.use_gpu
     effective_lang = resolve_web_effective_language(payload.language, settings.get("language"))
@@ -325,7 +399,8 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
         if variant_path is not None:
             effective_model = str(variant_path)
     provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
-    merged_extra = filter_provider_direction_params(provider_id_clean, provider_extra)
+    merged_extra = _safe_provider_params(provider_id_clean, provider_extra)
+    effective_model = _validated_model_selector(provider_id_clean, effective_model)
     if payload.instruct and payload.instruct.strip():
         merged_extra["instruct"] = payload.instruct.strip()
     try:
@@ -365,7 +440,7 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
     return Response(
         content=wav_bytes,
         media_type="audio/wav",
-        headers={"Cache-Control": "no-store"},
+        headers=no_store_headers(),
     )
 
 
@@ -380,7 +455,7 @@ class VoiceWarmupRequest(BaseModel):
 @router.post("/api/voices/warmup")
 def warmup_voice(request: Request, payload: VoiceWarmupRequest | None = None) -> Any:
     """Load an engine ahead of the first preview so the UI stays responsive."""
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     body = payload or VoiceWarmupRequest()
     settings = runtime.settings_service.get_all()
     use_gpu = bool(settings.get("use_gpu", True)) if body.use_gpu is None else body.use_gpu
@@ -432,9 +507,13 @@ def remove_speaker_config(name: str) -> dict:
 
 
 @router.get("/api/voices/clones")
-def get_cloned_voices() -> dict:
+def get_cloned_voices(request: Request) -> dict:
+    runtime = get_runtime(request)
+    storage_dir = (
+        str(resolve_cloned_voices_dir()) if runtime.local_machine else ""
+    )
     return {
-        "storage_dir": str(resolve_cloned_voices_dir()),
+        "storage_dir": storage_dir,
         "voices": [rec.to_dict() for rec in list_cloned_voices()],
     }
 
@@ -442,9 +521,7 @@ def get_cloned_voices() -> dict:
 @router.post("/api/voices/clones/analyze")
 async def analyze_cloned_voice_audio(file: UploadFile = File(...)) -> Any:
     """Report length, level, silence and issues for a candidate recording."""
-    audio_bytes = await file.read()
-    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    audio_bytes = await _read_upload_limited(file)
     try:
         return await run_in_threadpool(
             analyze_audio_bytes, audio_bytes, filename=file.filename or ""
@@ -468,9 +545,7 @@ async def process_cloned_voice_audio(
     analysis. ``?format=wav`` returns the WAV directly with the analysis in an
     ``X-Voice-Analysis`` header.
     """
-    audio_bytes = await file.read()
-    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    audio_bytes = await _read_upload_limited(file)
     try:
         wav_bytes, analysis = await run_in_threadpool(
             process_audio_bytes,
@@ -489,7 +564,7 @@ async def process_cloned_voice_audio(
             content=wav_bytes,
             media_type="audio/wav",
             headers={
-                "Cache-Control": "no-store",
+                **no_store_headers(),
                 "X-Voice-Analysis": json.dumps(analysis, ensure_ascii=False),
             },
         )
@@ -508,9 +583,7 @@ async def transcribe_cloned_voice_audio(
     language: Optional[str] = Form(default=None),
 ) -> Any:
     """Detect the speech in a candidate recording without saving it."""
-    audio_bytes = await file.read()
-    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    audio_bytes = await _read_upload_limited(file)
     try:
         result = await run_in_threadpool(
             whisper_transcribe.transcribe_audio_bytes,
@@ -547,11 +620,9 @@ async def preview_draft_cloned_voice(
     allow_cpu_fallback: bool = Form(default=False),
 ) -> Response:
     """Preview an unsaved draft voice clone without writing to cloned_voices/."""
-    audio_bytes = await file.read()
-    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    audio_bytes = await _read_upload_limited(file)
 
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     effective_use_gpu = bool(settings.get("use_gpu", True)) if use_gpu is None else use_gpu
     effective_lang = resolve_web_effective_language(language, settings.get("language"))
@@ -574,9 +645,10 @@ async def preview_draft_cloned_voice(
 
     all_provider_params = settings.get("provider_params") if isinstance(settings.get("provider_params"), dict) else {}
     provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
-    merged_extra: Dict[str, Any] = filter_provider_direction_params(
+    merged_extra: Dict[str, Any] = _safe_provider_params(
         provider_id_clean, provider_extra
     )
+    effective_model = _validated_model_selector(provider_id_clean, effective_model)
 
     tmp_wav_path: Optional[Path] = None
     try:
@@ -642,7 +714,7 @@ async def preview_draft_cloned_voice(
     return Response(
         content=preview_wav,
         media_type="audio/wav",
-        headers={"Cache-Control": "no-store"},
+        headers=no_store_headers(),
     )
 
 
@@ -658,9 +730,7 @@ async def create_cloned_voice(
     variant_id: str = Form(default=""),
     instruct: str = Form(default=""),
 ) -> dict:
-    audio_bytes = await file.read()
-    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    audio_bytes = await _read_upload_limited(file)
     effective_transcript = transcript.strip()
     engine_clean = (engine_id or "").strip().lower()
     if (
@@ -746,9 +816,7 @@ async def replace_cloned_voice_audio_endpoint(
     trim_end: float = Form(default=0.0),
 ) -> Any:
     """Replace a saved clone's recording without changing its identity."""
-    audio_bytes = await file.read()
-    if len(audio_bytes) > MAX_REFERENCE_AUDIO_BYTES:
-        raise HTTPException(status_code=413, detail="Reference audio file must be under 50 MB.")
+    audio_bytes = await _read_upload_limited(file)
     try:
         updated = await run_in_threadpool(
             replace_cloned_voice_audio,
@@ -793,6 +861,7 @@ def cloned_voice_audio(voice_id: str) -> FileResponse:
         wav_path,
         media_type="audio/wav",
         filename=f"{record.id}{wav_path.suffix or '.wav'}",
+        headers=private_cache_headers(),
     )
 
 
@@ -881,7 +950,7 @@ def get_designed_voices(provider_id: str | None = Query(default=None)) -> dict:
 @router.post("/api/voices/designed/takes")
 def designed_voice_takes(payload: DesignedTakesRequest, request: Request) -> Any:
     """Generate candidate takes without saving anything to disk."""
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     use_gpu = bool(settings.get("use_gpu", True)) if payload.use_gpu is None else payload.use_gpu
     speed = float(settings.get("speed", 1.0)) if payload.speed is None else payload.speed
@@ -937,14 +1006,14 @@ def designed_take_audio(take_id: str) -> Response:
     return Response(
         content=wav_bytes,
         media_type="audio/wav",
-        headers={"Cache-Control": "no-store"},
+        headers=no_store_headers(),
     )
 
 
 @router.post("/api/voices/designed/lock")
 def lock_designed_voice(payload: DesignedVoiceLockRequest, request: Request) -> Any:
     """Lock a designed voice, keeping its seed and saving an anchor if possible."""
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     use_gpu = bool(settings.get("use_gpu", True)) if payload.use_gpu is None else payload.use_gpu
     speed = float(settings.get("speed", 1.0)) if payload.speed is None else payload.speed
@@ -1006,7 +1075,7 @@ def upgrade_designed_voice_anchor_endpoint(
     """Generate an anchor recording for an already saved designed voice."""
     if get_designed_voice(voice_id) is None:
         raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     body = payload or DesignedVoiceAnchorRequest()
     use_gpu = bool(settings.get("use_gpu", True)) if body.use_gpu is None else body.use_gpu

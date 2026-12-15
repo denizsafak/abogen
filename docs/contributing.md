@@ -21,11 +21,12 @@ We welcome contributions to Abogen!
 
 When contributing TTS engines, implement the **Plugin Architecture** contract.
 
-See [Developer Guide](developer-guide.md#5-adding-a-new-plugin) for:
+See the [Developer Guide](developer-guide.md) and the
+[TTS Plugin Architecture](tts-plugin-architecture.md) for:
 - Required exports (`PLUGIN_MANIFEST`, `MODEL_REQUIREMENTS`, `create_engine`)
 - Engine / EngineSession contracts
 - Capability interfaces (`VoiceLister`, `PreviewGenerator`, etc.)
-- Step-by-step plugin creation guide
+- Plugin creation and validation details
 
 ## Testing
 
@@ -38,6 +39,9 @@ pytest tests/contracts/
 
 # Behavioral regression tests
 pytest tests/test_behavioral_regression.py
+
+# Frontend tests, typecheck and build
+cd frontend && npm test && npm run typecheck && npm run build
 ```
 
 ## Documentation

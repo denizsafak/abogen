@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,7 @@ import {
   ArrowUpRight,
   AudioLines,
   CloudDownload,
+  Copy,
   Cpu,
   Headphones,
   Library,
@@ -29,20 +31,28 @@ import {
 } from "lucide-react";
 import { api, type ActivityItem } from "../api/client";
 import {
+  Alert,
   Button,
   Card,
   CopyButton,
   EmptyState,
   IconButton,
+  LoadingState,
   Modal,
   ModalFooter,
   PageHeader,
   ProgressBar,
+  SkeletonRows,
   UnderlineTabs,
   cn,
   useDialog,
 } from "../components/ui";
+import { copyToClipboard } from "../lib/clipboard";
+import { errorMessage } from "../lib/errors";
+import { formatBytes, formatDuration, formatRelativeTime } from "../lib/format";
 import { MOTION, prefersReducedMotion } from "../lib/motion";
+import { invalidateActivity } from "../lib/queryInvalidation";
+import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useToast } from "../lib/toast";
 
 /**
@@ -60,6 +70,7 @@ import { useToast } from "../lib/toast";
  */
 
 type KindFilter = "all" | "books" | "models" | "voices" | "system";
+type ActivityActionKey = "dismiss" | "cancel" | "pause" | "resume" | "retry";
 
 const KIND_GROUPS: Record<Exclude<KindFilter, "all">, string[]> = {
   books: ["audiobook", "library_scan"],
@@ -80,6 +91,32 @@ const KIND_LABELS: Record<string, string> = {
   import_export: "Import or export",
   library_scan: "Library scan",
   system: "System",
+};
+
+const FILTER_EMPTY_COPY: Record<
+  Exclude<KindFilter, "all">,
+  { title: string; description: string }
+> = {
+  books: {
+    title: "No book activity",
+    description:
+      "Audiobook conversions and library scans appear here. Show all activity to see the rest of the list.",
+  },
+  models: {
+    title: "No model or runtime activity",
+    description:
+      "Model downloads, runtime installs and repairs appear here. Show all activity to see the rest of the list.",
+  },
+  voices: {
+    title: "No voice activity",
+    description:
+      "Voice cloning, designs and previews appear here. Show all activity to see the rest of the list.",
+  },
+  system: {
+    title: "No system activity",
+    description:
+      "Imports, exports and system tasks appear here. Show all activity to see the rest of the list.",
+  },
 };
 
 const STATE_LABELS: Record<ActivityItem["state"], string> = {
@@ -163,41 +200,23 @@ function failureCause(item: ActivityItem): string {
   return "The task stopped before it finished. No error text was recorded.";
 }
 
-function formatBytes(bytes: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = Math.max(0, bytes);
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const digits = unit === 0 || value >= 100 ? 0 : 1;
-  return `${value.toFixed(digits)} ${units[unit]}`;
+function isHistoryItem(item: ActivityItem): boolean {
+  return (
+    item.state === "completed" ||
+    item.state === "cancelled" ||
+    item.state === "failed" ||
+    item.state === "needs_attention"
+  );
 }
 
-/** Remaining time in plain words, for example `1m 20s left`. */
-function formatEta(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  if (total < 60) return `${total}s left`;
-  const minutes = Math.floor(total / 60);
-  const rest = total % 60;
-  if (minutes < 60) return rest > 0 ? `${minutes}m ${rest}s left` : `${minutes}m left`;
-  const hours = Math.floor(minutes / 60);
-  const restMinutes = minutes % 60;
-  return restMinutes > 0 ? `${hours}h ${restMinutes}m left` : `${hours}h left`;
-}
-
-/** Short relative timestamp (`just now`, `2m ago`, `1h ago`). */
-function formatRelative(timestampMs: number, nowMs = Date.now()): string {
-  const seconds = Math.max(0, Math.round((nowMs - timestampMs) / 1000));
-  if (seconds < 45) return "just now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${Math.max(1, minutes)}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return new Date(timestampMs).toLocaleDateString();
+/** Shared clock for relative timestamps so cards never show stale ages. */
+function useNow(intervalMs = 30_000): number {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [intervalMs]);
+  return nowMs;
 }
 
 function copyText(item: ActivityItem): string {
@@ -242,6 +261,8 @@ function ActivityGroup({
 
 function ActivityCard({
   item,
+  nowMs,
+  busyAction,
   onDismiss,
   onCancel,
   onPause,
@@ -251,6 +272,8 @@ function ActivityCard({
   onDetails,
 }: {
   item: ActivityItem;
+  nowMs: number;
+  busyAction: ActivityActionKey | null;
   onDismiss: () => void;
   onCancel: () => void;
   onPause: () => void;
@@ -265,11 +288,12 @@ function ActivityCard({
   const retryable = !item.active && item.actions.includes("retry");
   const canPause = item.kind === "audiobook" && item.state === "running";
   const canResume = item.kind === "audiobook" && item.state === "paused";
+  const busy = busyAction !== null;
 
   const stampSeconds = item.active
     ? item.started_at || item.updated_at
     : item.finished_at ?? item.updated_at;
-  const stampMs = stampSeconds > 0 ? stampSeconds * 1000 : Date.now();
+  const stampMs = stampSeconds > 0 ? stampSeconds * 1000 : nowMs;
   const fullTimestamp = new Date(stampMs).toLocaleString();
 
   const percent =
@@ -280,7 +304,7 @@ function ActivityCard({
       : null;
   const eta =
     item.eta_seconds !== null && item.eta_seconds > 0
-      ? formatEta(item.eta_seconds)
+      ? `${formatDuration(item.eta_seconds)} left`
       : null;
 
   const openLabel =
@@ -294,6 +318,7 @@ function ActivityCard({
 
   return (
     <Card
+      aria-busy={busy || undefined}
       className={cn(
         "relative p-4",
         item.state === "failed" &&
@@ -305,16 +330,22 @@ function ActivityCard({
           text={copyText(item)}
           label={`Copy ${item.title} message`}
           title="Copy message"
-          className="h-7 w-7 text-[var(--c-ink-3)]"
+          className="h-7 w-7 min-h-11 min-w-11 text-[var(--c-ink-3)] sm:min-h-0 sm:min-w-0"
         />
         <IconButton
           type="button"
           aria-label={`Dismiss ${item.title}`}
           title="Dismiss"
+          disabled={busy}
+          aria-busy={busyAction === "dismiss" || undefined}
           onClick={onDismiss}
-          className="h-7 w-7 text-[var(--c-ink-3)]"
+          className="h-7 w-7 min-h-11 min-w-11 text-[var(--c-ink-3)] sm:min-h-0 sm:min-w-0"
         >
-          <X className="h-3.5 w-3.5" />
+          {busyAction === "dismiss" ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <X className="h-3.5 w-3.5" />
+          )}
         </IconButton>
       </div>
 
@@ -329,33 +360,35 @@ function ActivityCard({
           <KindIcon className="h-4 w-4" />
         </span>
 
-        <div className="min-w-0 flex-1 pr-7">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3
-              className="min-w-0 truncate text-[13px] font-medium text-[var(--c-ink)]"
-              title={item.title}
-            >
-              {item.title}
-            </h3>
-            <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--c-ink-2)]">
-              <span
-                aria-hidden="true"
-                className={cn("h-1.5 w-1.5 rounded-full", stateDotClass(item.state))}
-              />
-              {stateLabel(item.state)}
-            </span>
-          </div>
+        <div className="min-w-0 flex-1">
+          <div className="pr-24 sm:pr-14">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h3
+                className="min-w-0 truncate text-[13px] font-medium text-[var(--c-ink)]"
+                title={item.title}
+              >
+                {item.title}
+              </h3>
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-[var(--c-ink-2)]">
+                <span
+                  aria-hidden="true"
+                  className={cn("h-1.5 w-1.5 rounded-full", stateDotClass(item.state))}
+                />
+                {stateLabel(item.state)}
+              </span>
+            </div>
 
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--c-ink-3)]">
-            <span>{kindLabel(item.kind)}</span>
-            <span aria-hidden="true">·</span>
-            <time
-              dateTime={new Date(stampMs).toISOString()}
-              title={fullTimestamp}
-              className="tabular-nums"
-            >
-              {formatRelative(stampMs)}
-            </time>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--c-ink-3)]">
+              <span>{kindLabel(item.kind)}</span>
+              <span aria-hidden="true">·</span>
+              <time
+                dateTime={new Date(stampMs).toISOString()}
+                title={fullTimestamp}
+                className="tabular-nums"
+              >
+                {formatRelativeTime(stampMs, nowMs)}
+              </time>
+            </div>
           </div>
 
           {item.subtitle && item.subtitle !== item.error && (
@@ -370,6 +403,7 @@ function ActivityCard({
                 <ProgressBar
                   value={item.progress ?? 0}
                   accent
+                  label={`${item.title} progress`}
                   className="h-1"
                 />
               )}
@@ -406,39 +440,90 @@ function ActivityCard({
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={busy}
+                aria-busy={busyAction === "cancel" || undefined}
                 onClick={onCancel}
-                className="text-[var(--c-danger)] hover:text-[var(--c-danger)]"
+                className="min-h-11 text-[var(--c-danger)] hover:text-[var(--c-danger)] sm:min-h-0"
               >
-                <X className="h-3.5 w-3.5" />
+                {busyAction === "cancel" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <X className="h-3.5 w-3.5" />
+                )}
                 Cancel
               </Button>
             )}
             {canPause && (
-              <Button size="sm" variant="ghost" onClick={onPause}>
-                <Pause className="h-3.5 w-3.5" />
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                aria-busy={busyAction === "pause" || undefined}
+                onClick={onPause}
+                className="min-h-11 sm:min-h-0"
+              >
+                {busyAction === "pause" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Pause className="h-3.5 w-3.5" />
+                )}
                 Pause
               </Button>
             )}
             {canResume && (
-              <Button size="sm" variant="ghost" onClick={onResume}>
-                <Play className="h-3.5 w-3.5" />
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                aria-busy={busyAction === "resume" || undefined}
+                onClick={onResume}
+                className="min-h-11 sm:min-h-0"
+              >
+                {busyAction === "resume" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
                 Resume
               </Button>
             )}
             {retryable && (
-              <Button size="sm" variant="ghost" onClick={onRetry}>
-                <RefreshCw className="h-3.5 w-3.5" />
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                aria-busy={busyAction === "retry" || undefined}
+                onClick={onRetry}
+                className="min-h-11 sm:min-h-0"
+              >
+                {busyAction === "retry" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
                 Retry
               </Button>
             )}
             {item.route && (
-              <Button size="sm" variant="ghost" onClick={onOpen}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={onOpen}
+                className="min-h-11 sm:min-h-0"
+              >
                 <ArrowUpRight className="h-3.5 w-3.5" />
                 {openLabel}
               </Button>
             )}
             {(item.error || item.log_path) && (
-              <Button size="sm" variant="ghost" onClick={onDetails}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={onDetails}
+                className="min-h-11 sm:min-h-0"
+              >
                 Details
               </Button>
             )}
@@ -455,29 +540,57 @@ export function ActivityPage() {
   const { success, error: toastError } = useToast();
   const { confirm } = useDialog();
   const [filter, setFilter] = useState<KindFilter>("all");
+  useScrollMemoryKey(`activity:${filter}`);
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [exiting, setExiting] = useState<Record<string, number>>({});
+  const [busyActions, setBusyActions] = useState<Record<string, ActivityActionKey>>({});
+  const [clearing, setClearing] = useState(false);
+  const [copyingLog, setCopyingLog] = useState(false);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
-  const dismissing = useRef(new Set<string>());
+  const busyRef = useRef(new Set<string>());
+  const nowMs = useNow();
 
-  const { data } = useQuery({
+  const {
+    data,
+    isLoading: activityLoading,
+    isError: activityError,
+    isFetching: activityFetching,
+    error: activityErrorDetail,
+    refetch: refetchActivity,
+  } = useQuery({
     queryKey: ["activity", "page"],
     queryFn: () => api.getActivity({ limit: 150 }),
     staleTime: 2_000,
   });
 
-  const { data: logData, isFetching: logFetching } = useQuery({
+  const {
+    data: logData,
+    isLoading: logLoading,
+    isError: logError,
+    isFetching: logFetching,
+    error: logErrorDetail,
+    refetch: refetchLog,
+  } = useQuery({
     queryKey: ["activity", "log", detailsId],
     queryFn: () => api.getActivityLog(detailsId as string),
     enabled: Boolean(detailsId),
   });
 
   const items = useMemo(() => data?.items ?? [], [data]);
+
   const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: ["activity"] });
-    await queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
-    await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-    await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+    await Promise.all([
+      invalidateActivity(queryClient),
+      queryClient.invalidateQueries({ queryKey: ["models-catalog"] }),
+    ]);
+  };
+
+  const refreshQuietly = async () => {
+    try {
+      await refresh();
+    } catch {
+      // The activity query exposes its own error state when a refresh fails.
+    }
   };
 
   const filtered = useMemo(() => {
@@ -486,56 +599,125 @@ export function ActivityPage() {
     return items.filter((item) => kinds.includes(item.kind));
   }, [items, filter]);
 
-  const running = filtered.filter((item) => item.state === "running");
-  const queued = filtered.filter((item) => item.state === "queued");
-  const paused = filtered.filter((item) => item.state === "paused");
-  const history = filtered
-    .filter(
-      (item) =>
-        item.state === "completed" ||
-        item.state === "cancelled" ||
-        item.state === "failed" ||
-        item.state === "needs_attention",
-    )
-    .sort((a, b) => {
-      const aStamp = a.finished_at ?? a.updated_at;
-      const bStamp = b.finished_at ?? b.updated_at;
-      return bStamp - aStamp;
-    })
-    .slice(0, 40);
+  const grouped = useMemo(() => {
+    const running = filtered.filter((item) => item.state === "running");
+    const queued = filtered.filter((item) => item.state === "queued");
+    const paused = filtered.filter((item) => item.state === "paused");
+    const history = filtered
+      .filter(isHistoryItem)
+      .sort((a, b) => {
+        const aStamp = a.finished_at ?? a.updated_at;
+        const bStamp = b.finished_at ?? b.updated_at;
+        return bStamp - aStamp;
+      })
+      .slice(0, 40);
+    return {
+      active: [...running, ...queued, ...paused],
+      history,
+    };
+  }, [filtered]);
 
-  const detailsItem = items.find((item) => item.id === detailsId) ?? null;
-  const clearedCount = items.filter(
-    (item) =>
-      item.state === "completed" ||
-      item.state === "cancelled" ||
-      item.state === "failed" ||
-      item.state === "needs_attention",
-  ).length;
+  const detailsItem = useMemo(
+    () => items.find((item) => item.id === detailsId) ?? null,
+    [items, detailsId],
+  );
 
-  const counts = {
-    all: items.length,
-    books: items.filter((item) => KIND_GROUPS.books.includes(item.kind)).length,
-    models: items.filter((item) => KIND_GROUPS.models.includes(item.kind)).length,
-    voices: items.filter((item) => KIND_GROUPS.voices.includes(item.kind)).length,
-    system: items.filter((item) => KIND_GROUPS.system.includes(item.kind)).length,
+  const clearedCount = useMemo(
+    () => items.filter(isHistoryItem).length,
+    [items],
+  );
+
+  const counts = useMemo(
+    () => ({
+      all: items.length,
+      books: items.filter((item) => KIND_GROUPS.books.includes(item.kind)).length,
+      models: items.filter((item) => KIND_GROUPS.models.includes(item.kind)).length,
+      voices: items.filter((item) => KIND_GROUPS.voices.includes(item.kind)).length,
+      system: items.filter((item) => KIND_GROUPS.system.includes(item.kind)).length,
+    }),
+    [items],
+  );
+
+  const withItemBusy = async (
+    item: ActivityItem,
+    actionKey: ActivityActionKey,
+    task: () => Promise<void>,
+  ) => {
+    if (busyRef.current.has(item.id)) return;
+    busyRef.current.add(item.id);
+    setBusyActions((prev) => ({ ...prev, [item.id]: actionKey }));
+    try {
+      await task();
+    } finally {
+      busyRef.current.delete(item.id);
+      setBusyActions((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+    }
   };
 
-  const act = async (
+  const runItemAction = async (
+    item: ActivityItem,
+    actionKey: ActivityActionKey,
     action: () => Promise<unknown>,
     successMessage?: string,
     failureMessage = "The activity action failed.",
   ) => {
+    await withItemBusy(item, actionKey, async () => {
+      try {
+        await action();
+        if (successMessage) success(successMessage);
+      } catch (err) {
+        toastError(errorMessage(err, failureMessage));
+      } finally {
+        // Always reconcile with the registry, even when the action threw, so
+        // the list cannot keep showing stale entries.
+        await refreshQuietly();
+      }
+    });
+  };
+
+  const retryActivity = async () => {
     try {
-      await action();
-      if (successMessage) success(successMessage);
+      await refetchActivity();
     } catch (err) {
-      toastError(err instanceof Error ? err.message : failureMessage);
-    } finally {
-      // Always reconcile with the registry, even when the action threw, so
-      // the list cannot keep showing stale entries.
-      await refresh();
+      toastError(errorMessage(err, "Could not refresh activity."));
     }
+  };
+
+  const retryLog = async () => {
+    try {
+      await refetchLog();
+    } catch (err) {
+      toastError(errorMessage(err, "Could not read the activity log."));
+    }
+  };
+
+  const handleCancel = async (item: ActivityItem) => {
+    await withItemBusy(item, "cancel", async () => {
+      let shouldRefresh = false;
+      try {
+        if (item.state === "running") {
+          const confirmed = await confirm({
+            title: "Cancel this task?",
+            description: `Cancel "${item.title}"? Current work will stop.`,
+            confirmLabel: "Cancel task",
+            cancelLabel: "Keep running",
+            destructive: true,
+          });
+          if (!confirmed) return;
+        }
+        shouldRefresh = true;
+        await api.cancelActivity(item.id);
+        success(`Cancelled "${item.title}".`);
+      } catch (err) {
+        toastError(errorMessage(err, "Could not cancel this task."));
+      } finally {
+        if (shouldRefresh) await refreshQuietly();
+      }
+    });
   };
 
   /**
@@ -550,11 +732,7 @@ export function ActivityPage() {
     await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
     try {
       await api.dismissActivity(item.id);
-      await refresh();
-    } catch (err) {
-      toastError(
-        err instanceof Error ? err.message : "Could not dismiss this task.",
-      );
+      await refreshQuietly();
     } finally {
       setExiting((prev) => {
         const next = { ...prev };
@@ -569,32 +747,76 @@ export function ActivityPage() {
    * items ask first, then cancel the task and dismiss it.
    */
   const handleDismiss = async (item: ActivityItem) => {
-    if (dismissing.current.has(item.id)) return;
-    dismissing.current.add(item.id);
-    try {
-      if (!item.active) {
+    await withItemBusy(item, "dismiss", async () => {
+      try {
+        if (!item.active) {
+          await dismissWithExit(item);
+          return;
+        }
+        const confirmed = await confirm({
+          title: "Cancel and dismiss task?",
+          description:
+            "This task is still running. Cancelling it will stop the operation and remove it from the list.",
+          confirmLabel: "Cancel & dismiss",
+          destructive: true,
+        });
+        if (!confirmed) return;
+        try {
+          await api.cancelActivity(item.id);
+        } catch (err) {
+          toastError(
+            errorMessage(err, "Could not cancel this task."),
+          );
+          return;
+        }
         await dismissWithExit(item);
-        return;
+      } catch (err) {
+        toastError(errorMessage(err, "Could not dismiss this task."));
       }
+    });
+  };
+
+  const handleClearHistory = async () => {
+    if (clearing || clearedCount === 0) return;
+    try {
       const confirmed = await confirm({
-        title: "Cancel and dismiss task?",
+        title: "Clear history?",
         description:
-          "This task is still running. Cancelling it will stop the operation and remove it from the list.",
-        confirmLabel: "Cancel & dismiss",
+          "Finished and failed activity items, including completed job records, are cleared from history. Running, queued and paused tasks stay.",
+        confirmLabel: "Clear history",
         destructive: true,
       });
       if (!confirmed) return;
-      try {
-        await api.cancelActivity(item.id);
-      } catch (err) {
-        toastError(
-          err instanceof Error ? err.message : "Could not cancel this task.",
-        );
-        return;
+      setClearing(true);
+      const [activityResult] = await Promise.allSettled([
+        api.clearActivity(),
+        api.clearFinishedJobs(),
+      ]);
+      await refreshQuietly();
+      // A jobs-side error must never block clearing activity cards.
+      if (activityResult.status === "rejected") {
+        throw activityResult.reason;
       }
-      await dismissWithExit(item);
+      success("Cleared activity.");
+    } catch (err) {
+      toastError(errorMessage(err, "Could not clear activity history."));
     } finally {
-      dismissing.current.delete(item.id);
+      setClearing(false);
+    }
+  };
+
+  const handleCopyLogPath = async () => {
+    const logPath = detailsItem?.log_path;
+    if (!logPath || copyingLog) return;
+    setCopyingLog(true);
+    try {
+      const copied = await copyToClipboard(logPath);
+      if (copied) success("Log path copied.");
+      else toastError("Could not copy the log path.");
+    } catch (err) {
+      toastError(errorMessage(err, "Could not copy the log path."));
+    } finally {
+      setCopyingLog(false);
     }
   };
 
@@ -622,18 +844,32 @@ export function ActivityPage() {
       >
         <ActivityCard
           item={item}
+          nowMs={nowMs}
+          busyAction={busyActions[item.id] ?? null}
           onDismiss={() => void handleDismiss(item)}
-          onCancel={() =>
-            void act(() => api.cancelActivity(item.id), `Cancelled "${item.title}".`)
-          }
+          onCancel={() => void handleCancel(item)}
           onPause={() =>
-            void act(() => api.pauseActivity(item.id), `Paused "${item.title}".`)
+            void runItemAction(
+              item,
+              "pause",
+              () => api.pauseActivity(item.id),
+              `Paused "${item.title}".`,
+              "Could not pause this task.",
+            )
           }
           onResume={() =>
-            void act(() => api.resumeActivity(item.id), `Resumed "${item.title}".`)
+            void runItemAction(
+              item,
+              "resume",
+              () => api.resumeActivity(item.id),
+              `Resumed "${item.title}".`,
+              "Could not resume this task.",
+            )
           }
           onRetry={() =>
-            void act(
+            void runItemAction(
+              item,
+              "retry",
               () => api.retryActivity(item.id),
               `Retrying "${item.title}".`,
               "This item cannot be retried.",
@@ -649,6 +885,18 @@ export function ActivityPage() {
   };
 
   const hasAny = items.length > 0;
+  const emptyCopy = hasAny
+    ? filter === "all"
+      ? {
+          title: "No activity matches this view",
+          description: "Show all activity to see the rest of the list.",
+        }
+      : FILTER_EMPTY_COPY[filter]
+    : {
+        title: "No activity yet",
+        description:
+          "Audiobook conversions, model downloads, runtime setup and voice previews appear here while they run and after they finish.",
+      };
 
   return (
     <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
@@ -659,26 +907,18 @@ export function ActivityPage() {
           <Button
             size="sm"
             variant="secondary"
-            disabled={clearedCount === 0}
-            onClick={() =>
-              void act(async () => {
-                const [activityResult] = await Promise.allSettled([
-                  api.clearActivity(),
-                  api.clearFinishedJobs(),
-                ]);
-                await Promise.all([
-                  queryClient.invalidateQueries({ queryKey: ["activity"] }),
-                  queryClient.invalidateQueries({ queryKey: ["activity-summary"] }),
-                ]);
-                // A jobs-side error must never block clearing activity cards.
-                if (activityResult.status === "rejected") {
-                  throw activityResult.reason;
-                }
-              }, "Cleared activity.")
-            }
+            disabled={clearing || clearedCount === 0}
+            aria-busy={clearing || undefined}
+            title="Clear finished and failed activity and completed job records"
+            className="min-h-11 sm:min-h-0"
+            onClick={() => void handleClearHistory()}
           >
-            <Trash2 className="h-3.5 w-3.5" />
-            Clear
+            {clearing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {clearing ? "Clearing..." : "Clear history"}
           </Button>
         }
       />
@@ -688,35 +928,89 @@ export function ActivityPage() {
         value={filter}
         onChange={(value) => setFilter(value as KindFilter)}
         options={[
-          { value: "all", label: `All (${counts.all})` },
-          { value: "books", label: `Books (${counts.books})` },
-          { value: "models", label: `Models (${counts.models})` },
-          { value: "voices", label: `Voices (${counts.voices})` },
-          { value: "system", label: `System (${counts.system})` },
+          {
+            value: "all",
+            label: `All (${counts.all})`,
+            icon: <Activity className="h-3.5 w-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "books",
+            label: `Books (${counts.books})`,
+            icon: <Headphones className="h-3.5 w-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "models",
+            label: `Models (${counts.models})`,
+            icon: <Cpu className="h-3.5 w-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "voices",
+            label: `Voices (${counts.voices})`,
+            icon: <Mic className="h-3.5 w-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "system",
+            label: `System (${counts.system})`,
+            icon: <Wrench className="h-3.5 w-3.5" aria-hidden="true" />,
+          },
         ]}
       />
 
-      {filtered.length === 0 ? (
+      {activityLoading ? (
+        <Card>
+          <SkeletonRows rows={5} label="Loading activity..." />
+        </Card>
+      ) : activityError ? (
+        <Alert
+          tone="danger"
+          title="Could not load activity"
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={activityFetching}
+              onClick={() => void retryActivity()}
+              className="min-h-11 sm:min-h-0"
+            >
+              <RefreshCw
+                className={cn("h-3.5 w-3.5", activityFetching && "animate-spin")}
+                aria-hidden="true"
+              />
+              {activityFetching ? "Retrying..." : "Try again"}
+            </Button>
+          }
+        >
+          {errorMessage(
+            activityErrorDetail,
+            "The activity list could not be loaded. Check the server and try again.",
+          )}
+        </Alert>
+      ) : filtered.length === 0 ? (
         <EmptyState
           icon={<Activity className="h-5 w-5" />}
-          title={hasAny ? "No activity in this view" : "Nothing here yet"}
-          description={
-            hasAny
-              ? "Switch to another kind filter to see the rest of the activity list."
-              : "Audiobook conversions, model downloads, runtime setup and voice previews appear here while they run and after they finish."
+          title={emptyCopy.title}
+          description={emptyCopy.description}
+          action={
+            hasAny && filter !== "all" ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setFilter("all")}
+                className="min-h-11 sm:min-h-0"
+              >
+                Show all activity
+              </Button>
+            ) : undefined
           }
           framed
         />
       ) : (
         <div className="space-y-6">
-          <ActivityGroup
-            title="Running"
-            count={running.length + queued.length + paused.length}
-          >
-            {[...running, ...queued, ...paused].map(renderCard)}
+          <ActivityGroup title="Running" count={grouped.active.length}>
+            {grouped.active.map(renderCard)}
           </ActivityGroup>
-          <ActivityGroup title="Earlier" count={history.length}>
-            {history.map(renderCard)}
+          <ActivityGroup title="Earlier" count={grouped.history.length}>
+            {grouped.history.map(renderCard)}
           </ActivityGroup>
         </div>
       )}
@@ -734,13 +1028,29 @@ export function ActivityPage() {
         footer={
           <ModalFooter>
             {detailsItem?.log_path && (
-              <CopyButton
-                text={detailsItem.log_path}
-                label="Copy log path"
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={copyingLog}
+                aria-busy={copyingLog || undefined}
                 title="Copy log path"
-              />
+                onClick={() => void handleCopyLogPath()}
+                className="min-h-11 sm:min-h-0"
+              >
+                {copyingLog ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                Copy log path
+              </Button>
             )}
-            <Button variant="ghost" size="sm" onClick={() => setDetailsId(null)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDetailsId(null)}
+              className="min-h-11 sm:min-h-0"
+            >
               Close
             </Button>
           </ModalFooter>
@@ -761,14 +1071,40 @@ export function ActivityPage() {
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
                   Log
                 </div>
-                <div className="font-mono text-[11px] break-all text-[var(--c-ink-3)]">
+                <div className="break-all font-mono text-[11px] text-[var(--c-ink-3)]">
                   {detailsItem.log_path}
                 </div>
-                {logFetching ? (
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    Reading log...
-                  </div>
+                {logLoading ? (
+                  <LoadingState
+                    label="Reading log..."
+                    className="justify-start py-2.5 text-[11px]"
+                  />
+                ) : logError ? (
+                  <Alert
+                    tone="danger"
+                    title="Could not read the log"
+                    action={
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={logFetching}
+                        onClick={() => void retryLog()}
+                        className="min-h-11 sm:min-h-0"
+                      >
+                        {logFetching ? "Retrying..." : "Retry"}
+                      </Button>
+                    }
+                  >
+                    {errorMessage(
+                      logErrorDetail,
+                      "The log file could not be loaded. Try again.",
+                    )}
+                  </Alert>
+                ) : logFetching ? (
+                  <LoadingState
+                    label="Refreshing log..."
+                    className="justify-start py-2.5 text-[11px]"
+                  />
                 ) : logData?.log ? (
                   <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--c-elevated)]/60 p-3 font-mono text-[10.5px] leading-relaxed text-[var(--c-ink-2)]">
                     {logData.log}

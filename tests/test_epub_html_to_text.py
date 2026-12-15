@@ -36,7 +36,7 @@ from abogen.domain.text_utils import (
     calculate_text_length,
     prepare_soup_block_breaks,
 )
-from abogen.text_extractor import EpubExtractor, extract_from_path
+from abogen.domain.text_extractor import EpubExtractor, extract_from_path
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +265,7 @@ def test_epub_multi_doc_no_glue(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_legacy_parser_spine_fallback_p_tags(tmp_path):
-    from abogen.book_parser import EpubParser
+    from abogen.pyqt.book_parser import EpubParser
 
     p = _write_epub(tmp_path / "spine.epub", [
         "<h1>Ch1</h1><p>Alpha ends.</p><p>Beta begins.</p>",
@@ -278,7 +278,7 @@ def test_legacy_parser_spine_fallback_p_tags(tmp_path):
 
 
 def test_legacy_parser_section_and_br(tmp_path):
-    from abogen.book_parser import EpubParser
+    from abogen.pyqt.book_parser import EpubParser
 
     p = _write_epub(tmp_path / "legacy.epub", [
         "<h1>Ch1</h1><section>Sec one.</section><section>Sec two.</section>",
@@ -311,7 +311,7 @@ def test_replace_single_newlines_inserts_space_not_deletion():
 
 def test_apply_newline_policy_inserts_space():
     from abogen.domain.output_paths import apply_newline_policy
-    from abogen.text_extractor import ExtractedChapter
+    from abogen.domain.text_extractor import ExtractedChapter
 
     ch = ExtractedChapter(title="t", text="a\nb\n\nc")
     apply_newline_policy([ch], True)
@@ -319,8 +319,8 @@ def test_apply_newline_policy_inserts_space():
 
 
 def test_subtitle_clean_text_inserts_space():
-    import abogen.subtitle_utils as _s
-    from abogen.subtitle_utils import clean_text as clean_sub
+    import abogen.domain.subtitle_utils as _s
+    from abogen.domain.subtitle_utils import clean_text as clean_sub
 
     orig = _s.load_config
     _s.load_config = lambda: {"replace_single_newlines": True}

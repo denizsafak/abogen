@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -91,6 +91,7 @@ export function FileBrowserModal({
   const [newFolderName, setNewFolderName] = useState("");
   const [mkdirBusy, setMkdirBusy] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const listboxId = `file-browser-listbox-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   const { data: rootsData } = useQuery({
     queryKey: ["fs-roots"],
@@ -144,6 +145,13 @@ export function FileBrowserModal({
   useEffect(() => {
     setHighlightedIdx(entries.length > 0 ? 0 : -1);
   }, [listing?.path, filterText, entries.length]);
+
+  useEffect(() => {
+    if (highlightedIdx < 0) return;
+    listRef.current
+      ?.querySelector(`[data-file-option-index="${highlightedIdx}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [highlightedIdx]);
 
   const navigateTo = (targetPath: string | undefined) => {
     setCurrentPath(targetPath);
@@ -253,7 +261,7 @@ export function FileBrowserModal({
       <div className="flex gap-4">
         {/* Places sidebar: quick jumps to common locations */}
         {rootsData?.roots && rootsData.roots.length > 0 && (
-          <div className="hidden w-44 shrink-0 space-y-1 sm:block" aria-label="Places">
+          <nav className="hidden w-44 shrink-0 space-y-1 sm:block" aria-label="Places">
             <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
               Places
             </div>
@@ -288,7 +296,7 @@ export function FileBrowserModal({
                 <span className="truncate">Up one level</span>
               </button>
             )}
-          </div>
+          </nav>
         )}
 
         <div className="min-w-0 flex-1 space-y-3">
@@ -319,7 +327,11 @@ export function FileBrowserModal({
                   value={pathDraft}
                   onChange={(e) => setPathDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Escape") setEditingPath(false);
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setEditingPath(false);
+                    }
                   }}
                   aria-label="Folder path"
                   className="flex-1 font-mono text-xs"
@@ -370,7 +382,11 @@ export function FileBrowserModal({
 
           {/* Mobile places (the sidebar is hidden on small screens) */}
           {rootsData?.roots && rootsData.roots.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 sm:hidden">
+            <div
+              role="group"
+              aria-label="Quick locations"
+              className="flex flex-wrap items-center gap-1.5 sm:hidden"
+            >
               {rootsData.roots.map((root) => (
                 <ToggleChip
                   key={root}
@@ -398,8 +414,12 @@ export function FileBrowserModal({
               />
             </div>
             {mode === "folder" && listing?.path && (
-              <Button variant="secondary" onClick={() => setCreatingFolder((v) => !v)}>
-                <FolderPlus className="h-3.5 w-3.5" />
+              <Button
+                variant="secondary"
+                onClick={() => setCreatingFolder((v) => !v)}
+                aria-expanded={creatingFolder}
+              >
+                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
                 New Folder
               </Button>
             )}
@@ -439,22 +459,15 @@ export function FileBrowserModal({
           )}
 
           {/* Directory listing */}
-          <div
-            ref={listRef}
-            tabIndex={0}
-            onKeyDown={handleListKeyDown}
-            role="listbox"
-            aria-label={mode === "folder" ? "Folders" : "Files and folders"}
-            className="h-72 overflow-y-auto rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] outline-none ds-focus"
-          >
+          <div className="h-72 overflow-y-auto rounded-md border border-[var(--c-border)] bg-[var(--c-surface)]">
             {isLoading ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-[13px] text-[var(--c-ink-3)]">
-                <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" />
+                <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 Loading directory...
               </div>
             ) : error ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-                <AlertTriangle className="h-5 w-5 text-amber-500" aria-hidden="true" />
+                <AlertTriangle className="h-5 w-5 text-[var(--c-warning)]" aria-hidden="true" />
                 <p className="text-[13px] font-medium text-[var(--c-ink)]">
                   This folder cannot be opened
                 </p>
@@ -483,59 +496,78 @@ export function FileBrowserModal({
                 )}
               </div>
             ) : (
-              entries.map((entry, idx) => {
-                const selected = !entry.is_dir && selectedFile === entry.path;
-                const focused = idx === highlightedIdx;
-                return (
-                  <button
-                    key={entry.path}
-                    type="button"
-                    role="option"
-                    aria-selected={selected || focused}
-                    onClick={() => {
-                      setHighlightedIdx(idx);
-                      if (entry.is_dir) {
-                        navigateTo(entry.path);
-                      } else {
-                        setSelectedFile(entry.path);
-                      }
-                    }}
-                    onDoubleClick={() => {
-                      if (!entry.is_dir) {
-                        onSelect(entry.path);
-                        onClose();
-                      }
-                    }}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-[13px] transition-colors cursor-pointer focus-visible:outline-none",
-                      selected
-                        ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
-                        : focused
-                          ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
-                          : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className={cn(
-                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-sm",
-                          entry.is_dir
-                            ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                            : "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",
-                        )}
-                      >
-                        {entry.is_dir ? <Folder className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+              <div
+                ref={listRef}
+                id={listboxId}
+                role="listbox"
+                aria-label={mode === "folder" ? "Folders" : "Files and folders"}
+                aria-activedescendant={
+                  highlightedIdx >= 0 ? `${listboxId}-option-${highlightedIdx}` : undefined
+                }
+                tabIndex={0}
+                onKeyDown={handleListKeyDown}
+                className="h-full outline-none ds-focus"
+              >
+                {entries.map((entry, idx) => {
+                  const selected = !entry.is_dir && selectedFile === entry.path;
+                  const focused = idx === highlightedIdx;
+                  return (
+                    <div
+                      key={entry.path}
+                      id={`${listboxId}-option-${idx}`}
+                      role="option"
+                      aria-selected={selected}
+                      data-file-option-index={idx}
+                      tabIndex={-1}
+                      onClick={() => {
+                        setHighlightedIdx(idx);
+                        if (entry.is_dir) {
+                          navigateTo(entry.path);
+                        } else {
+                          setSelectedFile(entry.path);
+                        }
+                      }}
+                      onDoubleClick={() => {
+                        if (!entry.is_dir) {
+                          onSelect(entry.path);
+                          onClose();
+                        }
+                      }}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2.5 text-left text-[13px] transition-colors ds-focus",
+                        selected
+                          ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
+                          : focused
+                            ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
+                            : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={cn(
+                            "flex h-7 w-7 shrink-0 items-center justify-center rounded-sm",
+                            entry.is_dir
+                              ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
+                              : "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",
+                          )}
+                        >
+                          {entry.is_dir ? (
+                            <Folder className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <FileText className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </span>
+                        <span className="truncate">{entry.name}</span>
                       </span>
-                      <span className="truncate">{entry.name}</span>
-                    </span>
-                    {entry.is_dir ? (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
-                    ) : (
-                      selected && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    )}
-                  </button>
-                );
-              })
+                      {entry.is_dir ? (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+                      ) : (
+                        selected && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>

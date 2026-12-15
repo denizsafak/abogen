@@ -6,10 +6,17 @@ import hashlib
 import json
 import os
 import threading
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from abogen.domain.path_utils import (
+    is_path_within,
+    normalize_path_key,
+    path_relative_to,
+    safe_resolve,
+)
+from abogen.infrastructure.json_store import write_json
 
 SIDECAR_SUFFIX = ".abogen.json"
 SIDECAR_SCHEMA_VERSION = 1
@@ -19,7 +26,7 @@ _SIDECAR_LOCKS: Dict[str, threading.RLock] = {}
 
 
 def _lock_for_path(path: Path) -> threading.RLock:
-    key = str(path.expanduser().resolve())
+    key = normalize_path_key(path)
     with _SIDECAR_LOCKS_GUARD:
         lock = _SIDECAR_LOCKS.get(key)
         if lock is None:
@@ -46,10 +53,55 @@ def _rel_or_str(target: Optional[Path], base_dir: Path) -> Optional[str]:
         return None
     p = Path(target)
     try:
-        rel = p.resolve().relative_to(base_dir.resolve())
-        return str(rel)
+        resolved = safe_resolve(p)
+        base = safe_resolve(base_dir)
+        allowed_roots = _sidecar_containment_roots(base_dir)
+        if any(is_path_within(resolved, root) for root in allowed_roots):
+            rel = path_relative_to(resolved, base)
+            if rel is not None:
+                return str(rel)
+            # Project layout: reference siblings relative to the sidecar's
+            # audio directory (for example "../subtitles/book.srt").
+            return os.path.relpath(str(resolved), str(base))
     except Exception:
         return str(p)
+    return str(p)
+
+
+def _sidecar_containment_roots(base_dir: Path) -> Tuple[Path, ...]:
+    """Directories a sidecar next to ``base_dir`` may reference.
+
+    Flat layouts keep everything next to the audio file. A save-as-project
+    layout puts audio in ``<project>/audio`` and its siblings in
+    ``<project>/subtitles``, ``<project>/metadata`` and the project root, so
+    those generated siblings stay readable without opening arbitrary paths.
+    """
+    resolved = safe_resolve(base_dir)
+    roots = [resolved]
+    if resolved.name.lower() == "audio":
+        roots.append(resolved.parent)
+    return tuple(roots)
+
+
+def _is_contained_sidecar_target(resolved: Path, base_dir: Path) -> bool:
+    base = safe_resolve(base_dir)
+    if is_path_within(resolved, base):
+        return True
+    if base.name.lower() != "audio":
+        return False
+    project_root = base.parent
+    if not is_path_within(resolved, project_root):
+        return False
+    rel = path_relative_to(resolved, project_root)
+    if rel is None:
+        return False
+    rel_parts = rel.parts
+    if not rel_parts:
+        return False
+    if rel_parts[0].lower() in {"audio", "subtitles", "metadata"}:
+        return True
+    # The generated EPUB sits directly in the project root.
+    return len(rel_parts) == 1 and resolved.suffix.lower() == ".epub"
 
 
 def _resolve_sibling(raw_value: Any, base_dir: Path) -> Optional[Path]:
@@ -62,18 +114,24 @@ def _resolve_sibling(raw_value: Any, base_dir: Path) -> Optional[Path]:
     """
     if not raw_value:
         return None
-    candidate = Path(str(raw_value))
-    if not candidate.is_absolute():
-        candidate = base_dir / candidate
-    try:
-        resolved_base = base_dir.resolve()
-        resolved = candidate.resolve()
-        if resolved != resolved_base and not resolved.is_relative_to(resolved_base):
-            return None
-        if resolved.is_file():
-            return resolved
-    except OSError:
-        return None
+    raw_path = Path(str(raw_value))
+    candidates = [raw_path]
+    if not raw_path.is_absolute():
+        candidates.insert(0, base_dir / raw_path)
+        resolved_base = safe_resolve(base_dir)
+        if resolved_base.name.lower() == "audio":
+            # Older project-layout sidecars may store paths relative to the
+            # project root rather than relative to the audio directory.
+            candidates.append(resolved_base.parent / raw_path)
+    for candidate in candidates:
+        try:
+            resolved = safe_resolve(candidate)
+            if not _is_contained_sidecar_target(resolved, base_dir):
+                continue
+            if resolved.is_file():
+                return resolved
+        except OSError:
+            continue
     return None
 
 
@@ -130,16 +188,13 @@ def normalize_progress_payload(raw: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> None:
-    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, target)
-    except Exception:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    write_json(
+        target,
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        fsync=True,
+    )
 
 
 def write_book_sidecar(
@@ -294,6 +349,16 @@ def read_book_sidecar(audio_path: Path) -> Optional[Dict[str, Any]]:
     return data
 
 
+def _progress_values_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    keys = set(left.keys()) | set(right.keys())
+    for key in keys:
+        if key == "last_played_at":
+            continue
+        if left.get(key) != right.get(key):
+            return False
+    return True
+
+
 def update_book_sidecar_progress(
     audio_path: Path,
     progress: Mapping[str, Any],
@@ -317,6 +382,16 @@ def update_book_sidecar_progress(
             existing, warning = read_book_sidecar_with_status(audio)
             if existing is None:
                 return None, warning or f"Could not read {sidecar.name}"
+            existing_progress = existing.get("progress")
+            if isinstance(existing_progress, Mapping):
+                try:
+                    existing_norm = normalize_progress_payload(existing_progress)
+                except Exception:
+                    existing_norm = None
+                if existing_norm is not None and _progress_values_equal(
+                    existing_norm, norm_prog
+                ):
+                    return existing_norm, None
             # Strip derived path helpers before persisting back to JSON
             payload = {
                 k: v

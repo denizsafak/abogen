@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -9,6 +10,7 @@ import {
 } from "react";
 import { GripVertical } from "lucide-react";
 import { createPortal } from "react-dom";
+import { useOverlayLayer } from "../../lib/overlayStack";
 import { cn } from "./primitives";
 
 /** One icon action in a {@link SelectionPill}. */
@@ -68,6 +70,7 @@ export function SelectionPill({
   className,
 }: SelectionPillProps) {
   const pillRef = useRef<HTMLDivElement | null>(null);
+  const overlayId = useId();
   const [mounted, setMounted] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   // User-dragged position (via the pill's own grip). Reset whenever the
@@ -239,21 +242,10 @@ export function SelectionPill({
     };
   }, [mounted, measure, containerRef]);
 
-  // Escape dismisses back to a single selection.
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // Capture phase at the document: stop the event here so the
-      // surrounding Modal's Escape-to-close handler never fires. Escape
-      // dismisses only the pill (back to a single selection).
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose]);
+  // Escape dismisses back to a single selection. The shared overlay stack
+  // routes Escape to this pill first when it sits above a modal, so the
+  // surrounding Modal stays open.
+  useOverlayLayer(overlayId, open, onClose);
 
   if (!mounted) return null;
 
@@ -304,7 +296,7 @@ export function SelectionPill({
           title={action.label}
           className={cn(
             "flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
-            action.destructive && "hover:text-red-500",
+            action.destructive && "hover:text-[var(--c-danger)]",
           )}
         >
           {action.icon}

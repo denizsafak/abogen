@@ -1,25 +1,32 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { useLocation } from "react-router-dom";
+import { activateScrollKey } from "../../lib/scrollMemory";
 
 /**
- * Reset the app shell's scroll container when the route changes.
+ * Keep each route and inner tab's scroll position across navigation.
  *
- * The shell scrolls `<main>` instead of the window, so a router navigation
- * otherwise keeps the previous page's scroll offset. Deep links such as
- * `/settings/audio` and route changes triggered from the Activity drawer both
- * land at the top of the new view.
+ * The shell scrolls `<main>` instead of the window, so the router would
+ * otherwise reuse the previous offset for every page. Scroll offsets are
+ * saved and restored per route key in sessionStorage (see
+ * `lib/scrollMemory.ts`), while History API's native window restoration is
+ * disabled so the browser cannot fight the custom scroll container.
  */
 export function ScrollManager() {
   const location = useLocation();
 
   useEffect(() => {
-    const main = document.querySelector<HTMLElement>("main");
-    if (main) {
-      main.scrollTop = 0;
-      main.scrollLeft = 0;
+    if (typeof window === "undefined" || !("scrollRestoration" in window.history)) {
       return;
     }
-    window.scrollTo(0, 0);
+    const previous = window.history.scrollRestoration;
+    window.history.scrollRestoration = "manual";
+    return () => {
+      window.history.scrollRestoration = previous;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    activateScrollKey(`${location.pathname}${location.search}`);
   }, [location.pathname, location.search]);
 
   return null;

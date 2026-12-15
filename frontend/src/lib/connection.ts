@@ -17,6 +17,8 @@
  * app is running.
  */
 
+import { errorMessage } from "./errors.ts";
+
 export type ProbeOutcome =
   | { kind: "ok" }
   | { kind: "unauthorized"; message: string }
@@ -75,8 +77,7 @@ function describeError(error: unknown): string {
   if (error instanceof Error && error.name === "AbortError") {
     return "The backend did not answer in time.";
   }
-  if (error instanceof Error && error.message) return error.message;
-  return "Network error.";
+  return errorMessage(error, "Network error.");
 }
 
 async function probeOne(

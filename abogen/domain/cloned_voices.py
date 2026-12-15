@@ -8,7 +8,6 @@ import math
 import os
 import re
 import shutil
-import subprocess
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +15,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import soundfile as sf
+
+from abogen.domain.audio_decode import (
+    AudioDecodeError,
+    AudioDecodeUnavailableError,
+    decode_audio_to_mono,
+)
+from abogen.domain.path_utils import atomic_write_bytes, atomic_write_text
 
 CLONE_SAMPLE_RATE = 24000
 CLONE_MIN_SECONDS = 3.0
@@ -101,14 +107,36 @@ def resolve_cloned_voices_dir(base_dir: Optional[Path] = None) -> Path:
     return (resolve_settings_dir() / "cloned_voices").resolve()
 
 
-def _write_clone_meta(voice_dir: Path, metadata: Dict[str, Any]) -> None:
-    """Write metadata for one saved clone with private user permissions."""
-    meta_path = voice_dir / "meta.json"
-    meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+def _chmod_private(path: Path, mode: int = 0o600) -> None:
     try:
-        os.chmod(meta_path, 0o600)
+        os.chmod(path, mode)
     except OSError:
         pass
+
+
+def _ensure_private_dir(path: Path) -> Path:
+    path = Path(path)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _chmod_private(path, 0o700)
+    return path
+
+
+def _write_wav_private(path: Path, samples: np.ndarray, sample_rate: int) -> None:
+    buffer = io.BytesIO()
+    sf.write(
+        buffer, samples, int(sample_rate), format="WAV", subtype="PCM_16"
+    )
+    atomic_write_bytes(path, buffer.getvalue(), fsync=True)
+
+
+def _write_clone_meta(voice_dir: Path, metadata: Dict[str, Any]) -> None:
+    """Write metadata for one saved clone atomically with private permissions."""
+    meta_path = voice_dir / "meta.json"
+    atomic_write_text(
+        meta_path,
+        json.dumps(metadata, indent=2),
+        fsync=True,
+    )
 
 
 def _slugify_voice_name(name: str) -> str:
@@ -131,66 +159,33 @@ def _validate_clone_id(voice_id: str) -> str:
 
 
 def _decode_audio_to_mono_24k(audio_bytes: bytes, filename: str = "") -> Tuple[np.ndarray, int]:
-    """Decode WAV/FLAC/OGG/MP3 bytes into mono float32 PCM at 24 kHz."""
+    """Decode supported audio bytes into mono float32 PCM at 24 kHz.
+
+    ``filename`` is accepted for call-site compatibility; decoding works from
+    the payload bytes and supports WAV, FLAC, OGG, MP3, M4A, WebM and Opus.
+    """
+    del filename
     if not audio_bytes:
         raise ValueError("Reference audio file is empty.")
-    samples: Optional[np.ndarray] = None
-    sr: int = 0
     try:
-        data, read_sr = sf.read(io.BytesIO(audio_bytes), dtype="float32", always_2d=False)
-        samples = np.asarray(data, dtype=np.float32)
-        sr = int(read_sr)
-    except Exception:
-        samples = None
-
-    if samples is None:
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
-            raise ValueError(
-                "Could not decode audio file directly and FFmpeg is unavailable to transcode it."
-            )
-        ext = Path(filename).suffix.lower() if filename else ".bin"
-        if ext not in {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".webm", ".opus"}:
-            ext = ".bin"
-        proc = subprocess.run(
-            [
-                ffmpeg,
-                "-v",
-                "error",
-                "-i",
-                "pipe:0",
-                "-f",
-                "f32le",
-                "-ac",
-                "1",
-                "-ar",
-                str(CLONE_SAMPLE_RATE),
-                "pipe:1",
-            ],
-            input=audio_bytes,
-            capture_output=True,
-            timeout=30,
-            check=False,
+        decoded = decode_audio_to_mono(
+            audio_bytes,
+            CLONE_SAMPLE_RATE,
+            ffmpeg_fallback=True,
+            ffmpeg_timeout=30.0,
+            ffmpeg_bootstrap=False,
+            ffmpeg_path_check=True,
         )
-        if proc.returncode != 0 or not proc.stdout:
-            raise ValueError("Unsupported or corrupted audio recording.")
-        samples = np.frombuffer(proc.stdout, dtype="<f4").copy()
-        sr = CLONE_SAMPLE_RATE
-
-    if samples.ndim > 1:
-        samples = np.mean(samples, axis=1, dtype=np.float32)
-    samples = np.asarray(samples, dtype=np.float32).reshape(-1)
-    if samples.size == 0 or sr <= 0:
+    except AudioDecodeUnavailableError as exc:
+        raise ValueError(
+            "Could not decode audio file directly and FFmpeg is unavailable to transcode it."
+        ) from exc
+    except AudioDecodeError as exc:
+        raise ValueError("Unsupported or corrupted audio recording.") from exc
+    samples = np.asarray(decoded, dtype=np.float32).reshape(-1)
+    if samples.size == 0:
         raise ValueError("Reference audio contains no audio frames.")
-
-    if sr != CLONE_SAMPLE_RATE:
-        target_len = max(1, int(round(samples.shape[0] * (CLONE_SAMPLE_RATE / float(sr)))))
-        x_old = np.linspace(0.0, 1.0, num=samples.shape[0], endpoint=False)
-        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-        samples = np.interp(x_new, x_old, samples).astype(np.float32)
-        sr = CLONE_SAMPLE_RATE
-
-    return samples, sr
+    return samples, CLONE_SAMPLE_RATE
 
 
 def analyze_reference_audio(samples: np.ndarray, sample_rate: int = CLONE_SAMPLE_RATE) -> Tuple[float, float, str]:
@@ -438,8 +433,7 @@ def save_cloned_voice(
     peak_db = metrics["peak_db"]
     noise_warning = metrics["noise_warning"]
 
-    root = resolve_cloned_voices_dir(base_dir)
-    root.mkdir(parents=True, exist_ok=True)
+    root = _ensure_private_dir(resolve_cloned_voices_dir(base_dir))
     base_slug = _slugify_voice_name(clean_name)
     voice_id = base_slug
     suffix = 2
@@ -451,14 +445,10 @@ def save_cloned_voice(
     voice_dir = (root / voice_id).resolve()
     if voice_dir.parent != root:
         raise ValueError("Invalid cloned voice storage path.")
-    voice_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_private_dir(voice_dir)
 
     wav_path = voice_dir / "reference.wav"
-    sf.write(str(wav_path), samples, sr, subtype="PCM_16")
-    try:
-        os.chmod(wav_path, 0o600)
-    except OSError:
-        pass
+    _write_wav_private(wav_path, samples, sr)
 
     record = ClonedVoiceRecord(
         id=voice_id,
@@ -476,12 +466,7 @@ def save_cloned_voice(
         variant_id=(variant_id or "").strip(),
         instruct=_clean_clone_instruct(instruct),
     )
-    meta_path = voice_dir / "meta.json"
-    meta_path.write_text(json.dumps(record.to_dict(), indent=2), encoding="utf-8")
-    try:
-        os.chmod(meta_path, 0o600)
-    except OSError:
-        pass
+    _write_clone_meta(voice_dir, record.to_dict())
     return record
 
 
@@ -670,12 +655,7 @@ def update_cloned_voice(
             record.instruct if instruct is None else _clean_clone_instruct(instruct)
         ),
     )
-    meta_path = voice_dir / "meta.json"
-    meta_path.write_text(json.dumps(updated.to_dict(), indent=2), encoding="utf-8")
-    try:
-        os.chmod(meta_path, 0o600)
-    except OSError:
-        pass
+    _write_clone_meta(voice_dir, updated.to_dict())
     return updated
 
 
@@ -690,7 +670,7 @@ def duplicate_cloned_voice(
     if resolved is None:
         return None
     record, wav_path = resolved
-    root = resolve_cloned_voices_dir(base_dir)
+    root = _ensure_private_dir(resolve_cloned_voices_dir(base_dir))
     target_name = (name or f"{record.name} copy").strip()
     if not target_name:
         raise ValueError("Voice name is required.")
@@ -701,9 +681,11 @@ def duplicate_cloned_voice(
         target_id = f"{slug[:44]}_{suffix}"
         suffix += 1
     target_dir = root / target_id
-    target_dir.mkdir(parents=True, exist_ok=False)
+    _ensure_private_dir(target_dir)
     audio_filename = f"reference{wav_path.suffix or '.wav'}"
-    shutil.copy2(wav_path, target_dir / audio_filename)
+    audio_path = target_dir / audio_filename
+    shutil.copy2(wav_path, audio_path)
+    _chmod_private(audio_path, 0o600)
     duplicated = ClonedVoiceRecord(
         id=target_id,
         name=target_name,
@@ -720,12 +702,7 @@ def duplicate_cloned_voice(
         variant_id=record.variant_id,
         instruct=record.instruct,
     )
-    meta_path = target_dir / "meta.json"
-    meta_path.write_text(json.dumps(duplicated.to_dict(), indent=2), encoding="utf-8")
-    try:
-        os.chmod(meta_path, 0o600)
-    except OSError:
-        pass
+    _write_clone_meta(target_dir, duplicated.to_dict())
     return duplicated
 
 
@@ -767,11 +744,7 @@ def replace_cloned_voice_audio(
             f"(got {duration:.1f}s)."
         )
 
-    wav_path.write_bytes(wav_bytes)
-    try:
-        os.chmod(wav_path, 0o600)
-    except OSError:
-        pass
+    atomic_write_bytes(wav_path, wav_bytes, fsync=True)
 
     updated = replace(
         record,
@@ -781,12 +754,7 @@ def replace_cloned_voice_audio(
         peak_db=float(metrics["peak_db"]),
         noise_warning=str(metrics["noise_warning"]),
     )
-    meta_path = wav_path.parent / "meta.json"
-    meta_path.write_text(json.dumps(updated.to_dict(), indent=2), encoding="utf-8")
-    try:
-        os.chmod(meta_path, 0o600)
-    except OSError:
-        pass
+    _write_clone_meta(wav_path.parent, updated.to_dict())
     return updated
 
 

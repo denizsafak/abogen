@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 import sys
 import shutil
 import time
@@ -18,17 +19,14 @@ app = QApplication(sys.argv)
 class TestBookHandlerRegression(unittest.TestCase):
 
     def setUp(self):
-        self.test_dir = "tests/test_data_handler"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-")
         self.sample_epub_path = os.path.join(self.test_dir, "test_book.epub")
         self._create_sample_epub()
 
     def tearDown(self):
         HandlerDialog.clear_content_cache()
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def _create_sample_epub(self):
         book = epub.EpubBook()

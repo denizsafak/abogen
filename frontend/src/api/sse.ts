@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
 import { QueryClient } from "@tanstack/react-query";
+import {
+  invalidateLibrary,
+  invalidateModels,
+  invalidateProviders,
+} from "../lib/queryInvalidation";
 import type { JobDTO, JobEventDTO, ReaderCue, ReaderLiveChunk, ReaderManifest } from "./types";
 
 export interface ModelDownloadNotice {
@@ -26,6 +31,99 @@ export function useAbogenEvents(queryClient: QueryClient) {
 
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
+
+    // Coalesce bursts of invalidations (job completion emits artifact, progress,
+    // status and library.changed back to back) into one calm refresh per key.
+    const INVALIDATION_DELAY_MS = 300;
+    const INVALIDATION_MAX_WAIT_MS = 1000;
+    const ACTIVITY_PROGRESS_REFRESH_MS = 1500;
+
+    const pendingJobKeys = new Map<string, readonly unknown[]>();
+    let pendingLibrary = false;
+    let pendingActivityState = false;
+    let pendingModels = false;
+    let pendingProviders = false;
+    let invalidationTimer: number | undefined;
+    let invalidationFirstQueuedAt = 0;
+    let activityProgressTimer: number | undefined;
+
+    const flushInvalidations = () => {
+      if (invalidationTimer !== undefined) {
+        window.clearTimeout(invalidationTimer);
+        invalidationTimer = undefined;
+      }
+      invalidationFirstQueuedAt = 0;
+      const jobKeys = Array.from(pendingJobKeys.values());
+      pendingJobKeys.clear();
+      const refreshLibrary = pendingLibrary;
+      const refreshActivity = pendingActivityState;
+      const refreshModels = pendingModels;
+      const refreshProviders = pendingProviders;
+      pendingLibrary = false;
+      pendingActivityState = false;
+      pendingModels = false;
+      pendingProviders = false;
+
+      if (refreshLibrary) {
+        void invalidateLibrary(queryClient);
+        void queryClient.invalidateQueries({ queryKey: ["playback-progress"] });
+      }
+      if (refreshActivity) {
+        void queryClient.invalidateQueries({ queryKey: ["activity"] });
+        void queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
+      }
+      if (refreshModels) void invalidateModels(queryClient);
+      if (refreshProviders) void invalidateProviders(queryClient);
+      for (const key of jobKeys) {
+        void queryClient.invalidateQueries({ queryKey: [...key] });
+      }
+    };
+
+    const scheduleFlush = (delay = INVALIDATION_DELAY_MS) => {
+      const now = Date.now();
+      if (invalidationFirstQueuedAt === 0) invalidationFirstQueuedAt = now;
+      if (invalidationTimer !== undefined) window.clearTimeout(invalidationTimer);
+      const remaining = Math.max(0, INVALIDATION_MAX_WAIT_MS - (now - invalidationFirstQueuedAt));
+      invalidationTimer = window.setTimeout(flushInvalidations, Math.min(delay, remaining));
+    };
+
+    const scheduleJobKey = (key: readonly unknown[]) => {
+      pendingJobKeys.set(JSON.stringify(key), key);
+      scheduleFlush();
+    };
+
+    const scheduleLibraryRefresh = () => {
+      pendingLibrary = true;
+      scheduleFlush();
+    };
+
+    const scheduleActivityStateRefresh = () => {
+      if (activityProgressTimer !== undefined) {
+        window.clearTimeout(activityProgressTimer);
+        activityProgressTimer = undefined;
+      }
+      pendingActivityState = true;
+      scheduleFlush();
+    };
+
+    const scheduleHeavyCatalogRefresh = () => {
+      pendingModels = true;
+      pendingProviders = true;
+      scheduleFlush();
+    };
+
+    const flushActivityProgress = () => {
+      activityProgressTimer = undefined;
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+      void queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
+    };
+
+    const scheduleActivityProgressRefresh = () => {
+      // Progress ticks are throttled to a calm 1.5s cadence instead of
+      // refetching at the 2-4Hz event rate.
+      if (activityProgressTimer !== undefined) return;
+      activityProgressTimer = window.setTimeout(flushActivityProgress, ACTIVITY_PROGRESS_REFRESH_MS);
+    };
 
     const handleProgress = (raw: MessageEvent) => {
       try {
@@ -66,15 +164,12 @@ export function useAbogenEvents(queryClient: QueryClient) {
     const handleStatus = (raw: MessageEvent) => {
       try {
         const env = JSON.parse(raw.data) as SseEnvelope;
-        queryClient.invalidateQueries({ queryKey: ["jobs"] });
-        queryClient.invalidateQueries({ queryKey: ["library-books"] });
-        queryClient.invalidateQueries({ queryKey: ["book-folders"] });
-        queryClient.invalidateQueries({ queryKey: ["progress"] });
+        scheduleLibraryRefresh();
         if (env.job_id) {
-          queryClient.invalidateQueries({ queryKey: ["job", env.job_id] });
-          queryClient.invalidateQueries({ queryKey: ["job-chapters", env.job_id] });
-          queryClient.invalidateQueries({ queryKey: ["job-events", env.job_id] });
-          queryClient.invalidateQueries({ queryKey: ["reader-manifest", env.job_id] });
+          scheduleJobKey(["job", env.job_id]);
+          scheduleJobKey(["job-chapters", env.job_id]);
+          scheduleJobKey(["job-events", env.job_id]);
+          scheduleJobKey(["reader-manifest", env.job_id]);
         }
       } catch {
         // ignore
@@ -82,9 +177,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
     };
 
     const handleLibraryChanged = () => {
-      queryClient.invalidateQueries({ queryKey: ["library-books"] });
-      queryClient.invalidateQueries({ queryKey: ["book-folders"] });
-      queryClient.invalidateQueries({ queryKey: ["progress"] });
+      scheduleLibraryRefresh();
     };
 
     const handleEphemeralSentence = (raw: MessageEvent) => {
@@ -125,12 +218,11 @@ export function useAbogenEvents(queryClient: QueryClient) {
     const handleArtifact = (raw: MessageEvent) => {
       try {
         const env = JSON.parse(raw.data) as SseEnvelope;
-        queryClient.invalidateQueries({ queryKey: ["library-books"] });
+        scheduleLibraryRefresh();
         if (env.job_id) {
-          queryClient.invalidateQueries({ queryKey: ["job", env.job_id] });
-          queryClient.invalidateQueries({ queryKey: ["job-chapters", env.job_id] });
-          queryClient.invalidateQueries({ queryKey: ["jobs"] });
-          queryClient.invalidateQueries({ queryKey: ["reader-manifest", env.job_id] });
+          scheduleJobKey(["job", env.job_id]);
+          scheduleJobKey(["job-chapters", env.job_id]);
+          scheduleJobKey(["reader-manifest", env.job_id]);
         }
       } catch {
         // ignore
@@ -207,7 +299,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
             chapters,
           };
         });
-        queryClient.invalidateQueries({ queryKey: ["job-chapters", jobId] });
+        scheduleJobKey(["job-chapters", jobId]);
       } catch {
         // ignore parse error
       }
@@ -230,9 +322,7 @@ export function useAbogenEvents(queryClient: QueryClient) {
           notice.status === "warning" ||
           notice.status === "failed"
         ) {
-          queryClient.invalidateQueries({ queryKey: ["models-status"] });
-          queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-          queryClient.invalidateQueries({ queryKey: ["providers"] });
+          scheduleHeavyCatalogRefresh();
         }
       } catch {
         // ignore
@@ -240,39 +330,6 @@ export function useAbogenEvents(queryClient: QueryClient) {
     };
 
     const lastStateByActivityId = new Map<string, string>();
-    let activityTimer: number | undefined;
-    let heavyCatalogTimer: number | undefined;
-
-    const flushActivityQueries = () => {
-      if (activityTimer !== undefined) {
-        window.clearTimeout(activityTimer);
-        activityTimer = undefined;
-      }
-      queryClient.invalidateQueries({ queryKey: ["activity"] });
-      queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
-    };
-
-    const scheduleActivityQueries = () => {
-      if (activityTimer !== undefined) return;
-      activityTimer = window.setTimeout(() => {
-        activityTimer = undefined;
-        queryClient.invalidateQueries({ queryKey: ["activity"] });
-        queryClient.invalidateQueries({ queryKey: ["activity-summary"] });
-      }, 500);
-    };
-
-    const scheduleHeavyCatalogQueries = () => {
-      if (heavyCatalogTimer !== undefined) {
-        window.clearTimeout(heavyCatalogTimer);
-      }
-      heavyCatalogTimer = window.setTimeout(() => {
-        heavyCatalogTimer = undefined;
-        queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-        queryClient.invalidateQueries({ queryKey: ["models-status"] });
-        queryClient.invalidateQueries({ queryKey: ["models-memory"] });
-        queryClient.invalidateQueries({ queryKey: ["providers"] });
-      }, 300);
-    };
 
     const handleActivityChanged = (raw: MessageEvent) => {
       let activityId = "";
@@ -293,11 +350,11 @@ export function useAbogenEvents(queryClient: QueryClient) {
       if (isProgressTick) {
         // Pure download/install progress ticks must never fan out 6 concurrent
         // heavy GETs that saturate the browser's HTTP/1.1 connection pool.
-        scheduleActivityQueries();
+        scheduleActivityProgressRefresh();
         return;
       }
-      flushActivityQueries();
-      scheduleHeavyCatalogQueries();
+      scheduleActivityStateRefresh();
+      scheduleHeavyCatalogRefresh();
     };
 
     const handlePreviewStage = (raw: MessageEvent) => {
@@ -323,8 +380,8 @@ export function useAbogenEvents(queryClient: QueryClient) {
     es.addEventListener("preview.stage", handlePreviewStage);
 
     return () => {
-      if (activityTimer !== undefined) window.clearTimeout(activityTimer);
-      if (heavyCatalogTimer !== undefined) window.clearTimeout(heavyCatalogTimer);
+      if (invalidationTimer !== undefined) window.clearTimeout(invalidationTimer);
+      if (activityProgressTimer !== undefined) window.clearTimeout(activityProgressTimer);
       es.close();
       setConnected(false);
     };

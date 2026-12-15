@@ -16,13 +16,14 @@ import numpy as np
 from abogen.domain.audio_buffer import (
     fit_audio_to_duration,
     ffmpeg_time_stretch,
+    grow_audio_buffer,
     mix_audio,
     normalize_audio,
     SAMPLE_RATE,
 )
 from abogen.domain.audio_helpers import to_float32
 from abogen.domain.progress import calc_etr_str
-from abogen.subtitle_utils import (
+from abogen.domain.subtitle_utils import (
     parse_ass_file,
     parse_srt_file,
     parse_vtt_file,
@@ -186,8 +187,10 @@ def process_subtitle_entries(
     max_end = max((end for _, end, _ in subtitles if end is not None), default=0)
     buffer_samples = int(max_end * sample_rate) + sample_rate
     audio_buffer = np.zeros(buffer_samples, dtype="float32")
+    used_end = buffer_samples
     etr_start = time.time()
     total = len(subtitles)
+    last_log_at = 0.0
 
     for idx, (start_time, end_time, text) in enumerate(subtitles, 1):
         if cancel_check():
@@ -203,9 +206,18 @@ def process_subtitle_entries(
 
         is_auto_end = is_timestamp_text or (use_gaps and idx == total) or end_time is None
         if log_callback:
-            log_callback(
-                f"\n[{idx}/{total}] {format_time_range(start_time, end_time, is_auto_end)}: {processed_text}"
+            now = time.monotonic()
+            should_log = (
+                idx == 1
+                or idx == total
+                or idx % 25 == 0
+                or now - last_log_at >= 1.0
             )
+            if should_log:
+                last_log_at = now
+                log_callback(
+                    f"\n[{idx}/{total}] {format_time_range(start_time, end_time, is_auto_end)}: {processed_text}"
+                )
 
         # Generate TTS
         results = [
@@ -260,9 +272,14 @@ def process_subtitle_entries(
         # Pad or trim to subtitle duration
         full_audio = fit_audio_to_duration(full_audio, subtitle_duration, sample_rate)
 
-        # Mix into buffer
+        # Mix into buffer. Grow geometrically when an auto-timed entry
+        # extends past the preallocated span instead of copying on every mix.
         start_sample = int(start_time * sample_rate)
+        needed = start_sample + len(full_audio)
+        if needed > len(audio_buffer):
+            audio_buffer = grow_audio_buffer(audio_buffer, needed)
         audio_buffer = mix_audio(audio_buffer, full_audio, start_sample)
+        used_end = max(used_end, needed)
 
         # Progress
         if progress_callback:
@@ -270,9 +287,13 @@ def process_subtitle_entries(
             etr = calc_etr_str(time.time() - etr_start, idx, total)
             progress_callback(percent, etr)
 
-    # Normalize if needed
-    if np.abs(audio_buffer).max() > 1.0:
-        logger.info("Normalizing audio (peak: %.2f)", np.abs(audio_buffer).max())
+    if len(audio_buffer) > used_end:
+        audio_buffer = audio_buffer[:used_end]
+
+    # Normalize if needed (measure the peak once).
+    peak = float(np.abs(audio_buffer).max()) if audio_buffer.size else 0.0
+    if peak > 1.0:
+        logger.info("Normalizing audio (peak: %.2f)", peak)
         audio_buffer = normalize_audio(audio_buffer)
 
     return audio_buffer

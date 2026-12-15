@@ -1,4 +1,4 @@
-import { apiBlob, apiFetch } from "./http";
+import { apiBlob, apiFetch, keepaliveApiFetch } from "./http";
 import type {
   ActivityResponse,
   ApiProviderTestResponse,
@@ -40,6 +40,14 @@ import type {
 
 export { ApiError, apiFetch } from "./http";
 export * from "./types";
+
+/**
+ * CSRF-aware fire-and-forget request that survives page unload. Used for
+ * listen-only session close and playback progress flush on pagehide.
+ */
+export function keepaliveFetch(path: string, init: RequestInit = {}): void {
+  keepaliveApiFetch(path, init);
+}
 export type {
   EngineRoutingInfo,
   SetupStepRecord,

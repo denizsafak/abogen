@@ -353,7 +353,6 @@ The full list of `ABOGEN_*` variables (storage paths, queue state, media roots, 
 | `ABOGEN_LOOPBACK_AUTO_LOGIN` | `1` | `0` disables automatic sign-in for same-machine `127.0.0.1` browsers, requiring the token in every fresh browser (same as `--no-loopback-auto-login`) |
 | `ABOGEN_ALLOWED_HOSTS` | `""` | Comma-separated extra allowed `Host` headers when behind a reverse proxy |
 | `ABOGEN_UPLOAD_ROOT` | `/data/uploads` | Directory where uploaded files are stored |
-| `ABOGEN_OUTPUT_ROOT` | `/data/outputs` | Directory for generated audio and subtitles (legacy alias of `ABOGEN_OUTPUT_DIR`) |
 | `ABOGEN_OUTPUT_DIR` | `/data/outputs` | Container path for rendered audio/subtitles |
 | `ABOGEN_SETTINGS_DIR` | `/config` | Container path for JSON settings/configuration |
 | `ABOGEN_TEMP_DIR` | `/data/cache` (Docker) or platform cache dir | Container path for temporary audio working files |

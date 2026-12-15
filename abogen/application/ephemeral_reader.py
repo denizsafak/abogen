@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -26,13 +27,26 @@ from abogen.domain.device import select_device as _select_device
 from abogen.domain.enums import Language
 from abogen.domain.split_pattern import get_split_pattern
 from abogen.domain.voice_utils import resolve_voice_target, split_speaker_reference
-from abogen.voice_profiles import load_profiles, normalize_profile_entry
 
 LOOKAHEAD_SENTENCES = 3
 _MAX_SENTENCE_CHARS = 360
 
+#: Privacy/resource bounds for RAM-only sessions. Abandoned sessions are
+#: closed after the idle TTL and new sessions are capped by count and text.
+SESSION_IDLE_TTL_SECONDS = 30 * 60.0
+MAX_ACTIVE_SESSIONS = 8
+MAX_TOTAL_TEXT_CHARS = 2_000_000
+
 _logger = logging.getLogger("abogen.listen_only")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…。！？])\s+")
+
+
+class ListenOnlyLimitError(ValueError):
+    """Raised when a Listen-Only request exceeds a resource/privacy bound."""
+
+    def __init__(self, message: str, *, status_code: int = 429) -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
 
 
 def _split_long_sentence(text: str, limit: int = _MAX_SENTENCE_CHARS) -> List[str]:
@@ -127,8 +141,12 @@ class EphemeralSession:
     generation_epoch: int = 1
     closed: bool = False
     use_gpu: bool = True
+    total_chars: int = 0
+    last_activity_at: float = 0.0
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    runtime: Optional["_SessionRuntime"] = field(default=None, repr=False)
+    runtime_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def to_manifest(self) -> Dict[str, Any]:
         with self.lock:
@@ -148,29 +166,80 @@ class EphemeralSession:
             }
 
 
-def _synthesize_sentence_default(
-    sentence: EphemeralSentence,
-    session: EphemeralSession,
-    cancel_event: threading.Event,
-) -> Tuple[bytes, float, Optional[List[Dict[str, Any]]]]:
-    if cancel_event.is_set():
-        raise InterruptedError("Synthesis cancelled")
+@dataclass
+class _SessionRuntime:
+    """Resolved per-session synthesis runtime cached for listen-only playback."""
 
+    signature: Tuple[Any, ...]
+    provider: str
+    voice_spec: str
+    voice_choice: Any
+    lang: Any
+    lang_value: str
+    speed: float
+    steps: int
+    tts_model: str
+    split_pattern: str
+    device: str
+    kind: str  # kokoro | supertonic | direct | resident
+    selection: Any = None
+    resident: bool = False
+    pipeline: Any = None
+    shared_pipeline: bool = False
+
+
+def _session_runtime_signature(session: EphemeralSession) -> Tuple[Any, ...]:
+    return (
+        session.tts_provider,
+        session.tts_model,
+        session.voice,
+        session.language,
+        session.speed,
+        session.supertonic_total_steps,
+        session.use_gpu,
+    )
+
+
+def _dispose_runtime(runtime: Optional[_SessionRuntime]) -> None:
+    if runtime is None:
+        return
+    pipeline = runtime.pipeline
+    if pipeline is None or runtime.shared_pipeline:
+        return
+    dispose = getattr(pipeline, "dispose", None)
+    if callable(dispose):
+        try:
+            dispose()
+        except Exception:
+            pass
+
+
+def _dispose_session_runtime(session: EphemeralSession) -> None:
+    with session.runtime_lock:
+        runtime = session.runtime
+        session.runtime = None
+    _dispose_runtime(runtime)
+
+
+def _build_session_runtime(
+    session: EphemeralSession, signature: Tuple[Any, ...]
+) -> _SessionRuntime:
     provider = (session.tts_provider or "kokoro").strip().lower()
     voice_spec = session.voice or "af_heart"
     lang = _parse_language(session.language)
     speed = float(session.speed or 1.0)
     steps = int(session.supertonic_total_steps or 8)
     tts_model = (session.tts_model or "").strip()
+    use_gpu = bool(session.use_gpu)
 
     profile_name, _ = split_speaker_reference(voice_spec)
     if profile_name:
-        raw_profiles = load_profiles() or {}
-        normalized_profiles: Dict[str, Dict[str, Any]] = {}
-        for pname, pentry in raw_profiles.items():
-            norm = normalize_profile_entry(pentry)
-            if norm:
-                normalized_profiles[str(pname)] = norm
+        try:
+            from abogen.application.voice_preview import _load_normalized_profiles
+
+            normalized_profiles = _load_normalized_profiles()
+        except Exception:
+            normalized_profiles = {}
         if profile_name in normalized_profiles:
             res_provider, res_spec, res_speed, res_steps = resolve_voice_target(
                 voice_spec,
@@ -187,121 +256,266 @@ def _synthesize_sentence_default(
             if res_steps is not None:
                 steps = res_steps
 
-    source_text = sentence.text
-    if provider == "kokoro":
-        try:
-            from abogen.kokoro_text_normalization import normalize_for_pipeline
-
-            source_text = normalize_for_pipeline(source_text)
-        except Exception:
-            source_text = sentence.text
-
     split_pattern = get_split_pattern(lang, "Disabled")
+    lang_value = lang.value if hasattr(lang, "value") else str(lang)
 
     if provider == "kokoro":
         from abogen.application.voice_preview import get_preview_pipeline
 
-        preferred = _select_device()
+        preferred = _select_device() if use_gpu else "cpu"
         try:
             pipeline = get_preview_pipeline(lang, preferred)
             uses_gpu = preferred != "cpu"
+            device = preferred
         except Exception:
             pipeline = get_preview_pipeline(lang, "cpu")
             uses_gpu = False
+            device = "cpu"
         voice_choice: Any = voice_spec
         if voice_spec and "*" in voice_spec:
             from abogen.domain.voice_loader import resolve_voice
 
             voice_choice = resolve_voice(voice_spec, pipeline, uses_gpu)
-        segments = pipeline(
-            source_text,
-            voice=voice_choice,
+        return _SessionRuntime(
+            signature=signature,
+            provider=provider,
+            voice_spec=voice_spec,
+            voice_choice=voice_choice,
+            lang=lang,
+            lang_value=lang_value,
             speed=speed,
+            steps=steps,
+            tts_model=tts_model,
             split_pattern=split_pattern,
+            device=device,
+            kind="kokoro",
+            pipeline=pipeline,
+            shared_pipeline=True,
         )
-    elif provider == "supertonic":
+
+    if provider == "supertonic":
         from abogen.tts_plugin.utils import create_pipeline
 
         pipeline = create_pipeline("supertonic", language=lang)
-        segments = pipeline(
-            source_text,
-            voice=voice_spec,
+        return _SessionRuntime(
+            signature=signature,
+            provider=provider,
+            voice_spec=voice_spec,
+            voice_choice=voice_spec,
+            lang=lang,
+            lang_value=lang_value,
             speed=speed,
+            steps=steps,
+            tts_model=tts_model,
             split_pattern=split_pattern,
-            total_steps=steps,
+            device="cpu",
+            kind="supertonic",
+            pipeline=pipeline,
         )
-    else:
-        device = "cpu"
-        if session.use_gpu:
-            try:
-                device = _select_device()
-            except Exception:
-                device = "cpu"
 
-        # Manifest engines share the residency-managed warm worker with jobs
-        # and previews. The reader holds it at reader priority.
-        selection = None
-        resident = False
-        if get_engine(provider) is not None:
-            try:
-                selection = resolve_variant_for_voice(
-                    provider, voice_spec, tts_model
-                )
-                from abogen.application.engines.runtime_manager import (
-                    get_runtime_manager,
-                )
+    device = "cpu"
+    if use_gpu:
+        try:
+            device = _select_device()
+        except Exception:
+            device = "cpu"
 
-                resident = bool(get_runtime_manager().status(provider).installed)
-            except Exception:
-                selection = None
-                resident = False
+    selection = None
+    resident = False
+    if get_engine(provider) is not None:
+        try:
+            selection = resolve_variant_for_voice(provider, voice_spec, tts_model)
+            from abogen.application.engines.runtime_manager import (
+                get_runtime_manager,
+            )
 
-        if resident and selection is not None:
-            from abogen.application.engines.residency import get_residency_manager
-            from abogen.tts_plugin.utils import Pipeline
+            resident = bool(get_runtime_manager().status(provider).installed)
+        except Exception:
+            selection = None
+            resident = False
 
-            with get_residency_manager().acquire(
-                provider,
-                selection.variant.id,
-                selection.path,
-                selection.capability,
-                device,
-                priority="reader",
-                language=lang.value if hasattr(lang, "value") else str(lang),
-                timeout=30.0,
-                cancel_event=cancel_event,
-            ) as engine:
+    if resident and selection is not None:
+        return _SessionRuntime(
+            signature=signature,
+            provider=provider,
+            voice_spec=voice_spec,
+            voice_choice=voice_spec,
+            lang=lang,
+            lang_value=lang_value,
+            speed=speed,
+            steps=steps,
+            tts_model=tts_model,
+            split_pattern=split_pattern,
+            device=device,
+            kind="resident",
+            selection=selection,
+            resident=True,
+        )
+
+    from abogen.tts_plugin.utils import create_pipeline
+
+    pipeline = create_pipeline(
+        provider,
+        language=lang,
+        device=device,
+        model=tts_model or None,
+    )
+    return _SessionRuntime(
+        signature=signature,
+        provider=provider,
+        voice_spec=voice_spec,
+        voice_choice=voice_spec,
+        lang=lang,
+        lang_value=lang_value,
+        speed=speed,
+        steps=steps,
+        tts_model=tts_model,
+        split_pattern=split_pattern,
+        device=device,
+        kind="direct",
+        pipeline=pipeline,
+    )
+
+
+def _resolve_session_runtime(session: EphemeralSession) -> _SessionRuntime:
+    with session.runtime_lock:
+        while True:
+            with session.lock:
+                if session.closed:
+                    raise InterruptedError("Synthesis cancelled")
+                signature = _session_runtime_signature(session)
+                cached = session.runtime
+            if cached is not None and cached.signature == signature:
+                return cached
+            runtime = _build_session_runtime(session, signature)
+            with session.lock:
+                if session.closed:
+                    changed = True
+                    closed = True
+                else:
+                    closed = False
+                    changed = _session_runtime_signature(session) != signature
+            if closed:
+                _dispose_runtime(runtime)
+                raise InterruptedError("Synthesis cancelled")
+            if changed:
+                _dispose_runtime(runtime)
+                continue
+            old = session.runtime
+            session.runtime = runtime
+            _dispose_runtime(old)
+            return runtime
+
+
+def _prepare_sentence_text(
+    text: str, runtime: _SessionRuntime, cancel_event: threading.Event
+) -> str:
+    if cancel_event.is_set():
+        raise InterruptedError("Synthesis cancelled")
+    source_text = text
+    if runtime.provider == "kokoro":
+        try:
+            from abogen.domain.normalization.kokoro_text_normalization import normalize_for_pipeline
+
+            source_text = normalize_for_pipeline(source_text)
+        except Exception:
+            source_text = text
+    return source_text
+
+
+def _call_payload(runtime: _SessionRuntime, text: str) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "text": text,
+        "voice": runtime.voice_choice,
+        "speed": runtime.speed,
+        "split_pattern": runtime.split_pattern,
+    }
+    if runtime.provider == "supertonic":
+        payload["total_steps"] = runtime.steps
+    return payload
+
+
+def _run_pipeline_calls(
+    pipeline: Any,
+    calls: List[Dict[str, Any]],
+    *,
+    batch: bool,
+    cancel_event: threading.Event,
+) -> Dict[int, List[Any]]:
+    grouped: Dict[int, List[Any]] = {}
+    if batch and len(calls) > 1 and hasattr(pipeline, "stream_batch"):
+        def _call_stream():
+            for payload in calls:
                 if cancel_event.is_set():
                     raise InterruptedError("Synthesis cancelled")
-                if engine is None:
-                    raise RuntimeError(
-                        f"{provider} could not be loaded for the reader right now."
-                    )
-                pipeline = Pipeline(engine)
-                segments = list(
-                    pipeline(
-                        source_text,
-                        voice=voice_spec,
-                        speed=speed,
-                        split_pattern=split_pattern,
-                    )
+                yield dict(payload)
+
+        for index, seg in pipeline.stream_batch(_call_stream()):
+            if cancel_event.is_set():
+                raise InterruptedError("Synthesis cancelled")
+            grouped.setdefault(int(index), []).append(seg)
+        return grouped
+    for index, payload in enumerate(calls):
+        if cancel_event.is_set():
+            raise InterruptedError("Synthesis cancelled")
+        call = dict(payload)
+        text = call.pop("text")
+        grouped[index] = list(pipeline(text, **call))
+        if cancel_event.is_set():
+            raise InterruptedError("Synthesis cancelled")
+    return grouped
+
+
+def _execute_runtime_calls(
+    runtime: _SessionRuntime,
+    calls: List[Dict[str, Any]],
+    session: EphemeralSession,
+    cancel_event: threading.Event,
+    *,
+    batch: bool,
+) -> Dict[int, List[Any]]:
+    if runtime.kind == "resident" and runtime.selection is not None:
+        from abogen.application.engines.residency import get_residency_manager
+        from abogen.tts_plugin.utils import Pipeline
+
+        selection = runtime.selection
+        with get_residency_manager().acquire(
+            runtime.provider,
+            selection.variant.id,
+            selection.path,
+            selection.capability,
+            runtime.device,
+            priority="reader",
+            language=runtime.lang_value,
+            timeout=30.0,
+            cancel_event=cancel_event,
+        ) as engine:
+            if cancel_event.is_set():
+                raise InterruptedError("Synthesis cancelled")
+            if engine is None:
+                raise RuntimeError(
+                    f"{runtime.provider} could not be loaded for the reader right now."
                 )
-        else:
-            from abogen.tts_plugin.utils import create_pipeline
+            pipeline = Pipeline(engine)
+            try:
+                return _run_pipeline_calls(
+                    pipeline, calls, batch=batch, cancel_event=cancel_event
+                )
+            finally:
+                dispose = getattr(pipeline, "dispose", None)
+                if callable(dispose):
+                    try:
+                        dispose()
+                    except Exception:
+                        pass
+    return _run_pipeline_calls(
+        runtime.pipeline, calls, batch=batch, cancel_event=cancel_event
+    )
 
-            pipeline = create_pipeline(
-                provider,
-                language=lang,
-                device=device,
-                model=tts_model or None,
-            )
-            segments = pipeline(
-                source_text,
-                voice=voice_spec,
-                speed=speed,
-                split_pattern=split_pattern,
-            )
 
+def _segments_to_result(
+    segments: List[Any], provider: str, cancel_event: threading.Event
+) -> Tuple[bytes, float, Optional[List[Dict[str, Any]]]]:
     audio_parts: List[np.ndarray] = []
     words_out: List[Dict[str, Any]] = []
     sample_rate = 44100 if provider == "supertonic" else 24000
@@ -356,6 +570,99 @@ def _synthesize_sentence_default(
     return wav_bytes, duration, (words_out or None)
 
 
+def _synthesize_single_runtime(
+    runtime: _SessionRuntime,
+    sentence: EphemeralSentence,
+    session: EphemeralSession,
+    cancel_event: threading.Event,
+) -> Tuple[bytes, float, Optional[List[Dict[str, Any]]]]:
+    source_text = _prepare_sentence_text(sentence.text, runtime, cancel_event)
+    grouped = _execute_runtime_calls(
+        runtime,
+        [_call_payload(runtime, source_text)],
+        session,
+        cancel_event,
+        batch=False,
+    )
+    return _segments_to_result(
+        grouped.get(0, []), runtime.provider, cancel_event
+    )
+
+
+def _synthesize_sentences_default(
+    sentences: List[EphemeralSentence],
+    session: EphemeralSession,
+    cancel_event: threading.Event,
+) -> List[Any]:
+    """Synthesize a batch of sentences, returning one result/exception each."""
+    if cancel_event.is_set():
+        raise InterruptedError("Synthesis cancelled")
+    try:
+        runtime = _resolve_session_runtime(session)
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        return [exc for _ in sentences]
+
+    if len(sentences) > 1:
+        try:
+            calls = [
+                _call_payload(
+                    runtime, _prepare_sentence_text(sent.text, runtime, cancel_event)
+                )
+                for sent in sentences
+            ]
+            grouped = _execute_runtime_calls(
+                runtime, calls, session, cancel_event, batch=True
+            )
+            outcomes: List[Any] = []
+            for index in range(len(sentences)):
+                try:
+                    outcomes.append(
+                        _segments_to_result(
+                            grouped.get(index, []), runtime.provider, cancel_event
+                        )
+                    )
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    outcomes.append(exc)
+            return outcomes
+        except InterruptedError:
+            raise
+        except Exception:
+            # One bad sentence or an engine without working batching falls
+            # back to per-sentence synthesis so other sentences still play.
+            pass
+
+    outcomes = []
+    for sentence in sentences:
+        if cancel_event.is_set():
+            raise InterruptedError("Synthesis cancelled")
+        try:
+            outcomes.append(
+                _synthesize_single_runtime(runtime, sentence, session, cancel_event)
+            )
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            outcomes.append(exc)
+    return outcomes
+
+
+def _synthesize_sentence_default(
+    sentence: EphemeralSentence,
+    session: EphemeralSession,
+    cancel_event: threading.Event,
+) -> Tuple[bytes, float, Optional[List[Dict[str, Any]]]]:
+    if cancel_event.is_set():
+        raise InterruptedError("Synthesis cancelled")
+    outcome = _synthesize_sentences_default([sentence], session, cancel_event)[0]
+    if isinstance(outcome, BaseException):
+        raise outcome
+    return outcome
+
+
 SynthesizerFn = Callable[
     [EphemeralSentence, EphemeralSession, threading.Event],
     Tuple[bytes, float, Optional[List[Dict[str, Any]]]],
@@ -371,13 +678,63 @@ class EphemeralReaderManager:
         *,
         synthesizer: Optional[SynthesizerFn] = None,
         lookahead: int = LOOKAHEAD_SENTENCES,
+        idle_ttl_seconds: Optional[float] = None,
+        max_sessions: Optional[int] = None,
+        max_total_chars: Optional[int] = None,
+        clock: Optional[Callable[[], float]] = None,
     ) -> None:
         self._bus = event_bus
         self._synthesizer = synthesizer or _synthesize_sentence_default
         self._lookahead = max(1, int(lookahead))
+        self._idle_ttl_seconds = float(
+            SESSION_IDLE_TTL_SECONDS
+            if idle_ttl_seconds is None
+            else idle_ttl_seconds
+        )
+        self._max_sessions = int(
+            MAX_ACTIVE_SESSIONS if max_sessions is None else max_sessions
+        )
+        self._max_total_chars = int(
+            MAX_TOTAL_TEXT_CHARS if max_total_chars is None else max_total_chars
+        )
+        self._clock = clock or time.monotonic
         self._sessions: Dict[str, EphemeralSession] = {}
         self._workers: Dict[str, threading.Thread] = {}
         self._lock = threading.RLock()
+
+    def _touch_locked(self, session: EphemeralSession) -> None:
+        session.last_activity_at = self._clock()
+
+    def _expired_session_ids(self, now: Optional[float] = None) -> List[str]:
+        current = self._clock() if now is None else float(now)
+        ttl = self._idle_ttl_seconds
+        if ttl is None or ttl < 0:
+            return []
+        with self._lock:
+            return [
+                sid
+                for sid, session in self._sessions.items()
+                if current - float(session.last_activity_at or 0.0) >= ttl
+            ]
+
+    def cleanup_expired(self, now: Optional[float] = None) -> int:
+        """Close sessions idle longer than the configured TTL."""
+        expired = self._expired_session_ids(now)
+        closed = 0
+        for sid in expired:
+            if self.close_session(sid):
+                closed += 1
+        return closed
+
+    def active_text_chars(self) -> int:
+        self.cleanup_expired()
+        with self._lock:
+            return sum(max(0, int(s.total_chars or 0)) for s in self._sessions.values())
+
+    def session_count(self) -> int:
+        self.cleanup_expired()
+        with self._lock:
+            return len(self._sessions)
 
     def create_session(
         self,
@@ -394,6 +751,13 @@ class EphemeralReaderManager:
         auto_start: bool = True,
         use_gpu: bool = True,
     ) -> EphemeralSession:
+        self.cleanup_expired()
+        total_chars = sum(len(str(raw_ch.get("text") or "")) for raw_ch in chapters)
+        if self._max_total_chars >= 0 and total_chars > self._max_total_chars:
+            raise ListenOnlyLimitError(
+                "Listen Only text is too long for an in-memory session.",
+                status_code=413,
+            )
         session_id = uuid.uuid4().hex
         norm_chapters: List[Dict[str, Any]] = []
         sentences: List[EphemeralSentence] = []
@@ -437,16 +801,39 @@ class EphemeralReaderManager:
             cursor_index=0,
             paused=not auto_start,
             use_gpu=bool(use_gpu),
+            total_chars=total_chars,
+            last_activity_at=self._clock(),
         )
         with self._lock:
+            self.cleanup_expired()
+            if self._max_sessions >= 0 and len(self._sessions) >= self._max_sessions:
+                raise ListenOnlyLimitError(
+                    "Too many active Listen Only sessions. Close a session and try again.",
+                    status_code=429,
+                )
+            if self._max_total_chars >= 0:
+                current_chars = sum(
+                    max(0, int(s.total_chars or 0))
+                    for s in self._sessions.values()
+                )
+                if current_chars + total_chars > self._max_total_chars:
+                    raise ListenOnlyLimitError(
+                        "Listen Only text is too long for active in-memory sessions.",
+                        status_code=413,
+                    )
             self._sessions[session_id] = session
+            self._touch_locked(session)
         if auto_start and sentences:
             self._schedule_lookahead(session)
         return session
 
     def get_session(self, session_id: str) -> Optional[EphemeralSession]:
+        self.cleanup_expired()
         with self._lock:
-            return self._sessions.get(session_id)
+            session = self._sessions.get(session_id)
+            if session is not None:
+                self._touch_locked(session)
+            return session
 
     def _window_range(self, session: EphemeralSession) -> range:
         total = len(session.sentences)
@@ -604,7 +991,7 @@ class EphemeralReaderManager:
     def close_session(self, session_id: str) -> bool:
         with self._lock:
             session = self._sessions.pop(session_id, None)
-            self._workers.pop(session_id, None)
+            worker = self._workers.pop(session_id, None)
         if session is None:
             return False
         with session.lock:
@@ -614,6 +1001,8 @@ class EphemeralReaderManager:
             for sent in session.sentences:
                 sent.audio_bytes = None
                 sent.words = None
+        if worker is None or not worker.is_alive():
+            _dispose_session_runtime(session)
         return True
 
     def close_all(self) -> None:
@@ -622,6 +1011,157 @@ class EphemeralReaderManager:
         for sid in ids:
             self.close_session(sid)
 
+    def _is_stale(self, session: EphemeralSession, epoch: int, cancel_event: threading.Event) -> bool:
+        return (
+            session.closed
+            or session.paused
+            or session.generation_epoch != epoch
+            or cancel_event.is_set()
+        )
+
+    def _reset_generating_locked(
+        self, session: EphemeralSession, sentences: List[EphemeralSentence]
+    ) -> None:
+        for sent in sentences:
+            if sent.status == "generating":
+                sent.status = "pending"
+                sent.audio_bytes = None
+                sent.error = None
+                self._emit_sentence_state(session.session_id, sent)
+
+    def _run_default_lookahead(
+        self,
+        session: EphemeralSession,
+        epoch: int,
+        cancel_event: threading.Event,
+    ) -> None:
+        while True:
+            with session.lock:
+                if self._is_stale(session, epoch, cancel_event):
+                    return
+                window = list(self._window_range(session))
+                pending = [
+                    session.sentences[idx]
+                    for idx in window
+                    if session.sentences[idx].status == "pending"
+                ]
+                if not pending:
+                    return
+                for sent in pending:
+                    sent.status = "generating"
+                    sent.error = None
+                    self._emit_sentence_state(session.session_id, sent)
+
+            try:
+                outcomes = _synthesize_sentences_default(pending, session, cancel_event)
+            except InterruptedError:
+                with session.lock:
+                    self._reset_generating_locked(session, pending)
+                return
+            except Exception as exc:  # pragma: no cover - defensive
+                outcomes = [exc for _ in pending]
+
+            stop = False
+            with session.lock:
+                for sent, outcome in zip(pending, outcomes):
+                    if self._is_stale(session, epoch, cancel_event):
+                        stop = True
+                        break
+                    if isinstance(outcome, BaseException):
+                        if isinstance(outcome, InterruptedError):
+                            sent.status = "pending"
+                            sent.audio_bytes = None
+                            self._emit_sentence_state(session.session_id, sent)
+                            stop = True
+                            break
+                        _logger.warning(
+                            "[listen-only %s] sentence %d synthesis failed: %s",
+                            session.session_id,
+                            sent.id,
+                            outcome,
+                        )
+                        sent.status = "error"
+                        sent.error = str(outcome)
+                        sent.audio_bytes = None
+                        self._emit_sentence_state(session.session_id, sent)
+                        continue
+                    wav_bytes, duration, words = outcome
+                    sent.audio_bytes = wav_bytes
+                    sent.duration = duration
+                    sent.words = words
+                    sent.status = "ready"
+                    sent.error = None
+                    self._emit_sentence_state(session.session_id, sent)
+                if stop:
+                    self._reset_generating_locked(session, pending)
+            if stop:
+                return
+
+    def _run_custom_lookahead(
+        self,
+        session: EphemeralSession,
+        epoch: int,
+        cancel_event: threading.Event,
+    ) -> None:
+        while True:
+            with session.lock:
+                if self._is_stale(session, epoch, cancel_event):
+                    return
+                window = list(self._window_range(session))
+                next_sent = next(
+                    (
+                        session.sentences[idx]
+                        for idx in window
+                        if session.sentences[idx].status == "pending"
+                    ),
+                    None,
+                )
+                if next_sent is None:
+                    return
+                next_sent.status = "generating"
+                next_sent.error = None
+                self._emit_sentence_state(session.session_id, next_sent)
+
+            try:
+                wav_bytes, duration, words = self._synthesizer(
+                    next_sent, session, cancel_event
+                )
+            except InterruptedError:
+                with session.lock:
+                    if next_sent.status == "generating":
+                        next_sent.status = "pending"
+                        self._emit_sentence_state(session.session_id, next_sent)
+                return
+            except Exception as exc:
+                _logger.warning(
+                    "[listen-only %s] sentence %d synthesis failed: %s",
+                    session.session_id,
+                    next_sent.id,
+                    exc,
+                )
+                with session.lock:
+                    if self._is_stale(session, epoch, cancel_event):
+                        next_sent.status = "pending"
+                        self._emit_sentence_state(session.session_id, next_sent)
+                        return
+                    next_sent.status = "error"
+                    next_sent.error = str(exc)
+                    self._emit_sentence_state(session.session_id, next_sent)
+                continue
+
+            with session.lock:
+                if self._is_stale(session, epoch, cancel_event):
+                    next_sent.status = "pending"
+                    next_sent.audio_bytes = None
+                    self._emit_sentence_state(session.session_id, next_sent)
+                    return
+                next_sent.audio_bytes = wav_bytes
+                next_sent.duration = duration
+                next_sent.words = words
+                next_sent.status = "ready"
+                next_sent.error = None
+                self._emit_sentence_state(session.session_id, next_sent)
+
     def _schedule_lookahead(self, session: EphemeralSession) -> None:
         with session.lock:
             if session.closed or session.paused:
@@ -629,67 +1169,26 @@ class EphemeralReaderManager:
             epoch = session.generation_epoch
             cancel_event = session.cancel_event
 
+        with self._lock:
+            previous = self._workers.get(session.session_id)
+            if previous is not None and previous.ident == threading.get_ident():
+                previous = None
+
         def _worker() -> None:
-            while True:
+            # Cancel plus join the superseded worker before synthesizing so
+            # old and new lookahead windows never duplicate work.
+            if previous is not None and previous.is_alive():
+                previous.join()
+            try:
+                if self._synthesizer is _synthesize_sentence_default:
+                    self._run_default_lookahead(session, epoch, cancel_event)
+                else:
+                    self._run_custom_lookahead(session, epoch, cancel_event)
+            finally:
                 with session.lock:
-                    if (
-                        session.closed
-                        or session.paused
-                        or session.generation_epoch != epoch
-                        or cancel_event.is_set()
-                    ):
-                        return
-                    window = list(self._window_range(session))
-                    next_sent = next(
-                        (
-                            session.sentences[idx]
-                            for idx in window
-                            if session.sentences[idx].status == "pending"
-                        ),
-                        None,
-                    )
-                    if next_sent is None:
-                        return
-                    next_sent.status = "generating"
-                    next_sent.error = None
-                    self._emit_sentence_state(session.session_id, next_sent)
-
-                try:
-                    wav_bytes, duration, words = self._synthesizer(next_sent, session, cancel_event)
-                except InterruptedError:
-                    with session.lock:
-                        if next_sent.status == "generating":
-                            next_sent.status = "pending"
-                            self._emit_sentence_state(session.session_id, next_sent)
-                    return
-                except Exception as exc:
-                    _logger.warning(
-                        "[listen-only %s] sentence %d synthesis failed: %s",
-                        session.session_id,
-                        next_sent.id,
-                        exc,
-                    )
-                    with session.lock:
-                        if session.closed or session.generation_epoch != epoch or cancel_event.is_set():
-                            next_sent.status = "pending"
-                            self._emit_sentence_state(session.session_id, next_sent)
-                            return
-                        next_sent.status = "error"
-                        next_sent.error = str(exc)
-                        self._emit_sentence_state(session.session_id, next_sent)
-                    continue
-
-                with session.lock:
-                    if session.closed or session.generation_epoch != epoch or cancel_event.is_set():
-                        next_sent.status = "pending"
-                        next_sent.audio_bytes = None
-                        self._emit_sentence_state(session.session_id, next_sent)
-                        return
-                    next_sent.audio_bytes = wav_bytes
-                    next_sent.duration = duration
-                    next_sent.words = words
-                    next_sent.status = "ready"
-                    self._emit_sentence_state(session.session_id, next_sent)
+                    closed = session.closed
+                if closed:
+                    _dispose_session_runtime(session)
 
         thread = threading.Thread(
             target=_worker,
@@ -706,5 +1205,9 @@ __all__ = [
     "EphemeralSentence",
     "EphemeralSession",
     "LOOKAHEAD_SENTENCES",
+    "ListenOnlyLimitError",
+    "MAX_ACTIVE_SESSIONS",
+    "MAX_TOTAL_TEXT_CHARS",
+    "SESSION_IDLE_TTL_SECONDS",
     "split_chapter_into_sentences",
 ]

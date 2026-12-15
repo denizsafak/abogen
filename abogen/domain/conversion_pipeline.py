@@ -88,7 +88,7 @@ def spacy_pre_tts_segmentation(
         return [text], default_split
 
     # Non-English: run spaCy pre-TTS segmentation
-    from abogen.spacy_utils import segment_sentences
+    from abogen.domain.normalization.spacy_utils import segment_sentences
 
     _log("Using spaCy for sentence segmentation (pre-TTS)...")
     spacy_sentences = segment_sentences(text, lang_code, log_callback=log_callback)

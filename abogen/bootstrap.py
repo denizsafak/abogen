@@ -81,7 +81,7 @@ def _configure_huggingface_env() -> None:
     # Install the local-first download wrapper for every entry point. Import
     # after the environment above is set so huggingface_hub sees the app cache.
     try:
-        from abogen import hf_tracker  # noqa: F401
+        from abogen.infrastructure import huggingface  # noqa: F401
     except Exception:
         pass
 

@@ -14,7 +14,7 @@ from typing import Any, Optional
 #: Seeds are limited to 32 bits because several engines and NumPy accept only
 #: non-negative 32-bit values. The same saved seed therefore gives the same
 #: audio on every engine.
-_SEED_MASK = 0xFFFFFFFF
+SEED_MASK = 0xFFFFFFFF
 
 _OOM_MARKERS = (
     "out of memory",
@@ -52,11 +52,12 @@ _KERNEL_MARKERS = (
 )
 
 
-def _normalize_seed(seed: Optional[int]) -> Optional[int]:
+def normalize_seed(seed: Optional[int]) -> Optional[int]:
+    """Normalize a requested seed to a 32-bit unsigned integer, or None."""
     if seed is None:
         return None
     try:
-        return int(seed) & _SEED_MASK
+        return int(seed) & SEED_MASK
     except (TypeError, ValueError):
         return None
 
@@ -85,7 +86,7 @@ def apply_seed(seed: Optional[int], device: str = "cpu") -> Optional[Any]:
     generator can be passed to sampling calls; ``None`` means no seed was
     requested or torch is not installed.
     """
-    value = _normalize_seed(seed)
+    value = normalize_seed(seed)
     if value is None:
         return None
 
@@ -182,4 +183,10 @@ def is_kernel_error(exc: BaseException) -> bool:
     return any(marker in text for marker in _KERNEL_MARKERS)
 
 
-__all__ = ["apply_seed", "is_kernel_error", "is_oom_error"]
+__all__ = [
+    "SEED_MASK",
+    "apply_seed",
+    "is_kernel_error",
+    "is_oom_error",
+    "normalize_seed",
+]

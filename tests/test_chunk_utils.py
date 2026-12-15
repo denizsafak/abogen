@@ -102,22 +102,45 @@ class TestRecordOverrideUsage:
     def test_records_usage(self):
         from abogen.domain.chunk_utils import record_override_usage
 
+        calls = []
         job = SimpleNamespace(language="en", add_log=lambda *a, **kw: None)
-        with patch("abogen.domain.chunk_utils.increment_usage") as mock_inc:
-            record_override_usage(job, {"hello": 2}, {"hello": "hi"})
-            mock_inc.assert_called_once_with(language="en", token="hi", amount=2)
+        record_override_usage(
+            job,
+            {"hello": 2},
+            {"hello": "hi"},
+            increment_usage=lambda **kw: calls.append(kw),
+        )
+        assert calls == [{"language": "en", "token": "hi", "amount": 2}]
 
     def test_fallback_token_from_normalized(self):
         from abogen.domain.chunk_utils import record_override_usage
 
+        calls = []
         job = SimpleNamespace(language="ja", add_log=lambda *a, **kw: None)
-        with patch("abogen.domain.chunk_utils.increment_usage") as mock_inc:
-            record_override_usage(job, {"test": 1}, {})
-            mock_inc.assert_called_once_with(language="ja", token="test", amount=1)
+        record_override_usage(
+            job,
+            {"test": 1},
+            {},
+            increment_usage=lambda **kw: calls.append(kw),
+        )
+        assert calls == [{"language": "ja", "token": "test", "amount": 1}]
 
     def test_handles_exception_gracefully(self):
         from abogen.domain.chunk_utils import record_override_usage
 
-        job = SimpleNamespace(language="en", add_log=lambda *a, **kw: None)
-        with patch("abogen.domain.chunk_utils.increment_usage", side_effect=RuntimeError("db error")):
-            record_override_usage(job, {"hello": 1}, {"hello": "hi"})
+        logs = []
+
+        def _fail(**kwargs):
+            raise RuntimeError("db error")
+
+        job = SimpleNamespace(
+            language="en",
+            add_log=lambda message, **kw: logs.append((message, kw)),
+        )
+        record_override_usage(
+            job,
+            {"hello": 1},
+            {"hello": "hi"},
+            increment_usage=_fail,
+        )
+        assert logs and "Failed to record usage for override hi" in logs[0][0]

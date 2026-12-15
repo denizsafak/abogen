@@ -46,7 +46,6 @@ services:
       ABOGEN_SETTINGS_DIR: "/config"
       ABOGEN_UPLOAD_ROOT: /data/uploads
       ABOGEN_OUTPUT_DIR: "/data/outputs"
-      ABOGEN_OUTPUT_ROOT: "/data/outputs"
       ABOGEN_TEMP_DIR: "/data/cache"
       ABOGEN_HF_HOME: "/config/huggingface"
       HOME: "/tmp/abogen-home"

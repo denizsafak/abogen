@@ -5,7 +5,7 @@ import re
 import zipfile
 
 from abogen.epub3.exporter import build_epub3_package
-from abogen.text_extractor import ExtractedChapter, ExtractionResult
+from abogen.domain.text_extractor import ExtractedChapter, ExtractionResult
 
 
 def _make_sample_extraction() -> ExtractionResult:

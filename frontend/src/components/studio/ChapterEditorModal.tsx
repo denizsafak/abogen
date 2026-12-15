@@ -13,6 +13,7 @@ import { api, type ChapterEntry } from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
 import { selectionOnClick } from "../../lib/listSelection";
 import {
+  Alert,
   Button,
   Checkbox,
   Input,
@@ -24,6 +25,7 @@ import {
   Textarea,
   UnderlineTabs,
   cn,
+  useDialog,
 } from "../ui";
 import {
   bulkToggleChapters,
@@ -123,6 +125,11 @@ export function ChapterEditorModal({
     null,
   );
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const { confirm } = useDialog();
   /** Screen-reader announcements for selection and reorder outcomes. */
   const [announcement, setAnnouncement] = useState("");
   /** Drop indicator position while dragging: top offset inside the list. */
@@ -150,6 +157,9 @@ export function ChapterEditorModal({
     setSearch("");
     setTextViewMode("source");
     setProcessedEntry(null);
+    setSaveError(null);
+    setPreviewError(null);
+    setPreviewLoading(false);
     setAnnouncement("");
     setDropLineTop(null);
     setDraggedBlock([]);
@@ -172,10 +182,14 @@ export function ChapterEditorModal({
     if (!open || textViewMode !== "processed" || !activeChapter) return;
     const cached = processedCacheRef.current.get(previewCacheKey);
     if (cached !== undefined) {
+      setPreviewError(null);
+      setPreviewLoading(false);
       setProcessedEntry({ key: previewCacheKey, text: cached });
       return;
     }
     let cancelled = false;
+    setPreviewError(null);
+    setPreviewLoading(true);
     api
       .previewProcessedChapters(draftId, {
         chapter_index: focusIdx,
@@ -186,16 +200,28 @@ export function ChapterEditorModal({
         const cleaned = res.chapters[0]?.processed_text ?? activeChapter.text;
         processedCacheRef.current.set(previewCacheKey, cleaned);
         setProcessedEntry({ key: previewCacheKey, text: cleaned });
+        setPreviewError(null);
+        setPreviewLoading(false);
       })
       .catch(() => {
-        if (!cancelled) {
-          setProcessedEntry({ key: previewCacheKey, text: activeChapter.text });
-        }
+        if (cancelled) return;
+        setPreviewError(
+          "Could not load the cleaned spoken preview. Showing the original chapter text.",
+        );
+        setPreviewLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [open, textViewMode, draftId, activeChapter, focusIdx, previewCacheKey]);
+  }, [
+    open,
+    textViewMode,
+    draftId,
+    activeChapter,
+    focusIdx,
+    previewCacheKey,
+    previewRetry,
+  ]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -211,14 +237,41 @@ export function ChapterEditorModal({
   const totalEstimatedSec = estimateDurationSeconds(totalSelectedChars, speed);
   const selectedCount = selectedSet.length;
 
+  const isDirty = useMemo(
+    () => JSON.stringify(chapters) !== JSON.stringify(initialChapters),
+    [chapters, initialChapters],
+  );
+
   const handleConfirm = async () => {
+    if (saving) return;
     setSaving(true);
+    setSaveError(null);
     try {
       await onConfirm(chapters);
       onClose();
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : "Could not save chapter changes.",
+      );
     } finally {
       setSaving(false);
     }
+  };
+
+  const requestClose = async () => {
+    if (saving) return;
+    if (isDirty) {
+      const discard = await confirm({
+        title: "Discard chapter changes?",
+        description:
+          "Your changes to chapter titles, text, order, or selection will be lost.",
+        confirmLabel: "Discard changes",
+        cancelLabel: "Keep editing",
+        destructive: true,
+      });
+      if (!discard) return;
+    }
+    onClose();
   };
 
   const announce = (message: string) => setAnnouncement(message);
@@ -600,7 +653,7 @@ export function ChapterEditorModal({
   const footerNode = (
     <ModalFooter
       start={
-        <div className="text-xs text-[var(--c-ink-2)]">
+        <div className="text-xs tabular-nums text-[var(--c-ink-2)]">
           <span className="font-semibold text-[var(--c-ink)]">
             {enabledCount} of {chapters.length}
           </span>{" "}
@@ -608,12 +661,19 @@ export function ChapterEditorModal({
         </div>
       }
     >
-      <Button variant="ghost" onClick={onClose}>
+      <Button
+        variant="ghost"
+        disabled={saving}
+        className="min-h-11 sm:min-h-0"
+        onClick={() => void requestClose()}
+      >
         Cancel
       </Button>
       <Button
         variant="accent"
         disabled={saving || enabledCount === 0}
+        aria-busy={saving || undefined}
+        className="min-h-11 sm:min-h-0"
         onClick={() => void handleConfirm()}
       >
         <Check className="h-4 w-4" />
@@ -635,12 +695,17 @@ export function ChapterEditorModal({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => void requestClose()}
       title={STRINGS.studio.chapterModalTitle}
       subtitle={STRINGS.studio.chapterModalSubtitle}
       maxWidth="max-w-5xl"
       footer={footerNode}
     >
+      {saveError && (
+        <Alert tone="danger" title="Could not save chapters" className="mb-4">
+          {saveError}
+        </Alert>
+      )}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left Pane: Chapter Checklist, Filter, Reorder */}
         <div className="lg:col-span-5 flex flex-col gap-3">
@@ -682,15 +747,23 @@ export function ChapterEditorModal({
 
           <div
             ref={listRef}
-            role="listbox"
-            aria-multiselectable="true"
-            aria-label="Chapters. Checked means included in the audiobook. Highlighted means selected for bulk actions. Drag the handle or press Alt+Arrow keys to reorder. Double-click a chapter to check or uncheck it."
-            onKeyDown={handleListKeyDown}
             className="relative space-y-0.5 px-2 py-2 lg:max-h-[430px] lg:overflow-y-auto"
           >
+            <div
+              role="grid"
+              aria-multiselectable="true"
+              aria-label="Chapters. Checked means included in the audiobook. Highlighted means selected for bulk actions. Drag the handle or press Alt+Arrow keys to reorder. Double-click a chapter to check or uncheck it."
+              onKeyDown={handleListKeyDown}
+              className="space-y-0.5"
+            >
             {filteredRows.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[var(--c-ink-3)]">
-                No chapters match your search.
+              <div role="row">
+                <div
+                  role="gridcell"
+                  className="py-10 text-center text-xs text-[var(--c-ink-3)]"
+                >
+                  No chapters match your search.
+                </div>
               </div>
             ) : (
               filteredRows.map(({ ch, idx }) => {
@@ -709,7 +782,7 @@ export function ChapterEditorModal({
                     onDoubleClick={(e) => handleRowDoubleClick(e, idx)}
                     data-chapter-index={idx}
                     data-selection-anchor={idx}
-                    role="option"
+                    role="row"
                     aria-selected={isSelectedRow}
                     aria-current={isFocusRow || undefined}
                     aria-label={`${ch.title || `Chapter ${idx + 1}`}${isFocusRow ? ", editing" : ""}${ch.enabled ? ", included" : ", not included"}`}
@@ -719,64 +792,69 @@ export function ChapterEditorModal({
                       !ch.enabled && "opacity-50",
                     )}
                   >
-                    <button
-                      type="button"
-                      data-chapter-grip=""
-                      tabIndex={-1}
-                      onPointerDown={(e) => handleGripPointerDown(e, idx)}
-                      onPointerMove={handleGripPointerMove}
-                      onPointerUp={handleGripPointerUp}
-                      onPointerCancel={handleGripPointerCancel}
-                      onClick={(e) => e.stopPropagation()}
-                      title="Drag to reorder"
-                      aria-label={`Drag to reorder ${ch.title || `Chapter ${idx + 1}`}`}
-                      className="flex h-8 w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] active:cursor-grabbing ds-focus"
-                    >
-                      <GripVertical className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                    <Checkbox
-                      checked={ch.enabled}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) =>
-                        setChapters((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, enabled: e.target.checked } : item,
-                          ),
-                        )
-                      }
-                      aria-label={`Include ${ch.title}`}
-                    />
-                    {/* Real button so the chapter is selectable by keyboard too. */}
-                    <button
-                      type="button"
-                      data-chapter-focus={idx}
-                      tabIndex={idx === rovingIdx ? 0 : -1}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRowClick(e, idx);
-                      }}
-                      aria-pressed={isSelectedRow}
-                      className="min-w-0 flex-1 text-left cursor-pointer ds-focus"
-                    >
-                      <span
-                        className={cn(
-                          "block truncate text-xs text-[var(--c-ink)]",
-                          isFocusRow && "font-semibold",
-                        )}
+                    <div role="gridcell" className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-chapter-grip=""
+                        tabIndex={-1}
+                        onPointerDown={(e) => handleGripPointerDown(e, idx)}
+                        onPointerMove={handleGripPointerMove}
+                        onPointerUp={handleGripPointerUp}
+                        onPointerCancel={handleGripPointerCancel}
+                        onClick={(e) => e.stopPropagation()}
+                        title="Drag to reorder"
+                        aria-label={`Drag to reorder ${ch.title || `Chapter ${idx + 1}`}`}
+                        className="flex h-11 w-11 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] active:cursor-grabbing ds-focus sm:h-8 sm:w-6"
                       >
-                        {ch.title || `Chapter ${idx + 1}`}
-                      </span>
-                      <span className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
-                        <span>{words.toLocaleString()} words</span>
-                        <span>~{dur}</span>
-                        {ch.enabled ? (
-                          <span className="font-medium text-[var(--c-ink-2)]">Included</span>
-                        ) : (
-                          <span>Not included</span>
-                        )}
-                      </span>
-                    </button>
+                        <GripVertical className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <Checkbox
+                        checked={ch.enabled}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          setChapters((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, enabled: e.target.checked } : item,
+                            ),
+                          )
+                        }
+                        aria-label={`Include ${ch.title}`}
+                      />
+                    </div>
+                    <div role="gridcell" className="min-w-0 flex-1">
+                      {/* Real button so the chapter is selectable by keyboard too. */}
+                      <button
+                        type="button"
+                        data-chapter-focus={idx}
+                        tabIndex={idx === rovingIdx ? 0 : -1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRowClick(e, idx);
+                        }}
+                        aria-pressed={isSelectedRow}
+                        className="min-h-11 w-full min-w-0 text-left cursor-pointer rounded-sm ds-focus"
+                      >
+                        <span
+                          className={cn(
+                            "block truncate text-xs text-[var(--c-ink)]",
+                            isFocusRow && "font-semibold",
+                          )}
+                        >
+                          {ch.title || `Chapter ${idx + 1}`}
+                        </span>
+                        <span className="mt-0.5 flex items-center gap-2 text-[11px] tabular-nums text-[var(--c-ink-3)]">
+                          <span>{words.toLocaleString()} words</span>
+                          <span>~{dur}</span>
+                          {ch.enabled ? (
+                            <span className="font-medium text-[var(--c-ink-2)]">Included</span>
+                          ) : (
+                            <span>Not included</span>
+                          )}
+                        </span>
+                      </button>
+                    </div>
                     <div
+                      role="gridcell"
                       className="flex items-center gap-0.5"
                       onClick={(e) => e.stopPropagation()}
                     >
@@ -786,9 +864,9 @@ export function ChapterEditorModal({
                         onClick={() => moveChapter(idx, -1)}
                         title="Move chapter up"
                         aria-label={`Move ${ch.title} up`}
-                        className="flex h-6 w-6 items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer ds-focus"
+                        className="flex h-11 w-11 items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer ds-focus sm:h-7 sm:w-7"
                       >
-                        <ArrowUp className="h-3 w-3" />
+                        <ArrowUp className="h-3 w-3" aria-hidden="true" />
                       </button>
                       <button
                         type="button"
@@ -796,15 +874,16 @@ export function ChapterEditorModal({
                         onClick={() => moveChapter(idx, 1)}
                         title="Move chapter down"
                         aria-label={`Move ${ch.title} down`}
-                        className="flex h-6 w-6 items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer ds-focus"
+                        className="flex h-11 w-11 items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] disabled:opacity-30 cursor-pointer ds-focus sm:h-7 sm:w-7"
                       >
-                        <ArrowDown className="h-3 w-3" />
+                        <ArrowDown className="h-3 w-3" aria-hidden="true" />
                       </button>
                     </div>
                   </ListRow>
                 );
               })
             )}
+            </div>
             {dropLineTop !== null && (
               <div
                 className="pointer-events-none absolute inset-x-2 h-0.5 rounded-full bg-[var(--c-accent)]"
@@ -899,7 +978,7 @@ export function ChapterEditorModal({
                   ]}
                 />
 
-                <div className="flex items-center gap-2 pb-2 text-[11px] text-[var(--c-ink-3)]">
+                <div className="flex items-center gap-2 pb-2 text-[11px] tabular-nums text-[var(--c-ink-3)]">
                   <span>{countWords(activeChapter.text).toLocaleString()} words</span>
                   <span>
                     ~
@@ -909,6 +988,27 @@ export function ChapterEditorModal({
                   </span>
                 </div>
               </div>
+
+              {textViewMode === "processed" && previewError && (
+                <Alert
+                  tone="warning"
+                  title="Spoken preview could not be updated"
+                  action={
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        processedCacheRef.current.delete(previewCacheKey);
+                        setPreviewRetry((count) => count + 1);
+                      }}
+                    >
+                      Try again
+                    </Button>
+                  }
+                >
+                  {previewError}
+                </Alert>
+              )}
 
               {/* Both boxes stay mounted and toggle visibility: switching
                   tabs never remounts anything, so there is no flash or
@@ -935,7 +1035,9 @@ export function ChapterEditorModal({
                 )}
               />
               <div
+                role="region"
                 aria-label="Spoken preview of chapter text"
+                aria-busy={previewLoading || undefined}
                 className={cn(
                   editorBoxClass,
                   "overflow-y-auto rounded-md border border-[var(--c-border)] p-3 whitespace-pre-wrap text-[var(--c-ink)]",

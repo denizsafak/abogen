@@ -41,22 +41,32 @@ export function ApiVoiceBadge({ className }: { className?: string }) {
 export function GenderIcon({
   gender,
   className,
+  decorative = false,
 }: {
   gender?: string | null;
   className?: string;
+  /** Hide the icon from assistive tech when adjacent text names it. */
+  decorative?: boolean;
 }) {
   const norm = (gender || "").trim().toLowerCase();
+  const a11y = (label: string) =>
+    decorative
+      ? { "aria-hidden": true as const }
+      : { role: "img" as const, "aria-label": label };
   if (norm === "female" || norm === "f") {
     return (
       <svg
         viewBox="0 0 16 16"
-        className={cn("h-3.5 w-3.5 shrink-0 text-rose-400", className)}
+        className={cn(
+          "h-3.5 w-3.5 shrink-0 text-[var(--c-cap-design)]",
+          className,
+        )}
         fill="none"
         stroke="currentColor"
         strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
-        aria-label="Female"
+        {...a11y("Female")}
       >
         <circle cx="8" cy="6" r="3.6" />
         <path d="M8 9.6v4.6M5.8 12.2h4.4" />
@@ -67,13 +77,16 @@ export function GenderIcon({
     return (
       <svg
         viewBox="0 0 16 16"
-        className={cn("h-3.5 w-3.5 shrink-0 text-sky-400", className)}
+        className={cn(
+          "h-3.5 w-3.5 shrink-0 text-[var(--c-api)]",
+          className,
+        )}
         fill="none"
         stroke="currentColor"
         strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
-        aria-label="Male"
+        {...a11y("Male")}
       >
         <circle cx="6.6" cy="9.4" r="3.6" />
         <path d="M9.3 6.7L13.5 2.5M10 2.5h3.5V6" />
@@ -81,16 +94,29 @@ export function GenderIcon({
     );
   }
   if (norm === "mixed") {
-    return <Sparkles className={cn("h-3.5 w-3.5 shrink-0 text-amber-400", className)} aria-label="Mixed" />;
+    return (
+      <Sparkles
+        className={cn(
+          "h-3.5 w-3.5 shrink-0 text-[var(--c-warning)]",
+          className,
+        )}
+        {...a11y("Mixed")}
+      />
+    );
   }
   return (
     <svg
       viewBox="0 0 16 16"
-      className={cn("h-3.5 w-3.5 shrink-0 text-teal-400", className)}
+      className={cn(
+        "h-3.5 w-3.5 shrink-0 text-[var(--c-ink-3)]",
+        className,
+      )}
       fill="none"
       stroke="currentColor"
       strokeWidth="1.6"
-      aria-label="Neutral"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      {...a11y("Neutral")}
     >
       <circle cx="8" cy="8" r="4" />
     </svg>
@@ -111,9 +137,9 @@ export function CustomMixLabel() {
       role="img"
       aria-label="Custom Mix"
       title="Custom Mix"
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-amber-400"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--c-warning)]"
     >
-      <GenderIcon gender="Mixed" className="h-3 w-3" />
+      <GenderIcon gender="Mixed" className="h-3 w-3" decorative />
       <span className="hidden sm:inline">Custom Mix</span>
     </span>
   );
@@ -172,20 +198,23 @@ function FlagFrame({
   children,
   className,
   label,
+  decorative = false,
 }: {
   children: ReactElement;
   className?: string;
   label: string;
+  decorative?: boolean;
 }) {
   return (
     <svg
       viewBox="0 0 18 12"
       className={cn(
-        "h-3 w-[18px] shrink-0 rounded-2xs border border-white/15 overflow-hidden",
+        "h-3 w-[18px] shrink-0 rounded-2xs border border-[var(--c-border-strong)] overflow-hidden",
         className
       )}
-      role="img"
-      aria-label={label}
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : label}
+      aria-hidden={decorative ? true : undefined}
     >
       {children}
     </svg>
@@ -199,18 +228,26 @@ export function LanguageFlagIcon({
   code,
   label,
   className,
+  decorative = false,
 }: {
   code?: string;
   label?: string;
   className?: string;
+  /** Hide the flag from assistive tech when adjacent text names the language. */
+  decorative?: boolean;
 }) {
   const key = getCountryKey(code, label);
+  const flagProps = { decorative, className };
 
   if (key === "na") {
     return (
       <Globe
-        className={cn("h-3.5 w-3.5 shrink-0 text-emerald-400", className)}
-        aria-label="Multilingual"
+        className={cn(
+          "h-3.5 w-3.5 shrink-0 text-[var(--c-ink-2)]",
+          className,
+        )}
+        aria-hidden={decorative ? true : undefined}
+        aria-label={decorative ? undefined : "Multilingual"}
       />
     );
   }
@@ -218,7 +255,7 @@ export function LanguageFlagIcon({
   switch (key) {
     case "us":
       return (
-        <FlagFrame label="United States" className={className}>
+        <FlagFrame label="United States" {...flagProps}>
           <>
             <rect width="18" height="12" fill="#b91c1c" />
             <rect y="2" width="18" height="1.5" fill="#f8fafc" />
@@ -231,7 +268,7 @@ export function LanguageFlagIcon({
       );
     case "gb":
       return (
-        <FlagFrame label="United Kingdom" className={className}>
+        <FlagFrame label="United Kingdom" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#1e3a8a" />
             <path d="M0 0L18 12M18 0L0 12" stroke="#f8fafc" strokeWidth="2" />
@@ -243,7 +280,7 @@ export function LanguageFlagIcon({
       );
     case "es":
       return (
-        <FlagFrame label="Spain" className={className}>
+        <FlagFrame label="Spain" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#dc2626" />
             <rect y="3" width="18" height="6" fill="#facc15" />
@@ -252,7 +289,7 @@ export function LanguageFlagIcon({
       );
     case "fr":
       return (
-        <FlagFrame label="France" className={className}>
+        <FlagFrame label="France" decorative={decorative} className={className}>
           <>
             <rect width="6" height="12" fill="#2563eb" />
             <rect x="6" width="6" height="12" fill="#f8fafc" />
@@ -262,7 +299,7 @@ export function LanguageFlagIcon({
       );
     case "it":
       return (
-        <FlagFrame label="Italy" className={className}>
+        <FlagFrame label="Italy" decorative={decorative} className={className}>
           <>
             <rect width="6" height="12" fill="#16a34a" />
             <rect x="6" width="6" height="12" fill="#f8fafc" />
@@ -272,7 +309,7 @@ export function LanguageFlagIcon({
       );
     case "de":
       return (
-        <FlagFrame label="Germany" className={className}>
+        <FlagFrame label="Germany" decorative={decorative} className={className}>
           <>
             <rect width="18" height="4" fill="#18181b" />
             <rect y="4" width="18" height="4" fill="#dc2626" />
@@ -282,7 +319,7 @@ export function LanguageFlagIcon({
       );
     case "br":
       return (
-        <FlagFrame label="Brazil" className={className}>
+        <FlagFrame label="Brazil" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#16a34a" />
             <polygon points="9,1.8 15.5,6 9,10.2 2.5,6" fill="#facc15" />
@@ -292,7 +329,7 @@ export function LanguageFlagIcon({
       );
     case "pt":
       return (
-        <FlagFrame label="Portugal" className={className}>
+        <FlagFrame label="Portugal" decorative={decorative} className={className}>
           <>
             <rect width="7" height="12" fill="#15803d" />
             <rect x="7" width="11" height="12" fill="#dc2626" />
@@ -302,7 +339,7 @@ export function LanguageFlagIcon({
       );
     case "jp":
       return (
-        <FlagFrame label="Japan" className={className}>
+        <FlagFrame label="Japan" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#f8fafc" />
             <circle cx="9" cy="6" r="3" fill="#dc2626" />
@@ -311,7 +348,7 @@ export function LanguageFlagIcon({
       );
     case "cn":
       return (
-        <FlagFrame label="China" className={className}>
+        <FlagFrame label="China" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#dc2626" />
             <circle cx="4.2" cy="3.8" r="1.5" fill="#facc15" />
@@ -320,7 +357,7 @@ export function LanguageFlagIcon({
       );
     case "in":
       return (
-        <FlagFrame label="India" className={className}>
+        <FlagFrame label="India" decorative={decorative} className={className}>
           <>
             <rect width="18" height="4" fill="#f97316" />
             <rect y="4" width="18" height="4" fill="#f8fafc" />
@@ -331,7 +368,7 @@ export function LanguageFlagIcon({
       );
     case "kr":
       return (
-        <FlagFrame label="South Korea" className={className}>
+        <FlagFrame label="South Korea" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#f8fafc" />
             <path d="M9 3.5a2.5 2.5 0 0 1 0 5" fill="#dc2626" />
@@ -341,7 +378,7 @@ export function LanguageFlagIcon({
       );
     case "ru":
       return (
-        <FlagFrame label="Russia" className={className}>
+        <FlagFrame label="Russia" decorative={decorative} className={className}>
           <>
             <rect width="18" height="4" fill="#f8fafc" />
             <rect y="4" width="18" height="4" fill="#2563eb" />
@@ -351,7 +388,7 @@ export function LanguageFlagIcon({
       );
     case "ua":
       return (
-        <FlagFrame label="Ukraine" className={className}>
+        <FlagFrame label="Ukraine" decorative={decorative} className={className}>
           <>
             <rect width="18" height="6" fill="#2563eb" />
             <rect y="6" width="18" height="6" fill="#facc15" />
@@ -360,7 +397,7 @@ export function LanguageFlagIcon({
       );
     case "pl":
       return (
-        <FlagFrame label="Poland" className={className}>
+        <FlagFrame label="Poland" decorative={decorative} className={className}>
           <>
             <rect width="18" height="6" fill="#f8fafc" />
             <rect y="6" width="18" height="6" fill="#dc2626" />
@@ -369,7 +406,7 @@ export function LanguageFlagIcon({
       );
     case "nl":
       return (
-        <FlagFrame label="Netherlands" className={className}>
+        <FlagFrame label="Netherlands" decorative={decorative} className={className}>
           <>
             <rect width="18" height="4" fill="#dc2626" />
             <rect y="4" width="18" height="4" fill="#f8fafc" />
@@ -379,7 +416,7 @@ export function LanguageFlagIcon({
       );
     case "tr":
       return (
-        <FlagFrame label="Turkey" className={className}>
+        <FlagFrame label="Turkey" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#dc2626" />
             <circle cx="7.5" cy="6" r="2.8" fill="#f8fafc" />
@@ -389,7 +426,7 @@ export function LanguageFlagIcon({
       );
     case "se":
       return (
-        <FlagFrame label="Sweden" className={className}>
+        <FlagFrame label="Sweden" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#2563eb" />
             <rect x="5" width="2.4" height="12" fill="#facc15" />
@@ -399,7 +436,7 @@ export function LanguageFlagIcon({
       );
     case "vn":
       return (
-        <FlagFrame label="Vietnam" className={className}>
+        <FlagFrame label="Vietnam" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#dc2626" />
             <circle cx="9" cy="6" r="2.1" fill="#facc15" />
@@ -408,7 +445,7 @@ export function LanguageFlagIcon({
       );
     case "sa":
       return (
-        <FlagFrame label="Arabic" className={className}>
+        <FlagFrame label="Arabic" decorative={decorative} className={className}>
           <>
             <rect width="18" height="12" fill="#15803d" />
             <rect x="4" y="5.5" width="10" height="1.2" rx="0.5" fill="#f8fafc" />
@@ -431,7 +468,7 @@ export function LanguageFlagIcon({
                     ? ["#dc2626", "#dc2626", "#f8fafc"]
                     : ["#0ea5e9", "#6366f1", "#14b8a6"];
       return (
-        <FlagFrame label={label || code || "Language"} className={className}>
+        <FlagFrame label={label || code || "Language"} decorative={decorative} className={className}>
           <>
             <rect width="18" height="4" fill={palette[0]} />
             <rect y="4" width="18" height="4" fill={palette[1]} />

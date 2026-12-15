@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
+import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -17,6 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
 
 from abogen.adapters.http.runtime import AppRuntime
+from abogen.domain.path_utils import is_path_within, resolve_path, same_path
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
@@ -41,7 +45,7 @@ _SECURITY_HEADERS = (
     ),
     (b"x-frame-options", b"DENY"),
     (b"x-content-type-options", b"nosniff"),
-    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+    (b"permissions-policy", b"camera=(), microphone=(self), geolocation=()"),
 )
 
 
@@ -337,6 +341,8 @@ class AbogenSecurityMiddleware:
 
 _ephemeral_dir_lock = threading.Lock()
 _ephemeral_dir_cache: Optional[Path] = None
+_EPHEMERAL_UPLOAD_PREFIX = "abogen-uploads-"
+_STALE_EPHEMERAL_UPLOAD_SECONDS = 24 * 60 * 60.0
 
 
 def get_ephemeral_upload_dir() -> Path:
@@ -350,10 +356,104 @@ def get_ephemeral_upload_dir() -> Path:
     global _ephemeral_dir_cache
     with _ephemeral_dir_lock:
         if _ephemeral_dir_cache is None or not _ephemeral_dir_cache.is_dir():
-            _ephemeral_dir_cache = Path(
-                tempfile.mkdtemp(prefix="abogen-uploads-")
-            )
+            directory = Path(tempfile.mkdtemp(prefix=_EPHEMERAL_UPLOAD_PREFIX))
+            try:
+                os.chmod(directory, 0o700)
+            except OSError:
+                pass
+            _ephemeral_dir_cache = directory
         return _ephemeral_dir_cache
+
+
+def _is_safe_private_directory(path: Path) -> bool:
+    """True when ``path`` is a real directory owned by us with no group/other bits."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    if hasattr(os, "getuid"):
+        try:
+            if info.st_uid != os.getuid():
+                return False
+        except OSError:
+            return False
+    try:
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def cleanup_ephemeral_upload_dir() -> None:
+    """Remove this process's ephemeral upload directory and all its files."""
+    global _ephemeral_dir_cache
+    with _ephemeral_dir_lock:
+        directory = _ephemeral_dir_cache
+        _ephemeral_dir_cache = None
+    if directory is None:
+        return
+    try:
+        if not _is_safe_private_directory(directory):
+            return
+        shutil.rmtree(directory, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def sweep_stale_ephemeral_upload_dirs(
+    max_age_seconds: float = _STALE_EPHEMERAL_UPLOAD_SECONDS,
+    *,
+    temp_root: Optional[Path] = None,
+    now: Optional[float] = None,
+) -> int:
+    """Remove stale ``abogen-uploads-*`` directories left by crashed runs.
+
+    Only private directories (0700, no group/other bits) owned by the
+    current user are touched, symlinks are never followed, and the active
+    process directory is skipped.
+    """
+    root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
+    current_time = time.time() if now is None else float(now)
+    with _ephemeral_dir_lock:
+        active = _ephemeral_dir_cache
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0
+    removed = 0
+    for entry in entries:
+        if not str(entry.name).startswith(_EPHEMERAL_UPLOAD_PREFIX):
+            continue
+        candidate = Path(entry.path)
+        if active is not None and same_path(candidate, active):
+            continue
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            continue
+        if hasattr(os, "getuid"):
+            try:
+                if info.st_uid != os.getuid():
+                    continue
+            except OSError:
+                continue
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            continue
+        if current_time - float(info.st_mtime) < float(max_age_seconds):
+            continue
+        if not _is_safe_private_directory(candidate):
+            continue
+        try:
+            shutil.rmtree(candidate, ignore_errors=True)
+        except OSError:
+            continue
+        removed += 1
+    return removed
 
 
 def resolve_allowed_path(raw_path: str, runtime: AppRuntime) -> Path:
@@ -361,11 +461,11 @@ def resolve_allowed_path(raw_path: str, runtime: AppRuntime) -> Path:
     if not raw_path or not str(raw_path).strip():
         raise HTTPException(status_code=400, detail="Path is required")
 
-    candidate = Path(str(raw_path)).expanduser().resolve()
+    candidate = resolve_path(str(raw_path))
 
     if not runtime.local_machine:
-        roots = [Path(r).resolve() for r in runtime.fs_roots]
-        if not any(candidate == root or candidate.is_relative_to(root) for root in roots):
+        roots = [resolve_path(r) for r in runtime.fs_roots]
+        if not any(is_path_within(candidate, root) for root in roots):
             raise HTTPException(status_code=403, detail="Path outside allowed roots")
 
     return candidate
@@ -374,7 +474,9 @@ def resolve_allowed_path(raw_path: str, runtime: AppRuntime) -> Path:
 __all__ = [
     "AbogenSecurityMiddleware",
     "SecurityConfig",
+    "cleanup_ephemeral_upload_dir",
     "derive_session_value",
     "get_ephemeral_upload_dir",
     "resolve_allowed_path",
+    "sweep_stale_ephemeral_upload_dirs",
 ]

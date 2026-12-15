@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { EngineCatalogEntry, EngineVariantEntry } from "../../api/types";
+import { formatBytes } from "../../lib/format";
 import { Button, Modal, ModalFooter } from "../ui";
 import { orderedCapabilityPairs } from "./CapabilityList";
 
@@ -20,15 +21,6 @@ export interface EngineAboutModalProps {
   onClose: () => void;
   /** Optional primary action that opens guided setup. */
   onSetup?: (engine: EngineCatalogEntry) => void;
-}
-
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return "";
-  if (bytes >= 1024 ** 3) {
-    const value = bytes / 1024 ** 3;
-    return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
-  }
-  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
 }
 
 function joined(values?: string[] | null): string {
@@ -89,7 +81,7 @@ function TextLink({ href, children }: { href: string; children: ReactNode }) {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="underline decoration-dotted underline-offset-2 transition-colors hover:text-[var(--c-ink)]"
+      className="ds-focus rounded-xs text-[var(--c-ink-2)] underline decoration-dotted underline-offset-2 transition-colors hover:text-[var(--c-ink)] motion-reduce:transition-none"
     >
       {children}
     </a>
@@ -98,11 +90,20 @@ function TextLink({ href, children }: { href: string; children: ReactNode }) {
 
 export function EngineAboutModal({
   open,
-  engine,
-  variant = null,
+  engine: engineProp,
+  variant: variantProp = null,
   onClose,
   onSetup,
 }: EngineAboutModalProps) {
+  const snapshotRef = useRef<{
+    engine: EngineCatalogEntry | null;
+    variant: EngineVariantEntry | null;
+  }>({ engine: engineProp, variant: variantProp });
+  if (engineProp) {
+    snapshotRef.current = { engine: engineProp, variant: variantProp };
+  }
+  const engine = engineProp ?? snapshotRef.current.engine;
+  const variant = engineProp ? variantProp : snapshotRef.current.variant;
   if (!engine) return null;
 
   const current = variant ?? null;
@@ -113,9 +114,9 @@ export function EngineAboutModal({
   const languages = current?.languages ?? engine.languages;
   const size =
     current?.size_label ||
-    formatBytes(current?.size_bytes) ||
+    (current?.size_bytes ? formatBytes(current.size_bytes) : "") ||
     engine.total_size_label ||
-    formatBytes(engine.total_size_bytes);
+    (engine.total_size_bytes ? formatBytes(engine.total_size_bytes) : "");
   const capabilities = current
     ? capabilityText(current.capabilities, current.capability_labels)
     : capabilityText(engine.capabilities, engine.capability_labels);

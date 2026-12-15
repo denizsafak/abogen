@@ -47,7 +47,7 @@ ROCM_NATIVE_BF16_ARCHES = (
 ROCM_NATIVE_BF16_PREFIXES = ("gfx11", "gfx12")
 
 
-def _device_index(device: Any = None) -> int:
+def device_index(device: Any = None) -> int:
     """Return the CUDA/ROCm device ordinal encoded in ``device``.
 
     ``"cuda:1"``, ``"cuda:1,0"`` and ``1`` all describe the second device.
@@ -55,7 +55,10 @@ def _device_index(device: Any = None) -> int:
     """
     if isinstance(device, int) and not isinstance(device, bool):
         return max(0, device)
-    text = str(device or "").strip().lower()
+    try:
+        text = str(device or "").strip().lower()
+    except Exception:
+        return 0
     if ":" not in text:
         return 0
     _, _, tail = text.partition(":")
@@ -110,7 +113,7 @@ def cuda_supports_native_bf16(torch_mod: Any, device: Any = None) -> bool:
     cuda = getattr(torch_mod, "cuda", None)
     if cuda is None:
         return False
-    index = _device_index(device)
+    index = device_index(device)
     if _is_rocm(torch_mod):
         return _rocm_supports_native_bf16(torch_mod, index)
     try:
@@ -197,5 +200,6 @@ __all__ = [
     "cuda_half_dtype",
     "cuda_precision_name",
     "cuda_supports_native_bf16",
+    "device_index",
     "select_runtime_dtype",
 ]

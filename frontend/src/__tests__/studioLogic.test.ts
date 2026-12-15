@@ -20,6 +20,11 @@ import {
   makeVoiceKey,
 } from "../components/voices/voiceUtils.ts";
 import { STRINGS, t } from "../i18n/strings.ts";
+import {
+  integrationDefaultText,
+  isIntegrationFieldModified,
+  restoreIntegrationField,
+} from "../lib/settingsIntegration.ts";
 
 const SAMPLE_PROVIDERS: ProviderDescriptor[] = [
   {
@@ -165,6 +170,8 @@ test("chapterUtils handles word count, duration estimation, reordering, bulk tog
   assert.equal(estimateDurationSeconds(1500, 2.0), 50);
   assert.equal(formatEstimatedDuration(3720), "1h 2m");
   assert.equal(formatEstimatedDuration(45), "45s");
+  assert.equal(formatEstimatedDuration(125), "2m");
+  assert.equal(formatEstimatedDuration(3900), "1h 5m");
 
   const chapters: ChapterEntry[] = [
     { id: "c1", index: 0, order: 0, title: "One", text: "alpha", characters: 5, enabled: true },
@@ -233,6 +240,56 @@ test("chapterUtils moves selection blocks and remaps indices after reorder", () 
   // Selection/focus remap follows chapters by id.
   assert.deepEqual(remapIndicesAfterReorder(chapters, moved, [1, 2, 4]), [2, 3, 4]);
   assert.deepEqual(remapIndicesAfterReorder(chapters, moved, [0]), [0]);
+});
+
+test("shared integration restore helper restores defaults and clears secrets", async () => {
+  const defaults = {
+    audiobookshelf: {
+      enabled: false,
+      base_url: "",
+      api_token: "",
+      timeout: 30,
+    },
+  };
+  assert.equal(integrationDefaultText(defaults, "audiobookshelf", "timeout"), "30");
+  assert.equal(integrationDefaultText(undefined, "audiobookshelf", "timeout", "15"), "15");
+  assert.equal(isIntegrationFieldModified(undefined, false), false);
+  assert.equal(isIntegrationFieldModified(true, false), true);
+  assert.equal(isIntegrationFieldModified(30, 30), false);
+  assert.equal(isIntegrationFieldModified(20, 30), true);
+
+  const calls: Array<{ integration: string; field: string; value: unknown; options?: Record<string, unknown> }> = [];
+  const setIntegrationValue = async (
+    integration: string,
+    field: string,
+    value: unknown,
+    options?: Record<string, unknown>,
+  ) => {
+    calls.push({ integration, field, value, options });
+    return true;
+  };
+  await restoreIntegrationField({
+    setIntegrationValue,
+    defaults,
+    name: "audiobookshelf",
+    field: "api_token",
+    label: "Audiobookshelf API token",
+  });
+  await restoreIntegrationField({
+    setIntegrationValue,
+    defaults,
+    name: "audiobookshelf",
+    field: "timeout",
+    label: "Audiobookshelf timeout",
+  });
+  assert.equal(calls[0].value, "");
+  assert.equal((calls[0].options as Record<string, unknown>).notifyTitle, "Audiobookshelf API token restored to default");
+  assert.deepEqual(
+    (calls[0].options as Record<string, unknown>).entryExtra,
+    { clear_api_token: true },
+  );
+  assert.equal(calls[1].value, 30);
+  assert.equal("entryExtra" in (calls[1].options ?? {}), false);
 });
 
 test("i18n strings interpolation and style policy guard", () => {

@@ -211,7 +211,7 @@ export function AudioWaveform({
 
   const handleClass = (handle: "start" | "end") =>
     cn(
-      "group absolute top-1/2 flex h-12 w-3.5 cursor-ew-resize touch-none items-center justify-center rounded-sm border-2 border-[var(--c-accent)] bg-[var(--c-surface)] shadow-none ds-focus transition-colors",
+      "group absolute top-1/2 flex h-12 w-3.5 cursor-ew-resize touch-none items-center justify-center rounded-sm border-2 border-[var(--c-accent)] bg-[var(--c-surface)] ds-focus transition-colors motion-reduce:transition-none",
       duration <= 0 && "cursor-not-allowed opacity-50",
       dragging === handle && "bg-[var(--c-accent-soft)]",
     );
@@ -256,7 +256,7 @@ export function AudioWaveform({
                 key={index}
                 aria-hidden="true"
                 className={cn(
-                  "min-w-[2px] flex-1 rounded-full transition-colors duration-75",
+                  "min-w-[2px] flex-1 rounded-full transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
                   played
                     ? "bg-[var(--c-accent)]"
                     : inRange
@@ -310,6 +310,7 @@ export function AudioWaveform({
           role="slider"
           tabIndex={duration > 0 ? 0 : -1}
           aria-label="Trim start"
+          aria-orientation="horizontal"
           aria-valuemin={0}
           aria-valuemax={roundTenth(duration)}
           aria-valuenow={roundTenth(range.start)}
@@ -336,6 +337,7 @@ export function AudioWaveform({
           role="slider"
           tabIndex={duration > 0 ? 0 : -1}
           aria-label="Trim end"
+          aria-orientation="horizontal"
           aria-valuemin={0}
           aria-valuemax={roundTenth(duration)}
           aria-valuenow={roundTenth(range.end)}
@@ -445,6 +447,7 @@ export function MicrophoneLevelMeter({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent}
+      aria-valuetext={`${percent}%`}
       className={cn(
         "h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-elevated)]",
         className,
@@ -452,7 +455,7 @@ export function MicrophoneLevelMeter({
     >
       <div
         aria-hidden="true"
-        className="h-full rounded-full bg-[var(--c-accent)] transition-[width] duration-[var(--duration-fast)] ease-[var(--ease-out)]"
+        className="h-full rounded-full bg-[var(--c-accent)] transition-[width] duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none"
         style={{ width: `${percent}%` }}
       />
     </div>

@@ -272,7 +272,7 @@ class TestBuildTtsContext:
             "normalization_enabled": True,
             "normalization_numbers": True,
         }):
-            with patch("abogen.normalization_settings.build_apostrophe_config") as mock_cfg:
+            with patch("abogen.domain.normalization.normalization_settings.build_apostrophe_config") as mock_cfg:
                 mock_cfg.return_value = MagicMock(convert_numbers=True)
                 with patch("builtins.__import__", side_effect=ImportError):
                     try:

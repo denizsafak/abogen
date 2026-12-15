@@ -12,6 +12,8 @@ cancel action.
 
 from __future__ import annotations
 
+import copy
+import json
 import threading
 import time
 from collections import deque
@@ -33,6 +35,7 @@ from abogen.application.engines.runtime_manager import (
     get_runtime_manager,
 )
 from abogen.domain import huggingface_token
+from abogen.domain.path_utils import is_path_within, same_path
 from abogen.domain.engine_manifest import (
     CAPABILITY_LABELS,
     ENGINE_MANIFESTS,
@@ -483,20 +486,12 @@ class _Operation:
 def _same_folder(first: str, second: str) -> bool:
     if not str(first or "").strip() or not str(second or "").strip():
         return False
-    try:
-        return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
-    except OSError:
-        return str(first) == str(second)
+    return same_path(first, second)
 
 
 def _path_within(path: Path, folder: Path) -> bool:
     """True when ``path`` is ``folder`` or lives inside it."""
-    try:
-        resolved = Path(path).expanduser().resolve()
-        base = Path(folder).expanduser().resolve()
-    except OSError:
-        return False
-    return resolved == base or resolved.is_relative_to(base)
+    return is_path_within(path, folder)
 
 
 @dataclass
@@ -520,6 +515,7 @@ class EngineService:
         settings_provider: Optional[Callable[[], Dict[str, Any]]] = None,
         settings_updater: Optional[Callable[[Dict[str, Any]], Any]] = None,
         compatibility_ttl: float = 30.0,
+        catalog_ttl: float = 30.0,
     ) -> None:
         self._activity = activity
         self._model_store = model_store
@@ -532,6 +528,8 @@ class EngineService:
         self._pending: Dict[str, Deque[_PendingInstall]] = {}
         self._compat_cache: Dict[str, Tuple[float, Any]] = {}
         self._hardware_cache: Tuple[float, Any] = (0.0, None)
+        self._catalog_cache: Optional[Tuple[Tuple[Any, ...], float, Dict[str, Any]]] = None
+        self._catalog_ttl = max(0.0, float(catalog_ttl))
 
     # -- lazily resolved dependencies ---------------------------------
 
@@ -558,6 +556,11 @@ class EngineService:
     ) -> None:
         self._settings_provider = provider
         self._settings_updater = updater
+        self._invalidate_catalog()
+
+    def _invalidate_catalog(self) -> None:
+        with self._lock:
+            self._catalog_cache = None
 
     # -- settings ------------------------------------------------------
 
@@ -578,29 +581,39 @@ class EngineService:
             return {}
 
     def _update_settings(self, patch: Dict[str, Any]) -> None:
-        if self._settings_updater is not None:
+        try:
+            if self._settings_updater is not None:
+                try:
+                    self._settings_updater(patch)
+                    return
+                except Exception:
+                    pass
             try:
-                self._settings_updater(patch)
-                return
+                from abogen.domain.settings_core import save_settings
+
+                save_settings(patch)
             except Exception:
                 pass
-        try:
-            from abogen.domain.settings_core import save_settings
+        finally:
+            self._invalidate_catalog()
 
-            save_settings(patch)
-        except Exception:
-            pass
-
-    def _active_models(self) -> Dict[str, str]:
-        raw = self._settings().get("engine_models")
+    def _active_models_from(self, settings: Dict[str, Any]) -> Dict[str, str]:
+        raw = settings.get("engine_models")
         if not isinstance(raw, dict):
             return {}
         return {str(key): str(value) for key, value in raw.items() if value}
 
+    def _active_models(self) -> Dict[str, str]:
+        return self._active_models_from(self._settings())
+
     # -- model storage folders ----------------------------------------
 
     def _storage_settings(self) -> Tuple[List[str], str, bool]:
-        settings = self._settings()
+        return self._storage_settings_from(self._settings())
+
+    def _storage_settings_from(
+        self, settings: Dict[str, Any]
+    ) -> Tuple[List[str], str, bool]:
         raw = settings.get("model_folders")
         folders: List[str] = []
         if isinstance(raw, list):
@@ -739,13 +752,20 @@ class EngineService:
             sync_hf_env_for_active_folder()
         except Exception:
             pass
+        try:
+            self.store.invalidate_cache(reload_records=True)
+        except Exception:
+            pass
         # Both caches hold a hardware report whose disk fields were probed
         # against the previous folder.
         self._hardware_cache = (0.0, None)
+        with self._lock:
+            self._compat_cache.clear()
         try:
             self.runtime._hardware = None  # type: ignore[attr-defined]
         except Exception:
             pass
+        self._invalidate_catalog()
         disk_free = self._disk_free_bytes(resolved)
         return {
             "ok": True,
@@ -768,8 +788,13 @@ class EngineService:
         cached_at, cached = self._hardware_cache
         if cached is not None and not refresh and now - cached_at < 60.0:
             return cached
-        report = self.runtime.hardware(refresh=refresh)
+        if refresh:
+            report = self.runtime.hardware(refresh=True)
+        else:
+            report = self.runtime.hardware()
         self._hardware_cache = (now, report)
+        if refresh:
+            self._invalidate_catalog()
         return report
 
     def compatibility(self, engine: EngineManifest, *, refresh: bool = False) -> Any:
@@ -777,20 +802,67 @@ class EngineService:
         cached_at, cached = self._compat_cache.get(engine.id, (0.0, None))
         if cached is not None and not refresh and now - cached_at < self._compatibility_ttl:
             return cached
+        if refresh:
+            # Refresh hardware once for this explicit check, never once per
+            # engine inside a catalogue pass.
+            self.hardware(refresh=True)
+            with self._lock:
+                self._compat_cache.pop(engine.id, None)
         report = self.runtime.compatibility(engine.id)
         self._compat_cache[engine.id] = (now, report)
         return report
 
     # -- catalogue -----------------------------------------------------
 
+    def _catalog_fingerprint(
+        self,
+        settings: Dict[str, Any],
+        storage_folders: List[str],
+        active_folder: str,
+        storage_configured: bool,
+    ) -> Tuple[Any, ...]:
+        store = self.store
+        store_revision = getattr(store, "cache_revision", 0)
+        return (
+            int(store_revision) if isinstance(store_revision, int) else 0,
+            json.dumps(settings.get("engine_models"), sort_keys=True, default=str),
+            json.dumps(
+                settings.get("engine_variant_preferences"),
+                sort_keys=True,
+                default=str,
+            ),
+            json.dumps(storage_folders),
+            str(active_folder),
+            bool(storage_configured),
+        )
+
     def catalog(self, *, refresh: bool = False) -> Dict[str, Any]:
         """Return every engine, its variants and their verified states."""
-        active_models = self._active_models()
-        preferences = self._settings().get("engine_variant_preferences")
+        settings = self._settings()
+        active_models = self._active_models_from(settings)
+        preferences = settings.get("engine_variant_preferences")
         if not isinstance(preferences, dict):
             preferences = {}
-        storage_folders, active_folder, storage_configured = self._storage_settings()
+        storage_folders, active_folder, storage_configured = (
+            self._storage_settings_from(settings)
+        )
+        fingerprint = self._catalog_fingerprint(
+            settings, storage_folders, active_folder, storage_configured
+        )
+        now = time.monotonic()
+        with self._lock:
+            cached = self._catalog_cache
+            if (
+                not refresh
+                and cached is not None
+                and cached[0] == fingerprint
+                and now - cached[1] < self._catalog_ttl
+            ):
+                return copy.deepcopy(cached[2])
         hardware = self.hardware(refresh=refresh)
+        if refresh:
+            with self._lock:
+                self._compat_cache.clear()
         # The catalogue always reports the live disk of the folder that will
         # receive the next install, never an unrelated settings or root disk.
         storage_probe = active_folder or str(self.store.models_dir)
@@ -800,7 +872,7 @@ class EngineService:
 
         for engine in ENGINE_MANIFESTS:
             runtime_status = self.runtime.status(engine.id)
-            compatibility = self.compatibility(engine, refresh=refresh)
+            compatibility = self.compatibility(engine)
             variants: List[Dict[str, Any]] = []
             for variant in engine.variants:
                 state = self.store.state_for(engine, variant)
@@ -910,7 +982,7 @@ class EngineService:
             )
             engines.append(engine_payload)
 
-        return {
+        payload = {
             "engines": engines,
             "models": flat,
             "active_models": active_models,
@@ -926,6 +998,9 @@ class EngineService:
             "disk_free_label": format_size_bytes(int(disk_free)),
             "platform": hardware.system,
         }
+        with self._lock:
+            self._catalog_cache = (fingerprint, now, copy.deepcopy(payload))
+        return payload
 
     @staticmethod
     def _runtime_required(engine: EngineManifest) -> bool:
@@ -1164,6 +1239,7 @@ class EngineService:
             self._operations[engine.id] = operation
             self._register_cancel(activity_id, engine.id, cancel)
             thread.start()
+        self._invalidate_catalog()
         return {
             "started": True,
             "engine_id": engine.id,
@@ -1218,6 +1294,7 @@ class EngineService:
                 )
             except Exception:
                 pass
+        self._invalidate_catalog()
         return {
             "started": True,
             "queued": True,
@@ -1241,12 +1318,15 @@ class EngineService:
                             self._activity.unregister_cancel(activity_id)
                         except Exception:
                             pass
+                    self._invalidate_catalog()
                     return True
         return False
 
     def _cancel_pending_for_engine(self, engine_id: str) -> None:
         with self._lock:
             queue = self._pending.pop(engine_id, deque())
+        if queue:
+            self._invalidate_catalog()
         for item in queue:
             if self._activity is None:
                 continue
@@ -1324,6 +1404,7 @@ class EngineService:
                 self._operations[engine.id] = operation
                 self._register_cancel(item.activity_id, engine.id, cancel)
                 thread.start()
+                self._invalidate_catalog()
                 return
 
     def _register_cancel(
@@ -1499,6 +1580,7 @@ class EngineService:
                     self._activity.unregister_cancel(activity_id)
                 except Exception:
                     pass
+            self._invalidate_catalog()
             self._start_next_install(engine.id)
 
     def _activate_if_unset(self, engine_id: str, variant_id: str) -> None:
@@ -1561,6 +1643,7 @@ class EngineService:
             self._operations[engine.id] = operation
             self._register_cancel(activity_id, engine.id, cancel)
             thread.start()
+        self._invalidate_catalog()
         return {
             "started": True,
             "engine_id": engine.id,
@@ -1645,6 +1728,7 @@ class EngineService:
                     self._activity.unregister_cancel(activity_id)
                 except Exception:
                     pass
+            self._invalidate_catalog()
             self._start_next_install(engine.id)
 
     def cancel(self, engine_or_variant: str) -> Dict[str, Any]:
@@ -1727,6 +1811,7 @@ class EngineService:
         report = self.store.remove_variant(variant_id)
         removed = bool(report.get("removed"))
         if removed:
+            self._invalidate_catalog()
             active = self._active_models()
             if active.get(engine_id) == variant_id:
                 active.pop(engine_id, None)
@@ -1757,6 +1842,10 @@ class EngineService:
                 "message": "Cancel the running runtime install first.",
             }
         removed = self.runtime.remove(engine_id)
+        if removed:
+            with self._lock:
+                self._compat_cache.pop(engine_id, None)
+            self._invalidate_catalog()
         return {"removed": removed, "engine_id": engine_id}
 
     def probe_runtime(self, engine_id: str) -> Dict[str, Any]:
@@ -1800,6 +1889,7 @@ class EngineService:
                 "message": f"{name} is not installed. Install it before verifying.",
             }
         current = self.store.verify(variant_id, full_hash=full_hash)
+        self._invalidate_catalog()
         ok = bool(current.installed)
         if ok:
             has_checksums = any(item.sha256 for item in record.files)

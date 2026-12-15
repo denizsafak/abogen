@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import logging
 import threading
+import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import numpy as np
@@ -21,18 +22,26 @@ from abogen.domain.pronunciation import (
 )
 from abogen.domain.split_pattern import get_split_pattern
 from abogen.domain.voice_utils import resolve_voice_target, split_speaker_reference
-from abogen.voice_profiles import load_profiles, normalize_profile_entry
+from abogen.domain.voice_profiles import load_profiles, normalize_profile_entry
 
 SAMPLE_RATE = 24000
 
 _logger = logging.getLogger("abogen.preview")
-_preview_pipelines: Dict[Tuple[Language, str], Any] = {}
-_other_preview_pipelines: "OrderedDict[Tuple[str, str, str], Any]" = OrderedDict()
+_preview_pipelines: "OrderedDict[Tuple[Language, str], Any]" = OrderedDict()
+_other_preview_pipelines: "OrderedDict[Tuple[str, str, Any, str], Any]" = OrderedDict()
 _preview_pipeline_lock = threading.Lock()
 _MAX_CACHED_OTHER_PIPELINES = 2
+_MAX_CACHED_KOKORO_PIPELINES = 4
+
+_variant_selection_cache: "OrderedDict[Tuple[Any, ...], Any]" = OrderedDict()
+_variant_selection_lock = threading.Lock()
+_MAX_CACHED_VARIANT_SELECTIONS = 128
+_profile_cache_lock = threading.Lock()
+_profile_cache: Optional[Tuple[Any, Dict[str, Dict[str, Any]]]] = None
 
 _PREVIEW_CACHE_MAX_ENTRIES = 32
 _PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024
+_PREVIEW_CACHE_TTL_SECONDS = 600.0
 
 #: Errors that mean "the requested capability cannot run at all". Previews
 #: must surface them instead of quietly trying another variant or the CPU.
@@ -67,7 +76,8 @@ class _PreviewMemoryCache:
 
     Nothing is ever written to disk: the cache exists so replaying the same
     preview text with the same voice and settings is instant. Entries are
-    bounded by count and by total bytes.
+    bounded by count and by total bytes, and entry timestamps let transient
+    preview audio expire even when the runtime stays open for a long time.
     """
 
     def __init__(
@@ -75,35 +85,55 @@ class _PreviewMemoryCache:
         *,
         max_entries: int = _PREVIEW_CACHE_MAX_ENTRIES,
         max_bytes: int = _PREVIEW_CACHE_MAX_BYTES,
+        ttl_seconds: float = _PREVIEW_CACHE_TTL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._max_entries = max(1, int(max_entries))
         self._max_bytes = max(1, int(max_bytes))
-        self._items: "OrderedDict[Tuple[Any, ...], bytes]" = OrderedDict()
+        self._ttl_seconds = float(ttl_seconds)
+        self._clock = clock
+        self._items: "OrderedDict[Tuple[Any, ...], Tuple[float, bytes]]" = OrderedDict()
         self._bytes = 0
         self._lock = threading.Lock()
 
+    def _prune_locked(self, now: float) -> None:
+        if self._ttl_seconds < 0:
+            return
+        expired = [
+            key
+            for key, (stored_at, _value) in self._items.items()
+            if now - stored_at >= self._ttl_seconds
+        ]
+        for key in expired:
+            _stored_at, value = self._items.pop(key)
+            self._bytes -= len(value)
+
     def get(self, key: Tuple[Any, ...]) -> Optional[bytes]:
         with self._lock:
-            value = self._items.get(key)
-            if value is None:
+            now = self._clock()
+            self._prune_locked(now)
+            entry = self._items.get(key)
+            if entry is None:
                 return None
             self._items.move_to_end(key)
-            return value
+            return entry[1]
 
     def set(self, key: Tuple[Any, ...], value: bytes) -> None:
         if not value:
             return
         with self._lock:
+            now = self._clock()
+            self._prune_locked(now)
             previous = self._items.pop(key, None)
             if previous is not None:
-                self._bytes -= len(previous)
-            self._items[key] = value
+                self._bytes -= len(previous[1])
+            self._items[key] = (now, value)
             self._bytes += len(value)
             while len(self._items) > self._max_entries or self._bytes > self._max_bytes:
                 if len(self._items) <= 1:
                     break
                 _, evicted = self._items.popitem(last=False)
-                self._bytes -= len(evicted)
+                self._bytes -= len(evicted[1])
 
     def clear(self) -> None:
         with self._lock:
@@ -112,6 +142,7 @@ class _PreviewMemoryCache:
 
     def __len__(self) -> int:
         with self._lock:
+            self._prune_locked(self._clock())
             return len(self._items)
 
 
@@ -156,9 +187,28 @@ def _synth_params_cache_key(params: Mapping[str, Any]) -> Tuple[Any, ...]:
     )
 
 
+def _clear_variant_selection_cache() -> None:
+    with _variant_selection_lock:
+        _variant_selection_cache.clear()
+
+
+def _clear_profile_cache() -> None:
+    global _profile_cache
+    with _profile_cache_lock:
+        _profile_cache = None
+
+
 def clear_preview_cache() -> None:
-    """Drop every cached preview WAV kept in memory."""
+    """Drop every cached preview WAV and ephemeral designed take in memory."""
     _preview_cache.clear()
+    _clear_variant_selection_cache()
+    _clear_profile_cache()
+    try:
+        from abogen.application.voice_design_service import clear_take_cache
+
+        clear_take_cache()
+    except Exception:
+        pass
 
 
 def cancel_preview(preview_id: str = "") -> bool:
@@ -202,6 +252,15 @@ def clear_preview_pipelines() -> None:
             except Exception:
                 pass
         _other_preview_pipelines.clear()
+    _clear_variant_selection_cache()
+    _clear_profile_cache()
+
+
+def _other_pipeline_key(
+    provider: str, language: Language, device: str, tts_model: str
+) -> Tuple[Any, ...]:
+    language_value = language.value if hasattr(language, "value") else str(language)
+    return (provider, language_value, device, tts_model)
 
 
 def _get_or_create_other_pipeline(
@@ -211,18 +270,26 @@ def _get_or_create_other_pipeline(
     device: str,
     tts_model: str,
 ) -> Any:
-    key = (provider, device, tts_model)
+    key = _other_pipeline_key(provider, language, device, tts_model)
     with _preview_pipeline_lock:
         cached = _other_preview_pipelines.get(key)
         if cached is not None:
             _other_preview_pipelines.move_to_end(key)
             return cached
+        # Accept the older 3-tuple key written by tests or earlier callers.
+        legacy_key = (provider, device, tts_model)
+        legacy = _other_preview_pipelines.pop(legacy_key, None)
+        if legacy is not None:
+            _other_preview_pipelines[key] = legacy
+            _other_preview_pipelines.move_to_end(key)
+            return legacy
 
     from abogen.tts_plugin.utils import create_pipeline
 
     _logger.info(
-        "Creating preview pipeline: provider=%s model=%s device=%s",
+        "Creating preview pipeline: provider=%s language=%s model=%s device=%s",
         provider,
+        getattr(language, "value", language),
         tts_model or "default",
         device,
     )
@@ -244,17 +311,45 @@ def _get_or_create_other_pipeline(
     return pipeline
 
 
+def _drop_other_pipeline(
+    provider: str,
+    *,
+    language: Language,
+    device: str,
+    tts_model: str,
+) -> None:
+    key = _other_pipeline_key(provider, language, device, tts_model)
+    legacy_key = (provider, device, tts_model)
+    with _preview_pipeline_lock:
+        failed = _other_preview_pipelines.pop(key, None)
+        if failed is None:
+            failed = _other_preview_pipelines.pop(legacy_key, None)
+    if failed is not None:
+        try:
+            failed.dispose()
+        except Exception:
+            pass
+
+
 def get_preview_pipeline(language: Language, device: str) -> Any:
     key = (language, device)
     with _preview_pipeline_lock:
         pipeline = _preview_pipelines.get(key)
         if pipeline is not None:
+            _preview_pipelines.move_to_end(key)
             return pipeline
         from abogen.tts_plugin.utils import create_pipeline
 
         _logger.info("Creating preview pipeline: provider=kokoro language=%s device=%s", language, device)
         pipeline = create_pipeline("kokoro", language=language, device=device)
         _preview_pipelines[key] = pipeline
+        _preview_pipelines.move_to_end(key)
+        while len(_preview_pipelines) > _MAX_CACHED_KOKORO_PIPELINES:
+            _, evicted = _preview_pipelines.popitem(last=False)
+            try:
+                evicted.dispose()
+            except Exception:
+                pass
         return pipeline
 
 
@@ -286,6 +381,74 @@ def _has_cached_preview_pipeline(language: Language) -> bool:
     """True when an in-process Kokoro pipeline was injected or cached."""
     with _preview_pipeline_lock:
         return any(key[0] == language for key in _preview_pipelines)
+
+
+def _load_normalized_profiles() -> Dict[str, Dict[str, Any]]:
+    """Load normalized voice profiles, cached by the profiles file signature."""
+    global _profile_cache
+    import os
+
+    stamp: Optional[Tuple[int, int]] = None
+    try:
+        from abogen.domain import voice_profiles as profiles_module
+
+        path = profiles_module._get_profiles_path()
+        info = os.stat(path)
+        stamp = (int(info.st_mtime_ns), int(info.st_size))
+    except Exception:
+        stamp = None
+    with _profile_cache_lock:
+        if stamp is not None and _profile_cache is not None:
+            cached_stamp, cached_profiles = _profile_cache
+            if cached_stamp == stamp:
+                return cached_profiles
+    raw_profiles = load_profiles() or {}
+    normalized_profiles: Dict[str, Dict[str, Any]] = {}
+    for pname, pentry in raw_profiles.items():
+        norm = normalize_profile_entry(pentry)
+        if norm:
+            normalized_profiles[str(pname)] = norm
+    if stamp is not None:
+        with _profile_cache_lock:
+            _profile_cache = (stamp, normalized_profiles)
+    return normalized_profiles
+
+
+def _resolve_preview_selection(
+    provider: str,
+    voice_spec: str,
+    tts_model: str,
+    *,
+    clone_audio_path: str = "",
+    design_prompt: str = "",
+) -> Any:
+    key = (
+        provider,
+        str(voice_spec or ""),
+        str(tts_model or ""),
+        str(clone_audio_path or ""),
+        str(design_prompt or ""),
+    )
+    with _variant_selection_lock:
+        cached = _variant_selection_cache.get(key)
+        if cached is not None:
+            _variant_selection_cache.move_to_end(key)
+            return cached
+    from abogen.application.engines.selection import resolve_variant_for_voice
+
+    selection = resolve_variant_for_voice(
+        provider,
+        voice_spec,
+        tts_model,
+        clone_audio_path=clone_audio_path,
+        design_prompt=design_prompt,
+    )
+    with _variant_selection_lock:
+        _variant_selection_cache[key] = selection
+        _variant_selection_cache.move_to_end(key)
+        while len(_variant_selection_cache) > _MAX_CACHED_VARIANT_SELECTIONS:
+            _variant_selection_cache.popitem(last=False)
+    return selection
 
 
 def _manifest_engine(provider: str) -> Any:
@@ -422,6 +585,12 @@ def _start_preview_activity(
     start = getattr(registry, "start", None)
     if not callable(start):
         return None
+    metadata = {
+        "engine_id": str(provider or ""),
+        "variant_id": str(variant_id or ""),
+        "voice_id": str(voice_spec or ""),
+        "provider_id": str(provider or ""),
+    }
     try:
         record = start(
             kind=_preview_activity_kind(voice_spec, params),
@@ -429,13 +598,21 @@ def _start_preview_activity(
             subtitle="Generating a short sample",
             route="/voices",
             actions=["cancel"],
-            metadata={
-                "engine_id": str(provider or ""),
-                "variant_id": str(variant_id or ""),
-                "voice_id": str(voice_spec or ""),
-                "provider_id": str(provider or ""),
-            },
+            metadata=metadata,
+            ephemeral=True,
         )
+    except TypeError:
+        try:
+            record = start(
+                kind=_preview_activity_kind(voice_spec, params),
+                title="Voice preview",
+                subtitle="Generating a short sample",
+                route="/voices",
+                actions=["cancel"],
+                metadata=metadata,
+            )
+        except Exception:
+            return None
     except Exception:
         return None
     if isinstance(record, str):
@@ -493,13 +670,10 @@ def warmup_voice_engine(
         result["reason"] = "This provider does not use downloadable weights."
         return result
     try:
-        from abogen.application.engines.selection import (
-            resolve_variant_for_capability,
-            resolve_variant_for_voice,
-        )
+        from abogen.application.engines.selection import resolve_variant_for_capability
 
         try:
-            selection = resolve_variant_for_voice(provider, "", variant_id)
+            selection = _resolve_preview_selection(provider, "", variant_id)
         except Exception:
             capabilities = list(getattr(engine, "capabilities", ()) or ())
             if not capabilities:
@@ -579,14 +753,11 @@ def generate_preview_wav(
 
     _generation, cancel_event = _begin_preview(preview_id)
     provider = (tts_provider or "kokoro").strip().lower()
+    language_value = language.value if hasattr(language, "value") else str(language)
+    preview_split = get_split_pattern(language, "Disabled")
     profile_name, _ = split_speaker_reference(voice_spec)
     if profile_name:
-        raw_profiles = load_profiles() or {}
-        normalized_profiles: Dict[str, Dict[str, Any]] = {}
-        for pname, pentry in raw_profiles.items():
-            norm = normalize_profile_entry(pentry)
-            if norm:
-                normalized_profiles[str(pname)] = norm
+        normalized_profiles = _load_normalized_profiles()
         if profile_name not in normalized_profiles:
             raise ValueError(f"Voice profile '{profile_name}' was not found")
         res_provider, res_spec, res_speed, res_steps = resolve_voice_target(
@@ -603,59 +774,6 @@ def generate_preview_wav(
             speed = res_speed
         if res_steps is not None:
             supertonic_total_steps = res_steps
-    source_text = text
-    if pronunciation_overrides or manual_overrides or speakers:
-        try:
-            class _PreviewJob:
-                def __init__(self) -> None:
-                    self.language = language
-                    self.voice = voice_spec
-                    self.speakers = speakers
-                    self.manual_overrides = list(manual_overrides or [])
-                    self.pronunciation_overrides = list(pronunciation_overrides or [])
-
-            merged = merge_pronunciation_overrides(_PreviewJob())
-            rules = compile_pronunciation_rules(merged)
-            source_text = apply_pronunciation_rules(source_text, rules)
-        except Exception:
-            _logger.exception("Preview override application failed; using raw text")
-            source_text = text
-
-    normalized_text = source_text
-    if provider == "kokoro":
-        try:
-            from abogen.kokoro_text_normalization import normalize_for_pipeline
-
-            normalized_text = normalize_for_pipeline(source_text)
-        except Exception as exc:
-            from abogen.llm_client import LLMClientError
-
-            if isinstance(exc, LLMClientError):
-                # LLM mode selected but not configured (or the endpoint
-                # failed): a preview must never fail - or spam the log
-                # with a traceback - for that. Use standard normalization.
-                _logger.warning(
-                    "Preview skipped LLM normalization (%s); using standard normalization",
-                    exc,
-                )
-                try:
-                    from abogen.normalization_settings import get_runtime_settings
-
-                    fallback_settings = {
-                        **get_runtime_settings(),
-                        "normalization_apostrophe_mode": "spacy",
-                    }
-                    normalized_text = normalize_for_pipeline(
-                        source_text, settings=fallback_settings
-                    )
-                except Exception:
-                    normalized_text = source_text
-            else:
-                _logger.exception("Preview normalization failed; using raw text")
-                normalized_text = source_text
-
-    preview_split = get_split_pattern(language, "Disabled")
-    language_value = language.value if hasattr(language, "value") else str(language)
 
     extra_params = dict(provider_params or {})
     extra_params["language"] = language_value
@@ -672,9 +790,7 @@ def generate_preview_wav(
     manifest_engine = _manifest_engine(provider)
     selection: Any = None
     if manifest_engine is not None:
-        from abogen.application.engines.selection import resolve_variant_for_voice
-
-        selection = resolve_variant_for_voice(
+        selection = _resolve_preview_selection(
             provider,
             voice_spec,
             tts_model,
@@ -698,11 +814,65 @@ def generate_preview_wav(
         int(supertonic_total_steps),
         _synth_params_cache_key(extra_params),
     )
+    # Replaying the same preview is the common path: return the cached WAV
+    # before compiling overrides, normalizing text or loading any weights.
     cached = _preview_cache.get(cache_key)
     if cached is not None:
         _emit_stage(stage_callback, event_bus, preview_id, provider, "playing", 1.0, "")
         return cached
 
+    source_text = text
+    if pronunciation_overrides or manual_overrides or speakers:
+        try:
+            class _PreviewJob:
+                def __init__(self) -> None:
+                    self.language = language
+                    self.voice = voice_spec
+                    self.speakers = speakers
+                    self.manual_overrides = list(manual_overrides or [])
+                    self.pronunciation_overrides = list(pronunciation_overrides or [])
+
+            merged = merge_pronunciation_overrides(_PreviewJob())
+            rules = compile_pronunciation_rules(merged)
+            source_text = apply_pronunciation_rules(source_text, rules)
+        except Exception:
+            _logger.exception("Preview override application failed; using raw text")
+            source_text = text
+
+    normalized_text = source_text
+    if provider == "kokoro":
+        try:
+            from abogen.domain.normalization.kokoro_text_normalization import normalize_for_pipeline
+
+            normalized_text = normalize_for_pipeline(source_text)
+        except Exception as exc:
+            from abogen.integrations.llm import LLMClientError
+
+            if isinstance(exc, LLMClientError):
+                # LLM mode selected but not configured (or the endpoint
+                # failed): a preview must never fail - or spam the log
+                # with a traceback - for that. Use standard normalization.
+                _logger.warning(
+                    "Preview skipped LLM normalization (%s); using standard normalization",
+                    exc,
+                )
+                try:
+                    from abogen.domain.normalization.normalization_settings import get_runtime_settings
+
+                    fallback_settings = {
+                        **get_runtime_settings(),
+                        "normalization_apostrophe_mode": "spacy",
+                    }
+                    normalized_text = normalize_for_pipeline(
+                        source_text, settings=fallback_settings
+                    )
+                except Exception:
+                    normalized_text = source_text
+            else:
+                _logger.exception("Preview normalization failed; using raw text")
+                normalized_text = source_text
+
+    _ensure_preview_active(cancel_event)
     activity_id = _start_preview_activity(
         activity_registry,
         provider=provider,
@@ -855,9 +1025,12 @@ def generate_preview_wav(
         segments: Iterable[Any]
 
         if provider == "supertonic":
-            from abogen.tts_plugin.utils import create_pipeline
-
-            pipeline = create_pipeline("supertonic", language=language)
+            pipeline = _get_or_create_other_pipeline(
+                "supertonic",
+                language=language,
+                device="cpu",
+                tts_model=tts_model.strip(),
+            )
             supertonic_kwargs: Dict[str, Any] = {
                 "voice": voice_spec,
                 "speed": speed,
@@ -866,7 +1039,16 @@ def generate_preview_wav(
             }
             if seed is not None:
                 supertonic_kwargs["seed"] = seed
-            segments = pipeline(normalized_text, **supertonic_kwargs)
+            try:
+                segments = pipeline(normalized_text, **supertonic_kwargs)
+            except Exception:
+                _drop_other_pipeline(
+                    "supertonic",
+                    language=language,
+                    device="cpu",
+                    tts_model=tts_model.strip(),
+                )
+                raise
         elif provider == "kokoro":
             # Kokoro keeps its worker warm through the residency manager too,
             # but an injected or already cached in-process pipeline wins so
@@ -940,15 +1122,12 @@ def generate_preview_wav(
                         )
                     )
                 except Exception:
-                    with _preview_pipeline_lock:
-                        failed = _other_preview_pipelines.pop(
-                            (provider, device, tts_model.strip()), None
-                        )
-                    if failed is not None:
-                        try:
-                            failed.dispose()
-                        except Exception:
-                            pass
+                    _drop_other_pipeline(
+                        provider,
+                        language=language,
+                        device=device,
+                        tts_model=tts_model.strip(),
+                    )
                     raise
 
             def _run_resident(device: str) -> List[Any]:

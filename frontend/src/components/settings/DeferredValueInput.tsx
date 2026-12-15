@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button, Input, RestoreDefaultButton, Textarea } from "../ui";
 
 /**
@@ -46,6 +46,7 @@ export function DeferredValueInput({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const lastSavedRef = useRef(savedValue);
+  const errorId = useId();
 
   // Adopt external saved-value changes (another page changed the setting)
   // when the user is not mid-edit with different text. `lastSavedRef`
@@ -81,6 +82,8 @@ export function DeferredValueInput({
       }
       lastSavedRef.current = draft;
       setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The value was not saved.");
     } finally {
       setSaving(false);
     }
@@ -97,6 +100,8 @@ export function DeferredValueInput({
     if (error) setError(null);
   };
   const accessibleName = ariaLabel ?? label;
+  const shownError = error ?? liveError;
+  const describedBy = shownError ? errorId : undefined;
 
   const restoreConfigured =
     onRestoreDefault !== undefined && defaultValue !== undefined;
@@ -124,6 +129,9 @@ export function DeferredValueInput({
           onChange={handleChange}
           placeholder={placeholder}
           aria-label={accessibleName}
+          aria-invalid={shownError ? true : undefined}
+          aria-describedby={describedBy}
+          aria-busy={saving || undefined}
           className={className}
           rows={rows}
           onKeyDown={(e) => {
@@ -139,6 +147,9 @@ export function DeferredValueInput({
           onChange={handleChange}
           placeholder={placeholder}
           aria-label={accessibleName}
+          aria-invalid={shownError ? true : undefined}
+          aria-describedby={describedBy}
+          aria-busy={saving || undefined}
           className={className}
           type={inputType ?? (secret ? "password" : "text")}
           onKeyDown={(e) => {
@@ -151,16 +162,32 @@ export function DeferredValueInput({
       )}
       {(dirty || error) && (
         <div className="flex flex-wrap items-center gap-2">
-          {(error || liveError) && (
-            <span role="alert" className="min-w-0 flex-1 text-xs text-red-600 dark:text-red-400">
-              {error ?? liveError}
+          {shownError ? (
+            <span
+              id={errorId}
+              role="alert"
+              className="min-w-0 flex-1 text-xs text-[var(--c-danger)]"
+            >
+              {shownError}
             </span>
-          )}
+          ) : null}
           <span className="ml-auto flex items-center gap-1.5">
-            <Button size="sm" variant="ghost" disabled={saving} onClick={handleCancel}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              className="min-h-11 sm:min-h-0"
+              onClick={handleCancel}
+            >
               Cancel
             </Button>
-            <Button size="sm" variant="accent" disabled={saving} onClick={() => void handleSave()}>
+            <Button
+              size="sm"
+              variant="accent"
+              disabled={saving}
+              className="min-h-11 sm:min-h-0"
+              onClick={() => void handleSave()}
+            >
               {saving ? "Saving..." : "Save"}
             </Button>
           </span>

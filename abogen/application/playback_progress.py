@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
+from abogen.infrastructure.json_store import write_json
 from abogen.utils import get_user_settings_dir
 
 PROGRESS_SCHEMA_VERSION = 1
@@ -45,17 +45,12 @@ class PlaybackProgressStore:
         return {}
 
     def _write_raw_locked(self, books: Dict[str, Dict[str, Any]]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(
-                {"version": PROGRESS_SCHEMA_VERSION, "books": books},
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        write_json(
+            self._path,
+            {"version": PROGRESS_SCHEMA_VERSION, "books": books},
+            ensure_ascii=False,
+            indent=2,
         )
-        os.replace(tmp, self._path)
 
     def list_all(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:

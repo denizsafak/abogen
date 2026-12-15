@@ -331,6 +331,7 @@ class JobManager:
         self._jobs: Dict[str, ManagedJob] = {}
         self._queue: List[str] = []
         self._live_recorders: Dict[str, LiveStreamRecorder] = {}
+        self._final_live_manifests: Dict[str, Dict[str, Any]] = {}
         self._ephemeral_sources: Dict[str, Path] = {}
         self._memory_events: Dict[str, Deque[Dict[str, Any]]] = {}
         self._memory_event_seq = 0
@@ -379,11 +380,13 @@ class JobManager:
         if worker is not None and worker.is_alive() and worker is not threading.current_thread():
             worker.join(timeout=timeout)
         with self._lock:
-            for path in self._ephemeral_sources.values():
-                self._cleanup_ephemeral_file(path)
+            unique_paths = list(dict.fromkeys(self._ephemeral_sources.values()))
             self._ephemeral_sources.clear()
+            for path in unique_paths:
+                self._cleanup_ephemeral_file(path)
             for rec in self._live_recorders.values():
                 rec.clear_audio()
+            self._final_live_manifests.clear()
 
     def _load_from_store(self) -> None:
         if not self._persist_jobs or self._store is None:
@@ -433,19 +436,47 @@ class JobManager:
 
     # ── Queue & CRUD Operations ──────────────────────────────────────
 
+    @staticmethod
+    def _paths_equal(left: Optional[Path], right: Optional[Path]) -> bool:
+        if left is None or right is None:
+            return False
+        try:
+            if Path(left) == Path(right):
+                return True
+        except TypeError:
+            return False
+        try:
+            return Path(left).resolve() == Path(right).resolve()
+        except OSError:
+            return False
+
+    def _owned_ephemeral_source_locked(self, request: ConversionRequest) -> Optional[Path]:
+        """Return the existing ephemeral path backing a cloned request, if any."""
+        source = getattr(request, "source_path", None)
+        if source is None:
+            return None
+        for owned in self._ephemeral_sources.values():
+            if self._paths_equal(Path(source), owned):
+                return owned
+        return None
+
     def enqueue(
         self,
         request: ConversionRequest,
         *,
         ephemeral_source_path: Optional[Path] = None,
     ) -> ManagedJob:
-        job = self.enqueue_batch([request])[0]
-        if ephemeral_source_path is not None:
-            with self._lock:
-                self._ephemeral_sources[job.id] = Path(ephemeral_source_path)
-        return job
+        explicit = Path(ephemeral_source_path) if ephemeral_source_path is not None else None
+        return self._enqueue_many([request], [explicit])[0]
 
     def enqueue_batch(self, requests: List[ConversionRequest]) -> List[ManagedJob]:
+        return self._enqueue_many(requests, [None] * len(requests))
+
+    def _enqueue_many(
+        self,
+        requests: List[ConversionRequest],
+        explicit_ephemeral: List[Optional[Path]],
+    ) -> List[ManagedJob]:
         if not requests:
             return []
         created: List[ManagedJob] = []
@@ -462,6 +493,14 @@ class JobManager:
                 )
                 self._jobs[job_id] = job
                 self._queue.append(job_id)
+                owned_path = explicit_ephemeral[idx] if idx < len(explicit_ephemeral) else None
+                if owned_path is None:
+                    # Retried/regenerated jobs share the source file of the
+                    # original job; register the new job as a co-owner so
+                    # deleting either job never unlinks a still-needed file.
+                    owned_path = self._owned_ephemeral_source_locked(req)
+                if owned_path is not None:
+                    self._ephemeral_sources[job_id] = Path(owned_path)
                 self._persist_job_locked(job)
                 created.append(job)
             self._update_queue_positions_locked()
@@ -610,7 +649,8 @@ class JobManager:
                     return None
 
             cloned_request = request_from_dict(request_to_dict(req))
-        return self.enqueue(cloned_request)
+            ephemeral_path = self._ephemeral_sources.get(job_id)
+        return self.enqueue(cloned_request, ephemeral_source_path=ephemeral_path)
 
     @staticmethod
     def _cleanup_ephemeral_file(path: Optional[Path]) -> None:
@@ -620,6 +660,19 @@ class JobManager:
             Path(path).unlink(missing_ok=True)
         except OSError:
             pass
+
+    def _release_ephemeral_source_locked(self, job_id: str) -> Optional[Path]:
+        """Detach one job's ownership; unlink only when no job needs the file."""
+        path = self._ephemeral_sources.pop(job_id, None)
+        if path is None:
+            return None
+        still_needed = any(
+            self._paths_equal(owned, path)
+            for owned in self._ephemeral_sources.values()
+        )
+        if still_needed:
+            return None
+        return path
 
     def delete(self, job_id: str) -> bool:
         with self._lock:
@@ -634,11 +687,12 @@ class JobManager:
                 self._queue.remove(job_id)
                 self._update_queue_positions_locked()
             self._jobs.pop(job_id, None)
+            self._final_live_manifests.pop(job_id, None)
             rec = self._live_recorders.pop(job_id, None)
             if rec is not None:
                 rec.clear_audio()
             self._memory_events.pop(job_id, None)
-            ephemeral_path = self._ephemeral_sources.pop(job_id, None)
+            ephemeral_path = self._release_ephemeral_source_locked(job_id)
             self._cleanup_ephemeral_file(ephemeral_path)
             if self._persist_jobs and self._store is not None:
                 self._store.delete_job(job_id)
@@ -654,11 +708,12 @@ class JobManager:
             ]
             for jid in finished_ids:
                 self._jobs.pop(jid, None)
+                self._final_live_manifests.pop(jid, None)
                 rec = self._live_recorders.pop(jid, None)
                 if rec is not None:
                     rec.clear_audio()
                 self._memory_events.pop(jid, None)
-                ephemeral_path = self._ephemeral_sources.pop(jid, None)
+                ephemeral_path = self._release_ephemeral_source_locked(jid)
                 self._cleanup_ephemeral_file(ephemeral_path)
                 if self._persist_jobs and self._store is not None:
                     self._store.delete_job(jid)
@@ -684,7 +739,12 @@ class JobManager:
 
     def get_live_manifest(self, job_id: str) -> Dict[str, Any]:
         with self._lock:
+            snapshot = self._final_live_manifests.get(job_id)
             rec = self._live_recorders.get(job_id)
+        # Completed jobs reuse the immutable final snapshot instead of
+        # rebuilding and copying every chapter, chunk, and cue on each read.
+        if snapshot is not None:
+            return snapshot
         if rec is not None:
             return rec.get_manifest()
         if self._live_root is not None:
@@ -706,10 +766,17 @@ class JobManager:
     def get_live_chunk_path(self, job_id: str, chunk_index: int) -> Optional[Path]:
         with self._lock:
             rec = self._live_recorders.get(job_id)
+            snapshot = self._final_live_manifests.get(job_id)
         if rec is not None:
-            return rec.get_chunk_path(chunk_index)
+            rec_path = rec.get_chunk_path(chunk_index)
+            if rec_path is not None:
+                return rec_path
         if self._live_root is not None:
-            manifest = load_live_manifest_from_disk(self._live_root / job_id)
+            manifest = (
+                snapshot
+                if snapshot is not None
+                else load_live_manifest_from_disk(self._live_root / job_id)
+            )
             chunks = manifest.get("chunks") or []
             if 0 <= chunk_index < len(chunks):
                 p = self._live_root / job_id / str(chunks[chunk_index].get("filename") or "")
@@ -840,6 +907,12 @@ class JobManager:
                 self._bus.publish(ProgressEvent(job_id=job.id, percent=100, etr="00:00:00", current_chapter=job.state.current_chapter))
                 self._publish_status(job.id, JobStatus.COMPLETED)
                 self._bus.publish(LibraryChangedEvent(reason="job_completed"))
+                try:
+                    from abogen.application.book_folders import invalidate_library_scan_cache
+
+                    invalidate_library_scan_cache()
+                except Exception:
+                    pass
                 self._record_log(job.id, "Job completed", level="success")
             else:
                 self._publish_status(job.id, JobStatus.CANCELLED)
@@ -850,6 +923,19 @@ class JobManager:
             except Exception:
                 pass
             if job.state.status in TERMINAL_STATUSES:
+                try:
+                    final_manifest = recorder.get_manifest()
+                except Exception:
+                    final_manifest = None
+                with self._lock:
+                    if final_manifest is not None and (
+                        final_manifest.get("chapters")
+                        or final_manifest.get("chunks")
+                        or final_manifest.get("cues")
+                    ):
+                        self._final_live_manifests[job.id] = final_manifest
+                    else:
+                        self._final_live_manifests.pop(job.id, None)
                 recorder.clear_audio()
             job.pause_event.set()
 

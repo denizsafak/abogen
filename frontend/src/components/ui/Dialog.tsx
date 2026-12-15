@@ -149,7 +149,7 @@ export function Dialog({
           </label>
         )}
         {error && (
-          <p role="alert" className="text-xs leading-relaxed text-red-600 dark:text-red-400">
+          <p role="alert" className="text-xs leading-relaxed text-[var(--c-danger)]">
             {error}
           </p>
         )}

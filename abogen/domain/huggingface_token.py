@@ -16,6 +16,8 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from abogen.domain.path_utils import atomic_write_bytes
+
 _TOKEN_ENV_KEYS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
 _MASK = "hf_****************"
 
@@ -75,24 +77,26 @@ def mask_token(token: str) -> str:
     return f"{raw[:5]}...{raw[-4:]}"
 
 
-def status() -> Dict[str, Any]:
+def status(*, local_machine: bool = False) -> Dict[str, Any]:
     """Describe token configuration without revealing the secret.
 
     ``username`` is the account Hugging Face confirmed during the last test
     (or an empty string when unknown). Only the name is cached, never the
-    token itself.
+    token itself. The host path is only returned for explicit local callers;
+    remote API responses receive just the relative file name.
     """
     token = read_token()
+    path = token_path()
     return {
         "configured": bool(token),
         "source": token_source(),
         "masked": mask_token(token),
-        "path": str(token_path()),
+        "path": str(path) if local_machine else path.name,
         "username": _last_username if token else "",
     }
 
 
-def save_token(token: str) -> Dict[str, Any]:
+def save_token(token: str, *, local_machine: bool = False) -> Dict[str, Any]:
     """Persist or clear the token and return the public status."""
     global _last_username
     raw = str(token or "").strip()
@@ -101,20 +105,13 @@ def save_token(token: str) -> Dict[str, Any]:
     _last_username = ""
     if not raw:
         path.unlink(missing_ok=True)
-        return status()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps({"token": raw}), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    return status()
+        return status(local_machine=local_machine)
+    atomic_write_bytes(
+        path,
+        json.dumps({"token": raw}).encode("utf-8"),
+        fsync=True,
+    )
+    return status(local_machine=local_machine)
 
 
 def test_token(token: Optional[str] = None, *, timeout: float = 15.0) -> Dict[str, Any]:

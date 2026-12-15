@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Circle, KeyRound, Loader2, WifiOff } from "lucide-react";
-import { Button, cn } from "../ui";
+import { Button } from "../ui";
 
 /**
  * Full-screen connection screens, shown instead of the app shell whenever
@@ -37,7 +37,12 @@ function ReconnectingNote({
   stillTryingHint?: string;
 }) {
   return (
-    <div className="mt-6 flex flex-col items-center gap-2">
+    <div
+      className="mt-6 flex flex-col items-center gap-2"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    >
       <div className="flex items-center gap-2 text-[13px] text-[var(--c-ink-2)]">
         <span className="flex items-center gap-1" aria-hidden="true">
           <span className="live-pulse-dot h-1.5 w-1.5 rounded-full bg-[var(--c-accent)]" />
@@ -177,7 +182,7 @@ export function LandingScreen({
           return (
             <div key={step} className="flex items-center gap-2.5 text-[13px]">
               {done ? (
-                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--c-success-soft)] text-[var(--c-success)]">
                   <Check size={11} strokeWidth={3} />
                 </span>
               ) : current ? (
@@ -301,7 +306,7 @@ export function UnauthorizedScreen({
       <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--c-ink-2)]">
         The Abogen backend answered, but this browser has no valid sign-in for it, so the
         studio cannot load. Open the Abogen launch link - it signs this browser in
-        automatically - or paste its token below.
+        automatically - or select Use a different token to enter a token manually.
       </p>
       {detail && (
         <p className="mt-3 max-w-full break-words font-mono text-[11px] leading-relaxed text-[var(--c-ink-3)]">
@@ -312,7 +317,7 @@ export function UnauthorizedScreen({
       <ReconnectingNote
         attempt={attempt}
         nextRetryInSeconds={nextRetryInSeconds}
-        stillTryingHint="Sign in from another tab, or paste the token above - this page will continue on its own when the backend accepts this browser."
+        stillTryingHint="Sign in from another tab, or select Use a different token - this page will continue on its own when the backend accepts this browser."
       />
 
       <div className="mt-8 flex flex-wrap items-center justify-center gap-2.5">
@@ -322,7 +327,7 @@ export function UnauthorizedScreen({
           Try again now
         </Button>
       </div>
-      <p className={cn("mt-5 text-[12px] text-[var(--c-ink-3)]")}>
+      <p className="mt-5 text-[12px] text-[var(--c-ink-3)]">
         Launch links look like http://127.0.0.1:8808/?t=...
       </p>
     </ConnectionShell>

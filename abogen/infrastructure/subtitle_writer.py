@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import List, Optional, TextIO
 
 from abogen.domain.enums import SubtitleFormat, SubtitleMode
-from abogen.subtitle_utils import clean_subtitle_text
+from abogen.domain.subtitle_utils import clean_subtitle_text
 
 
 class SubtitleAlignment(Enum):

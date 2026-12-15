@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from abogen.text_extractor import ExtractedChapter
+from abogen.domain.text_extractor import ExtractedChapter
 from abogen.domain.voice_utils import coerce_truthy
 
 

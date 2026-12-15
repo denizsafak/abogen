@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from abogen.text_extractor import ExtractedChapter
+from abogen.domain.text_extractor import ExtractedChapter
 
 
 _OUTPUT_SANITIZE_RE = re.compile(r"[^\w\-_.]+")

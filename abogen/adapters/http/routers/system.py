@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import platform
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from abogen.adapters.http.deps import get_runtime
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
     CapabilitiesResponse,
@@ -25,14 +27,73 @@ from abogen.adapters.http.schemas import (
 from abogen.adapters.http.security import resolve_allowed_path
 from abogen.constants import VERSION
 from abogen.domain.device import select_device
+from abogen.domain.path_utils import is_path_within, path_relative_to, resolve_path
 from abogen.tts_plugin.plugin_manager import get_plugin_manager
 from abogen.utils import get_user_cache_path
 
 router = APIRouter(tags=["system"])
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
+def _root_aliases(runtime: AppRuntime) -> List[Tuple[str, Path]]:
+    """Map opaque per-session root names to the jailed host roots."""
+    aliases: List[Tuple[str, Path]] = []
+    used: set[str] = set()
+    for index, root in enumerate(runtime.fs_roots):
+        resolved = resolve_path(root)
+        base = resolved.name or f"root{index + 1}"
+        alias = base
+        suffix = 2
+        while alias in used:
+            alias = f"{base}-{suffix}"
+            suffix += 1
+        used.add(alias)
+        aliases.append((alias, resolved))
+    return aliases
+
+
+def _public_roots(runtime: AppRuntime) -> List[str]:
+    if runtime.local_machine:
+        return [str(root) for root in runtime.fs_roots]
+    return [alias for alias, _root in _root_aliases(runtime)]
+
+
+def _decode_public_path(raw: str, runtime: AppRuntime) -> Path:
+    if runtime.local_machine:
+        return resolve_allowed_path(raw, runtime)
+    if not raw or not str(raw).strip():
+        if not runtime.fs_roots:
+            raise HTTPException(status_code=404, detail="No allowed roots")
+        return resolve_path(runtime.fs_roots[0])
+    text = str(raw).strip()
+    candidate = Path(text).expanduser()
+    if candidate.is_absolute():
+        return resolve_allowed_path(text, runtime)
+    normalized = text.replace("\\", "/")
+    first, _sep, rest = normalized.partition("/")
+    for alias, root in _root_aliases(runtime):
+        if first == alias:
+            mapped = (root / rest).resolve() if rest else root
+            return resolve_allowed_path(str(mapped), runtime)
+    return resolve_allowed_path(text, runtime)
+
+
+def _encode_public_path(path: Path, runtime: AppRuntime) -> str:
+    resolved = resolve_path(path)
+    if runtime.local_machine:
+        return str(resolved)
+    best: Optional[Tuple[int, str, Path]] = None
+    for alias, root in _root_aliases(runtime):
+        if is_path_within(resolved, root):
+            depth = len(root.parts)
+            if best is None or depth > best[0]:
+                best = (depth, alias, root)
+    if best is None:
+        return resolved.name or "."
+    _depth, alias, root = best
+    rel = path_relative_to(resolved, root)
+    if rel is None or str(rel) == ".":
+        return alias
+    return f"{alias}/{rel.as_posix()}"
 
 
 @router.get("/api/health", response_model=HealthResponse)
@@ -42,7 +103,7 @@ async def health() -> HealthResponse:
 
 @router.get("/api/capabilities", response_model=CapabilitiesResponse)
 async def capabilities(request: Request) -> CapabilitiesResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     manager = get_plugin_manager()
     plugins: List[PluginSummary] = []
     try:
@@ -79,7 +140,7 @@ async def capabilities(request: Request) -> CapabilitiesResponse:
         local_machine=runtime.local_machine,
         host_mode=runtime.host_mode,
         version=VERSION,
-        fs_roots=[str(r) for r in runtime.fs_roots],
+        fs_roots=_public_roots(runtime),
         plugins=plugins,
         gpu_available=gpu_available,
         auth_required=bool(runtime.auth_token),
@@ -89,12 +150,13 @@ async def capabilities(request: Request) -> CapabilitiesResponse:
 
 @router.get("/api/fs/roots")
 def list_fs_roots(request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
+    if not runtime.local_machine:
+        return {"roots": _public_roots(runtime)}
     roots = [str(r) for r in runtime.fs_roots]
-    if runtime.local_machine:
-        home = str(Path.home().resolve())
-        if home not in roots:
-            roots.insert(0, home)
+    home = str(Path.home().resolve())
+    if home not in roots:
+        roots.insert(0, home)
     return {"roots": roots}
 
 
@@ -103,11 +165,16 @@ def list_fs(
     request: Request,
     path: Optional[str] = Query(default=None),
 ) -> FsListResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if path is None or not path.strip():
-        target = Path.home().resolve() if runtime.local_machine else runtime.fs_roots[0]
+        if runtime.local_machine:
+            target = resolve_path(Path.home())
+        elif runtime.fs_roots:
+            target = resolve_path(runtime.fs_roots[0])
+        else:
+            raise HTTPException(status_code=404, detail="No allowed roots")
     else:
-        target = resolve_allowed_path(path, runtime)
+        target = _decode_public_path(path, runtime)
 
     if not target.exists():
         raise HTTPException(status_code=404, detail="Directory not found")
@@ -139,7 +206,7 @@ def list_fs(
         entries.append(
             FsEntry(
                 name=child.name,
-                path=str(child),
+                path=_encode_public_path(child, runtime),
                 is_dir=is_dir,
                 size=size,
             )
@@ -148,12 +215,16 @@ def list_fs(
     parent: Optional[str] = None
     if target.parent != target:
         if runtime.local_machine or any(
-            target.parent == r or target.parent.is_relative_to(r) for r in runtime.fs_roots
+            is_path_within(target.parent, resolve_path(r))
+            for r in runtime.fs_roots
         ):
-            parent = str(target.parent)
+            parent = _encode_public_path(target.parent, runtime)
 
     return FsListResponse(
-        path=str(target), parent=parent, entries=entries, truncated=truncated
+        path=_encode_public_path(target, runtime),
+        parent=parent,
+        entries=entries,
+        truncated=truncated,
     )
 
 
@@ -164,8 +235,8 @@ class MkdirRequest(BaseModel):
 
 @router.post("/api/fs/mkdir", status_code=201)
 def mkdir_fs(payload: MkdirRequest, request: Request) -> FsEntry:
-    runtime = _get_runtime(request)
-    parent = resolve_allowed_path(payload.parent, runtime)
+    runtime = get_runtime(request)
+    parent = _decode_public_path(payload.parent, runtime)
     if not parent.exists() or not parent.is_dir():
         raise HTTPException(status_code=404, detail="Parent directory not found")
 
@@ -181,22 +252,32 @@ def mkdir_fs(payload: MkdirRequest, request: Request) -> FsEntry:
     target = resolve_allowed_path(str(parent / folder_name), runtime)
     if target.exists():
         if target.is_dir():
-            return FsEntry(name=target.name, path=str(target), is_dir=True, size=None)
+            return FsEntry(
+                name=target.name,
+                path=_encode_public_path(target, runtime),
+                is_dir=True,
+                size=None,
+            )
         raise HTTPException(status_code=409, detail="A file with that name already exists")
 
     try:
         target.mkdir(parents=False, exist_ok=False)
     except OSError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return FsEntry(name=target.name, path=str(target), is_dir=True, size=None)
+    return FsEntry(
+        name=target.name,
+        path=_encode_public_path(target, runtime),
+        is_dir=True,
+        size=None,
+    )
 
 
 @router.post("/api/system/open-path")
 def open_path(payload: OpenPathRequest, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if not runtime.local_machine:
         raise HTTPException(status_code=403, detail="Host-local action disabled in remote mode")
-    target = Path(payload.path).expanduser().resolve()
+    target = resolve_path(payload.path)
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
     reveal_target = target.parent if target.is_file() else target
@@ -213,31 +294,76 @@ def open_path(payload: OpenPathRequest, request: Request) -> dict:
     return {"opened": str(reveal_target)}
 
 
+#: Only these app-owned ephemeral directories may be cleared. User outputs
+#: (``outputs/``), downloaded models (``huggingface/``), uploads (``web/``)
+#: and any other folder in the cache root are deliberately preserved.
+_CLEARABLE_CACHE_DIRS = frozenset(
+    {
+        "preview_cache",
+        "tts_preview_cache",
+        "voice_previews",
+        "ephemeral",
+        "ephemeral_cache",
+        "tmp",
+        "temp",
+    }
+)
+_CLEARABLE_CACHE_FILE_PATTERNS = (
+    "*.tmp",
+    "*.part",
+    "cover_*.jpg",
+    "cover_*.jpeg",
+    "cover_*.png",
+    "cover_*.webp",
+)
+
+
+def _is_clearable_cache_entry(entry: Path) -> bool:
+    if entry.name in _CLEARABLE_CACHE_DIRS:
+        return True
+    if entry.is_symlink() or entry.is_file():
+        return any(
+            fnmatch.fnmatch(entry.name, pattern)
+            for pattern in _CLEARABLE_CACHE_FILE_PATTERNS
+        )
+    return False
+
+
 @router.post("/api/system/clear-cache")
 def clear_cache(request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if not runtime.local_machine:
         raise HTTPException(status_code=403, detail="Host-local action disabled in remote mode")
     cache_dir = Path(get_user_cache_path(""))
-    removed = 0
+    cleared: List[str] = []
     if cache_dir.exists():
-        for entry in cache_dir.iterdir():
-            if entry.name == "web":
+        for entry in sorted(cache_dir.iterdir(), key=lambda p: p.name):
+            if not _is_clearable_cache_entry(entry):
                 continue
             try:
-                if entry.is_dir():
-                    shutil.rmtree(entry, ignore_errors=True)
-                else:
+                if entry.is_symlink() or entry.is_file():
                     entry.unlink(missing_ok=True)
-                removed += 1
+                else:
+                    shutil.rmtree(entry, ignore_errors=True)
+                cleared.append(entry.name)
             except OSError:
                 pass
-    return {"cleared_entries": removed}
+    try:
+        from abogen.application.voice_preview import clear_preview_cache
+
+        clear_preview_cache()
+    except Exception:
+        pass
+    return {
+        "cleared_entries": len(cleared),
+        "cleared": cleared,
+        "cleared_paths": list(cleared),
+    }
 
 
 @router.post("/api/system/shortcut")
 def create_shortcut(request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if not runtime.local_machine:
         raise HTTPException(status_code=403, detail="Host-local action disabled in remote mode")
     from platformdirs import user_desktop_dir
@@ -262,7 +388,7 @@ class ShutdownRequest(BaseModel):
 def request_shutdown(
     request: Request, payload: Optional[ShutdownRequest] = None
 ):
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if not runtime.local_machine:
         raise HTTPException(status_code=403, detail="Host-local action disabled in remote mode")
     force = bool(payload.force) if payload is not None else False

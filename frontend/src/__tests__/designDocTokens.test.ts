@@ -48,6 +48,7 @@ test("DESIGN.md is linked from AGENTS.md and docs/design-system.md and obeys wri
 
   for (const [label, content] of [
     ["DESIGN.md", designDoc],
+    ["docs/design-system.md", systemDoc],
     ["docs/new-engines-report.md", reportDoc],
   ]) {
     assert.ok(!content.includes("\u2014"), `${label} must not contain U+2014 em dashes`);
@@ -57,5 +58,28 @@ test("DESIGN.md is linked from AGENTS.md and docs/design-system.md and obeys wri
         `${label} must not mention forbidden term '${forbidden}'`
       );
     }
+  }
+});
+
+test("design docs cover the shared primitives and helpers", () => {
+  const designDoc = fs.readFileSync(designDocPath, "utf8");
+  const systemDoc = fs.readFileSync(designSystemDocPath, "utf8");
+
+  for (const marker of ["ButtonLink", "buttonClassName", "anchoredPanel.ts", "overlayStack", "ProgressBar"]) {
+    assert.ok(designDoc.includes(marker), `DESIGN.md must document ${marker}`);
+  }
+  for (const marker of [
+    "anchoredPanel.ts",
+    "overlayStack.ts",
+    "ProgressBar",
+    'role="progressbar"',
+    "lib/format.ts",
+    "lib/queryInvalidation.ts",
+    "lib/previewErrorPayload.ts",
+    "lib/scrollMemory.ts",
+    "useScrollMemoryKey",
+    "ToastContainer",
+  ]) {
+    assert.ok(systemDoc.includes(marker), `docs/design-system.md must document ${marker}`);
   }
 });

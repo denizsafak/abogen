@@ -2,17 +2,41 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from pathlib import Path
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from abogen.adapters.http.deps import get_runtime
 from abogen.adapters.http.runtime import AppRuntime
 
 router = APIRouter(prefix="/api/activity", tags=["activity"])
 
 
-def _runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
+def _public_log_path(value: Any, runtime: AppRuntime) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if runtime.local_machine:
+        return raw
+    return Path(raw).name
+
+
+def _public_activity_item(item: Any, runtime: AppRuntime) -> Any:
+    if runtime.local_machine or not isinstance(item, dict):
+        return item
+    cleaned: Dict[str, Any] = dict(item)
+    if "log_path" in cleaned:
+        cleaned["log_path"] = _public_log_path(cleaned.get("log_path"), runtime)
+    metadata = cleaned.get("metadata")
+    if isinstance(metadata, dict):
+        meta = dict(metadata)
+        for key in ("path", "url"):
+            value = meta.get(key)
+            if isinstance(value, str) and value.startswith(("/", "\\")):
+                meta[key] = _public_log_path(value, runtime)
+        cleaned["metadata"] = meta
+    return cleaned
 
 
 @router.get("")
@@ -22,23 +46,26 @@ def list_activity(
     state: Optional[str] = None,
     limit: int = Query(default=100, ge=1, le=200),
 ) -> dict:
-    runtime = _runtime(request)
+    runtime = get_runtime(request)
     kinds = [item.strip() for item in (kind or "").split(",") if item.strip()]
     states = [item.strip() for item in (state or "").split(",") if item.strip()]
+    items = runtime.activity.list(kinds=kinds, states=states, limit=limit)
+    if not runtime.local_machine:
+        items = [_public_activity_item(item, runtime) for item in items]
     return {
-        "items": runtime.activity.list(kinds=kinds, states=states, limit=limit),
+        "items": items,
         "summary": runtime.activity.summary(),
     }
 
 
 @router.get("/summary")
 def activity_summary(request: Request) -> dict:
-    return _runtime(request).activity.summary()
+    return get_runtime(request).activity.summary()
 
 
 @router.post("/clear")
 def clear_finished(request: Request) -> dict:
-    cleared = _runtime(request).activity.clear_finished()
+    cleared = get_runtime(request).activity.clear_finished()
     return {"cleared": cleared}
 
 
@@ -48,14 +75,14 @@ def activity_log(
     request: Request,
     max_chars: int = Query(default=200_000, ge=1, le=2_000_000),
 ) -> dict:
-    runtime = _runtime(request)
+    runtime = get_runtime(request)
     record = runtime.activity.get(activity_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Activity not found")
     return {
         "activity_id": activity_id,
         "log": runtime.activity.read_log(activity_id, max_chars=max_chars),
-        "path": record.log_path,
+        "path": _public_log_path(record.log_path, runtime),
     }
 
 
@@ -65,7 +92,7 @@ def _job_id(record) -> str:
 
 @router.post("/{activity_id}/cancel")
 def cancel_activity(activity_id: str, request: Request) -> dict:
-    runtime = _runtime(request)
+    runtime = get_runtime(request)
     record = runtime.activity.get(activity_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -81,7 +108,7 @@ def cancel_activity(activity_id: str, request: Request) -> dict:
 
 @router.post("/{activity_id}/pause")
 def pause_activity(activity_id: str, request: Request) -> dict:
-    runtime = _runtime(request)
+    runtime = get_runtime(request)
     record = runtime.activity.get(activity_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -100,7 +127,7 @@ def pause_activity(activity_id: str, request: Request) -> dict:
 
 @router.post("/{activity_id}/resume")
 def resume_activity(activity_id: str, request: Request) -> dict:
-    runtime = _runtime(request)
+    runtime = get_runtime(request)
     record = runtime.activity.get(activity_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -119,7 +146,7 @@ def resume_activity(activity_id: str, request: Request) -> dict:
 
 @router.post("/{activity_id}/retry")
 def retry_activity(activity_id: str, request: Request) -> dict:
-    runtime = _runtime(request)
+    runtime = get_runtime(request)
     record = runtime.activity.get(activity_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Activity not found")
@@ -150,7 +177,7 @@ def retry_activity(activity_id: str, request: Request) -> dict:
 
 @router.delete("/{activity_id}")
 def dismiss_activity(activity_id: str, request: Request) -> dict:
-    runtime = _runtime(request)
+    runtime = get_runtime(request)
     if runtime.activity.get(activity_id) is None:
         raise HTTPException(status_code=404, detail="Activity not found")
     dismissed = runtime.activity.dismiss(activity_id)

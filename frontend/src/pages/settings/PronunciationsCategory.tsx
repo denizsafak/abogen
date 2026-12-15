@@ -1,13 +1,20 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Sparkles, Trash2, Volume2 } from "lucide-react";
+import { Loader2, Plus, Sparkles, Trash2, Volume2 } from "lucide-react";
 import { api } from "../../api/client";
-import { Button, Input, Textarea } from "../../components/ui";
+import {
+  Alert,
+  Button,
+  CopyButton,
+  EmptyState,
+  Input,
+  LoadingState,
+  Textarea,
+} from "../../components/ui";
 import { LanguageSelect } from "../../components/voices/LanguageSelect";
 import { useSettings } from "../../lib/settings";
+import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
-
-const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
 
 /**
  * Pronunciations category: the global dictionary for the selected language
@@ -16,7 +23,8 @@ const PRONUNCIATION_LANGS = ["en", "es", "fr", "hi", "it", "ja", "pt", "zh"];
  */
 export function PronunciationsCategory() {
   const queryClient = useQueryClient();
-  const { values } = useSettings();
+  const { values, schemaByKey } = useSettings();
+  const { success, error: toastError } = useToast();
   const { playingKey, togglePreview } = useVoicePreview();
 
   const [language, setLanguage] = useState("en");
@@ -27,138 +35,331 @@ export function PronunciationsCategory() {
     "Dr. Evans paid $240 in 1998 for St. Jude's 2nd volume.",
   );
   const [cleaned, setCleaned] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [deletingToken, setDeletingToken] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const selectedProviderId = String(values.tts_provider ?? "kokoro");
   const selectedVoiceId = String(values.voice ?? "af_heart");
 
-  const { data } = useQuery({
+  const languageOptions = useMemo(() => {
+    const options = Object.entries(
+      schemaByKey.get("language")?.option_labels ?? {},
+    ).map(([code, label]) => ({ code, label }));
+    if (!options.some((opt) => opt.code === language)) {
+      options.unshift({ code: language, label: language });
+    }
+    return options;
+  }, [schemaByKey, language]);
+
+  const selectedLanguageLabel =
+    languageOptions.find((opt) => opt.code === language)?.label ?? language;
+
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ["pronunciations", language],
     queryFn: () => api.listPronunciations(language),
   });
 
   const overrides = data?.overrides ?? [];
 
+  const handleSave = async () => {
+    if (!token.trim() || saving) return;
+    setSaving(true);
+    setFormError(null);
+    try {
+      await api.savePronunciation({
+        language,
+        token: token.trim(),
+        pronunciation: spoken.trim(),
+        voice: voice.trim() || null,
+      });
+      setToken("");
+      setSpoken("");
+      setVoice("");
+      await queryClient.invalidateQueries({
+        queryKey: ["pronunciations", language],
+      });
+      success("Pronunciation rule saved.");
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Could not save pronunciation rule";
+      setFormError(message);
+      toastError(message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (itemToken: string) => {
+    if (deletingToken !== null) return;
+    setDeletingToken(itemToken);
+    setListError(null);
+    try {
+      await api.deletePronunciation(itemToken, language);
+      await queryClient.invalidateQueries({
+        queryKey: ["pronunciations", language],
+      });
+      success(`Removed pronunciation rule for "${itemToken}".`);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Could not remove pronunciation rule";
+      setListError(message);
+      toastError(message);
+    } finally {
+      setDeletingToken(null);
+    }
+  };
+
+  const handlePreview = async () => {
+    if (previewing || !sample.trim()) return;
+    setPreviewing(true);
+    setPreviewError(null);
+    try {
+      const res = await api.previewNormalization(sample);
+      setCleaned(res.normalized_text);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Could not preview cleaned text";
+      setPreviewError(message);
+      toastError(message);
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-semibold">Global pronunciation dictionary</div>
-        <LanguageSelect
-          value={language}
-          onChange={setLanguage}
-          options={PRONUNCIATION_LANGS.map((code) => ({
-            code,
-            label: code.toUpperCase(),
-          }))}
-          ariaLabel="Pronunciation dictionary language"
-          className="w-32"
-        />
-      </div>
-
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <Input
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          placeholder="Word (e.g. Acheron)"
-          aria-label="Word to pronounce"
-        />
-        <Input
-          value={spoken}
-          onChange={(event) => setSpoken(event.target.value)}
-          placeholder="Speak as (e.g. Ack-uh-ron)"
-          aria-label="Spoken pronunciation"
-        />
-        <Input
-          value={voice}
-          onChange={(event) => setVoice(event.target.value)}
-          placeholder="Voice filter (optional)"
-          aria-label="Voice filter"
-        />
-      </div>
-      <Button
-        size="sm"
-        variant="primary"
-        disabled={!token.trim()}
-        onClick={async () => {
-          await api.savePronunciation({
-            language,
-            token: token.trim(),
-            pronunciation: spoken.trim(),
-            voice: voice.trim() || null,
-          });
-          setToken("");
-          setSpoken("");
-          setVoice("");
-          await queryClient.invalidateQueries({
-            queryKey: ["pronunciations", language],
-          });
-        }}
-      >
-        <Plus className="h-3.5 w-3.5" />
-        Add pronunciation rule
-      </Button>
-
-      <div className="max-h-64 divide-y divide-[var(--c-border)] overflow-y-auto rounded-md border border-[var(--c-border)]">
-        {overrides.length === 0 ? (
-          <div className="p-5 text-center text-xs text-[var(--c-ink-3)]">
-            No pronunciation rules saved for {language.toUpperCase()}.
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-[var(--c-ink)]">
+              Global pronunciation dictionary
+            </h3>
+            <p className="mt-0.5 text-[11px] text-[var(--c-ink-2)]">
+              Rules apply when the narrator reads this language.
+            </p>
           </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="pronunciation-language"
+              className="text-[11px] font-medium text-[var(--c-ink-2)]"
+            >
+              Dictionary language
+            </label>
+            <LanguageSelect
+              id="pronunciation-language"
+              value={language}
+              onChange={setLanguage}
+              options={languageOptions}
+              ariaLabel="Pronunciation dictionary language"
+              className="w-44"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="pronunciation-token"
+              className="block text-[11px] font-medium text-[var(--c-ink-2)]"
+            >
+              Word
+            </label>
+            <Input
+              id="pronunciation-token"
+              value={token}
+              onChange={(event) => setToken(event.target.value)}
+              placeholder="e.g. Acheron"
+              aria-label="Word to pronounce"
+            />
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="pronunciation-spoken"
+              className="block text-[11px] font-medium text-[var(--c-ink-2)]"
+            >
+              Speak as
+            </label>
+            <Input
+              id="pronunciation-spoken"
+              value={spoken}
+              onChange={(event) => setSpoken(event.target.value)}
+              placeholder="e.g. Ack-uh-ron"
+              aria-label="Spoken pronunciation"
+            />
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="pronunciation-voice"
+              className="block text-[11px] font-medium text-[var(--c-ink-2)]"
+            >
+              Voice filter (optional)
+            </label>
+            <Input
+              id="pronunciation-voice"
+              value={voice}
+              onChange={(event) => setVoice(event.target.value)}
+              placeholder="Limit to one voice id"
+              aria-label="Voice filter"
+            />
+          </div>
+        </div>
+        {formError && (
+          <Alert tone="danger" title="Could not save pronunciation rule">
+            {formError}
+          </Alert>
+        )}
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!token.trim() || saving}
+          aria-busy={saving || undefined}
+          className="min-h-11 sm:min-h-0"
+          onClick={() => void handleSave()}
+        >
+          {saving ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+          ) : (
+            <Plus className="h-3.5 w-3.5" />
+          )}
+          {saving ? "Adding..." : "Add pronunciation rule"}
+        </Button>
+      </div>
+
+      {listError && (
+        <Alert tone="danger" title="Could not remove pronunciation rule">
+          {listError}
+        </Alert>
+      )}
+
+      <div className="rounded-md border border-[var(--c-border)]">
+        {isLoading ? (
+          <LoadingState label="Loading pronunciation rules..." className="py-6" />
+        ) : isError ? (
+          <Alert
+            tone="danger"
+            title="Could not load pronunciation rules"
+            className="m-3"
+            action={
+              <Button size="sm" onClick={() => void refetch()}>
+                Try again
+              </Button>
+            }
+          >
+            {error instanceof Error
+              ? error.message
+              : "Pronunciation rules could not be loaded."}
+          </Alert>
+        ) : overrides.length === 0 ? (
+          <EmptyState
+            icon={<Volume2 className="h-5 w-5" />}
+            title={`No pronunciation rules for ${selectedLanguageLabel}`}
+            description="Add a word and its spoken form above to teach the narrator how to say it."
+          />
         ) : (
-          overrides.map((item, index) => {
-            const itemToken = String(item.token ?? "");
-            return (
-              <div
-                key={`${itemToken}-${index}`}
-                className="flex items-center justify-between p-2.5 text-xs"
-              >
-                <div>
-                  <span className="font-medium">{itemToken}</span>
-                  <span className="mx-2 text-[var(--c-ink-3)]">-&gt;</span>
-                  <span className="font-mono">
-                    {String(item.pronunciation ?? "")}
-                  </span>
-                </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={`Remove ${itemToken}`}
-                  onClick={async () => {
-                    await api.deletePronunciation(itemToken, language);
-                    await queryClient.invalidateQueries({
-                      queryKey: ["pronunciations", language],
-                    });
-                  }}
+          <ul
+            aria-label={`Pronunciation rules for ${selectedLanguageLabel}`}
+            className="max-h-64 divide-y divide-[var(--c-border)] overflow-y-auto"
+          >
+            {overrides.map((item, index) => {
+              const itemToken = String(item.token ?? "");
+              const itemVoice = item.voice ? String(item.voice) : "";
+              const deleting = deletingToken === itemToken;
+              return (
+                <li
+                  key={`${itemToken}-${itemVoice}-${index}`}
+                  className="flex items-center justify-between gap-3 p-2.5 text-xs"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            );
-          })
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="font-medium text-[var(--c-ink)]">
+                        {itemToken}
+                      </span>
+                      <span aria-hidden="true" className="text-[var(--c-ink-3)]">
+                        -&gt;
+                      </span>
+                      <span className="font-mono text-[var(--c-ink)]">
+                        {String(item.pronunciation ?? "")}
+                      </span>
+                    </div>
+                    {itemVoice && (
+                      <div className="mt-0.5 text-[11px] text-[var(--c-ink-3)]">
+                        Voice filter: <span className="font-mono">{itemVoice}</span>
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={deleting}
+                    aria-busy={deleting || undefined}
+                    className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                    aria-label={`Remove ${itemToken}${
+                      itemVoice ? ` for ${itemVoice}` : ""
+                    }`}
+                    onClick={() => void handleDelete(itemToken)}
+                  >
+                    {deleting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </div>
 
       <div className="space-y-2.5 border-t border-[var(--c-border)] pt-4">
-        <div className="text-xs font-semibold">Live text cleanup tester</div>
-        <Textarea
-          rows={2}
-          value={sample}
-          onChange={(event) => setSample(event.target.value)}
-          aria-label="Text cleanup sample"
-        />
+        <h3 className="text-xs font-semibold text-[var(--c-ink)]">
+          Live text cleanup tester
+        </h3>
+        <div className="space-y-1">
+          <label
+            htmlFor="pronunciation-sample"
+            className="block text-[11px] font-medium text-[var(--c-ink-2)]"
+          >
+            Sample text
+          </label>
+          <Textarea
+            id="pronunciation-sample"
+            rows={2}
+            value={sample}
+            onChange={(event) => setSample(event.target.value)}
+            aria-label="Text cleanup sample"
+          />
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
             variant="secondary"
-            onClick={async () => {
-              const res = await api.previewNormalization(sample);
-              setCleaned(res.normalized_text);
-            }}
+            disabled={previewing || !sample.trim()}
+            aria-busy={previewing || undefined}
+            className="min-h-11 sm:min-h-0"
+            onClick={() => void handlePreview()}
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            Preview cleaned text
+            {previewing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            {previewing ? "Previewing..." : "Preview cleaned text"}
           </Button>
           {cleaned && (
             <Button
               size="sm"
+              className="min-h-11 sm:min-h-0"
               onClick={() =>
                 void togglePreview("settings:norm", {
                   text: cleaned,
@@ -172,9 +373,30 @@ export function PronunciationsCategory() {
             </Button>
           )}
         </div>
+        {previewError && (
+          <Alert tone="danger" title="Could not preview cleaned text">
+            {previewError}
+          </Alert>
+        )}
         {cleaned !== null && (
-          <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
-            {cleaned}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[var(--c-ink)]">
+                Cleaned text
+              </span>
+              <CopyButton
+                text={cleaned}
+                label="Copy cleaned text"
+                title="Copy cleaned text"
+              />
+            </div>
+            <div
+              role="status"
+              aria-label="Cleaned text output"
+              className="whitespace-pre-wrap rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs text-[var(--c-ink)]"
+            >
+              {cleaned}
+            </div>
           </div>
         )}
       </div>

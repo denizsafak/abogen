@@ -100,9 +100,11 @@ export function isApiProvider(provider?: ProviderDescriptor | null): boolean {
 }
 
 /**
- * Capability is a property of the selected weights. For local engines a
- * capability is only offered when the active variant is installed and ready;
- * API providers keep their advertised capabilities.
+ * Capability is a property of the installed weights. For local engines a
+ * capability is offered when any installed variant is ready to run it,
+ * because the backend resolves the matching sibling variant per job (for
+ * example Qwen3 preset narration plus a ready cloning checkpoint). API
+ * providers keep their advertised capabilities.
  */
 export function providerSupportsCapability(
   provider: ProviderDescriptor | null | undefined,
@@ -112,11 +114,32 @@ export function providerSupportsCapability(
   if (isApiProvider(provider) || !provider.variants?.length) {
     return Boolean(provider.capabilities?.includes(capability));
   }
-  const active =
-    provider.variants.find((variant) => variant.id === provider.active_variant) ??
-    provider.variants.find((variant) => variant.ready);
-  if (!active) return false;
-  return active.ready && active.capabilities.includes(capability);
+  return provider.variants.some(
+    (variant) =>
+      Boolean(variant.ready ?? variant.installed) &&
+      Boolean(variant.capabilities?.includes(capability)),
+  );
+}
+
+/**
+ * True when a provider ever declares a capability, whether or not its
+ * weights are installed yet. Used for empty-state notices that must explain
+ * the model and offer setup before any variant is ready.
+ */
+export function providerDeclaresCapability(
+  provider: ProviderDescriptor | null | undefined,
+  capability: string,
+): boolean {
+  if (!provider) return false;
+  if (
+    provider.capabilities?.includes(capability) ||
+    provider.all_capabilities?.includes(capability)
+  ) {
+    return true;
+  }
+  return (provider.variants ?? []).some((variant) =>
+    Boolean(variant.capabilities?.includes(capability)),
+  );
 }
 
 /**
@@ -153,6 +176,33 @@ export function formatProviderName(provider: ProviderDescriptor): string {
  */
 export function makeVoiceKey(providerId: string, voiceId: string): string {
   return `${providerId}:${voiceId}`;
+}
+
+/**
+ * Build the shared catalog payload for a voice created or selected by id
+ * (for example a clone or designed voice returned by a studio). Keeping this
+ * in one place prevents callers from drifting on provider, model or key
+ * fields when selecting the newly created voice.
+ */
+export function buildVoicePayload(
+  provider: ProviderDescriptor,
+  voiceId: string,
+  displayName: string,
+): EnrichedVoiceItem {
+  return {
+    id: voiceId,
+    key: makeVoiceKey(provider.id, voiceId),
+    display_name: displayName || voiceId,
+    gender: "neutral",
+    language: "en-US",
+    language_label: "English (US)",
+    providerId: provider.id,
+    providerName: formatProviderName(provider),
+    providerKind: isApiProvider(provider) ? "openai-compatible" : "local",
+    modelId: provider.default_model || "",
+    accentLabel: "",
+    isFavorite: false,
+  };
 }
 
 /**
@@ -270,6 +320,97 @@ export function isPlaceholderVoice(
   if (!voice) return false;
   const name = (voice.display_name || voice.id || "").trim();
   return name.toLowerCase() === PLACEHOLDER_VOICE_NAME.toLowerCase();
+}
+
+export type VoiceNoticeKind = "none" | "missing_preset" | "no_preset";
+
+export interface ProviderVoiceNotice {
+  kind: VoiceNoticeKind;
+  /** True when at least one installed weights variant is ready to run. */
+  isSetUp: boolean;
+  /** True when the model can design a voice right now. */
+  canDesign: boolean;
+  /** True when the model can clone a voice right now. */
+  canClone: boolean;
+  /** The missing preset-voices variant, when built-in rows are unavailable. */
+  missingPresetVariantId: string;
+  missingPresetName: string;
+  hasPresetRows: boolean;
+  hasCloneRows: boolean;
+  hasDesignRows: boolean;
+  /** True when built-in preset rows must be hidden until that variant exists. */
+  hidePresetRows: boolean;
+}
+
+function variantIsReady(variant: {
+  ready?: boolean;
+  installed?: boolean;
+}): boolean {
+  return Boolean(variant.ready ?? variant.installed);
+}
+
+/**
+ * One source of truth for the empty-state notice shown under a provider in
+ * the Voices catalog. It accounts for preset, cloning and design capabilities
+ * from the weights actually installed, so models such as VoxCPM and Breeze
+ * offer both design and clone, Qwen3 explains its separate preset checkpoint,
+ * and clone-only engines keep the clone/setup copy.
+ */
+export function providerVoiceNotice(
+  provider: ProviderDescriptor,
+): ProviderVoiceNotice {
+  const isApi = isApiProvider(provider);
+  const variants = provider.variants ?? [];
+  const isSetUp =
+    isApi || variants.length === 0 || variants.some(variantIsReady);
+  const canDesign = providerSupportsCapability(provider, "voice_design");
+  const canClone = providerSupportsCapability(provider, "voice_cloning");
+  const declaresDesign = providerDeclaresCapability(provider, "voice_design");
+  const declaresClone = providerDeclaresCapability(provider, "voice_cloning");
+
+  const presetVariants = !isApi
+    ? variants.filter((variant) =>
+        (variant.capabilities ?? []).includes("preset_voices"),
+      )
+    : [];
+  const missingPreset =
+    presetVariants.length > 0 && !presetVariants.some(variantIsReady)
+      ? presetVariants[0]
+      : null;
+
+  const voiceIds = (provider.voices ?? [])
+    .filter((voice) => !isPlaceholderVoice(voice))
+    .map((voice) => voice.id);
+  const hasCloneRows = voiceIds.some((id) => id.startsWith("clone:"));
+  const hasDesignRows = voiceIds.some((id) => id.startsWith("design:"));
+  const hasPresetRows =
+    !missingPreset &&
+    voiceIds.some((id) => !id.startsWith("clone:") && !id.startsWith("design:"));
+
+  let kind: VoiceNoticeKind = "none";
+  if (missingPreset) {
+    kind = "missing_preset";
+  } else if (
+    (declaresDesign || declaresClone) &&
+    !hasPresetRows &&
+    !hasCloneRows &&
+    !hasDesignRows
+  ) {
+    kind = "no_preset";
+  }
+
+  return {
+    kind,
+    isSetUp,
+    canDesign,
+    canClone,
+    missingPresetVariantId: missingPreset?.id ?? "",
+    missingPresetName: missingPreset?.name || "the preset voices model",
+    hasPresetRows,
+    hasCloneRows,
+    hasDesignRows,
+    hidePresetRows: missingPreset !== null,
+  };
 }
 
 /**

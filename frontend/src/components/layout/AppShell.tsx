@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -19,7 +19,16 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { usePresence } from "../../hooks/usePresence";
+import { useScrollLock } from "../../hooks/useScrollLock";
 import { STRINGS } from "../../i18n/strings";
+import { formatBytes, modelMemoryBytes, usageRatio } from "../../lib/format";
+import {
+  getFocusableElements,
+  isTopmostOverlay,
+  trapTabKey,
+  useOverlayLayer,
+} from "../../lib/overlayStack";
+import { invalidateModels } from "../../lib/queryInvalidation";
 import { useTheme } from "../../lib/theme";
 import { BookPlayerBar } from "../player/BookPlayerBar";
 import { useToast } from "../../lib/toast";
@@ -65,36 +74,6 @@ function readStoredCollapsed(): boolean {
   } catch {
     return false;
   }
-}
-
-/** Compact byte label shared by the sidebar memory readout. */
-function formatMemoryBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
-  if (bytes >= 1024 ** 3) {
-    const value = bytes / 1024 ** 3;
-    return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
-  }
-  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
-}
-
-/** Fall back through reported, measured and estimated model memory. */
-function modelMemoryBytes(model: {
-  memory_bytes?: number;
-  measured_bytes?: number;
-  estimated_bytes?: number;
-}): number {
-  return (
-    model.memory_bytes ||
-    model.measured_bytes ||
-    model.estimated_bytes ||
-    0
-  );
-}
-
-/** Clamp a usage ratio to [0, 1] so progress bars never overflow. */
-function usageRatio(used: number, total: number): number {
-  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) return 0;
-  return Math.max(0, Math.min(1, used / total));
 }
 
 const NAV_ITEMS = [
@@ -167,6 +146,9 @@ export function AppShell({
   const [resizing, setResizing] = useState(false);
   const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const drawerReturnFocusRef = useRef<HTMLElement | null>(null);
+  const drawerId = `mobile-drawer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   useEffect(() => {
     try {
@@ -233,6 +215,53 @@ export function AppShell({
   };
   const { mounted: mobileDrawerMounted, closing: mobileDrawerClosing } = usePresence(mobileOpen, 120);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  useScrollLock(mobileOpen || mobileDrawerMounted);
+  useOverlayLayer(drawerId, mobileOpen, () => setMobileOpen(false));
+
+  // Capture the opener before the drawer mounts and focus its close button
+  // once it exists; return focus to the opener when the drawer closes.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !drawerRef.current?.contains(active)) {
+      drawerReturnFocusRef.current = active;
+    }
+  }, [mobileOpen]);
+
+  useEffect(() => {
+    if (mobileOpen && mobileDrawerMounted) {
+      const panel = drawerRef.current;
+      if (!panel) return;
+      const preferred =
+        panel.querySelector<HTMLElement>("[data-autofocus]") ??
+        getFocusableElements(panel)[0] ??
+        null;
+      (preferred ?? panel).focus({ preventScroll: true });
+    } else if (!mobileOpen) {
+      const target = drawerReturnFocusRef.current;
+      drawerReturnFocusRef.current = null;
+      if (target && document.contains(target)) {
+        target.focus({ preventScroll: true });
+      }
+    }
+  }, [mobileOpen, mobileDrawerMounted]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || !isTopmostOverlay(drawerId)) return;
+      const panel = drawerRef.current;
+      if (panel) trapTabKey(event, panel);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileOpen, drawerId]);
+
+  const openMobileDrawer = () => {
+    const active = document.activeElement;
+    drawerReturnFocusRef.current = active instanceof HTMLElement ? active : null;
+    setMobileOpen(true);
+  };
 
   const { data: caps } = useQuery({
     queryKey: ["capabilities"],
@@ -277,7 +306,7 @@ export function AppShell({
         variant_id: model.variant_id,
         force: true,
       });
-      await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+      await invalidateModels(queryClient);
       if ((res.unloaded ?? 0) > 0) {
         toastSuccess("Model unloaded.");
       } else {
@@ -329,35 +358,25 @@ export function AppShell({
       } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
         e.preventDefault();
         navigate("/settings");
-      } else if (e.key === "Escape") {
-        setPaletteOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [navigate]);
 
-  // Escape closes the mobile drawer, matching its Close menu button.
-  useEffect(() => {
-    if (!mobileOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setMobileOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileOpen]);
-
   useEffect(() => {
     const handler = () => navigate("/activity");
     window.addEventListener("abogen:open-activity", handler);
     return () => window.removeEventListener("abogen:open-activity", handler);
-  }, []);
+  }, [navigate]);
 
   const sectionTitle = getHeaderTitle(location.pathname);
   const isReaderRoute =
     location.pathname.includes("/reader") || location.pathname.startsWith("/listen/");
+  const connectionLabel = sseConnected ? "Live updates connected" : "Reconnecting...";
+  const hardwareLabel = caps?.gpu_available ? STRINGS.nav.gpuReady : STRINGS.nav.cpuMode;
+  const themeToggleLabel =
+    resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme";
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
@@ -365,7 +384,7 @@ export function AppShell({
           and is hidden cleanly while the panel is minimized. */}
       <div className="flex items-start justify-between px-3 pb-2 pt-3">
         {!collapsed ? (
-          <Link to="/" className="flex min-w-0 items-center gap-2.5 text-sm font-semibold tracking-tight">
+          <Link to="/" className="flex min-w-0 items-center gap-2.5 rounded-sm text-sm font-semibold tracking-tight ds-focus">
             <img
               src="/icon.png"
               alt="abogen"
@@ -381,7 +400,7 @@ export function AppShell({
             </span>
           </Link>
         ) : (
-          <Link to="/" className="mx-auto flex items-center justify-center" title={STRINGS.appName}>
+          <Link to="/" className="mx-auto flex items-center justify-center rounded-sm ds-focus" title={STRINGS.appName}>
             <img
               src="/icon.png"
               alt="abogen"
@@ -409,8 +428,9 @@ export function AppShell({
             event.stopPropagation();
             setMobileOpen(false);
           }}
-          className="md:hidden rounded-sm px-2"
+          className="md:hidden min-h-11 min-w-11 rounded-sm px-2"
           aria-label="Close menu"
+          data-autofocus=""
         >
           <X className="h-4 w-4" />
         </Button>
@@ -439,8 +459,9 @@ export function AppShell({
               key={item.to}
               to={item.to}
               onClick={() => setMobileOpen(false)}
+              aria-current={isActive ? "page" : undefined}
               className={cn(
-                "relative flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors",
+                "relative flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors ds-focus",
                 isActive
                   ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                   : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
@@ -486,12 +507,18 @@ export function AppShell({
                 </span>
                 <span className="shrink-0 text-[10.5px] font-medium tabular-nums text-[var(--c-ink-2)]">
                   {memoryData.gpu_available
-                    ? `${formatMemoryBytes(memoryData.gpu_used_by_abogen_bytes)} / ${formatMemoryBytes(memoryData.gpu_total_bytes)}`
-                    : `${formatMemoryBytes(memoryData.ram_free_bytes)} free`}
+                    ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} / ${formatBytes(memoryData.gpu_total_bytes)}`
+                    : `${formatBytes(memoryData.ram_free_bytes)} free`}
                 </span>
               </div>
               <ProgressBar
                 className="h-1"
+                label={memoryData.gpu_available ? "GPU memory usage" : "Memory usage"}
+                valueText={
+                  memoryData.gpu_available
+                    ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} of ${formatBytes(memoryData.gpu_total_bytes)}`
+                    : `${formatBytes(memoryData.ram_used_bytes)} of ${formatBytes(memoryData.ram_total_bytes)}`
+                }
                 value={
                   memoryData.gpu_available
                     ? usageRatio(
@@ -507,13 +534,13 @@ export function AppShell({
               <div className="flex items-center justify-between gap-2 text-[10px] tabular-nums text-[var(--c-ink-3)]">
                 <span className="truncate">
                   {memoryData.gpu_available
-                    ? `${formatMemoryBytes(memoryData.gpu_used_by_abogen_bytes)} used by Abogen`
-                    : `${formatMemoryBytes(memoryData.ram_used_bytes)} used`}
+                    ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} used by Abogen`
+                    : `${formatBytes(memoryData.ram_used_bytes)} used`}
                 </span>
                 <span className="shrink-0">
                   {memoryData.gpu_available
-                    ? `${formatMemoryBytes(memoryData.gpu_free_bytes)} free`
-                    : `${formatMemoryBytes(memoryData.ram_free_bytes)} free`}
+                    ? `${formatBytes(memoryData.gpu_free_bytes)} free`
+                    : `${formatBytes(memoryData.ram_free_bytes)} free`}
                 </span>
               </div>
             </div>
@@ -547,7 +574,7 @@ export function AppShell({
                       <span>{isCpu ? "CPU" : "GPU"}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {formatMemoryBytes(modelMemoryBytes(model))}
+                        {formatBytes(modelMemoryBytes(model))}
                       </span>
                       {loading && (
                         <span className="text-[var(--c-accent)]">Loading</span>
@@ -577,19 +604,41 @@ export function AppShell({
       <div className="px-2 pb-2.5 pt-1 space-y-1">
         <div className={cn("flex items-center gap-1", collapsed && "flex-col")}>
           {!collapsed && (
-            <div className="flex flex-1 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] text-[var(--c-ink-3)]">
+            <div
+              role="status"
+              aria-live="polite"
+              aria-label={`${connectionLabel}. ${hardwareLabel}`}
+              title={`${connectionLabel} - ${hardwareLabel}`}
+              className="flex flex-1 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] text-[var(--c-ink-3)]"
+            >
               <span
+                aria-hidden="true"
                 className={cn(
-                  "h-1.5 w-1.5 rounded-full",
-                  sseConnected ? "bg-emerald-500" : "bg-amber-500"
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  sseConnected ? "bg-[var(--c-success)]" : "bg-[var(--c-warning)]"
                 )}
-                title={sseConnected ? "Live updates connected" : "Reconnecting..."}
               />
-              <Cpu className="h-3 w-3" />
-              <span className="truncate">
-                {caps?.gpu_available ? STRINGS.nav.gpuReady : STRINGS.nav.cpuMode}
-              </span>
+              <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{hardwareLabel}</span>
             </div>
+          )}
+          {collapsed && (
+            <span
+              role="status"
+              aria-live="polite"
+              aria-label={`${connectionLabel}. ${hardwareLabel}`}
+              title={`${connectionLabel} - ${hardwareLabel}`}
+              className="relative inline-flex items-center justify-center rounded-sm px-2 py-1 text-[var(--c-ink-3)]"
+            >
+              <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "absolute right-1 top-1 h-1.5 w-1.5 rounded-full",
+                  sseConnected ? "bg-[var(--c-success)]" : "bg-[var(--c-warning)]"
+                )}
+              />
+            </span>
           )}
           {collapsed && loadedCount > 0 && (
             <span
@@ -597,7 +646,7 @@ export function AppShell({
               aria-label={`${loadedCount} loaded model${loadedCount === 1 ? "" : "s"} in memory`}
               className="relative inline-flex items-center justify-center rounded-sm px-2 py-1 text-[var(--c-ink-3)]"
             >
-              <MemoryStick className="h-3.5 w-3.5" />
+              <MemoryStick className="h-3.5 w-3.5" aria-hidden="true" />
               <span
                 aria-hidden="true"
                 className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--c-accent)]"
@@ -608,8 +657,9 @@ export function AppShell({
             size="sm"
             variant="ghost"
             onClick={() => setPaletteOpen(true)}
-            title={STRINGS.nav.commandSearch}
-            aria-label={STRINGS.nav.commandSearch}
+            title="Quick Command (Ctrl+K)"
+            aria-label="Quick Command (Ctrl+K)"
+            aria-keyshortcuts="Control+K Meta+K"
             className="rounded-sm px-2"
           >
             <Command className="h-3.5 w-3.5" />
@@ -618,8 +668,8 @@ export function AppShell({
             size="sm"
             variant="ghost"
             onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
-            title={STRINGS.nav.switchTheme}
-            aria-label={STRINGS.nav.switchTheme}
+            title={themeToggleLabel}
+            aria-label={themeToggleLabel}
             className="rounded-sm px-2"
           >
             {resolvedTheme === "dark" ? (
@@ -635,6 +685,12 @@ export function AppShell({
 
   return (
     <div className="flex h-full overflow-hidden bg-[var(--c-canvas)] text-[var(--c-ink)]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-[200] rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 py-2 text-sm font-medium text-[var(--c-ink)] ds-focus"
+      >
+        Skip to main content
+      </a>
       {/* Desktop Sidebar (Task D3: resizable by dragging its edge) */}
       <aside
         className={cn(
@@ -658,14 +714,14 @@ export function AppShell({
             onKeyDown={onResizeKeyDown}
             onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
             className={cn(
-              "group absolute inset-y-0 right-0 z-20 hidden w-2 translate-x-1/2 cursor-col-resize touch-none md:block focus-visible:outline-none",
+              "group absolute inset-y-0 right-0 z-20 hidden w-2 translate-x-1/2 cursor-col-resize touch-none rounded-full md:block ds-focus",
               resizing && "cursor-col-resize"
             )}
           >
             <span
               className={cn(
-                "absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover:bg-[var(--c-accent)] group-focus-visible:bg-[var(--c-accent)]",
-                resizing && "bg-[var(--c-accent)]"
+                "absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover:bg-[var(--c-focus-border)] group-focus-visible:bg-[var(--c-focus-border)]",
+                resizing && "bg-[var(--c-focus-border)]"
               )}
             />
           </div>
@@ -682,8 +738,14 @@ export function AppShell({
           onClick={() => setMobileOpen(false)}
         >
           <aside
+            ref={drawerRef}
+            id={drawerId}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation menu"
+            tabIndex={-1}
             className={cn(
-              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-sidebar)]",
+              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-sidebar)] outline-none focus:outline-none",
               mobileDrawerClosing ? "animate-drawer-left-out" : "animate-drawer-left-in"
             )}
             onClick={(e) => e.stopPropagation()}
@@ -701,22 +763,30 @@ export function AppShell({
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => setMobileOpen(true)}
-              className="md:hidden rounded-sm px-2"
+              onClick={openMobileDrawer}
+              className="md:hidden min-h-11 min-w-11 rounded-sm px-2"
               aria-label="Open navigation menu"
+              aria-haspopup="dialog"
+              aria-expanded={mobileOpen}
+              aria-controls={mobileOpen ? drawerId : undefined}
             >
               <Menu className="h-4 w-4" />
             </Button>
-            <h1 className="truncate text-sm font-semibold tracking-tight text-[var(--c-ink)]">
+            <div
+              className="truncate text-sm font-semibold tracking-tight text-[var(--c-ink)]"
+              title={sectionTitle}
+            >
               {sectionTitle}
-            </h1>
+            </div>
           </div>
 
         </header>
 
         <main
+          id="main-content"
+          tabIndex={-1}
           className={cn(
-            "flex-1",
+            "flex-1 focus:outline-none",
             isReaderRoute
               ? "flex min-h-0 flex-col overflow-hidden p-0"
               : "overflow-y-auto px-4 pb-8 pt-5 md:px-8"
@@ -730,7 +800,7 @@ export function AppShell({
 
         {/* Mobile Bottom Nav */}
         <nav
-          className="flex md:hidden shrink-0 items-center justify-around border-t border-[var(--c-border)] bg-[var(--c-sidebar)] px-2 py-1.5"
+          className="grid grid-flow-col auto-cols-fr md:hidden shrink-0 items-stretch border-t border-[var(--c-border)] bg-[var(--c-sidebar)] px-1 py-1.5"
           aria-label="Mobile navigation"
         >
           {NAV_ITEMS.map((item) => {
@@ -740,13 +810,19 @@ export function AppShell({
               <NavLink
                 key={item.to}
                 to={item.to}
+                aria-current={isActive ? "page" : undefined}
                 className={cn(
-                  "flex flex-col items-center gap-0.5 rounded-md px-3 py-1 text-[11px] font-medium transition-colors",
+                  "flex min-w-0 min-h-11 flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1 text-[11px] font-medium leading-tight transition-colors ds-focus",
                   isActive ? "text-[var(--c-accent)]" : "text-[var(--c-ink-2)]"
                 )}
               >
-                <Icon className="h-4 w-4" />
-                <span>{item.label}</span>
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="max-w-full truncate">{item.label}</span>
+                {item.to === "/activity" && activityBadge > 0 && (
+                  <span className="sr-only">
+                    {`${activityBadge} activity items`}
+                  </span>
+                )}
               </NavLink>
             );
           })}

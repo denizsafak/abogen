@@ -29,7 +29,7 @@ from abogen.utils import (
     detect_encoding,
     get_resource_path,
 )
-from abogen.book_parser import get_book_parser
+from abogen.pyqt.book_parser import get_book_parser
 from abogen.domain.metadata_extraction import (
     extract_book_metadata_epub,
     extract_book_metadata_pdf,
@@ -37,7 +37,7 @@ from abogen.domain.metadata_extraction import (
     format_metadata_tags,
 )
 
-from abogen.subtitle_utils import clean_text
+from abogen.domain.subtitle_utils import clean_text
 from abogen.domain.text_utils import calculate_text_length
 
 import os

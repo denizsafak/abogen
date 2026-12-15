@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ebooklib import epub
 
-from abogen.text_extractor import extract_from_path
+from abogen.domain.text_extractor import extract_from_path
 from abogen.domain.text_utils import calculate_text_length
 
 
@@ -68,7 +68,7 @@ def test_epub_series_metadata_extracted_from_opf_meta(tmp_path):
     epub.write_epub(str(path), book)
 
     # We mock read_epub to avoid serialization issues with custom metadata in ebooklib
-    with patch("abogen.text_extractor.epub.read_epub", return_value=book):
+    with patch("abogen.domain.text_extractor.epub.read_epub", return_value=book):
         result = extract_from_path(path)
 
         assert result.metadata.get("series") == "Example Saga"

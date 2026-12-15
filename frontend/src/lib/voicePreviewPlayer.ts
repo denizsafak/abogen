@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
+import {
+  asRecord,
+  isPreviewFailureStatus,
+  parsePreviewErrorDetail,
+} from "./previewErrorPayload";
 
 export interface VoicePreviewParams {
   text: string;
@@ -98,64 +103,28 @@ function normalizeStage(value: unknown): VoicePreviewStage {
   return stage ? "generating" : null;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function readStructuredError(
   error: unknown,
   key: string,
   params: VoicePreviewParams,
 ): VoicePreviewStructuredError | null {
   if (!(error instanceof ApiError)) return null;
-  if (error.status !== 409 && error.status !== 422 && error.status !== 503) return null;
-  const detail = asRecord(error.detail);
-  if (!detail) return null;
-  const code = typeof detail.code === "string" ? detail.code.trim() : "";
-  if (!code) return null;
-
-  const action = asRecord(detail.action);
-  const actionVariants = Array.isArray(action?.variant_ids)
-    ? action.variant_ids.filter((item): item is string => typeof item === "string")
-    : [];
-  const detailVariants = Array.isArray(detail.variant_ids)
-    ? detail.variant_ids.filter((item): item is string => typeof item === "string")
-    : [];
-  const estimated =
-    typeof detail.estimated_cpu_seconds === "number"
-      ? detail.estimated_cpu_seconds
-      : typeof action?.estimated_cpu_seconds === "number"
-        ? action.estimated_cpu_seconds
-        : null;
-  const gpuError =
-    typeof detail.gpu_error === "string" && detail.gpu_error.trim()
-      ? detail.gpu_error.trim()
-      : null;
+  if (!isPreviewFailureStatus(error.status)) return null;
+  const payload = parsePreviewErrorDetail(error.detail, error.message);
+  if (!payload) return null;
 
   return {
     status: error.status,
-    code,
-    message:
-      typeof detail.message === "string" && detail.message.trim()
-        ? detail.message
-        : error.message,
-    action: action
-      ? {
-          type: typeof action.type === "string" ? action.type : undefined,
-          engine_id: typeof action.engine_id === "string" ? action.engine_id : undefined,
-          variant_ids: actionVariants,
-          estimated_cpu_seconds:
-            typeof action.estimated_cpu_seconds === "number"
-              ? action.estimated_cpu_seconds
-              : null,
-        }
-      : null,
-    estimatedCpuSeconds: estimated,
-    variantIds: actionVariants.length > 0 ? actionVariants : detailVariants,
-    engineId: typeof detail.engine_id === "string" ? detail.engine_id : "",
-    gpuError,
+    code: payload.code,
+    message: payload.message,
+    action: payload.action,
+    estimatedCpuSeconds: payload.estimatedCpuSeconds,
+    variantIds:
+      payload.actionVariantIds.length > 0
+        ? payload.actionVariantIds
+        : payload.detailVariantIds,
+    engineId: payload.engineId,
+    gpuError: payload.gpuError,
     key,
     params,
   };

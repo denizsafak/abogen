@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ClonedVoiceRecord, type DesignedVoiceRecord } from "../../api/client";
 import type { ApiProviderPreset, ProviderDescriptor } from "../../api/types";
@@ -8,6 +8,7 @@ import {
   requiresLicenseAcceptance,
   type EngineLicenseInfo,
 } from "../../lib/engineLicenses";
+import { invalidateProviders, invalidateVoices } from "../../lib/queryInvalidation";
 import { useSettings } from "../../lib/settings";
 import { ApiProviderModal } from "../models/ApiProviderModal";
 import { Modal } from "../ui";
@@ -18,7 +19,7 @@ import { VoiceCatalog } from "./VoiceCatalog";
 import { ModelVoiceClonerModal } from "./ModelVoiceClonerModal";
 import { ModelVoiceDesignerModal } from "./ModelVoiceDesignerModal";
 import {
-  makeVoiceKey,
+  buildVoicePayload,
   type EnrichedVoiceItem,
   type KokoroProfileEntry,
 } from "./voiceUtils";
@@ -76,7 +77,13 @@ export function VoicePickerModal({
     displayName: string;
   } | null>(null);
 
-  const { data: profilesData } = useQuery({
+  const {
+    data: profilesData,
+    isLoading: profilesLoading,
+    isError: profilesError,
+    error: profilesErrorValue,
+    refetch: refetchProfiles,
+  } = useQuery({
     queryKey: ["voice-profiles"],
     // Profile order is object key order; structural sharing would reuse
     // the old object for reorder-only changes and hide the new order.
@@ -88,16 +95,47 @@ export function VoicePickerModal({
 
   const { values: settingValues, setValue: setSetting } = useSettings();
 
-  const { data: providersData } = useQuery({
+  const {
+    data: providersData,
+    isLoading: providersLoading,
+    isError: providersError,
+    error: providersErrorValue,
+    refetch: refetchProviders,
+  } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
     enabled: open,
     staleTime: 60_000,
   });
 
+  useEffect(() => {
+    if (open) return;
+    setMixerOpen(false);
+    setMixerProfileName(null);
+    setClonerProvider(null);
+    setClonerInitial(null);
+    setDesignerProvider(null);
+    setDesignerInitial(null);
+    setSettingsProvider(null);
+    setApiModalOpen(false);
+    setApiModalProvider(null);
+    setPendingLicense(null);
+    setPendingSelection(null);
+  }, [open]);
+
   const profiles = (profilesData?.profiles ?? {}) as Record<string, KokoroProfileEntry>;
   const kokoroVoices = providers.find((p) => p.id === "kokoro")?.voices ?? [];
   const presets: ApiProviderPreset[] = providersData?.presets ?? [];
+  const providersErrorText = providersError
+    ? providersErrorValue instanceof Error && providersErrorValue.message
+      ? providersErrorValue.message
+      : "Could not load voice providers."
+    : null;
+  const profilesErrorText = profilesError
+    ? profilesErrorValue instanceof Error && profilesErrorValue.message
+      ? profilesErrorValue.message
+      : "Could not load custom voice mixes."
+    : null;
 
   const supertonicSteps =
     typeof settingValues.supertonic_total_steps === "number"
@@ -151,7 +189,16 @@ export function VoicePickerModal({
       <Modal open={open} onClose={onClose} title={title} subtitle={subtitle} maxWidth="max-w-3xl">
         <VoiceCatalog
           providers={providers}
+          loading={providersLoading}
+          error={providersErrorText}
+          onRetry={() => {
+            void refetchProviders();
+            void refetchProfiles();
+          }}
           profiles={profiles}
+          profilesLoading={profilesLoading}
+          profilesError={profilesErrorText}
+          onRetryProfiles={() => void refetchProfiles()}
           selectedProviderId={selectedProviderId}
           selectedVoiceId={selectedVoiceId}
           favoriteVoices={favoriteVoices}
@@ -178,7 +225,7 @@ export function VoicePickerModal({
 
       <EngineLicenseAcceptanceModal
         info={pendingLicense}
-        open={pendingLicense !== null}
+        open={open && pendingLicense !== null}
         onClose={() => {
           setPendingLicense(null);
           setPendingSelection(null);
@@ -198,7 +245,7 @@ export function VoicePickerModal({
       />
 
       <KokoroVoiceMixerModal
-        open={mixerOpen}
+        open={open && mixerOpen}
         onClose={() => setMixerOpen(false)}
         kokoroVoices={kokoroVoices}
         profiles={profiles}
@@ -215,13 +262,13 @@ export function VoicePickerModal({
       />
 
       <ProviderSettingsModal
-        open={settingsProvider !== null}
+        open={open && settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}
       />
 
       <ModelVoiceClonerModal
-        open={clonerProvider !== null}
+        open={open && clonerProvider !== null}
         provider={clonerProvider}
         initialVoice={clonerInitial}
         onClose={() => {
@@ -229,31 +276,16 @@ export function VoicePickerModal({
           setClonerInitial(null);
         }}
         onSaved={() => {
-          void queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
-          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+          void invalidateVoices(queryClient);
         }}
         onUseVoice={(voiceId, displayName) => {
           if (!clonerProvider) return;
-          handleSelect({
-            id: voiceId,
-            key: makeVoiceKey(clonerProvider.id, voiceId),
-            display_name: displayName,
-            gender: "neutral",
-            language: "en-US",
-            language_label: "English (US)",
-            providerId: clonerProvider.id,
-            providerName: clonerProvider.name,
-            providerKind:
-              clonerProvider.kind === "openai-compatible" ? "openai-compatible" : "local",
-            modelId: clonerProvider.default_model || "",
-            accentLabel: "",
-            isFavorite: false,
-          });
+          handleSelect(buildVoicePayload(clonerProvider, voiceId, displayName));
         }}
       />
 
       <ModelVoiceDesignerModal
-        open={designerProvider !== null}
+        open={open && designerProvider !== null}
         provider={designerProvider}
         initialVoice={designerInitial}
         onClose={() => {
@@ -261,40 +293,21 @@ export function VoicePickerModal({
           setDesignerInitial(null);
         }}
         onSaved={() => {
-          if (designerProvider) {
-            void queryClient.invalidateQueries({
-              queryKey: ["designed-voices", designerProvider.id],
-            });
-          }
-          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+          void invalidateVoices(queryClient);
         }}
         onUseVoice={(voiceId, displayName) => {
           if (!designerProvider) return;
-          handleSelect({
-            id: voiceId,
-            key: makeVoiceKey(designerProvider.id, voiceId),
-            display_name: displayName,
-            gender: "neutral",
-            language: "en-US",
-            language_label: "English (US)",
-            providerId: designerProvider.id,
-            providerName: designerProvider.name,
-            providerKind:
-              designerProvider.kind === "openai-compatible" ? "openai-compatible" : "local",
-            modelId: designerProvider.default_model || "",
-            accentLabel: "",
-            isFavorite: false,
-          });
+          handleSelect(buildVoicePayload(designerProvider, voiceId, displayName));
         }}
       />
 
       <ApiProviderModal
-        open={apiModalOpen}
+        open={open && apiModalOpen}
         onClose={() => setApiModalOpen(false)}
         presets={presets}
         editingProvider={apiModalProvider}
         onSaved={() => {
-          void queryClient.invalidateQueries({ queryKey: ["providers"] });
+          void invalidateProviders(queryClient);
         }}
       />
     </>

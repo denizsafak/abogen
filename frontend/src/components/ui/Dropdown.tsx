@@ -1,9 +1,16 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, MoreVertical } from "lucide-react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { usePresence } from "../../hooks/usePresence";
+import { useOverlayLayer } from "../../lib/overlayStack";
+import {
+  ANCHORED_VIEWPORT_MARGIN,
+  placeAnchoredPanel,
+  useAnchoredPanelPosition,
+  useAnchoredPanelPresence,
+  useOutsideClick,
+} from "./anchoredPanel";
 
 /** Local class-name helper (kept here to avoid a circular import with primitives). */
 function cn(...inputs: Parameters<typeof clsx>) {
@@ -74,53 +81,24 @@ function measureActionMenu(
     return Math.max(widest, measureLabelWidth(item.label) + iconAllowance);
   }, 0);
   const desiredWidth = Math.max(rect.width, 176, widestItem + 44);
-  const width = Math.min(desiredWidth, viewportWidth - VIEWPORT_MARGIN * 2);
-  const left = Math.max(
-    VIEWPORT_MARGIN,
-    Math.min(rect.right - width, viewportWidth - width - VIEWPORT_MARGIN),
+  const width = Math.min(
+    desiredWidth,
+    viewportWidth - ANCHORED_VIEWPORT_MARGIN * 2,
   );
-
   const contentHeight = MENU_PADDING * 2 + Math.max(items.length, 1) * OPTION_ROW_HEIGHT;
-  const desiredHeight = Math.min(
+  const layout = placeAnchoredPanel({
+    triggerRect: rect,
+    viewportWidth,
+    viewportHeight,
+    width,
     contentHeight,
-    MENU_MAX_HEIGHT,
-    viewportHeight - VIEWPORT_MARGIN * 2,
-  );
-
-  const GAP = 6;
-  const spaceBelow = viewportHeight - rect.bottom - VIEWPORT_MARGIN - GAP;
-  const spaceAbove = rect.top - VIEWPORT_MARGIN - GAP;
-
-  let placement: "below" | "above";
-  let maxHeight = desiredHeight;
-  let top: number;
-  if (desiredHeight <= spaceBelow) {
-    placement = "below";
-    top = rect.bottom + GAP;
-  } else if (desiredHeight <= spaceAbove) {
-    placement = "above";
-    top = rect.top - GAP - desiredHeight;
-  } else if (spaceBelow >= spaceAbove) {
-    placement = "below";
-    maxHeight = Math.max(Math.min(spaceBelow, desiredHeight), 80);
-    top = rect.bottom + GAP;
-  } else {
-    placement = "above";
-    maxHeight = Math.max(Math.min(spaceAbove, desiredHeight), 80);
-    top = rect.top - GAP - maxHeight;
-  }
-  top = Math.max(
-    VIEWPORT_MARGIN,
-    Math.min(top, Math.max(VIEWPORT_MARGIN, viewportHeight - VIEWPORT_MARGIN - maxHeight)),
-  );
+    maxHeightCap: MENU_MAX_HEIGHT,
+    align: "end",
+  });
 
   return {
-    left,
-    top,
-    width,
-    maxHeight,
-    placement,
-    scrollable: contentHeight > maxHeight + 1,
+    ...layout,
+    scrollable: contentHeight > layout.maxHeight + 1,
   };
 }
 
@@ -141,6 +119,12 @@ export interface DropdownProps {
   placeholder?: string;
   /** Accessible name for the trigger button. */
   ariaLabel?: string;
+  /** Optional label element id for the trigger button. */
+  ariaLabelledBy?: string;
+  /** Optional description element id for the trigger button. */
+  ariaDescribedBy?: string;
+  /** Optional tooltip for the trigger button. */
+  title?: string;
   id?: string;
   className?: string;
   /** Classes for the trigger button; width/height come from the control tokens. */
@@ -163,7 +147,6 @@ interface MenuPosition {
 
 const MENU_MAX_HEIGHT = 288;
 const MENU_MAX_WIDTH = 560;
-const VIEWPORT_MARGIN = 8;
 const MENU_PADDING = 6;
 const OPTION_ROW_HEIGHT = 36;
 
@@ -204,47 +187,18 @@ function measureMenu(
   const width = Math.min(
     desiredWidth,
     Math.max(MENU_MAX_WIDTH, rect.width),
-    viewportWidth - VIEWPORT_MARGIN * 2,
+    viewportWidth - ANCHORED_VIEWPORT_MARGIN * 2,
   );
-  const left = Math.max(
-    VIEWPORT_MARGIN,
-    Math.min(rect.left, viewportWidth - width - VIEWPORT_MARGIN),
-  );
-
   const contentHeight = MENU_PADDING * 2 + Math.max(options.length, 1) * OPTION_ROW_HEIGHT;
-  const desiredHeight = Math.min(
+  const layout = placeAnchoredPanel({
+    triggerRect: rect,
+    viewportWidth,
+    viewportHeight,
+    width,
     contentHeight,
-    MENU_MAX_HEIGHT,
-    viewportHeight - VIEWPORT_MARGIN * 2,
-  );
-
-  const GAP = 6;
-  const spaceBelow = viewportHeight - rect.bottom - VIEWPORT_MARGIN - GAP;
-  const spaceAbove = rect.top - VIEWPORT_MARGIN - GAP;
-
-  let placement: "below" | "above";
-  let maxHeight = desiredHeight;
-  let top: number;
-  if (desiredHeight <= spaceBelow) {
-    placement = "below";
-    top = rect.bottom + GAP;
-  } else if (desiredHeight <= spaceAbove) {
-    placement = "above";
-    top = rect.top - GAP - desiredHeight;
-  } else if (spaceBelow >= spaceAbove) {
-    // Neither side fits everything: use the roomier side and scroll.
-    placement = "below";
-    maxHeight = Math.max(Math.min(spaceBelow, desiredHeight), 80);
-    top = rect.bottom + GAP;
-  } else {
-    placement = "above";
-    maxHeight = Math.max(Math.min(spaceAbove, desiredHeight), 80);
-    top = rect.top - GAP - maxHeight;
-  }
-  top = Math.max(
-    VIEWPORT_MARGIN,
-    Math.min(top, Math.max(VIEWPORT_MARGIN, viewportHeight - VIEWPORT_MARGIN - maxHeight)),
-  );
+    maxHeightCap: MENU_MAX_HEIGHT,
+    align: "start",
+  });
 
   // Center the selected row in the (scrollable) menu when it is not
   // already fully visible at scrollTop 0.
@@ -254,21 +208,17 @@ function measureMenu(
       ? Math.max(
           0,
           Math.min(
-            anchoredRowTop + OPTION_ROW_HEIGHT / 2 - maxHeight / 2,
-            Math.max(0, contentHeight - maxHeight),
+            anchoredRowTop + OPTION_ROW_HEIGHT / 2 - layout.maxHeight / 2,
+            Math.max(0, contentHeight - layout.maxHeight),
           ),
         )
       : 0;
 
   return {
-    left,
-    top,
-    width,
-    maxHeight,
-    placement,
+    ...layout,
     scrollTop,
     triggerTop: rect.top,
-    scrollable: contentHeight > maxHeight + 1,
+    scrollable: contentHeight > layout.maxHeight + 1,
   };
 }
 
@@ -288,6 +238,9 @@ export function Dropdown({
   disabled,
   placeholder = "Select...",
   ariaLabel,
+  ariaLabelledBy,
+  ariaDescribedBy,
+  title,
   id,
   className,
   triggerClassName,
@@ -302,18 +255,23 @@ export function Dropdown({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState(-1);
-  const [position, setPosition] = useState<MenuPosition | null>(null);
   const anchorRef = useRef(-1);
   const lastTriggerTopRef = useRef<string | null>(null);
   const typeaheadRef = useRef<{ text: string; timer: number | null }>({ text: "", timer: null });
 
-  const { mounted, closing } = usePresence(open, 120);
+  const { mounted, closing } = useAnchoredPanelPresence(open);
 
   const selectedIndex = useMemo(
     () => options.findIndex((opt) => opt.value === value),
     [options, value],
   );
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+  const position = useAnchoredPanelPosition({
+    open,
+    triggerRef,
+    measure: (trigger) => measureMenu(trigger, options, anchorRef.current),
+    deps: [options],
+  });
 
   const firstEnabled = useCallback(
     () => options.findIndex((opt) => !opt.disabled),
@@ -345,8 +303,6 @@ export function Dropdown({
       const highlight = highlightIndex ?? (selectedIndex >= 0 ? selectedIndex : firstEnabled());
       anchorRef.current = selectedIndex >= 0 ? selectedIndex : highlight;
       lastTriggerTopRef.current = null;
-      const trigger = triggerRef.current;
-      if (trigger) setPosition(measureMenu(trigger, options, anchorRef.current));
       setHighlighted(highlight);
       setOpen(true);
     },
@@ -368,41 +324,6 @@ export function Dropdown({
     [options, onValueChange, closeMenu],
   );
 
-  // Keep the menu anchored while open. A rAF loop watches the trigger
-  // rect and re-measures only when it actually moved - this covers
-  // CSS-transform entrance animations on hosting panels (modal/drawer),
-  // which fire no scroll/resize events. Scroll/resize listeners handle
-  // the common cases immediately; the loop stops when the menu closes.
-  useLayoutEffect(() => {
-    if (!open) return;
-    let raf = 0;
-    let lastRectKey = "";
-    const update = (force = false) => {
-      const trigger = triggerRef.current;
-      if (!trigger) return;
-      const rect = trigger.getBoundingClientRect();
-      const rectKey = `${rect.top}:${rect.left}:${rect.width}:${rect.height}`;
-      if (force || rectKey !== lastRectKey) {
-        lastRectKey = rectKey;
-        setPosition(measureMenu(trigger, options, anchorRef.current));
-      }
-    };
-    update(true);
-    const loop = () => {
-      update();
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    const onScrollOrResize = () => update(true);
-    window.addEventListener("resize", onScrollOrResize);
-    window.addEventListener("scroll", onScrollOrResize, true);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onScrollOrResize);
-      window.removeEventListener("scroll", onScrollOrResize, true);
-    };
-  }, [open, options]);
-
   // Scroll the list so the anchored (selected) row is centered in view,
   // re-applying only when the trigger itself moved (not on menu scrolling).
   useEffect(() => {
@@ -413,31 +334,14 @@ export function Dropdown({
     if (menuRef.current) menuRef.current.scrollTop = position.scrollTop;
   }, [open, mounted, position]);
 
-  // Outside click and Escape close the menu without closing hosting modals.
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent | TouchEvent) => {
-      const target = event.target as Node;
-      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("touchstart", onPointerDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("touchstart", onPointerDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [open]);
+  // Outside click closes the menu; Escape is dispatched by the shared
+  // overlay stack so only the topmost menu or modal closes per Escape.
+  useOutsideClick(open, [rootRef, menuRef], () => setOpen(false));
+
+  useOverlayLayer(menuId, open, () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  });
 
   // Move keyboard focus into the listbox while it is open so arrows, Enter
   // and type-to-search work without tabbing through every option.
@@ -537,6 +441,9 @@ export function Dropdown({
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        aria-describedby={ariaDescribedBy}
+        title={title}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={mounted ? menuId : undefined}
@@ -678,9 +585,14 @@ export function ActionMenu({
   const [internalOpen, setInternalOpen] = useState(false);
   const open = openProp ?? internalOpen;
   const [highlighted, setHighlighted] = useState(-1);
-  const [position, setPosition] = useState<ActionMenuPosition | null>(null);
 
-  const { mounted, closing } = usePresence(open, 120);
+  const { mounted, closing } = useAnchoredPanelPresence(open);
+  const position = useAnchoredPanelPosition({
+    open,
+    triggerRef,
+    measure: (trigger) => measureActionMenu(trigger, items),
+    deps: [items],
+  });
 
   const setOpen = useCallback(
     (next: boolean) => {
@@ -722,12 +634,10 @@ export function ActionMenu({
   const openMenu = useCallback(
     (highlightIndex = -1) => {
       if (disabled) return;
-      const trigger = triggerRef.current;
-      if (trigger) setPosition(measureActionMenu(trigger, items));
       setHighlighted(highlightIndex);
       setOpen(true);
     },
-    [disabled, items, setOpen],
+    [disabled, setOpen],
   );
 
   const closeMenu = useCallback(
@@ -750,63 +660,14 @@ export function ActionMenu({
     [items, closeMenu],
   );
 
-  // Keep the menu anchored while open (scrolling list, modal entrance
-  // transform); mirrors the Dropdown re-measure loop.
-  useLayoutEffect(() => {
-    if (!open) return;
-    let raf = 0;
-    let lastRectKey = "";
-    const update = (force = false) => {
-      const trigger = triggerRef.current;
-      if (!trigger) return;
-      const rect = trigger.getBoundingClientRect();
-      const rectKey = `${rect.top}:${rect.left}:${rect.width}:${rect.height}:${rect.right}`;
-      if (force || rectKey !== lastRectKey) {
-        lastRectKey = rectKey;
-        setPosition(measureActionMenu(trigger, items));
-      }
-    };
-    update(true);
-    const loop = () => {
-      update();
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    const onScrollOrResize = () => update(true);
-    window.addEventListener("resize", onScrollOrResize);
-    window.addEventListener("scroll", onScrollOrResize, true);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onScrollOrResize);
-      window.removeEventListener("scroll", onScrollOrResize, true);
-    };
-  }, [open, items]);
+  // Outside click closes the menu; Escape is dispatched by the shared
+  // overlay stack so only the topmost menu or modal closes per Escape.
+  useOutsideClick(open, [rootRef, menuRef], () => setOpen(false));
 
-  // Outside click and Escape close the menu without closing hosting modals.
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent | TouchEvent) => {
-      const target = event.target as Node;
-      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("touchstart", onPointerDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("touchstart", onPointerDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [open, setOpen]);
+  useOverlayLayer(menuId, open, () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  });
 
   // Move keyboard focus into the menu while it is open so arrows and
   // Enter work without tabbing through every item.
@@ -948,7 +809,7 @@ export function ActionMenu({
                       isHighlighted && !item.disabled && "bg-[var(--c-hover)]",
                       item.destructive &&
                         !item.disabled &&
-                        "text-red-600 hover:bg-red-500/10 dark:text-red-400",
+                        "text-[var(--c-danger)] hover:bg-[var(--c-danger-soft)]",
                     )}
                   >
                     {item.icon}

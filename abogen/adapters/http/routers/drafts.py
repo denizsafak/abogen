@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+import hashlib
 import os
 import uuid
 from dataclasses import asdict
@@ -9,9 +11,10 @@ from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from abogen.adapters.http.routers.jobs import _to_job_response
-from abogen.adapters.http.runtime import AppRuntime
+from abogen.adapters.http.deps import get_runtime, no_store_headers
 from abogen.adapters.http.schemas import (
     CommitDraftRequest,
     CreatePathDraftRequest,
@@ -37,13 +40,49 @@ _MAX_UPLOAD_BYTES = _env_cap_mb("ABOGEN_MAX_UPLOAD_MB", 2048) * 1024 * 1024
 _MAX_COVER_BYTES = _env_cap_mb("ABOGEN_MAX_COVER_MB", 25) * 1024 * 1024
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
+async def _stream_upload_to_path(
+    upload: UploadFile, dest: Path, max_bytes: int
+) -> int:
+    """Copy an upload to disk in chunks, offloading blocking writes/fsync."""
+    await run_in_threadpool(partial(dest.parent.mkdir, parents=True, exist_ok=True))
+    handle = await run_in_threadpool(dest.open, "wb")
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail="Uploaded file is too large")
+            await run_in_threadpool(handle.write, chunk)
+        await run_in_threadpool(handle.flush)
+        return total
+    finally:
+        await run_in_threadpool(handle.close)
+
+
+def _entity_content_cache_key(chapters: Any) -> str:
+    """Match entity_analysis.extract_entities' chapter content hash."""
+    hasher = hashlib.sha1()
+    for idx, chapter in enumerate(chapters or []):
+        text = chapter.get("text") if isinstance(chapter, dict) else None
+        text_value = str(text or "")
+        original_index = idx
+        if isinstance(chapter, dict):
+            try:
+                original_index = int(chapter.get("index", idx))
+            except (TypeError, ValueError):
+                original_index = idx
+        if text_value:
+            hasher.update(text_value.encode("utf-8", "ignore"))
+            hasher.update(str(original_index).encode("utf-8", "ignore"))
+    return hasher.hexdigest()
 
 
 @router.get("")
 def list_drafts(request: Request) -> dict:
-    drafts = _get_runtime(request).draft_service.list_drafts()
+    drafts = get_runtime(request).draft_service.list_drafts()
     return {"drafts": [DraftResponse(**d.to_dict()) for d in drafts]}
 
 
@@ -52,30 +91,20 @@ async def create_draft_from_upload(
     request: Request,
     file: UploadFile = File(...),
 ) -> DraftResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     raw_name = Path(file.filename or "upload.txt").name
     dest = get_ephemeral_upload_dir() / f"{uuid.uuid4().hex}_{raw_name}"
     # Stream to disk with a hard cap instead of loading the whole
     # upload into RAM; the temp file is removed on every failure path.
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    total = 0
     try:
-        with dest.open("wb") as fh:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > _MAX_UPLOAD_BYTES:
-                    raise HTTPException(
-                        status_code=413,
-                        detail="Uploaded file is too large",
-                    )
-                fh.write(chunk)
-        draft = runtime.draft_service.create_from_path(
-            dest,
-            original_filename=raw_name,
-            ephemeral_source=True,
+        await _stream_upload_to_path(file, dest, _MAX_UPLOAD_BYTES)
+        draft = await run_in_threadpool(
+            partial(
+                runtime.draft_service.create_from_path,
+                dest,
+                original_filename=raw_name,
+                ephemeral_source=True,
+            )
         )
     except HTTPException:
         dest.unlink(missing_ok=True)
@@ -93,7 +122,7 @@ async def create_draft_from_upload(
 
 @router.post("/path", response_model=DraftResponse, status_code=201)
 def create_draft_from_path(payload: CreatePathDraftRequest, request: Request) -> DraftResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     path = resolve_allowed_path(payload.path, runtime)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Source file not found")
@@ -110,7 +139,7 @@ def create_draft_from_path(payload: CreatePathDraftRequest, request: Request) ->
 
 @router.post("/text", response_model=DraftResponse, status_code=201)
 def create_draft_from_text(payload: CreateTextDraftRequest, request: Request) -> DraftResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     if not payload.text.strip():
         raise HTTPException(status_code=400, detail="Text must not be empty")
     draft = runtime.draft_service.create_from_text(
@@ -123,7 +152,7 @@ def create_draft_from_text(payload: CreateTextDraftRequest, request: Request) ->
 
 @router.get("/{draft_id}", response_model=DraftResponse)
 def get_draft(draft_id: str, request: Request) -> DraftResponse:
-    draft = _get_runtime(request).draft_service.get(draft_id)
+    draft = get_runtime(request).draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Draft not found")
     return DraftResponse(**draft.to_dict())
@@ -132,7 +161,7 @@ def get_draft(draft_id: str, request: Request) -> DraftResponse:
 @router.patch("/{draft_id}", response_model=DraftResponse)
 def update_draft(draft_id: str, payload: UpdateDraftRequest, request: Request) -> DraftResponse:
     patch: Dict[str, Any] = payload.model_dump(exclude_none=True)
-    updated = _get_runtime(request).draft_service.update(draft_id, patch)
+    updated = get_runtime(request).draft_service.update(draft_id, patch)
     if updated is None:
         raise HTTPException(status_code=404, detail="Draft not found")
     return DraftResponse(**updated.to_dict())
@@ -140,20 +169,20 @@ def update_draft(draft_id: str, payload: UpdateDraftRequest, request: Request) -
 
 @router.delete("/{draft_id}")
 def delete_draft(draft_id: str, request: Request) -> dict:
-    if not _get_runtime(request).draft_service.delete(draft_id):
+    if not get_runtime(request).draft_service.delete(draft_id):
         raise HTTPException(status_code=404, detail="Draft not found")
     return {"deleted": True}
 
 
 @router.post("/{draft_id}/analyze-speakers", response_model=DraftResponse)
 def analyze_draft_speakers(draft_id: str, request: Request) -> DraftResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     draft = runtime.draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Draft not found")
 
-    from abogen.chunking import build_chunks_for_chapters
-    from abogen.speaker_analysis import analyze_speakers
+    from abogen.domain.chunking import build_chunks_for_chapters
+    from abogen.domain.speaker_analysis import analyze_speakers
 
     chunks = draft.chunks
     if not chunks:
@@ -182,23 +211,51 @@ def analyze_draft_speakers(draft_id: str, request: Request) -> DraftResponse:
 
 @router.post("/{draft_id}/analyze-entities", response_model=DraftResponse)
 def analyze_draft_entities(draft_id: str, request: Request) -> DraftResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     draft = runtime.draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Draft not found")
 
-    from abogen.entity_analysis import extract_entities
+    from abogen.domain.entity_analysis import extract_entities
 
     lang = str(draft.options.get("language") or "en")
+    cached_summary = draft.entity_summary or {}
+    content_key = _entity_content_cache_key(draft.chapters)
+    cached_language = cached_summary.get("language")
+    if (
+        cached_summary.get("cache_key") == content_key
+        and (cached_language is None or str(cached_language) == lang)
+        and not cached_summary.get("error")
+    ):
+        return DraftResponse(**draft.to_dict())
     result = extract_entities(draft.chapters, language=lang)
-    summary = {
-        "cache_key": result.cache_key,
-        "model": result.model_name,
-        "error": result.error,
-        "people": [asdict(e) for e in result.people],
-        "entities": [asdict(e) for e in result.entities],
-        "stats": asdict(result.stats),
-    }
+    if hasattr(result, "summary"):
+        data = result.summary or {}
+        model_info = data.get("model")
+        model_value = (
+            model_info.get("name") if isinstance(model_info, dict) else model_info
+        )
+        errors = getattr(result, "errors", None) or []
+        summary = {
+            "cache_key": result.cache_key,
+            "language": lang,
+            "model": model_value,
+            "error": "; ".join(str(item) for item in errors) if errors else None,
+            "people": data.get("people") or [],
+            "entities": data.get("entities") or [],
+            "index": data.get("index") or {"tokens": []},
+            "stats": data.get("stats") or {},
+        }
+    else:
+        summary = {
+            "cache_key": result.cache_key,
+            "language": lang,
+            "model": getattr(result, "model_name", None),
+            "error": getattr(result, "error", None),
+            "people": [asdict(e) for e in getattr(result, "people", []) or []],
+            "entities": [asdict(e) for e in getattr(result, "entities", []) or []],
+            "stats": asdict(result.stats) if hasattr(result, "stats") else {},
+        }
     updated = runtime.draft_service.update(draft_id, {"entity_summary": summary})
     return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
 
@@ -207,7 +264,7 @@ def analyze_draft_entities(draft_id: str, request: Request) -> DraftResponse:
 def get_draft_cover(draft_id: str, request: Request) -> Response:
     from abogen.domain.cover_image import safe_cover_media_type
 
-    draft = _get_runtime(request).draft_service.get(draft_id)
+    draft = get_runtime(request).draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Cover image not found")
     if draft.cover_bytes:
@@ -216,7 +273,7 @@ def get_draft_cover(draft_id: str, request: Request) -> Response:
             media_type=safe_cover_media_type(
                 draft.cover_image_mime, draft.cover_bytes
             ),
-            headers={"Cache-Control": "no-store"},
+            headers=no_store_headers(),
         )
     if draft.cover_image_path:
         cover_path = Path(draft.cover_image_path)
@@ -225,7 +282,7 @@ def get_draft_cover(draft_id: str, request: Request) -> Response:
             return Response(
                 content=data,
                 media_type=safe_cover_media_type(draft.cover_image_mime, data),
-                headers={"Cache-Control": "no-store"},
+                headers=no_store_headers(),
             )
     raise HTTPException(status_code=404, detail="Cover image not found")
 
@@ -236,7 +293,7 @@ async def upload_draft_cover(
     request: Request,
     file: UploadFile = File(...),
 ) -> DraftResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     draft = runtime.draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -258,9 +315,16 @@ async def upload_draft_cover(
             status_code=400,
             detail="Cover file is not a supported image (use JPG, PNG, or WebP)",
         )
-    updated = runtime.draft_service.update(
-        draft_id,
-        {"cover_bytes": cover_bytes, "cover_image_path": None, "cover_image_mime": mime},
+    updated = await run_in_threadpool(
+        partial(
+            runtime.draft_service.update,
+            draft_id,
+            {
+                "cover_bytes": cover_bytes,
+                "cover_image_path": None,
+                "cover_image_mime": mime,
+            },
+        )
     )
     return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
 
@@ -271,7 +335,7 @@ def preview_processed_chapters(
     payload: PreviewProcessedChaptersRequest,
     request: Request,
 ) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     draft = runtime.draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Draft not found")
@@ -281,7 +345,7 @@ def preview_processed_chapters(
         compile_pronunciation_rules,
         merge_pronunciation_overrides,
     )
-    from abogen.kokoro_text_normalization import normalize_for_pipeline
+    from abogen.domain.normalization.kokoro_text_normalization import normalize_for_pipeline
 
     class _DraftPronProxy:
         language = str(draft.options.get("language") or "en-US")
@@ -337,7 +401,7 @@ def commit_draft(
     request: Request,
     payload: CommitDraftRequest = CommitDraftRequest(),
 ) -> JobResponse:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     try:
         overrides = dict(payload.overrides or {})
         base_settings = runtime.settings_service.get_all()

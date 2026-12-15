@@ -277,6 +277,19 @@ test("ModelVoiceDesignerModal supports seeds, reference anchors, and anchor upgr
     "the notice names the missing anchor model",
   );
   assert.ok(
+    source.includes("openEngineSetup(anchorUpgrade.engine_id || provider.id"),
+    "the anchor install action opens the model setup pop-up in place",
+  );
+  assert.ok(
+    source.includes("openEngineSetup(provider.id)"),
+    "the missing design model action opens the model setup pop-up",
+  );
+  assert.equal(
+    source.includes('navigate("/models")'),
+    false,
+    "the designer never redirects away to the Models page",
+  );
+  assert.ok(
     source.includes("generate_anchor: true"),
     "locking asks the backend to create a reference anchor",
   );
@@ -329,6 +342,19 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
   assert.ok(
     source.includes("grid grid-cols-1 gap-5 md:grid-cols-2"),
     "the studio lays setup and queue side by side on desktop",
+  );
+  assert.ok(
+    source.includes("md:grid-cols-2 md:h-full md:min-h-0"),
+    "the center divider spans the full studio height without extra padding",
+  );
+  assert.equal(
+    source.includes("md:py-2"),
+    false,
+    "the divider has no top or bottom padding inside the studio grid",
+  );
+  assert.ok(
+    source.includes("md:h-full md:min-h-0 md:border-b-0 md:border-r"),
+    "the left column border spans its full height",
   );
   assert.ok(source.includes('variant="accent"'), "the primary CTA uses the accent button");
   assert.ok(source.includes('"Save"'), "the footer offers Save");

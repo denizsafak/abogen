@@ -1,0 +1,1 @@
+"""Abogen single-core package."""

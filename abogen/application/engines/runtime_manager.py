@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from abogen.domain.engine_manifest import EngineManifest, RuntimeManifest, get_engine
+from abogen.domain.path_utils import normalize_path_key, same_path
 from abogen.domain.model_paths import (
     format_size_bytes,
     load_configured_model_folders,
@@ -40,6 +41,7 @@ from abogen.domain.model_paths import (
 )
 from abogen.application.engines import native_runtime
 from abogen.application.engines.native_runtime import AudioCppInstallCancelled
+from abogen.infrastructure.json_store import write_json
 
 
 def current_platform_slug() -> Optional[str]:
@@ -87,10 +89,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _same_runtime_path(first: Path, second: Path) -> bool:
-    try:
-        return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
-    except OSError:
-        return str(first) == str(second)
+    return same_path(first, second)
 
 
 class RuntimeInstallCancelled(RuntimeError):
@@ -443,17 +442,24 @@ def _read_nvidia_compute_capability(nvidia_smi: str) -> str:
     return ""
 
 
-def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
-    """Detect OS, memory, disk and accelerator details safely.
+_HARDWARE_CACHE_LOCK = threading.RLock()
+_HARDWARE_CACHE: Optional[Tuple[Tuple[Any, ...], float, HardwareReport]] = None
+_HARDWARE_CACHE_TTL_SECONDS = 60.0
 
-    Every probe is best effort: a missing tool or driver must never raise, it
-    only leaves the matching field empty.
-    """
+
+def reset_hardware_cache() -> None:
+    """Drop the process-wide hardware probe cache (tests and diagnostics)."""
+    global _HARDWARE_CACHE
+    with _HARDWARE_CACHE_LOCK:
+        _HARDWARE_CACHE = None
+
+
+def _probe_hardware_base() -> HardwareReport:
+    """Run the expensive CPU/GPU probes once; disk is filled in per call."""
     system = sys.platform
     machine = platform.machine().lower()
     cpu_count = max(1, int(os.cpu_count() or 1))
     ram_gb = _detect_ram_gb()
-    disk_free = _probe_disk_free(Path(disk_probe or resolve_active_model_folder()))
 
     cuda_available = False
     cuda_name = ""
@@ -508,7 +514,7 @@ def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         cpu_count=cpu_count,
         ram_gb=ram_gb,
-        disk_free_bytes=disk_free,
+        disk_free_bytes=0,
         cuda_available=cuda_available,
         cuda_device_name=cuda_name,
         cuda_driver_version=driver,
@@ -522,6 +528,43 @@ def detect_hardware(*, disk_probe: Optional[Path] = None) -> HardwareReport:
         vulkan_available=vulkan,
         uv_available=shutil.which("uv") is not None,
     )
+
+
+def detect_hardware(
+    *,
+    disk_probe: Optional[Path] = None,
+    refresh: bool = False,
+    ttl: Optional[float] = None,
+) -> HardwareReport:
+    """Detect OS, memory, disk and accelerator details safely.
+
+    Every probe is best effort: a missing tool or driver must never raise, it
+    only leaves the matching field empty. The slow accelerator/RAM probes are
+    cached process-wide for a short TTL and guarded by one lock so concurrent
+    catalogue requests do not spawn duplicate subprocesses; disk free space is
+    always read live for the requested folder.
+    """
+    global _HARDWARE_CACHE
+    probe_path = Path(disk_probe or resolve_active_model_folder())
+    key = (sys.platform, platform.machine().lower())
+    max_age = _HARDWARE_CACHE_TTL_SECONDS if ttl is None else float(ttl)
+    with _HARDWARE_CACHE_LOCK:
+        now = time.monotonic()
+        cached = _HARDWARE_CACHE
+        if (
+            not refresh
+            and cached is not None
+            and cached[0] == key
+            and now - cached[1] < max_age
+        ):
+            base = cached[2]
+        else:
+            base = _probe_hardware_base()
+            _HARDWARE_CACHE = (key, now, base)
+    disk_free = _probe_disk_free(probe_path)
+    if disk_free != base.disk_free_bytes:
+        return replace(base, disk_free_bytes=disk_free)
+    return base
 
 
 def _driver_major(version: str) -> int:
@@ -679,6 +722,8 @@ class RuntimeManager:
         self._python = python_executable or sys.executable
         self._popen = popen_factory or subprocess.Popen
         self._hardware = hardware
+        self._hardware_from_probe = hardware is None
+        self._hardware_probed_at = 0.0
         self._lock = threading.RLock()
         self._installing: set[str] = set()
         self._processes: Dict[str, subprocess.Popen[str]] = {}
@@ -722,7 +767,7 @@ class RuntimeManager:
         seen: set[str] = set()
         for candidate in candidates:
             try:
-                key = str(candidate.expanduser().resolve())
+                key = normalize_path_key(candidate)
             except OSError:
                 key = str(candidate)
             if key in seen:
@@ -778,9 +823,20 @@ class RuntimeManager:
 
     def hardware(self, *, refresh: bool = False) -> HardwareReport:
         probe = self._models_dir or resolve_active_model_folder()
-        if self._hardware is None or refresh:
-            report = detect_hardware(disk_probe=probe)
+        stale = (
+            self._hardware_from_probe
+            and self._hardware_probed_at > 0.0
+            and time.monotonic() - self._hardware_probed_at
+            >= _HARDWARE_CACHE_TTL_SECONDS
+        )
+        if self._hardware is None or refresh or stale:
+            if refresh:
+                report = detect_hardware(disk_probe=probe, refresh=True)
+            else:
+                report = detect_hardware(disk_probe=probe)
             self._hardware = report
+            self._hardware_from_probe = True
+            self._hardware_probed_at = time.monotonic()
         else:
             report = self._hardware
         # Disk usage changes whenever models are installed, removed or the
@@ -987,7 +1043,9 @@ class RuntimeManager:
             return "https://download.pytorch.org/whl/cpu", "CPU"
         return "", "CPU"
 
-    def compatibility(self, engine_id: str) -> CompatibilityReport:
+    def compatibility(
+        self, engine_id: str, *, refresh: bool = False
+    ) -> CompatibilityReport:
         engine = get_engine(engine_id)
         if engine is None:
             return CompatibilityReport(
@@ -996,7 +1054,9 @@ class RuntimeManager:
                 reasons=["Unknown engine."],
             )
         runtime = engine.runtime
-        hardware = self.hardware(refresh=True)
+        # Compatibility is called once per engine during a catalogue pass; do
+        # not force a fresh subprocess hardware probe for every engine.
+        hardware = self.hardware(refresh=True) if refresh else self.hardware()
         reasons: List[str] = []
         warnings: List[str] = []
         index_url, torch_label = self._torch_index(hardware, engine.runtime.torch)
@@ -1857,9 +1917,7 @@ class RuntimeManager:
                     "torch": engine.runtime.torch,
                     "self_test": {"ok": True, "duration_seconds": round(time.monotonic() - started, 1)},
                 }
-                (temp_dir / "abogen-runtime.json").write_text(
-                    json.dumps(marker, indent=2), encoding="utf-8"
-                )
+                write_json(temp_dir / "abogen-runtime.json", marker, indent=2)
 
             # Activate atomically. The weights folder is never touched here.
             # Any resident worker still has files mapped from the old runtime,
@@ -1948,9 +2006,7 @@ class RuntimeManager:
                         "duration_seconds": round(time.monotonic() - started, 1),
                     },
                 }
-                (final_dir / "abogen-runtime.json").write_text(
-                    json.dumps(marker, indent=2), encoding="utf-8"
-                )
+                write_json(final_dir / "abogen-runtime.json", marker, indent=2)
             progress(1.0, f"{engine.name} runtime is ready")
             return self.status(engine.id)
         finally:
@@ -2195,7 +2251,7 @@ class RuntimeManager:
                     data["source_dir"] = str(destination / rel_source)
                 except ValueError:
                     pass
-            marker.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            write_json(marker, data, indent=2)
 
             if destination.exists():
                 shutil.rmtree(destination, ignore_errors=True)
@@ -2316,5 +2372,6 @@ __all__ = [
     "RuntimeStatus",
     "detect_hardware",
     "get_runtime_manager",
+    "reset_hardware_cache",
     "reset_runtime_manager",
 ]

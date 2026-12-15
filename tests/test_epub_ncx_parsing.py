@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 import shutil
 import sys
 from ebooklib import epub
@@ -7,7 +8,7 @@ from ebooklib import epub
 # Ensure we can import the module
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from abogen.book_parser import get_book_parser, EpubParser
+from abogen.pyqt.book_parser import get_book_parser, EpubParser
 
 
 class TestEpubNcxParsing(unittest.TestCase):
@@ -17,15 +18,12 @@ class TestEpubNcxParsing(unittest.TestCase):
     """
 
     def setUp(self):
-        self.test_dir = "tests/test_data_ncx"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-")
         self.ncx_only_epub_path = os.path.join(self.test_dir, "ncx_only.epub")
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def _create_ncx_only_epub(self, chapters):
         """

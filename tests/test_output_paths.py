@@ -121,7 +121,7 @@ class TestApplyNewlinePolicy:
     def test_noop_when_disabled(self):
         from abogen.domain.output_paths import apply_newline_policy
 
-        from abogen.text_extractor import ExtractedChapter
+        from abogen.domain.text_extractor import ExtractedChapter
         chapters = [ExtractedChapter(title="t", text="a\nb")]
         apply_newline_policy(chapters, False)
         assert chapters[0].text == "a\nb"
@@ -129,7 +129,7 @@ class TestApplyNewlinePolicy:
     def test_replaces_single_newlines(self):
         from abogen.domain.output_paths import apply_newline_policy
 
-        from abogen.text_extractor import ExtractedChapter
+        from abogen.domain.text_extractor import ExtractedChapter
         chapters = [ExtractedChapter(title="t", text="a\nb\nc")]
         apply_newline_policy(chapters, True)
         assert chapters[0].text == "a b c"
@@ -137,7 +137,7 @@ class TestApplyNewlinePolicy:
     def test_preserves_double_newlines(self):
         from abogen.domain.output_paths import apply_newline_policy
 
-        from abogen.text_extractor import ExtractedChapter
+        from abogen.domain.text_extractor import ExtractedChapter
         chapters = [ExtractedChapter(title="t", text="a\n\nb")]
         apply_newline_policy(chapters, True)
         assert chapters[0].text == "a\n\nb"

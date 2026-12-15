@@ -35,9 +35,9 @@ function clampProgress(value: number): number {
 function ToastGlyph({ tone }: { tone: ToastTone }) {
   const chip =
     tone === "success"
-      ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+      ? "bg-[var(--c-success-soft)] text-[var(--c-success)]"
       : tone === "error"
-        ? "bg-red-500/12 text-red-600 dark:text-red-400"
+        ? "bg-[var(--c-danger-soft)] text-[var(--c-danger)]"
         : "bg-[var(--c-hover)] text-[var(--c-ink-2)]";
   const Icon = tone === "success" ? Check : tone === "error" ? AlertCircle : Info;
   return (
@@ -310,7 +310,7 @@ function ToastItem({
               className={iconButtonClass}
             >
               {copied ? (
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
+                <Check className="h-3.5 w-3.5 text-[var(--c-success)]" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
@@ -345,19 +345,114 @@ function ToastItem({
   );
 }
 
+/** Semantic regions for the persistent bottom chrome owned by AppShell. */
+const BOTTOM_BAR_SELECTORS = [
+  '[aria-label="Audiobook Player"]',
+  'nav[aria-label="Mobile navigation"]',
+];
+
+/**
+ * Height currently occupied by persistent bottom bars (player bar plus the
+ * mobile navigation when visible). The bars live in normal flex flow inside
+ * the app shell, so their top edges give the exact occlusion without
+ * hardcoding bar heights that change across breakpoints and content.
+ */
+function measureBottomBarInset(): number {
+  if (typeof window === "undefined" || typeof document === "undefined") return 0;
+  const viewportHeight = window.innerHeight;
+  let top = viewportHeight;
+  let found = false;
+  for (const selector of BOTTOM_BAR_SELECTORS) {
+    const element = document.querySelector<HTMLElement>(selector);
+    if (!element) continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (rect.bottom <= 0 || rect.top >= viewportHeight) continue;
+    found = true;
+    top = Math.min(top, rect.top);
+  }
+  if (!found) return 0;
+  return Math.max(0, Math.round(viewportHeight - top));
+}
+
+/**
+ * Track how far the toast stack must sit above persistent bottom chrome.
+ * Re-measures on window/visual-viewport resize, bar resize and DOM changes
+ * (the player bar mounts when a book becomes active and unmounts on close).
+ */
+function useBottomBarInset(enabled: boolean): number {
+  const [inset, setInset] = useState(0);
+
+  useLayoutEffect(() => {
+    if (!enabled || typeof window === "undefined" || typeof document === "undefined") {
+      setInset(0);
+      return;
+    }
+    const update = () => {
+      const next = measureBottomBarInset();
+      setInset((previous) => (previous === next ? previous : next));
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("resize", update);
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    const observed = new Set<Element>();
+    const observeBars = () => {
+      if (!resizeObserver) return;
+      const bars = BOTTOM_BAR_SELECTORS.map((selector) =>
+        document.querySelector(selector),
+      ).filter((element): element is Element => element !== null);
+      for (const bar of bars) {
+        if (!observed.has(bar)) {
+          resizeObserver.observe(bar);
+          observed.add(bar);
+        }
+      }
+      for (const bar of Array.from(observed)) {
+        if (!bars.includes(bar)) {
+          resizeObserver.unobserve(bar);
+          observed.delete(bar);
+        }
+      }
+    };
+    observeBars();
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(() => {
+        observeBars();
+        update();
+      });
+      mutationObserver.observe(document.body, { childList: true, subtree: true });
+    }
+    return () => {
+      window.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("resize", update);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [enabled]);
+
+  return inset;
+}
+
 /**
  * Fixed viewport overlay rendering active swipe-dismissible toast
  * notifications (minimal neutral cards; see ToastGlyph note above).
  */
 export function ToastContainer() {
   const { toasts, dismiss, pause, resume, markEntered, markExited } = useToast();
+  const bottomBarInset = useBottomBarInset(toasts.length > 0);
   if (toasts.length === 0) return null;
 
   return (
     <div
       aria-live="polite"
       aria-label="Notifications"
-      className="pointer-events-none fixed bottom-20 right-4 z-[85] flex w-[calc(100vw-2rem)] max-w-[360px] flex-col items-end gap-2 sm:right-5"
+      className="pointer-events-none fixed right-4 z-[85] flex w-[calc(100vw-2rem)] max-w-[360px] flex-col items-end gap-2 sm:right-5"
+      style={{
+        bottom: `calc(${bottomBarInset}px + var(--space-4) + env(safe-area-inset-bottom, 0px))`,
+      }}
     >
       {toasts.map((item) => (
         <ToastItem

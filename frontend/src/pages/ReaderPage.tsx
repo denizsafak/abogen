@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, BookOpen } from "lucide-react";
 import { api } from "../api/client";
-import type { ReaderManifest } from "../api/types";
+import type { JobChapterDTO, ReaderManifest } from "../api/types";
 import { ReaderView } from "../components/reader/ReaderView";
-import { Button } from "../components/ui";
+import { Alert, Button, EmptyState, LoadingState } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
-import { useBookPlayer } from "../lib/bookPlayer";
+import { useBookPlayerCore, useBookPlayerProgress } from "../lib/bookPlayer";
+import { errorMessageOrString } from "../lib/errors";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
@@ -37,12 +39,9 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     activeBook,
     playing,
     waitingForChunk,
-    currentTime,
     duration,
     playbackRate,
     listenSession,
-    listenCursor,
-    listenSentenceTime,
     setPlaybackRate,
     loadBook,
     loadListenOnlySession,
@@ -52,7 +51,8 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     togglePlay,
     seek,
     skipBy,
-  } = useBookPlayer();
+  } = useBookPlayerCore();
+  const { currentTime, listenCursor, listenSentenceTime } = useBookPlayerProgress();
 
   const [voiceChapterIdx, setVoiceChapterIdx] = useState<number | null>(null);
   const [listenVoiceModalOpen, setListenVoiceModalOpen] = useState(false);
@@ -65,24 +65,36 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     staleTime: 60_000,
   });
 
-  const { data: jobManifest, isLoading: jobManifestLoading } = useQuery({
+  const {
+    data: jobManifest,
+    isLoading: jobManifestLoading,
+    isFetching: jobManifestFetching,
+    isError: jobManifestError,
+    error: jobManifestErrorValue,
+    refetch: refetchJobManifest,
+  } = useQuery({
     queryKey: ["reader-manifest", jobId],
     queryFn: () => api.getReaderManifest(jobId!),
     enabled: !isListenOnly && Boolean(jobId),
-    refetchInterval: (query) => (query.state.data?.is_live ? 3000 : false),
+    // Once the player owns this book it already polls the same manifest
+    // query key, so the reader does not schedule a second poll loop.
+    refetchInterval: (query) => {
+      if (activeBook?.jobId === jobId) return false;
+      return query.state.data?.is_live ? 3000 : false;
+    },
   });
 
-  const { data: folderManifest, isLoading: folderManifestLoading } = useQuery({
+  const {
+    data: folderManifest,
+    isLoading: folderManifestLoading,
+    isFetching: folderManifestFetching,
+    isError: folderManifestError,
+    error: folderManifestErrorValue,
+    refetch: refetchFolderManifest,
+  } = useQuery({
     queryKey: ["folder-reader-manifest", filePath],
     queryFn: () => api.getFolderReaderManifest(filePath!),
     enabled: !isListenOnly && !jobId && Boolean(filePath),
-  });
-
-  const { data: chaptersData } = useQuery({
-    queryKey: ["job-chapters", jobId],
-    queryFn: () => api.getJobChapters(jobId!),
-    enabled: !isListenOnly && Boolean(jobId),
-    refetchInterval: () => (jobManifest?.is_live ? 3000 : false),
   });
 
   const { data: providersData } = useQuery({
@@ -100,6 +112,26 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
   }, [isListenOnly, activeBook]);
 
   const standardManifest = jobId ? jobManifest : folderManifest;
+
+  // The reader manifest already carries the merged job chapter list, so the
+  // reader uses it directly instead of polling a second chapters query.
+  const jobChapters = useMemo<JobChapterDTO[]>(() => {
+    if (!jobId || !jobManifest) return [];
+    return (jobManifest.chapters ?? []).map((chapter, index) => {
+      const start = Number(chapter.start ?? 0);
+      const end = Number(chapter.end ?? 0);
+      return {
+        index: chapter.index ?? index,
+        title: chapter.title,
+        status: chapter.status ?? (chapter.ready ? "ready" : "pending"),
+        start,
+        end,
+        duration: Number(chapter.duration ?? Math.max(0, end - start)),
+        voice: chapter.voice ?? "",
+        characters: chapter.characters ?? 0,
+      };
+    });
+  }, [jobId, jobManifest]);
 
   useEffect(() => {
     if (isListenOnly || !standardManifest) return;
@@ -240,23 +272,44 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
 
   const providers = providersData?.providers ?? [];
 
+  // Pronunciation dictionaries use two-letter language codes; derive the
+  // rule language from the shared language setting instead of hardcoding en.
+  const pronunciationLanguage = useMemo(() => {
+    const raw = settingsData?.settings?.language;
+    const primary =
+      typeof raw === "string" && raw.trim()
+        ? raw.trim().split(/[-_]/)[0].toLowerCase()
+        : "";
+    return primary || "en";
+  }, [settingsData?.settings?.language]);
+
   if (isListenOnly) {
     if (listenLoading || (!listenOnlyManifest && !listenError)) {
       return (
-        <div className="flex flex-1 items-center justify-center py-16 text-sm text-[var(--c-ink-3)]">
-          Starting Listen Only reader...
-        </div>
+        <LoadingState
+          label="Starting Listen Only reader..."
+          className="flex-1 py-16"
+        />
       );
     }
     if (listenError || !listenOnlyManifest || !listenSession) {
       return (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
-          <p className="text-sm text-red-500">
-            {listenError || "Listen-only session unavailable."}
-          </p>
-          <Button variant="secondary" onClick={() => navigate("/new")}>
-            Back to New
-          </Button>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+          <Alert
+            tone="danger"
+            title="Listen-only session unavailable"
+            className="w-full max-w-lg text-left"
+          >
+            {listenError || "This listen-only session is no longer available."}
+          </Alert>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="primary" onClick={() => navigate("/new")}>
+              Back to New
+            </Button>
+            <Button variant="secondary" onClick={() => navigate("/library")}>
+              Back to Library
+            </Button>
+          </div>
         </div>
       );
     }
@@ -332,12 +385,89 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
   }
 
   // ── Standard & Live Job Reader Rendering ────────────────────────────────────
-  const isLoading = jobId ? jobManifestLoading : folderManifestLoading;
+  const hasReaderTarget = Boolean(jobId || filePath);
+  const standardLoading = jobId ? jobManifestLoading : folderManifestLoading;
+  const standardFetching = jobId ? jobManifestFetching : folderManifestFetching;
+  const standardError = jobId ? jobManifestError : folderManifestError;
+  const standardErrorValue = jobId
+    ? jobManifestErrorValue
+    : folderManifestErrorValue;
+  const refetchStandard = jobId ? refetchJobManifest : refetchFolderManifest;
 
-  if (isLoading || !standardManifest) {
+  if (!hasReaderTarget) {
     return (
-      <div className="flex flex-1 items-center justify-center py-16 text-sm text-[var(--c-ink-3)]">
-        Loading book reader...
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-16">
+        <EmptyState
+          icon={<BookOpen className="h-5 w-5" aria-hidden="true" />}
+          title="No book selected"
+          description="Open a book from your Library or start a new audiobook to begin reading and listening."
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="primary" onClick={() => navigate("/library")}>
+                Back to Library
+              </Button>
+              <Button variant="secondary" onClick={() => navigate("/new")}>
+                New Audiobook
+              </Button>
+            </div>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (standardLoading || (standardFetching && !standardManifest)) {
+    return (
+      <LoadingState
+        label="Loading book reader..."
+        className="flex-1 py-16"
+      />
+    );
+  }
+
+  if (!standardManifest) {
+    const message = errorMessageOrString(
+      standardErrorValue,
+      jobId
+        ? "This job could not be found or was removed."
+        : "This audiobook file could not be found.",
+    );
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-16">
+        <EmptyState
+          icon={<AlertTriangle className="h-5 w-5" aria-hidden="true" />}
+          title="Could not open the reader"
+          description={
+            standardError
+              ? "The book manifest could not be loaded. Check that the book still exists, then try again."
+              : "The book manifest is not available for this book."
+          }
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button
+                variant="secondary"
+                onClick={() => void refetchStandard()}
+              >
+                Try again
+              </Button>
+              <Button variant="primary" onClick={() => navigate("/library")}>
+                Back to Library
+              </Button>
+              <Button variant="secondary" onClick={() => navigate("/new")}>
+                New Audiobook
+              </Button>
+            </div>
+          }
+        />
+        {standardError && (
+          <Alert
+            tone="danger"
+            title="Reader manifest unavailable"
+            className="mt-4 w-full max-w-lg"
+          >
+            {message}
+          </Alert>
+        )}
       </div>
     );
   }
@@ -347,20 +477,31 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     pronunciation: string,
     regenerateChapterIndex?: number,
   ) => {
-    await api.savePronunciation({
-      language: "en",
-      token: word,
-      pronunciation,
-    });
-    success(`Saved pronunciation rule for "${word}".`);
-    if (regenerateChapterIndex !== undefined && jobId) {
-      const nextJob = await api.regenerateJobChapter(
-        jobId,
-        regenerateChapterIndex,
-        {},
+    try {
+      await api.savePronunciation({
+        language: pronunciationLanguage,
+        token: word,
+        pronunciation,
+      });
+      success(`Saved pronunciation rule for "${word}".`);
+      await queryClient.invalidateQueries({ queryKey: ["pronunciations"] });
+      if (regenerateChapterIndex !== undefined && jobId) {
+        const nextJob = await api.regenerateJobChapter(
+          jobId,
+          regenerateChapterIndex,
+          {},
+        );
+        await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        await queryClient.invalidateQueries({ queryKey: ["job-chapters", jobId] });
+        navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
+      }
+    } catch (err) {
+      const message = errorMessageOrString(
+        err,
+        "Failed to save the pronunciation rule.",
       );
-      await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
+      toastError(message);
+      throw err instanceof Error ? err : new Error(message);
     }
   };
 
@@ -368,7 +509,7 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     <>
       <ReaderView
         manifest={standardManifest}
-        jobChapters={jobId ? (chaptersData?.chapters ?? []) : []}
+        jobChapters={jobChapters}
         providers={providers}
         canEditChapters={Boolean(jobId)}
         playing={playing}
@@ -405,17 +546,29 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
         title="Override Chapter Voice"
         onSelect={async ({ providerId, modelId, voiceId }) => {
           if (voiceChapterIdx === null || !jobId) return;
-          const nextJob = await api.regenerateJobChapter(
-            jobId,
-            voiceChapterIdx,
-            {
-              voice: voiceId,
-              tts_provider: providerId,
-              tts_model: modelId,
-            },
-          );
-          await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-          navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
+          try {
+            const nextJob = await api.regenerateJobChapter(
+              jobId,
+              voiceChapterIdx,
+              {
+                voice: voiceId,
+                tts_provider: providerId,
+                tts_model: modelId,
+              },
+            );
+            await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+            await queryClient.invalidateQueries({
+              queryKey: ["job-chapters", jobId],
+            });
+            navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
+          } catch (err) {
+            toastError(
+              errorMessageOrString(
+                err,
+                "Failed to override the chapter voice.",
+              ),
+            );
+          }
         }}
       />
     </>

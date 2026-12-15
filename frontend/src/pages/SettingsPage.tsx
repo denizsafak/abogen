@@ -1,29 +1,20 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Navigate, Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle,
   Archive,
   BookOpen,
   Cpu,
-  Download,
   FolderOpen,
   Headphones,
   Mic2,
   RotateCcw,
+  Search,
   Settings as SettingsIcon,
-  Sparkles,
-  Upload,
   Volume2,
 } from "lucide-react";
-import {
-  api,
-  type SettingSchemaItem,
-} from "../api/client";
-import { FolderPicker } from "../components/FolderPicker";
+import { api, type SettingSchemaItem } from "../api/client";
 import { SettingsField, SettingsGroupHeading } from "../components/settings/SettingsField";
-import { DeferredValueInput } from "../components/settings/DeferredValueInput";
-import { LoadingState } from "../components/ui";
 
 const GeneralCategory = lazy(() =>
   import("./settings/GeneralCategory").then((m) => ({ default: m.GeneralCategory })),
@@ -49,11 +40,13 @@ const SystemCategory = lazy(() =>
   import("./settings/SystemCategory").then((m) => ({ default: m.SystemCategory })),
 );
 import {
+  Alert,
   Button,
+  ButtonLink,
   Card,
-  Input,
+  EmptyState,
+  LoadingState,
   SearchInput,
-  Switch,
   cn,
   useDialog,
 } from "../components/ui";
@@ -63,6 +56,11 @@ import {
   acceptedLicenseKeys,
   type EngineLicenseInfo,
 } from "../lib/engineLicenses";
+import {
+  invalidateLibrary,
+  invalidateProviders,
+  invalidateVoices,
+} from "../lib/queryInvalidation";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
@@ -80,66 +78,66 @@ const SECTION_ICONS: Record<string, typeof BookOpen> = {
   system: Cpu,
 };
 
-interface CustomSearchSetting {
+interface ToolSearchItem {
   id: string;
   sectionId: SettingsSectionId;
-  sectionLabel: string;
-  title: string;
-  description: string;
+  /** Registry setting whose label/help describe this tool, when one exists. */
+  settingKey?: string;
+  title?: string;
+  description?: string;
   keywords: string[];
 }
 
-const CUSTOM_SETTINGS_SEARCH_ITEMS: CustomSearchSetting[] = [
+/**
+ * Searchable tools that are not registry settings themselves. They jump to
+ * the section that owns the real tool instead of rendering a second, partial
+ * copy of its controls in the search results.
+ */
+const TOOL_SEARCH_ITEMS: ToolSearchItem[] = [
   {
-    id: "custom:ai-cleanup-test",
+    id: "tool:ai-cleanup",
     sectionId: "audio",
-    sectionLabel: "Audio",
-    title: "AI Cleanup Connection & Test",
-    description: "Fetch available models from your OpenAI-compatible server and test cleanup output.",
-    keywords: ["llm", "ai cleanup", "fetch models", "test"],
+    title: "AI Cleanup setup and connection test",
+    description:
+      "Choose an OpenAI-compatible or local AI cleanup server, fetch its model list, and test cleaned output.",
+    keywords: ["llm", "ai cleanup", "fetch models", "test", "setup"],
   },
   {
-    id: "custom:book-folders",
+    id: "tool:book-folders",
     sectionId: "folders",
-    sectionLabel: "Library & Integrations",
-    title: "Main Book Folders",
-    description: "Choose the folders on disk scanned dynamically for books and audiobooks in your Library.",
+    settingKey: "book_folders",
     keywords: ["book_folders", "library", "folders", "scan", "directory", "path"],
   },
   {
-    id: "custom:audiobookshelf",
+    id: "tool:audiobookshelf",
     sectionId: "folders",
-    sectionLabel: "Library & Integrations",
-    title: "Audiobookshelf Integration",
-    description: "Connect your Audiobookshelf server to upload finished audiobooks, covers, and chapters.",
+    title: "Audiobookshelf integration",
+    description:
+      "Connect an Audiobookshelf server, choose folders, and test delivery settings.",
     keywords: ["audiobookshelf", "abs", "upload", "token", "library_id", "integration"],
   },
   {
-    id: "custom:calibre-opds",
+    id: "tool:calibre-opds",
     sectionId: "folders",
-    sectionLabel: "Library & Integrations",
-    title: "Calibre OPDS Library",
-    description: "Browse and import e-books directly from your Calibre content server.",
+    title: "Calibre OPDS library",
+    description:
+      "Connect a Calibre OPDS catalog and browse its books from New Audiobook.",
     keywords: ["calibre", "opds", "library", "import", "ebook", "integration"],
   },
   {
-    id: "custom:backup-import",
+    id: "tool:backup-import",
     sectionId: "backup",
-    sectionLabel: "Backup & Import",
-    title: "Backup & Import Settings",
-    description: "Export preferences, voice mixes, cast presets, and pronunciations (excluding secrets) or restore from JSON.",
-    keywords: ["backup", "export", "import", "restore", "json", "secrets", "settings"],
+    keywords: ["backup", "export", "import", "restore", "json", "secrets"],
   },
   {
-    id: "custom:custom-plugins-maintenance",
+    id: "tool:plugins-cache",
     sectionId: "system",
-    sectionLabel: "System & Performance",
-    title: "Custom Plugins & Cache Maintenance",
-    description: "Scaffold local Python TTS plugins, clear temporary cache, or create a desktop shortcut.",
+    title: "Custom plugins and cache maintenance",
+    description:
+      "Scaffold a local Python TTS plugin, clear cached files, or create a desktop shortcut.",
     keywords: ["plugins", "python", "scaffold", "cache", "clear", "shortcut", "maintenance"],
   },
 ];
-
 
 /**
  * Flat, scannable Settings workspace with zero hidden "advanced options" toggles
@@ -148,7 +146,6 @@ const CUSTOM_SETTINGS_SEARCH_ITEMS: CustomSearchSetting[] = [
 export function SettingsPage() {
   const [searchParams] = useSearchParams();
   const params = useParams<{ section?: string }>();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   // Every control on this page reads and writes the one shared settings
   // store: changes apply and persist immediately, broadcast to every
@@ -157,7 +154,6 @@ export function SettingsPage() {
   const {
     values: settingValues,
     setValue: setSetting,
-    setIntegrationValue,
     resetAll,
     sections,
     categories,
@@ -165,6 +161,18 @@ export function SettingsPage() {
   } = useSettings();
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
+
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: api.getSettings,
+    staleTime: 30_000,
+  });
+
+  const schemaQuery = useQuery({
+    queryKey: ["settings-schema"],
+    queryFn: api.getSettingsSchema,
+    staleTime: 300_000,
+  });
 
   const { data: llmStatus } = useQuery({
     queryKey: ["llm-status"],
@@ -176,40 +184,24 @@ export function SettingsPage() {
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(routeSection);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Every category is addressable at /settings/<category>; the rail pushes a
-  // new URL instead of keeping unshareable local state.
+  // Every category is addressable at /settings/<category>; the rail uses
+  // canonical links instead of unshareable local state.
   useEffect(() => {
     setActiveSection(routeSection);
   }, [routeSection]);
 
-  const selectSection = (sectionId: string) => {
-    setActiveSection(sectionId);
-    navigate(`/settings/${encodeURIComponent(sectionId)}`, { replace: false });
-  };
-
-
-  // Folders & Integrations state
-  const [newFolderPath, setNewFolderPath] = useState("");
-
-  // Developer plugin scaffold state
-  const [pluginId, setPluginId] = useState("");
-  const [pluginName, setPluginName] = useState("");
-  const [pluginDesc, setPluginDesc] = useState("");
-
-  // Pronunciations & Testers state
-
-  // LLM state
+  const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
   const [llmModels, setLlmModels] = useState<{ id: string; label?: string }[]>([]);
   const [llmFetching, setLlmFetching] = useState(false);
-  const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
+  const [llmTesting, setLlmTesting] = useState(false);
   const [llmSample, setLlmSample] = useState(
     "I'll read the 1st edition at 3:30 p.m., Dr. Smith's favorite."
   );
   const [llmOut, setLlmOut] = useState<string | null>(null);
 
-  // Backup/Import state (every setting is shown flat; there are no
-  // collapsible disclosure sections anywhere in Settings)
-  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupBusyAction, setBackupBusyAction] = useState<
+    "export" | "import" | null
+  >(null);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [backupSummary, setBackupSummary] = useState<{
     imported_sections: string[];
@@ -217,21 +209,10 @@ export function SettingsPage() {
     migrated_from_version: number;
     secrets_preserved: boolean;
   } | null>(null);
-  const searchBackupInputRef = useRef<HTMLInputElement | null>(null);
-
-  const { data: schemaData } = useQuery({
-    queryKey: ["settings-schema"],
-    queryFn: api.getSettingsSchema,
-  });
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
-  });
-
-  const { data: foldersData } = useQuery({
-    queryKey: ["book-folders"],
-    queryFn: api.listBookFolders,
   });
 
   const { data: speakerConfigsData } = useQuery({
@@ -239,13 +220,13 @@ export function SettingsPage() {
     queryFn: api.getSpeakerConfigs,
   });
 
-
   const { data: caps } = useQuery({
     queryKey: ["capabilities"],
     queryFn: api.getCapabilities,
     staleTime: 60_000,
   });
 
+  const schemaData = schemaQuery.data;
   const allSchemaItems = schemaData?.schema ?? [];
 
   const schemaItems = useMemo(
@@ -334,65 +315,47 @@ export function SettingsPage() {
       });
   }, [allSchemaItems, searchTerms, sectionLabelForCategory]);
 
-  const customSearchResults = useMemo(() => {
+  const toolSearchResults = useMemo(() => {
     if (searchTerms.length === 0) return [];
-    return CUSTOM_SETTINGS_SEARCH_ITEMS.filter((entry) => {
+    return TOOL_SEARCH_ITEMS.map((tool) => {
+      const section = sections.find((sec) => sec.id === tool.sectionId);
+      const item = tool.settingKey ? schemaByKey.get(tool.settingKey) : undefined;
+      const sectionLabel = section?.label ?? tool.sectionId;
+      const title =
+        item?.label || tool.title || section?.label || "Settings tool";
+      const description =
+        item?.help_text ||
+        (item?.label && item.description !== item.label ? item.description : "") ||
+        tool.description ||
+        section?.description ||
+        "";
+      return {
+        id: tool.id,
+        sectionId: tool.sectionId,
+        sectionLabel,
+        title,
+        description,
+        keywords: tool.keywords,
+      };
+    }).filter((tool) => {
       const hay = [
-        entry.title,
-        entry.description,
-        entry.sectionLabel,
-        ...entry.keywords,
+        tool.title,
+        tool.description,
+        tool.sectionLabel,
+        ...tool.keywords,
       ]
         .join(" ")
         .toLowerCase();
       return searchTerms.every((term) => hay.includes(term));
     });
-  }, [searchTerms]);
+  }, [searchTerms, sections, schemaByKey]);
 
-  const totalSearchHits = searchResults.length + customSearchResults.length;
+  const totalSearchHits = searchResults.length + toolSearchResults.length;
 
-  const setIntegrationField = (
-    name: "audiobookshelf" | "calibre_opds",
-    key: string,
-    val: unknown,
-    options?: { notifyTitle?: string; entryExtra?: Record<string, unknown> }
-  ) => setIntegrationValue(name, key, val, options);
-
-
-  const folders = foldersData?.folders ?? [];
   const speakerPresetNames = (speakerConfigsData?.configs ?? []).map((c) => c.name);
 
-  const abs = ((settingValues.integrations as Record<string, Record<string, unknown>> | undefined)
-    ?.audiobookshelf ?? {}) as Record<string, unknown>;
-  const calibre = ((settingValues.integrations as Record<string, Record<string, unknown>> | undefined)
-    ?.calibre_opds ?? {}) as Record<string, unknown>;
-
-  // Defaults for nested integration fields, from the same schema
-  // response (backend integration_defaults) - restore-to-default for
-  // integrations uses the same shared button as registry settings.
-  const integrationDefaults = schemaData?.integration_defaults ?? {};
-  const integrationDefault = (name: string, field: string): unknown =>
-    integrationDefaults[name]?.[field];
-  const restoreIntegrationField = (
-    name: "audiobookshelf" | "calibre_opds",
-    field: string,
-    label: string,
-  ) => {
-    const secretField = field === "api_token" || field === "password";
-    void setIntegrationField(
-      name,
-      field,
-      integrationDefault(name, field) ?? "",
-      {
-        notifyTitle: `${label} restored to default`,
-        ...(secretField ? { entryExtra: { [`clear_${field}`]: true } } : {}),
-      },
-    );
-  };
-
-
-  // --- Shared tool handlers (used by the sections and by search results,
-  // so a tool behaves identically wherever it is rendered) ---
+  // --- Shared tool handlers (used by the sections and the LLM streaming
+  // status) ---
   const llmBaseUrl = String(settingValues.llm_base_url ?? "").trim();
   const llmOptionDisabled = (value: string) =>
     value === "llm" && llmStatus?.state !== "working";
@@ -436,23 +399,30 @@ export function SettingsPage() {
     }
   };
 
-  const linkBookFolder = async (path: string) => {
-    setNewFolderPath(path);
-    if (!path) return;
+  const testLlmCleanup = async () => {
+    if (llmTesting) return;
+    setLlmTesting(true);
     try {
-      await api.addBookFolder(path);
-      setNewFolderPath("");
-      await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
-      await queryClient.invalidateQueries({ queryKey: ["folder-books"] });
-      await queryClient.invalidateQueries({ queryKey: ["library-books"] });
-      success("Book folder linked to Library.");
+      const res = await api.previewLLM({
+        text: llmSample,
+        base_url: settingValues.llm_base_url,
+        api_key: settingValues.llm_api_key,
+        model: settingValues.llm_model,
+        prompt: settingValues.llm_prompt,
+        timeout: settingValues.llm_timeout,
+      });
+      setLlmOut(res.normalized_text);
+      success("AI cleanup answered.");
     } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to add folder");
+      toastError(err instanceof Error ? err.message : "LLM test failed");
+    } finally {
+      setLlmTesting(false);
+      await queryClient.invalidateQueries({ queryKey: ["llm-status"] });
     }
   };
 
   const exportBackup = async () => {
-    setBackupBusy(true);
+    setBackupBusyAction("export");
     setBackupError(null);
     try {
       const blob = await api.exportSettingsBackup();
@@ -470,12 +440,12 @@ export function SettingsPage() {
       setBackupError(msg);
       toastError(msg);
     } finally {
-      setBackupBusy(false);
+      setBackupBusyAction(null);
     }
   };
 
   const importBackupFile = async (file: File) => {
-    setBackupBusy(true);
+    setBackupBusyAction("import");
     setBackupError(null);
     setBackupSummary(null);
     try {
@@ -493,11 +463,10 @@ export function SettingsPage() {
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["settings"] }),
-        queryClient.invalidateQueries({ queryKey: ["providers"] }),
-        queryClient.invalidateQueries({ queryKey: ["voice-profiles"] }),
-        queryClient.invalidateQueries({ queryKey: ["book-folders"] }),
-        queryClient.invalidateQueries({ queryKey: ["speaker-configs"] }),
         queryClient.invalidateQueries({ queryKey: ["pronunciations"] }),
+        invalidateProviders(queryClient),
+        invalidateVoices(queryClient),
+        invalidateLibrary(queryClient),
       ]);
       success("Settings backup imported.");
     } catch (err) {
@@ -505,24 +474,7 @@ export function SettingsPage() {
       setBackupError(msg);
       toastError(msg);
     } finally {
-      setBackupBusy(false);
-    }
-  };
-
-  const handleScaffoldPlugin = async () => {
-    try {
-      const res = await api.scaffoldProvider({
-        id: pluginId.trim(),
-        name: pluginName.trim(),
-        description: pluginDesc.trim() || "Custom TTS plugin",
-      });
-      setPluginId("");
-      setPluginName("");
-      setPluginDesc("");
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
-      success(`Created starter plugin at ${res.created_dir}`);
-    } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to scaffold plugin");
+      setBackupBusyAction(null);
     }
   };
 
@@ -565,92 +517,40 @@ export function SettingsPage() {
     );
   };
 
-  /** Inline form for a non-setting tool result: the same control as on
-   *  its page, never a link away. */
-  const renderCustomTool = (entry: CustomSearchSetting) => {
-    const heading = (
+  /** A tool hit links to the section that owns the real tool. */
+  const renderToolResult = (entry: {
+    id: string;
+    sectionId: SettingsSectionId;
+    sectionLabel: string;
+    title: string;
+    description: string;
+  }) => (
+    <div
+      key={entry.id}
+      className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between"
+    >
       <div className="min-w-0">
-        <span className="text-[13.5px] font-medium text-[var(--c-ink)]">{entry.title}</span>
-        <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
-          {entry.description}
-        </p>
+        <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
+          {entry.title}
+        </span>
+        {entry.description && (
+          <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
+            {entry.description}
+          </p>
+        )}
       </div>
-    );
-    if (entry.id === "custom:ai-cleanup-test") {
-      return (
-        <div key={entry.id} className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
-          {heading}
-          <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
-            <Button size="sm" variant="secondary" disabled={!llmBaseUrl || llmFetching} onClick={() => void fetchLlmModels()}>
-              <Sparkles className="h-3.5 w-3.5" />
-              {llmFetching ? "Fetching..." : "Fetch Available Models"}
-            </Button>
-            {!llmBaseUrl && (
-              <span className="text-[11px] text-[var(--c-ink-3)]">Enter a base URL first</span>
-            )}
-          </div>
-        </div>
-      );
-    }
-    if (entry.id === "custom:book-folders") {
-      return (
-        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
-          {heading}
-          <FolderPicker value={newFolderPath} onChange={(path) => void linkBookFolder(path)} placeholder="Link a folder on disk..." buttonLabel={STRINGS.library.addFolder} modalTitle="Link Book Folder" />
-          {folders.length > 0 && (
-            <p className="truncate text-[11px] text-[var(--c-ink-3)]">{folders.map((f) => f.name).join(", ")}</p>
-          )}
-        </div>
-      );
-    }
-    if (entry.id === "custom:audiobookshelf") {
-      return (
-        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
-          <div className="flex items-center justify-between gap-3">
-            {heading}
-            <Switch checked={Boolean(abs.enabled)} onChange={(v) => setIntegrationField("audiobookshelf", "enabled", v)} label="Enable Audiobookshelf" />
-          </div>
-          <DeferredValueInput label="Server URL" defaultValue={String(integrationDefault("audiobookshelf", "base_url") ?? "")} onRestoreDefault={() => restoreIntegrationField("audiobookshelf", "base_url", "Audiobookshelf server URL")} savedValue={String(abs.base_url ?? "")} placeholder="https://abs.example.com" onSave={(text) => setIntegrationField("audiobookshelf", "base_url", text, { notifyTitle: "Audiobookshelf server URL updated" })} />
-        </div>
-      );
-    }
-    if (entry.id === "custom:calibre-opds") {
-      return (
-        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
-          <div className="flex items-center justify-between gap-3">
-            {heading}
-            <Switch checked={Boolean(calibre.enabled)} onChange={(v) => setIntegrationField("calibre_opds", "enabled", v)} label="Enable Calibre OPDS" />
-          </div>
-          <DeferredValueInput label="Server URL" defaultValue={String(integrationDefault("calibre_opds", "base_url") ?? "")} onRestoreDefault={() => restoreIntegrationField("calibre_opds", "base_url", "Calibre OPDS server URL")} savedValue={String(calibre.base_url ?? "")} placeholder="https://opds.example.com" onSave={(text) => setIntegrationField("calibre_opds", "base_url", text, { notifyTitle: "Calibre OPDS server URL updated" })} />
-        </div>
-      );
-    }
-    if (entry.id === "custom:backup-import") {
-      return (
-        <div key={entry.id} className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between">
-          {heading}
-          <div className="flex shrink-0 flex-wrap gap-2">
-            <input ref={searchBackupInputRef} type="file" accept=".json,application/json" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) await importBackupFile(file); }} />
-            <Button size="sm" variant="secondary" disabled={backupBusy} onClick={() => void exportBackup()}><Download className="h-3.5 w-3.5" />Export</Button>
-            <Button size="sm" variant="secondary" disabled={backupBusy} onClick={() => searchBackupInputRef.current?.click()}><Upload className="h-3.5 w-3.5" />Import</Button>
-          </div>
-        </div>
-      );
-    }
-    if (entry.id === "custom:custom-plugins-maintenance") {
-      return (
-        <div key={entry.id} className="space-y-3 border-b border-[var(--c-border)] py-4 last:border-b-0">
-          {heading}
-          <div className="flex flex-wrap items-center gap-2">
-            <Input value={pluginId} onChange={(e) => setPluginId(e.target.value)} placeholder="Plugin ID (e.g. piper_local)" className="w-52" />
-            <Input value={pluginName} onChange={(e) => setPluginName(e.target.value)} placeholder="Display Name" className="w-44" />
-            <Button size="sm" variant="secondary" disabled={!pluginId.trim() || !pluginName.trim()} onClick={() => void handleScaffoldPlugin()}>Create Plugin Template</Button>
-          </div>
-        </div>
-      );
-    }
-    return null;
-  };
+      <ButtonLink
+        size="sm"
+        variant="secondary"
+        to={`/settings/${encodeURIComponent(entry.sectionId)}`}
+        onClick={() => setSearchQuery("")}
+        aria-label={`Open ${entry.sectionLabel} settings for ${entry.title}`}
+        className="min-h-11 shrink-0 sm:min-h-0"
+      >
+        Open {entry.sectionLabel}
+      </ButtonLink>
+    </div>
+  );
 
   /** Arrow keys move between result controls; Escape clears the search. */
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -661,7 +561,7 @@ export function SettingsPage() {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const focusables = Array.from(
       event.currentTarget.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
       ),
     ).filter((el) => el.offsetParent !== null || el === document.activeElement);
     if (focusables.length === 0) return;
@@ -696,313 +596,348 @@ export function SettingsPage() {
     return <Navigate to="/settings/general" replace />;
   }
 
-  return (
-    <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
-      {/* Header + Save / Reset */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
-            {STRINGS.settings.title}
-          </h1>
-          <p className="text-sm text-[var(--c-ink-2)]">{STRINGS.settings.subtitle}</p>
-        </div>
+  const loadError = schemaQuery.error ?? settingsQuery.error;
+  const isLoading = schemaQuery.isLoading || settingsQuery.isLoading;
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={async () => {
-              await confirm({
-                title: "Reset all settings to defaults?",
-                description:
-                  "Every preference returns to its default value. This cannot be undone.",
-                confirmLabel: STRINGS.settings.resetDefaults,
-                destructive: true,
-                onConfirm: async () => {
-                  const ok = await resetAll();
-                  if (!ok) throw new Error("Settings could not be reset.");
-                },
-              });
-            }}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            {STRINGS.settings.resetDefaults}
-          </Button>
-        </div>
+  const header = (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
+          {STRINGS.settings.title}
+        </h1>
+        <p className="text-sm text-[var(--c-ink-2)]">
+          Manage app appearance, audio, folders, pronunciations, backups, and
+          system options.
+        </p>
       </div>
 
+      <div className="flex items-center gap-2">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={isLoading || Boolean(loadError)}
+          className="min-h-11 sm:min-h-0"
+          onClick={async () => {
+            await confirm({
+              title: "Reset all settings to defaults?",
+              description:
+                "Every preference returns to its default value. This cannot be undone.",
+              confirmLabel: STRINGS.settings.resetDefaults,
+              destructive: true,
+              onConfirm: async () => {
+                const ok = await resetAll();
+                if (!ok) throw new Error("Settings could not be reset.");
+              },
+            });
+          }}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          {STRINGS.settings.resetDefaults}
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
+      {header}
+
       {offlineRestartPending && (
-        <div className="flex items-start gap-2.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>
-            Strict Offline Mode is {offlineDraft ? "enabled" : "disabled"} in your
-            settings but {offlineActive ? "active" : "inactive"} in the running
-            process. Restart Abogen for the change to take effect.
-          </span>
-        </div>
+        <Alert tone="warning" title="Restart required for Strict Offline Mode">
+          Strict Offline Mode is {offlineDraft ? "enabled" : "disabled"} in
+          your settings but {offlineActive ? "active" : "inactive"} in the
+          running process. Restart Abogen for the change to take effect.
+        </Alert>
       )}
 
-      {/* Instant Settings Search (shared SearchInput) */}
-      <SearchInput
-        value={searchQuery}
-        onChange={setSearchQuery}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") setSearchQuery("");
-        }}
-        placeholder={STRINGS.settings.searchPlaceholder}
-        aria-label="Search settings"
-        clearLabel="Clear settings search"
-      />
-
-      {isSearching ? (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-3 px-0.5">
-            <div>
-              <h2 className="text-base font-semibold text-[var(--c-ink)]">
-                Results for &ldquo;{searchQuery.trim()}&rdquo;
-              </h2>
-              <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
-                {totalSearchHits} matching{" "}
-                {totalSearchHits === 1 ? "setting" : "settings"}
-              </p>
-            </div>
-            <Button size="sm" variant="ghost" onClick={() => setSearchQuery("")}>
-              Clear search
+      {loadError ? (
+        <Alert
+          tone="danger"
+          title="Could not load settings"
+          action={
+            <Button
+              size="sm"
+              className="min-h-11 sm:min-h-0"
+              onClick={() => {
+                void settingsQuery.refetch();
+                void schemaQuery.refetch();
+              }}
+            >
+              Try again
             </Button>
-          </div>
+          }
+        >
+          {loadError instanceof Error
+            ? loadError.message
+            : "The settings schema or saved values could not be loaded."}
+        </Alert>
+      ) : isLoading ? (
+        <LoadingState label="Loading settings..." />
+      ) : sections.length === 0 ? (
+        <EmptyState
+          icon={<SettingsIcon className="h-5 w-5" />}
+          title="No settings available"
+          description="The settings schema did not include any sections."
+        />
+      ) : (
+        <>
+          {/* Instant Settings Search (shared SearchInput) */}
+          <SearchInput
+            value={searchQuery}
+            onChange={setSearchQuery}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setSearchQuery("");
+            }}
+            placeholder={STRINGS.settings.searchPlaceholder}
+            aria-label="Search settings"
+            clearLabel="Clear settings search"
+          />
 
-          <Card className="p-5 space-y-6">
-            {totalSearchHits === 0 ? (
-              <div className="py-10 text-center text-sm text-[var(--c-ink-3)]">
-                No settings matched &ldquo;{searchQuery}&rdquo;.
+          {isSearching ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3 px-0.5">
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--c-ink)]">
+                    Results for &ldquo;{searchQuery.trim()}&rdquo;
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
+                    {totalSearchHits} matching{" "}
+                    {totalSearchHits === 1 ? "result" : "results"}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="min-h-11 sm:min-h-0"
+                  onClick={() => setSearchQuery("")}
+                >
+                  Clear search
+                </Button>
               </div>
-            ) : (
-              <div
-                className="space-y-8"
-                onKeyDown={handleSearchKeyDown}
-                role="group"
-                aria-label="Settings search results"
-              >
-                {sections.map((sec) => {
-                  const secItems = searchResults.filter(
-                    (item) => sectionLabelForCategory.get(item.category)?.id === sec.id,
-                  );
-                  const secTools = customSearchResults.filter(
-                    (entry) => entry.sectionId === sec.id,
-                  );
-                  if (secItems.length === 0 && secTools.length === 0) return null;
-                  return (
-                    <div key={sec.id} className="space-y-5">
-                      {secTools.length > 0 && (
-                        <div>
+
+              <Card className="p-5 space-y-6">
+                {totalSearchHits === 0 ? (
+                  <EmptyState
+                    icon={<Search className="h-5 w-5" />}
+                    title="No matching settings"
+                    description={`No settings or tools matched "${searchQuery.trim()}". Try a different word or clear the search.`}
+                    action={
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-11 sm:min-h-0"
+                        onClick={() => setSearchQuery("")}
+                      >
+                        Clear search
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <div
+                    className="space-y-8"
+                    onKeyDown={handleSearchKeyDown}
+                    role="group"
+                    aria-label="Settings search results"
+                  >
+                    {sections.map((sec) => {
+                      const secItems = searchResults.filter(
+                        (item) => sectionLabelForCategory.get(item.category)?.id === sec.id,
+                      );
+                      const secTools = toolSearchResults.filter(
+                        (entry) => entry.sectionId === sec.id,
+                      );
+                      if (secItems.length === 0 && secTools.length === 0) return null;
+                      return (
+                        <div key={sec.id} className="space-y-4">
                           <SettingsGroupHeading>{sec.label}</SettingsGroupHeading>
-                          <div>{secTools.map((entry) => renderCustomTool(entry))}</div>
+                          {secTools.length > 0 && (
+                            <div>{secTools.map((entry) => renderToolResult(entry))}</div>
+                          )}
+                          {sec.categories.map((cat) => {
+                            const catItems = secItems.filter((item) => item.category === cat);
+                            if (catItems.length === 0) return null;
+                            const catTitle = categories[cat] ?? cat;
+                            return (
+                              <div key={cat} className="space-y-2">
+                                {catTitle !== sec.label && (
+                                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
+                                    {catTitle}
+                                  </h4>
+                                )}
+                                <div>{catItems.map((item) => renderSearchItem(item))}</div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      )}
-                      {sec.categories.map((cat) => {
-                        const catItems = secItems.filter((item) => item.category === cat);
-                        if (catItems.length === 0) return null;
-                        const catTitle = categories[cat] ?? cat;
-                        return (
-                          <div key={cat}>
-                            <SettingsGroupHeading>
-                              {catTitle === sec.label ? (
-                                catTitle
-                              ) : (
-                                <>
-                                  <span className="font-normal text-[var(--c-ink-3)]">
-                                    {sec.label} /{" "}
-                                  </span>
-                                  {catTitle}
-                                </>
-                              )}
-                            </SettingsGroupHeading>
-                            <div>{catItems.map((item) => renderSearchItem(item))}</div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-                {searchResults.some(
-                  (item) => !sectionLabelForCategory.has(item.category),
-                ) && (
-                  <div>
-                    <SettingsGroupHeading>
-                      {categories[searchResults.find((i) => !sectionLabelForCategory.has(i.category))?.category ?? ""] ?? "Other"}
-                    </SettingsGroupHeading>
-                    <div>
-                      {searchResults
-                        .filter((item) => !sectionLabelForCategory.has(item.category))
-                        .map((item) => renderSearchItem(item))}
-                    </div>
+                      );
+                    })}
+                    {searchResults.some(
+                      (item) => !sectionLabelForCategory.has(item.category),
+                    ) && (
+                      <div>
+                        <SettingsGroupHeading>
+                          {categories[
+                            searchResults.find(
+                              (i) => !sectionLabelForCategory.has(i.category),
+                            )?.category ?? ""
+                          ] ?? "Other"}
+                        </SettingsGroupHeading>
+                        <div>
+                          {searchResults
+                            .filter((item) => !sectionLabelForCategory.has(item.category))
+                            .map((item) => renderSearchItem(item))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
-            )}
-          </Card>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
-          {/* Left Settings Navigation Rail */}
-          <nav className="md:col-span-3 space-y-1" aria-label="Settings categories">
-            {sections.map((sec) => {
-              const Icon = SECTION_ICONS[sec.id] ?? SettingsIcon;
-              const active = activeSection === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  onClick={() => selectSection(sec.id)}
-                  className={cn(
-                    "flex w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer",
-                    active
-                      ? "bg-[var(--c-active)] text-[var(--c-ink)]"
-                      : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
-                  )}
-                >
-                  <Icon
-                    className={cn(
-                      "h-4 w-4 shrink-0",
-                      active ? "text-[var(--c-accent)]" : "text-[var(--c-ink-3)]"
-                    )}
-                  />
-                  <span>{sec.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Active Section Body (Category header outside container) */}
-          <div className="md:col-span-9 space-y-4">
-            <div className="px-0.5">
-              <h2 className="text-base font-semibold text-[var(--c-ink)]">
-                {activeGroup.label}
-              </h2>
-              <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">{activeGroup.description}</p>
+              </Card>
             </div>
-            <Card className="p-5 space-y-5">
-
-              {/* All schema fields for this section, flat and grouped by
-                  category - nothing hides behind a disclosure. */}
-              {groupedSectionItems.map((group) => (
-                <div key={group.category}>
-                  {groupedSectionItems.length > 1 && (
-                    <SettingsGroupHeading>
-                      {categories[group.category] ?? group.category}
-                    </SettingsGroupHeading>
-                  )}
-                  <div>
-                    {group.items.map((item) => (
-                      <SettingsField
-                        key={item.key}
-                        item={item}
-                        speakerPresetNames={speakerPresetNames}
-                        llmModelChoices={llmModels}
-                        optionDisabled={llmOptionDisabled}
-                        optionTitle={llmOptionTitle}
+          ) : (
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
+              {/* Left Settings Navigation Rail */}
+              <nav className="md:col-span-3 space-y-1" aria-label="Settings categories">
+                {sections.map((sec) => {
+                  const Icon = SECTION_ICONS[sec.id] ?? SettingsIcon;
+                  const active = activeSection === sec.id;
+                  return (
+                    <Link
+                      key={sec.id}
+                      to={`/settings/${encodeURIComponent(sec.id)}`}
+                      onClick={() => setActiveSection(sec.id)}
+                      aria-current={active ? "page" : undefined}
+                      className={cn(
+                        "flex min-h-11 w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer ds-focus",
+                        active
+                          ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                          : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
+                      )}
+                    >
+                      <Icon
+                        className={cn(
+                          "h-4 w-4 shrink-0",
+                          active ? "text-[var(--c-accent)]" : "text-[var(--c-ink-3)]"
+                        )}
                       />
-                    ))}
-                  </div>
+                      <span>{sec.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+
+              {/* Active Section Body (Category header outside container) */}
+              <div className="md:col-span-9 space-y-4">
+                <div className="px-0.5">
+                  <h2 className="text-base font-semibold text-[var(--c-ink)]">
+                    {activeGroup.label}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
+                    {activeGroup.description}
+                  </p>
                 </div>
-              ))}
+                <Card className="p-5 space-y-5">
+                  {/* All schema fields for this section, flat and grouped by
+                      category - nothing hides behind a disclosure. */}
+                  {groupedSectionItems.map((group) => (
+                    <div key={group.category}>
+                      {groupedSectionItems.length > 1 && (
+                        <SettingsGroupHeading>
+                          {categories[group.category] ?? group.category}
+                        </SettingsGroupHeading>
+                      )}
+                      <div>
+                        {group.items.map((item) => (
+                          <SettingsField
+                            key={item.key}
+                            item={item}
+                            speakerPresetNames={speakerPresetNames}
+                            llmModelChoices={llmModels}
+                            optionDisabled={llmOptionDisabled}
+                            optionTitle={llmOptionTitle}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
 
-              {activeSection === "general" && (
-                <Suspense fallback={<LoadingState label="Loading general settings..." />}>
-                  <GeneralCategory />
-                </Suspense>
-              )}
+                  {activeSection === "general" && (
+                    <Suspense fallback={<LoadingState label="Loading general settings..." />}>
+                      <GeneralCategory />
+                    </Suspense>
+                  )}
 
-              {activeSection === "reader" && (
-                <Suspense fallback={<LoadingState label="Loading reader settings..." />}>
-                  <ReaderCategory />
-                </Suspense>
-              )}
+                  {activeSection === "reader" && (
+                    <Suspense fallback={<LoadingState label="Loading reader settings..." />}>
+                      <ReaderCategory />
+                    </Suspense>
+                  )}
 
-              {activeSection === "audio" && (
-                <Suspense fallback={<LoadingState label="Loading audio settings..." />}>
-                  <AudioCategory
-                    baseUrl={llmBaseUrl}
-                    status={llmStatus}
-                    fetching={llmFetching}
-                    onFetch={() => void fetchLlmModels()}
-                    sample={llmSample}
-                    onSampleChange={setLlmSample}
-                    testDisabled={
-                      !llmBaseUrl ||
-                      !String(settingValues.llm_model ?? "").trim() ||
-                      llmFetching
-                    }
-                    onTest={() => {
-                      void (async () => {
-                        try {
-                          const res = await api.previewLLM({
-                            text: llmSample,
-                            base_url: settingValues.llm_base_url,
-                            api_key: settingValues.llm_api_key,
-                            model: settingValues.llm_model,
-                            prompt: settingValues.llm_prompt,
-                            timeout: settingValues.llm_timeout,
-                          });
-                          setLlmOut(res.normalized_text);
-                          success("AI cleanup answered.");
-                        } catch (err) {
-                          toastError(
-                            err instanceof Error ? err.message : "LLM test failed",
-                          );
-                        } finally {
-                          await queryClient.invalidateQueries({
-                            queryKey: ["llm-status"],
-                          });
+                  {activeSection === "audio" && (
+                    <Suspense fallback={<LoadingState label="Loading audio settings..." />}>
+                      <AudioCategory
+                        baseUrl={llmBaseUrl}
+                        status={llmStatus}
+                        fetching={llmFetching}
+                        testing={llmTesting}
+                        onFetch={() => void fetchLlmModels()}
+                        sample={llmSample}
+                        onSampleChange={setLlmSample}
+                        testDisabled={
+                          !llmBaseUrl ||
+                          !String(settingValues.llm_model ?? "").trim() ||
+                          llmTesting ||
+                          !llmSample.trim()
                         }
-                      })();
-                    }}
-                    output={llmOut}
-                  />
-                </Suspense>
-              )}
+                        onTest={() => void testLlmCleanup()}
+                        output={llmOut}
+                      />
+                    </Suspense>
+                  )}
 
-              {activeSection === "folders" && (
-                <Suspense fallback={<LoadingState label="Loading folder settings..." />}>
-                  <FoldersCategory />
-                </Suspense>
-              )}
+                  {activeSection === "folders" && (
+                    <Suspense fallback={<LoadingState label="Loading folder settings..." />}>
+                      <FoldersCategory />
+                    </Suspense>
+                  )}
 
-              {activeSection === "pronunciations" && (
-                <Suspense fallback={<LoadingState label="Loading pronunciations..." />}>
-                  <PronunciationsCategory />
-                </Suspense>
-              )}
+                  {activeSection === "pronunciations" && (
+                    <Suspense fallback={<LoadingState label="Loading pronunciations..." />}>
+                      <PronunciationsCategory />
+                    </Suspense>
+                  )}
 
-              {activeSection === "backup" && (
-                <Suspense fallback={<LoadingState label="Loading backup settings..." />}>
-                  <BackupCategory
-                    busy={backupBusy}
-                    error={backupError}
-                    summary={backupSummary}
-                    onExport={() => void exportBackup()}
-                    onImport={(file) => void importBackupFile(file)}
-                  />
-                </Suspense>
-              )}
+                  {activeSection === "backup" && (
+                    <Suspense fallback={<LoadingState label="Loading backup settings..." />}>
+                      <BackupCategory
+                        busy={backupBusyAction !== null}
+                        busyAction={backupBusyAction}
+                        error={backupError}
+                        summary={backupSummary}
+                        onExport={() => void exportBackup()}
+                        onImport={(file) => void importBackupFile(file)}
+                      />
+                    </Suspense>
+                  )}
 
-              {activeSection === "system" && (
-                <Suspense fallback={<LoadingState label="Loading system settings..." />}>
-                  <SystemCategory
-                    userPluginsDir={
-                      providersData?.user_plugins_dir ?? "~/.abogen/plugins"
-                    }
-                    localMachine={Boolean(caps?.local_machine)}
-                    acceptedLicenses={acceptedLicenseKeys(
-                      settingValues.accepted_engine_licenses,
-                    )}
-                    onReviewLicense={setReviewLicense}
-                  />
-                </Suspense>
-              )}
-            </Card>
-          </div>
-        </div>
+                  {activeSection === "system" && (
+                    <Suspense fallback={<LoadingState label="Loading system settings..." />}>
+                      <SystemCategory
+                        userPluginsDir={
+                          providersData?.user_plugins_dir ?? "~/.abogen/plugins"
+                        }
+                        localMachine={Boolean(caps?.local_machine)}
+                        acceptedLicenses={acceptedLicenseKeys(
+                          settingValues.accepted_engine_licenses,
+                        )}
+                        onReviewLicense={setReviewLicense}
+                      />
+                    </Suspense>
+                  )}
+                </Card>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <EngineLicenseAcceptanceModal

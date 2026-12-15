@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import mimetypes
+import threading
 import urllib.parse
+import weakref
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from abogen.adapters.http.deps import get_runtime, private_cache_headers
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.security import resolve_allowed_path
 from abogen.application.book_folders import (
     ALL_LIBRARY_EXTENSIONS,
     SUPPORTED_AUDIO_EXTENSIONS,
     configured_book_folders,
+    invalidate_library_scan_cache,
+    parse_subtitle_file_cached,
     scan_book_folders_detailed,
     summarize_book_folders,
 )
@@ -27,8 +33,44 @@ from abogen.application.book_sidecar import (
     update_book_sidecar_finished,
 )
 from abogen.application.events import LibraryChangedEvent
+from abogen.domain.path_utils import (
+    is_path_within,
+    normalize_path_key,
+    path_relative_to,
+)
 
 router = APIRouter(prefix="/api/library", tags=["library"])
+
+
+_LIBRARY_BINDING_LOCK = threading.Lock()
+_LIBRARY_BOUND_EVENT_BUSES: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _bind_library_cache_invalidation(runtime: AppRuntime) -> None:
+    """Invalidate the library scan cache when a LibraryChangedEvent fires."""
+    bus = getattr(runtime, "event_bus", None)
+    if bus is None:
+        return
+    with _LIBRARY_BINDING_LOCK:
+        try:
+            if bus in _LIBRARY_BOUND_EVENT_BUSES:
+                return
+            _LIBRARY_BOUND_EVENT_BUSES.add(bus)
+        except TypeError:
+            return
+
+    def _on_event(envelope: Any) -> None:
+        if getattr(envelope, "type", None) == LibraryChangedEvent.EVENT_TYPE:
+            invalidate_library_scan_cache()
+
+    try:
+        bus.subscribe(_on_event)
+    except Exception:
+        with _LIBRARY_BINDING_LOCK:
+            try:
+                _LIBRARY_BOUND_EVENT_BUSES.discard(bus)
+            except TypeError:
+                pass
 
 
 class AddBookFolderRequest(BaseModel):
@@ -40,12 +82,101 @@ class BookFinishedRequest(BaseModel):
     finished: bool
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
-
-
 def _get_folders(runtime: AppRuntime) -> List[str]:
     return configured_book_folders(runtime.settings_service.get_all())
+
+
+def _public_library_path(path: Any, runtime: AppRuntime) -> str:
+    raw = str(path or "")
+    if not raw or runtime.local_machine:
+        return raw
+    try:
+        resolved = Path(raw).expanduser().resolve()
+    except OSError:
+        return Path(raw).name or "."
+    best: Optional[Tuple[int, str]] = None
+    for root in runtime.fs_roots:
+        try:
+            root_path = Path(root).resolve()
+        except OSError:
+            continue
+        rel = path_relative_to(resolved, root_path)
+        if rel is not None:
+            candidate = (
+                len(root_path.parts),
+                root_path.name or "." if rel == Path(".") else rel.as_posix(),
+            )
+            if best is None or candidate[0] > best[0]:
+                best = candidate
+    if best is not None:
+        return best[1]
+    return resolved.name or "."
+
+
+def _resolve_user_path(raw: str, runtime: AppRuntime) -> Path:
+    """Resolve a path supplied to the library API (absolute or public-relative)."""
+    if runtime.local_machine:
+        return resolve_allowed_path(raw, runtime)
+    text = str(raw or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Path is required")
+    candidate = Path(text).expanduser()
+    if candidate.is_absolute():
+        return resolve_allowed_path(text, runtime)
+    resolved_roots: List[Path] = []
+    for root in runtime.fs_roots:
+        try:
+            resolved_roots.append(Path(root).resolve())
+        except OSError:
+            continue
+    candidates: List[Path] = []
+    for root in resolved_roots:
+        try:
+            mapped = (root / candidate).resolve()
+        except OSError:
+            continue
+        if is_path_within(mapped, root):
+            candidates.append(mapped)
+    for mapped in candidates:
+        if mapped.exists():
+            return resolve_allowed_path(str(mapped), runtime)
+    if candidates:
+        return resolve_allowed_path(str(candidates[0]), runtime)
+    return resolve_allowed_path(text, runtime)
+
+
+def _sanitize_folder_dict(info: Dict[str, Any], runtime: AppRuntime) -> Dict[str, Any]:
+    if runtime.local_machine:
+        return info
+    cleaned = dict(info)
+    if cleaned.get("path"):
+        cleaned["path"] = _public_library_path(cleaned["path"], runtime)
+    return cleaned
+
+
+def _sanitize_status_dict(status: Dict[str, Any], runtime: AppRuntime) -> Dict[str, Any]:
+    if runtime.local_machine:
+        return status
+    cleaned = dict(status)
+    if cleaned.get("path"):
+        cleaned["path"] = _public_library_path(cleaned["path"], runtime)
+    return cleaned
+
+
+def _sanitize_book_dict(book: Dict[str, Any], runtime: AppRuntime) -> Dict[str, Any]:
+    if runtime.local_machine:
+        return book
+    cleaned = dict(book)
+    for key in ("path", "folder", "subtitle_path", "cover_path", "epub_path"):
+        if cleaned.get(key):
+            cleaned[key] = _public_library_path(cleaned[key], runtime)
+    book_id = str(cleaned.get("book_id") or "")
+    if book_id.startswith("src:"):
+        import hashlib
+
+        digest = hashlib.sha256(book_id.encode("utf-8")).hexdigest()[:16]
+        cleaned["book_id"] = f"src:{digest}"
+    return cleaned
 
 
 def _jailed_folders(runtime: AppRuntime, folders: List[str]) -> List[str]:
@@ -66,23 +197,31 @@ def _jailed_folders(runtime: AppRuntime, folders: List[str]) -> List[str]:
             resolved = Path(item).expanduser().resolve()
         except OSError:
             continue
-        if any(resolved == root or resolved.is_relative_to(root) for root in roots):
+        if any(is_path_within(resolved, root) for root in roots):
             usable.append(item)
     return usable
 
 
 @router.get("/folders")
-async def list_book_folders(request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+async def list_book_folders(
+    request: Request, refresh: bool = Query(default=False)
+) -> Dict[str, Any]:
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
     folders = _jailed_folders(runtime, _get_folders(runtime))
-    infos = await asyncio.to_thread(summarize_book_folders, folders)
-    return {"folders": [info.to_dict() for info in infos]}
+    infos = await asyncio.to_thread(summarize_book_folders, folders, refresh=refresh)
+    return {
+        "folders": [
+            _sanitize_folder_dict(info.to_dict(), runtime) for info in infos
+        ]
+    }
 
 
 @router.post("/folders", status_code=201)
 async def add_book_folder(payload: AddBookFolderRequest, request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
-    target = resolve_allowed_path(payload.path, runtime)
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
+    target = _resolve_user_path(payload.path, runtime)
     if not target.exists():
         raise HTTPException(status_code=404, detail="Folder not found")
     if not target.is_dir():
@@ -94,24 +233,38 @@ async def add_book_folder(payload: AddBookFolderRequest, request: Request) -> Di
         current.append(resolved_str)
         runtime.settings_service.update({"book_folders": current})
     runtime.event_bus.publish(LibraryChangedEvent(reason="folders_updated"))
+    invalidate_library_scan_cache()
     infos = await asyncio.to_thread(summarize_book_folders, current)
-    return {"folders": [info.to_dict() for info in infos]}
+    return {
+        "folders": [
+            _sanitize_folder_dict(info.to_dict(), runtime) for info in infos
+        ]
+    }
 
 
 @router.delete("/folders")
 async def remove_book_folder(request: Request, path: str = Query(...)) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
-    target_norm = str(Path(path).expanduser().resolve())
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
     current = _get_folders(runtime)
+    try:
+        target_norm = normalize_path_key(_resolve_user_path(path, runtime))
+    except HTTPException:
+        target_norm = normalize_path_key(path)
     updated = [
         item
         for item in current
-        if item != path and str(Path(item).expanduser().resolve()) != target_norm
+        if item != path and normalize_path_key(item) != target_norm
     ]
     runtime.settings_service.update({"book_folders": updated})
     runtime.event_bus.publish(LibraryChangedEvent(reason="folders_updated"))
+    invalidate_library_scan_cache()
     infos = await asyncio.to_thread(summarize_book_folders, updated)
-    return {"folders": [info.to_dict() for info in infos]}
+    return {
+        "folders": [
+            _sanitize_folder_dict(info.to_dict(), runtime) for info in infos
+        ]
+    }
 
 
 @router.get("/folders/books")
@@ -119,18 +272,23 @@ async def list_folder_books(
     request: Request,
     folder: Optional[str] = Query(default=None),
     kind: Optional[str] = Query(default=None),
+    refresh: bool = Query(default=False),
 ) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
     folders = _jailed_folders(runtime, _get_folders(runtime))
     scan = await asyncio.to_thread(
         scan_book_folders_detailed,
         folders,
         selected_folder=folder,
         kind_filter=kind,
+        refresh=refresh,
     )
     return {
-        "books": [b.to_dict() for b in scan.books],
-        "folder_statuses": [s.to_dict() for s in scan.folder_statuses],
+        "books": [_sanitize_book_dict(b.to_dict(), runtime) for b in scan.books],
+        "folder_statuses": [
+            _sanitize_status_dict(s.to_dict(), runtime) for s in scan.folder_statuses
+        ],
         "warnings": list(scan.warnings),
     }
 
@@ -148,7 +306,7 @@ def _get_allowed_library_roots(runtime: AppRuntime) -> List[Path]:
 def _assert_inside_library_roots(candidate: Path, runtime: AppRuntime) -> Path:
     resolved = candidate.expanduser().resolve()
     roots = _get_allowed_library_roots(runtime)
-    if not any(resolved == root or resolved.is_relative_to(root) for root in roots):
+    if not any(is_path_within(resolved, root) for root in roots):
         raise HTTPException(status_code=403, detail="File is outside configured book folders")
     return resolved
 
@@ -158,9 +316,11 @@ async def list_library_books(
     request: Request,
     folder: Optional[str] = Query(default=None),
     kind: Optional[str] = Query(default=None),
+    refresh: bool = Query(default=False),
 ) -> Dict[str, Any]:
     """Dynamically scan ONLY the user's configured Main Book Folders using ``.abogen.json``."""
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
     folders = _jailed_folders(runtime, _get_folders(runtime))
 
     scan = await asyncio.to_thread(
@@ -168,13 +328,14 @@ async def list_library_books(
         folders,
         selected_folder=folder,
         kind_filter=kind,
+        refresh=refresh,
     )
 
     jobs_by_audio: Dict[str, str] = {}
     for job in runtime.job_manager.list_jobs(limit=500):
         if job.result.audio_path:
             try:
-                jobs_by_audio[str(Path(job.result.audio_path).expanduser().resolve())] = job.id
+                jobs_by_audio[normalize_path_key(job.result.audio_path)] = job.id
             except Exception:
                 pass
 
@@ -183,12 +344,13 @@ async def list_library_books(
         d = item.to_dict()
         if not d.get("job_id"):
             try:
-                matched_job_id = jobs_by_audio.get(str(Path(item.path).expanduser().resolve()))
+                matched_job_id = jobs_by_audio.get(normalize_path_key(item.path))
                 if matched_job_id:
                     d["job_id"] = matched_job_id
             except Exception:
                 pass
-        encoded_path = urllib.parse.quote(item.path, safe="")
+        d = _sanitize_book_dict(d, runtime)
+        encoded_path = urllib.parse.quote(str(d.get("path") or ""), safe="")
         d["audio_url"] = (
             f"/api/library/folders/audio?path={encoded_path}"
             if item.kind == "audiobook"
@@ -203,8 +365,10 @@ async def list_library_books(
 
     return {
         "books": out,
-        "folders": folders,
-        "folder_statuses": [s.to_dict() for s in scan.folder_statuses],
+        "folders": [_public_library_path(folder, runtime) for folder in folders],
+        "folder_statuses": [
+            _sanitize_status_dict(s.to_dict(), runtime) for s in scan.folder_statuses
+        ],
         "warnings": list(scan.warnings),
     }
 
@@ -217,8 +381,11 @@ async def set_book_finished(payload: BookFinishedRequest, request: Request) -> D
     The mark lives next to the book's audio (never in app storage) and
     existing sidecar data is preserved; a malformed sidecar is refused.
     """
-    runtime = _get_runtime(request)
-    candidate = _assert_inside_library_roots(Path(payload.path), runtime)
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
+    candidate = _assert_inside_library_roots(
+        _resolve_user_path(payload.path, runtime), runtime
+    )
     if not candidate.is_file() or candidate.suffix.lower() not in ALL_LIBRARY_EXTENSIONS:
         raise HTTPException(status_code=404, detail="Book not found")
 
@@ -231,8 +398,9 @@ async def set_book_finished(payload: BookFinishedRequest, request: Request) -> D
     if result is None:
         raise HTTPException(status_code=400, detail=warning or "Could not update book")
     runtime.event_bus.publish(LibraryChangedEvent(reason="book_finished_updated"))
+    invalidate_library_scan_cache()
     return {
-        "path": str(candidate),
+        "path": _public_library_path(candidate, runtime),
         "finished": bool(payload.finished),
         "finished_at": result.get("finished_at"),
         "book_id": stable_book_id_for_path(candidate),
@@ -241,8 +409,10 @@ async def set_book_finished(payload: BookFinishedRequest, request: Request) -> D
 
 @router.get("/folders/audio")
 def stream_folder_audio(request: Request, path: str = Query(...)) -> FileResponse:
-    runtime = _get_runtime(request)
-    candidate = _assert_inside_library_roots(Path(path), runtime)
+    runtime = get_runtime(request)
+    candidate = _assert_inside_library_roots(
+        _resolve_user_path(path, runtime), runtime
+    )
     if not candidate.is_file() or candidate.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS:
         raise HTTPException(status_code=404, detail="Audio file not found")
     media_type, _ = mimetypes.guess_type(str(candidate))
@@ -250,19 +420,23 @@ def stream_folder_audio(request: Request, path: str = Query(...)) -> FileRespons
         path=candidate,
         filename=candidate.name,
         media_type=media_type or "application/octet-stream",
+        headers=private_cache_headers(),
     )
 
 
 @router.get("/folders/epub")
 def stream_folder_epub(request: Request, path: str = Query(...)) -> FileResponse:
-    runtime = _get_runtime(request)
-    candidate = _assert_inside_library_roots(Path(path), runtime)
+    runtime = get_runtime(request)
+    candidate = _assert_inside_library_roots(
+        _resolve_user_path(path, runtime), runtime
+    )
     if not candidate.is_file() or candidate.suffix.lower() != ".epub":
         raise HTTPException(status_code=404, detail="EPUB file not found")
     return FileResponse(
         path=candidate,
         filename=candidate.name,
         media_type="application/epub+zip",
+        headers=private_cache_headers(),
     )
 
 
@@ -351,8 +525,10 @@ def _safe_cover_media_type(declared: Optional[str]) -> str:
 
 @router.get("/folders/cover")
 def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
-    runtime = _get_runtime(request)
-    candidate = _assert_inside_library_roots(Path(path), runtime)
+    runtime = get_runtime(request)
+    candidate = _assert_inside_library_roots(
+        _resolve_user_path(path, runtime), runtime
+    )
     if not candidate.is_file() or candidate.suffix.lower() not in ALL_LIBRARY_EXTENSIONS:
         raise HTTPException(status_code=404, detail="Book not found")
 
@@ -366,28 +542,80 @@ def get_folder_cover(request: Request, path: str = Query(...)) -> Response:
         # Re-jail the resolved file (sidecar pointers and symlinks must
         # stay inside the configured book folders) like audio/epub do.
         jailed = _assert_inside_library_roots(Path(file_path), runtime)
-        return FileResponse(jailed, media_type=media_type)
-    return Response(content=image_bytes or b"", media_type=media_type)
+        return FileResponse(
+            jailed, media_type=media_type, headers=private_cache_headers()
+        )
+    return Response(
+        content=image_bytes or b"",
+        media_type=media_type,
+        headers=private_cache_headers(),
+    )
+
+
+def _build_chapter_time_matcher(
+    chapters: List[Dict[str, Any]],
+) -> Callable[[float], Dict[str, Any]]:
+    """Build a fast matcher preserving half-open interval semantics."""
+    if not chapters:
+        return lambda _t: {}
+
+    raw_starts: List[float] = []
+    raw_ends: List[float] = []
+    for ch in chapters:
+        start_raw = ch.get("start", 0.0)
+        end_raw = ch.get("end", 1e12)
+        raw_starts.append(float(start_raw) if start_raw is not None else 0.0)
+        raw_ends.append(float(end_raw) if end_raw is not None else 1e12)
+
+    sorted_non_overlapping = all(
+        raw_starts[i] <= raw_starts[i + 1]
+        and raw_ends[i] <= raw_starts[i + 1]
+        for i in range(len(chapters) - 1)
+    )
+    if not sorted_non_overlapping:
+        def _linear(t: float) -> Dict[str, Any]:
+            for idx, ch in enumerate(chapters):
+                start = raw_starts[idx]
+                end = raw_ends[idx]
+                is_last = idx == len(chapters) - 1
+                if start <= t < end or (is_last and start <= t <= end):
+                    return ch
+            if t >= float(chapters[-1].get("end", 0.0) or 0.0):
+                return chapters[-1]
+            return chapters[0]
+
+        return _linear
+
+    last_end = raw_ends[-1]
+
+    def _binary(t: float) -> Dict[str, Any]:
+        pos = bisect.bisect_right(raw_starts, t) - 1
+        if pos >= 0:
+            start = raw_starts[pos]
+            end = raw_ends[pos]
+            if start <= t < end or (pos == len(chapters) - 1 and start <= t <= end):
+                return chapters[pos]
+        if t >= last_end:
+            return chapters[-1]
+        return chapters[0]
+
+    return _binary
 
 
 def _match_chapter_for_time(chapters: List[Dict[str, Any]], t: float) -> Dict[str, Any]:
     """Match a cue timestamp ``t`` to its chapter using half-open intervals."""
-    for idx, ch in enumerate(chapters):
-        start = float(ch.get("start", 0.0))
-        end = float(ch.get("end", 1e12))
-        is_last = idx == len(chapters) - 1
-        if start <= t < end or (is_last and start <= t <= end):
-            return ch
-    if t >= float(chapters[-1].get("end", 0.0)):
-        return chapters[-1]
-    return chapters[0]
+    if not chapters:
+        return {}
+    return _build_chapter_time_matcher(chapters)(t)
 
 
 @router.get("/folders/reader/manifest")
 def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str, Any]:
     """Build a ReaderManifest from an on-disk audiobook file, sidecar, and subtitle."""
-    runtime = _get_runtime(request)
-    candidate = _assert_inside_library_roots(Path(path), runtime)
+    runtime = get_runtime(request)
+    candidate = _assert_inside_library_roots(
+        _resolve_user_path(path, runtime), runtime
+    )
     if not candidate.is_file() or candidate.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS:
         raise HTTPException(status_code=404, detail="Audiobook not found")
 
@@ -429,14 +657,15 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
 
     cues: List[Dict[str, Any]] = []
     if subtitle_path is not None:
-        from abogen.domain.subtitle_parser import parse_subtitle_file
-
-        parsed = parse_subtitle_file(subtitle_path)
+        parsed = parse_subtitle_file_cached(subtitle_path)
+        matcher = _build_chapter_time_matcher(chapters) if chapters else None
         for cue in parsed:
-            if chapters:
+            if matcher is not None:
                 t = float(cue.get("start", 0.0))
-                ch_match = _match_chapter_for_time(chapters, t)
-                cue["chapter_index"] = max(0, int(ch_match.get("chapter_index", ch_match.get("index", 0))))
+                ch_match = matcher(t)
+                cue["chapter_index"] = max(
+                    0, int(ch_match.get("chapter_index", ch_match.get("index", 0)))
+                )
             else:
                 cue["chapter_index"] = 0
         cues = parsed
@@ -459,13 +688,29 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
             ch.setdefault("ready", True)
             ch.setdefault("status", "ready")
 
-    encoded_path = urllib.parse.quote(str(candidate), safe="")
+    public_candidate = _public_library_path(candidate, runtime)
+    encoded_path = urllib.parse.quote(public_candidate, safe="")
     has_cover = _locate_folder_cover(candidate, sidecar) is not None
     epub_url = (
-        f"/api/library/folders/epub?path={urllib.parse.quote(str(epub_path), safe='')}"
+        f"/api/library/folders/epub?path="
+        f"{urllib.parse.quote(_public_library_path(epub_path, runtime), safe='')}"
         if epub_path is not None
         else None
     )
+    public_metadata = dict(sidecar)
+    if not runtime.local_machine:
+        for key in (
+            "sidecar_path",
+            "subtitle_path",
+            "cover_path",
+            "epub_path",
+            "subtitle_file",
+            "cover_file",
+            "epub_file",
+        ):
+            value = public_metadata.get(key)
+            if isinstance(value, str) and value:
+                public_metadata[key] = _public_library_path(value, runtime)
     return {
         "job_id": str(sidecar.get("job_id") or ""),
         "book_id": book_id,
@@ -481,5 +726,5 @@ def folder_reader_manifest(request: Request, path: str = Query(...)) -> Dict[str
         "chapters": chapters,
         "live_chunks": [],
         "cues": cues,
-        "metadata": sidecar,
+        "metadata": public_metadata,
     }

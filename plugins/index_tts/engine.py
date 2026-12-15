@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -13,6 +12,14 @@ from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    decode_wav_file,
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+    require_weights_or_offline,
+    supported_kwargs,
+)
 from abogen.tts_plugin.precision import cuda_supports_native_bf16
 
 INDEX_VOICES: tuple[VoiceManifest, ...] = (
@@ -29,7 +36,7 @@ _CONFIG_NAMES = ("config_v2_5.yaml", "config.yaml")
 
 def is_available() -> bool:
     """Return True when ``indextts`` and ``torch`` are installed."""
-    return is_package_installed("indextts") and is_package_installed("torch")
+    return packages_installed(is_package_installed, "indextts", "torch")
 
 
 def _resolve_config_path(model_dir: Path) -> Optional[Path]:
@@ -53,19 +60,6 @@ def _import_index_tts() -> Any:
         return IndexTTS2
 
 
-def _supported_kwargs(func: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop keyword arguments a callable does not declare."""
-    try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return dict(kwargs)
-    if any(
-        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
-    ):
-        return dict(kwargs)
-    return {key: value for key, value in kwargs.items() if key in parameters}
-
-
 def _use_bf16(device: str) -> bool:
     """Return True only when the requested card runs bfloat16 natively.
 
@@ -84,15 +78,16 @@ def _use_bf16(device: str) -> bool:
 
 
 def _default_runtime_factory(model_dir: Optional[Path], device: str) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "IndexTTS runtime is not installed. Install it from Settings > Providers & Models."
-        )
-    if model_dir is None and is_offline_mode():
-        raise ModelNotFoundError(
-            "IndexTTS weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
+    require_runtime_available(
+        is_available(),
+        "IndexTTS runtime is not installed. Install it from Settings > Providers & Models.",
+    )
+    require_weights_or_offline(
+        model_dir,
+        "IndexTTS weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads.",
+        is_offline=is_offline_mode,
+    )
     root = Path(model_dir) if model_dir is not None else Path("checkpoints")
     cfg = _resolve_config_path(root)
     if model_dir is not None and cfg is None:
@@ -113,11 +108,11 @@ def _default_runtime_factory(model_dir: Optional[Path], device: str) -> Any:
             "use_bf16": _use_bf16(device),
             "use_qwen_emo": True,
         }
-        return IndexTTS2(**_supported_kwargs(IndexTTS2.__init__, kwargs))
+        return IndexTTS2(**supported_kwargs(IndexTTS2.__init__, kwargs))
     except ModelNotFoundError:
         raise
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load IndexTTS: {exc}") from exc
+        raise_model_load_error("IndexTTS", exc)
 
 
 def _language_code(language: str) -> str:
@@ -126,13 +121,11 @@ def _language_code(language: str) -> str:
 
 
 def _read_wav(path: Path) -> Tuple[np.ndarray, int]:
-    import soundfile as sf  # type: ignore[import-not-found]
-
-    audio, sample_rate = sf.read(str(path), dtype="float32")
-    array = np.asarray(audio, dtype=np.float32)
-    if array.ndim > 1:
-        array = np.mean(array, axis=1)
-    return array.reshape(-1), int(sample_rate)
+    return decode_wav_file(
+        path,
+        channel_axis=1,
+        stdlib_fallback=False,
+    )
 
 
 class IndexTTSEngine(OptionalLocalEngine):
@@ -202,7 +195,7 @@ class IndexTTSEngine(OptionalLocalEngine):
                 kwargs["emo_alpha"] = float(emo_alpha)
             if emo_vector is not None:
                 kwargs["emo_vector"] = list(emo_vector)
-            result = infer(**_supported_kwargs(infer, kwargs))
+            result = infer(**supported_kwargs(infer, kwargs))
 
             if tmp_wav.is_file() and tmp_wav.stat().st_size > 0:
                 audio, sample_rate = _read_wav(tmp_wav)

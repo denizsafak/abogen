@@ -179,7 +179,9 @@ def test_models_dir_compatibility_and_catalog_http_flows(monkeypatch, tmp_path: 
                 assert blocked.status_code == 409
 
             # After recording acceptance, the verified installer receives the variant id.
-            backing["accepted_engine_licenses"] = ["pocket_tts:cc-by-4.0-aup-2026"]
+            runtime.settings_service.update(
+                {"accepted_engine_licenses": ["pocket_tts:cc-by-4.0-aup-2026"]}
+            )
             called: dict = {}
 
             def fake_start(variant_id):
@@ -363,7 +365,9 @@ def test_unified_model_install_spacy_and_manual_core_engines(tmp_path, monkeypat
             assert blocked.status_code == 409
 
             # Accepting license starts the verified variant install (runtime + weights).
-            backing["accepted_engine_licenses"] = ["omnivoice:cc-by-nc-4.0-2026"]
+            runtime.settings_service.update(
+                {"accepted_engine_licenses": ["omnivoice:cc-by-nc-4.0-2026"]}
+            )
             called: dict = {}
             monkeypatch.setattr(
                 runtime.engine_service,

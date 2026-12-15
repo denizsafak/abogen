@@ -56,7 +56,7 @@ try:
 except Exception:
     pass
 
-import abogen.hf_tracker as hf_tracker
+import abogen.infrastructure.huggingface as hf_tracker
 import threading  # for efficient waiting
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ _USER_RESPONSE_TIMEOUT = (
     0.1  # Timeout in seconds for checking user response/cancellation
 )
 
-from abogen.subtitle_utils import (
+from abogen.domain.subtitle_utils import (
     clean_text,
     detect_timestamps_in_text,
     get_sample_voice_text,
@@ -524,7 +524,7 @@ class ConversionThread(QThread):
 
             # Apply word substitutions if enabled
             if getattr(self, "word_substitutions_enabled", False):
-                from abogen.word_substitution import apply_word_substitutions
+                from abogen.domain.normalization.word_substitution import apply_word_substitutions
 
                 self.log_updated.emit("Applying word substitutions...")
 
@@ -893,7 +893,7 @@ class ConversionThread(QThread):
                         and self.lang_code in (Language.EN_US, Language.EN_GB)
                         and self.subtitle_mode in ["Sentence", "Sentence + Comma"]
                     ):
-                        from abogen.spacy_utils import get_spacy_model
+                        from abogen.domain.normalization.spacy_utils import get_spacy_model
 
                         nlp = get_spacy_model(
                             self.lang_code,
@@ -912,7 +912,7 @@ class ConversionThread(QThread):
                         self.log_updated.emit(
                             ("\nUsing spaCy for sentence segmentation (pre-TTS)...", "grey")
                         )
-                        from abogen.spacy_utils import segment_sentences
+                        from abogen.domain.normalization.spacy_utils import segment_sentences
 
                         spacy_sentences = segment_sentences(
                             segment_text,
@@ -1464,7 +1464,7 @@ class ConversionThread(QThread):
         self.waiting_for_user_input = False
         # Clear voice cache (instance and module-level)
         self.voice_cache.clear()
-        from abogen.voice_cache import clear_voice_cache
+        from abogen.domain.voice_cache import clear_voice_cache
         clear_voice_cache()
         # Terminate subprocess if running
         if self.process:

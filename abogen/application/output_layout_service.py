@@ -14,6 +14,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from abogen.application.conversion_models import OutputLayout
@@ -24,6 +25,21 @@ from abogen.domain.output_paths import (
     resolve_unique_path,
     sanitize_output_stem,
 )
+
+
+def default_output_root() -> Path:
+    """Configured fallback directory for conversions without a source path.
+
+    Never returns the process working directory. ``ABOGEN_OUTPUT_DIR`` wins,
+    otherwise the same configured web outputs
+    directory the HTTP runtime uses is selected.
+    """
+    override = (os.environ.get("ABOGEN_OUTPUT_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    from abogen.utils import get_user_output_path
+
+    return Path(get_user_output_path("web")).resolve()
 
 
 def resolve_output_layout(request: ConversionRequest) -> OutputLayout:
@@ -38,17 +54,29 @@ def resolve_output_layout(request: ConversionRequest) -> OutputLayout:
     Returns:
         OutputLayout with resolved paths
     """
-    # Determine base output directory
-    if request.save.mode in (SaveMode.CUSTOM_FOLDER, SaveMode.CHOOSE_OUTPUT_FOLDER) and request.save.output_folder:
-        parent_dir = Path(request.save.output_folder)
-    elif request.save.mode == SaveMode.SAVE_TO_DESKTOP:
+    # Determine base output directory. Never fall back to Path.cwd(): direct
+    # text and pasted drafts have no source folder and belong in the
+    # configured outputs directory unless an output folder was chosen.
+    if request.save.mode == SaveMode.SAVE_TO_DESKTOP:
         from platformdirs import user_desktop_dir
 
         parent_dir = Path(user_desktop_dir())
+    elif (
+        request.save.mode in (SaveMode.CUSTOM_FOLDER, SaveMode.CHOOSE_OUTPUT_FOLDER)
+        and request.save.output_folder
+    ):
+        parent_dir = Path(request.save.output_folder)
     elif request.source_path:
         parent_dir = request.source_path.parent
+    elif request.save.output_folder:
+        parent_dir = Path(request.save.output_folder)
     else:
-        parent_dir = Path.cwd()
+        parent_dir = default_output_root()
+
+    try:
+        parent_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
     # Determine base name
     if request.original_filename:

@@ -1,6 +1,6 @@
 """Tests for voice_formulas.py - pairs_to_formula."""
 
-from abogen.voice_formulas import pairs_to_formula
+from abogen.domain.voice_formulas import pairs_to_formula
 
 
 class TestPairsToFormula:

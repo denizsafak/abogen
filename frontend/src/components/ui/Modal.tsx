@@ -5,24 +5,13 @@ import { usePresence } from "../../hooks/usePresence";
 import { useScrollbarPadding } from "../../hooks/useScrollbarPadding";
 import { useScrollLock } from "../../hooks/useScrollLock";
 import { MODAL_EXIT_MS } from "../../lib/motion";
+import {
+  getFocusableElements,
+  isTopmostOverlay,
+  trapTabKey,
+  useOverlayLayer,
+} from "../../lib/overlayStack";
 import { IconButton, cn } from "./primitives";
-
-/**
- * Stack of currently open modals, oldest first. Only the topmost modal
- * traps Tab and responds to Escape, so nested pop-ups (a voice picker
- * opened from the chapter editor, an API dialog opened from the picker)
- * close one layer at a time instead of all layers at once, and focus
- * returns into the layer underneath.
- */
-const modalStack: string[] = [];
-
-function focusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(
-    container.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])',
-    ),
-  ).filter((el) => !el.hasAttribute("disabled") && el.offsetParent !== null || el === document.activeElement);
-}
 
 /**
  * The shared footer layout for every pop-up and dialog: optional
@@ -122,23 +111,20 @@ export function Modal({
     if (mounted) update();
   }, [open, mounted, children, update]);
 
-  // Register in the modal stack while open; only the topmost layer
-  // handles Escape/Tab. Opening saves the focused element so closing can
-  // return focus to whatever opened this modal.
+  // Register on the shared overlay stack while open (replacing the old
+  // local modalStack array) so only the topmost layer handles Escape and
+  // Tab, and nested popovers/modals close one layer at a time.
+  useOverlayLayer(modalId, open, onClose);
+
+  // Opening saves the focused element so closing can return focus to
+  // whatever opened this modal.
   useEffect(() => {
     if (!open) return;
-    if (typeof document !== "undefined" && !modalStack.includes(modalId)) {
-      modalStack.push(modalId);
-    }
     if (returnFocusRef.current === null && typeof document !== "undefined") {
       const active = document.activeElement;
       returnFocusRef.current = active instanceof HTMLElement ? active : null;
     }
-    return () => {
-      const idx = modalStack.indexOf(modalId);
-      if (idx >= 0) modalStack.splice(idx, 1);
-    };
-  }, [open, modalId]);
+  }, [open]);
 
   // Initial focus: prefer `[data-autofocus]` (for example a dialog's safe
   // button or a prompt input), then the first focusable control, then the
@@ -149,7 +135,7 @@ export function Modal({
     if (!panel) return;
     const preferred =
       panel.querySelector<HTMLElement>("[data-autofocus]") ??
-      focusableElements(panel).find((el) => !el.hasAttribute("data-dismiss-focus")) ??
+      getFocusableElements(panel).find((el) => !el.hasAttribute("data-dismiss-focus")) ??
       null;
     (preferred ?? panel).focus({ preventScroll: true });
   }, [open, closing, mounted]);
@@ -164,43 +150,19 @@ export function Modal({
     }
   }, [open]);
 
-  // Escape closes only the topmost modal; Tab is trapped inside it.
+  // Escape is dispatched by the shared overlay stack to the topmost layer;
+  // Tab stays trapped inside the topmost modal only.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (modalStack[modalStack.length - 1] !== modalId) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-        return;
-      }
-      if (e.key !== "Tab") return;
+      if (e.key !== "Tab" || !isTopmostOverlay(modalId)) return;
       const panel = panelRef.current;
       if (!panel) return;
-      const items = focusableElements(panel);
-      if (items.length === 0) {
-        e.preventDefault();
-        panel.focus({ preventScroll: true });
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (!active || !panel.contains(active)) {
-        e.preventDefault();
-        first.focus({ preventScroll: true });
-      } else if (e.shiftKey && active === first) {
-        e.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus({ preventScroll: true });
-      }
+      trapTabKey(e, panel);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, modalId]);
+  }, [open, modalId]);
 
   if (!mounted || typeof document === "undefined") return null;
 

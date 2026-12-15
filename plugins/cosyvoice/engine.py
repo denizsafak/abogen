@@ -16,9 +16,16 @@ from typing import Any, Callable, Iterable, Optional, Tuple
 import numpy as np
 
 from abogen.offline_mode import is_offline_mode
-from abogen.tts_plugin.errors import EngineError, ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import EngineError, ModelLoadError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+    require_weights_or_offline,
+    resolve_configured_model,
+)
 from abogen.tts_plugin.seeding import apply_seed
 
 COSYVOICE_SAMPLE_RATE = 24000
@@ -56,20 +63,9 @@ def _has_runtime_source() -> bool:
 
 def is_available() -> bool:
     """Return True when the CosyVoice package or its cloned sources exist."""
-    return is_package_installed("cosyvoice") or _has_runtime_source()
-
-
-def _resolve_model_target(model_path: Optional[Path], config: Any) -> str:
-    """Pick the local weights directory, the configured model, or the default."""
-    if model_path is not None:
-        return str(model_path)
-    for attribute in ("model", "model_id"):
-        value = getattr(config, attribute, None)
-        if value:
-            return str(value).strip()
-    if isinstance(config, str) and config.strip():
-        return config.strip()
-    return COSYVOICE_DEFAULT_MODEL
+    return packages_installed(
+        is_package_installed, "cosyvoice"
+    ) or _has_runtime_source()
 
 
 def _default_runtime_factory(model_path: Optional[Path], config: Any) -> Any:
@@ -85,22 +81,25 @@ def _default_runtime_factory(model_path: Optional[Path], config: Any) -> Any:
             location = str(entry)
             if location not in sys.path:
                 sys.path.insert(0, location)
-    if not is_available():
-        raise ModelNotFoundError(
-            "CosyVoice runtime is not installed. Install it from Models."
-        )
-    if model_path is None and is_offline_mode():
-        raise ModelNotFoundError(
-            "CosyVoice weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
-    local_dir = _resolve_model_target(model_path, config)
+    require_runtime_available(
+        is_available(),
+        "CosyVoice runtime is not installed. Install it from Models.",
+    )
+    require_weights_or_offline(
+        model_path,
+        "CosyVoice weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads.",
+        is_offline=is_offline_mode,
+    )
+    local_dir = resolve_configured_model(
+        model_path, config, COSYVOICE_DEFAULT_MODEL
+    )
     try:
         from cosyvoice.cli.cosyvoice import AutoModel  # type: ignore[import-not-found]
 
         return AutoModel(model_dir=local_dir)
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load CosyVoice '{local_dir}': {exc}") from exc
+        raise_model_load_error("CosyVoice", exc, target=local_dir)
 
 
 def _is_v3_runtime(runtime: Any) -> bool:

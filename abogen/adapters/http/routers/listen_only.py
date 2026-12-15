@@ -7,14 +7,11 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from abogen.adapters.http.runtime import AppRuntime
-from abogen.voice_profiles import resolve_web_effective_language
+from abogen.adapters.http.deps import get_runtime, no_store_headers
+from abogen.application.ephemeral_reader import ListenOnlyLimitError
+from abogen.domain.voice_profiles import resolve_web_effective_language
 
 router = APIRouter(prefix="/api/listen-only", tags=["listen-only"])
-
-
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
 
 
 class ListenOnlyChapterInput(BaseModel):
@@ -59,7 +56,7 @@ class UpdateListenOnlySettingsRequest(BaseModel):
 
 @router.post("/sessions", status_code=201)
 def create_listen_only_session(payload: CreateListenOnlyRequest, request: Request) -> Dict[str, Any]:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     title = payload.title
     author = payload.author
     chapters_input: List[Dict[str, Any]] = [
@@ -95,24 +92,27 @@ def create_listen_only_session(payload: CreateListenOnlyRequest, request: Reques
         payload.language,
         settings.get("language"),
     )
-    session = runtime.ephemeral_reader.create_session(
-        title=title or "Listen Only",
-        author=author,
-        chapters=chapters_input,
-        tts_provider=payload.tts_provider,
-        tts_model=payload.tts_model,
-        voice=payload.voice,
-        language=effective_language,
-        speed=payload.speed,
-        supertonic_total_steps=payload.supertonic_total_steps,
-        auto_start=payload.auto_start,
-    )
+    try:
+        session = runtime.ephemeral_reader.create_session(
+            title=title or "Listen Only",
+            author=author,
+            chapters=chapters_input,
+            tts_provider=payload.tts_provider,
+            tts_model=payload.tts_model,
+            voice=payload.voice,
+            language=effective_language,
+            speed=payload.speed,
+            supertonic_total_steps=payload.supertonic_total_steps,
+            auto_start=payload.auto_start,
+        )
+    except ListenOnlyLimitError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return session.to_manifest()
 
 
 @router.get("/sessions/{session_id}")
 def get_listen_only_session(session_id: str, request: Request) -> Dict[str, Any]:
-    session = _get_runtime(request).ephemeral_reader.get_session(session_id)
+    session = get_runtime(request).ephemeral_reader.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Listen-only session not found")
     return session.to_manifest()
@@ -128,7 +128,7 @@ def seek_listen_only_session(
     target_sentence = (
         payload.sentence_id if payload.sentence_id is not None else payload.sentence_index
     )
-    session = _get_runtime(request).ephemeral_reader.seek(
+    session = get_runtime(request).ephemeral_reader.seek(
         session_id,
         chapter_index=payload.chapter_index,
         sentence_id=target_sentence,
@@ -145,7 +145,7 @@ def pause_listen_only_session(
     payload: PauseRequest,
     request: Request,
 ) -> Dict[str, Any]:
-    session = _get_runtime(request).ephemeral_reader.pause(session_id, paused=payload.paused)
+    session = get_runtime(request).ephemeral_reader.pause(session_id, paused=payload.paused)
     if session is None:
         raise HTTPException(status_code=404, detail="Listen-only session not found")
     return session.to_manifest()
@@ -158,7 +158,7 @@ def update_listen_only_settings(
     payload: UpdateListenOnlySettingsRequest,
     request: Request,
 ) -> Dict[str, Any]:
-    session = _get_runtime(request).ephemeral_reader.update_settings(
+    session = get_runtime(request).ephemeral_reader.update_settings(
         session_id,
         tts_provider=payload.tts_provider,
         tts_model=payload.tts_model,
@@ -181,19 +181,19 @@ def get_listen_only_sentence_audio(
     chapter_index: Optional[int] = None,
 ) -> Response:
     del chapter_index
-    wav_bytes = _get_runtime(request).ephemeral_reader.get_sentence_audio(session_id, sentence_id)
+    wav_bytes = get_runtime(request).ephemeral_reader.get_sentence_audio(session_id, sentence_id)
     if wav_bytes is None:
         raise HTTPException(status_code=404, detail="Sentence audio not ready")
     return Response(
         content=wav_bytes,
         media_type="audio/wav",
-        headers={"Cache-Control": "no-store"},
+        headers=no_store_headers(),
     )
 
 
 @router.delete("/sessions/{session_id}")
 def close_listen_only_session(session_id: str, request: Request) -> Dict[str, Any]:
-    closed = _get_runtime(request).ephemeral_reader.close_session(session_id)
+    closed = get_runtime(request).ephemeral_reader.close_session(session_id)
     if not closed:
         return {"closed": False}
     return {"closed": True}

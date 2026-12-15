@@ -9,12 +9,14 @@ explicit user request, and streams ``ModelDownloadEvent`` updates over :class:`E
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.util
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
@@ -22,6 +24,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 import httpx
 
 from abogen.application.events import EventBus, ModelDownloadEvent
+from abogen.domain.path_utils import is_path_within
 from abogen.domain.model_paths import (
     KOKORO_REPO_ID,
     KOKORO_REPO_REVISION,
@@ -33,10 +36,179 @@ from abogen.domain.model_paths import (
     resolve_hf_hub_cache,
     resolve_supertonic_cache_dir,
 )
-from abogen.spacy_utils import SPACY_MODELS
+from abogen.domain.normalization.spacy_utils import SPACY_MODELS
 from abogen.tts_plugin.utils import get_voices
 
 KOKORO_MODEL_FILES = ("kokoro-v1_0.pth", "config.json")
+
+
+def kokoro_voice_filename(voice: str) -> str:
+    """Return the Hugging Face cache filename for one Kokoro voice."""
+    return f"voices/{voice}.pt"
+
+
+def kokoro_file_category(filename: str) -> str:
+    """Return the progress category for one Kokoro model file."""
+    return "config" if filename == "config.json" else "model"
+
+
+@dataclass(frozen=True)
+class DownloadItem:
+    """One item in a resumable per-file download batch."""
+
+    category: str
+    label: str
+    identifier: str
+    index: int
+    total: int
+
+    @property
+    def completed_progress(self) -> float:
+        return self.index / self.total if self.total > 0 else 1.0
+
+    @property
+    def starting_progress(self) -> float:
+        if self.total <= 0:
+            return 0.0
+        return (self.index - 1) / self.total
+
+
+def kokoro_voice_download_items(voices: Iterable[str]) -> List[DownloadItem]:
+    """Build the download list for a set of Kokoro voice ids."""
+    values = list(voices)
+    total = max(1, len(values))
+    return [
+        DownloadItem(
+            category="voice",
+            label=voice,
+            identifier=kokoro_voice_filename(voice),
+            index=idx,
+            total=total,
+        )
+        for idx, voice in enumerate(values, start=1)
+    ]
+
+
+def kokoro_model_download_items(
+    files: Iterable[str] = KOKORO_MODEL_FILES,
+) -> List[DownloadItem]:
+    """Build the download list for the Kokoro model files."""
+    values = list(files)
+    total = max(1, len(values))
+    return [
+        DownloadItem(
+            category=kokoro_file_category(filename),
+            label=filename,
+            identifier=filename,
+            index=idx,
+            total=total,
+        )
+        for idx, filename in enumerate(values, start=1)
+    ]
+
+
+def spacy_model_download_items(models: Iterable[str]) -> List[DownloadItem]:
+    """Build the download list for spaCy language model packages."""
+    values = list(models)
+    total = max(1, len(values))
+    return [
+        DownloadItem(
+            category="spacy",
+            label=name,
+            identifier=name,
+            index=idx,
+            total=total,
+        )
+        for idx, name in enumerate(values, start=1)
+    ]
+
+
+def format_download_message(
+    item: DownloadItem,
+    status: str,
+    detail: str = "",
+) -> str:
+    """Return the default progress message for one download item."""
+    if status == "installed":
+        if item.category == "voice":
+            return f"{item.index}/{item.total}: {item.label} already present"
+        if item.category == "spacy":
+            return f"{item.index}/{item.total}: {item.label} already installed"
+        return f"{item.label} already present"
+    if status == "downloading":
+        if item.category in {"voice", "spacy"}:
+            return f"{item.index}/{item.total}: downloading {item.label}..."
+        return f"Downloading {item.label}..."
+    if status == "downloaded":
+        return f"{item.label} downloaded"
+    if status == "warning":
+        return f"Could not download {item.label}: {detail}"
+    return item.label
+
+
+def run_download_items(
+    items: Iterable[DownloadItem],
+    *,
+    is_cached: Callable[[DownloadItem], bool],
+    download: Callable[[DownloadItem], None],
+    report: Callable[[str, str, str, Optional[float]], None],
+    is_cancelled: Callable[[], bool],
+    format_message: Callable[[DownloadItem, str, str], str] = format_download_message,
+    precheck: Optional[Callable[[DownloadItem], Optional[str]]] = None,
+) -> bool:
+    """Run one cached-download loop and report progress for every item.
+
+    Returns True when every item was already cached or downloaded, False when
+    cancelled or when any item failed. Cancellation is checked before each
+    item so a pending download never starts after the flag is set.
+    """
+    ok = True
+    for item in items:
+        if is_cancelled():
+            return False
+        if is_cached(item):
+            report(
+                item.category,
+                "installed",
+                format_message(item, "installed", ""),
+                item.completed_progress,
+            )
+            continue
+        if precheck is not None:
+            problem = precheck(item)
+            if problem:
+                report(
+                    item.category,
+                    "warning",
+                    problem,
+                    item.completed_progress,
+                )
+                ok = False
+                continue
+        report(
+            item.category,
+            "downloading",
+            format_message(item, "downloading", ""),
+            item.starting_progress,
+        )
+        try:
+            download(item)
+        except Exception as exc:
+            report(
+                item.category,
+                "warning",
+                format_message(item, "warning", str(exc)),
+                item.completed_progress,
+            )
+            ok = False
+            continue
+        report(
+            item.category,
+            "downloaded",
+            format_message(item, "downloaded", ""),
+            item.completed_progress,
+        )
+    return ok
 
 
 @dataclass(frozen=True)
@@ -670,7 +842,7 @@ def filter_install_packages(
     re-downloading multi-gigabyte torch packages per optional engine.
     """
     pkg_tuple = tuple(str(p).strip() for p in packages if str(p).strip())
-    has_torch = _default_is_package_installed("torch") if torch_installed is None else bool(torch_installed)
+    has_torch = is_package_installed("torch") if torch_installed is None else bool(torch_installed)
     if not has_torch:
         return pkg_tuple
     filtered = tuple(
@@ -684,7 +856,7 @@ def filter_install_packages(
 def resolve_installer_command(packages: Iterable[str]) -> List[str]:
     """Return a non-interactive package installer command targeting ``sys.executable``."""
     pkg_list = list(packages)
-    if _default_is_package_installed("pip"):
+    if is_package_installed("pip"):
         return [sys.executable, "-m", "pip", "install", "--progress-bar", "off", *pkg_list]
     uv_bin = shutil.which("uv")
     if uv_bin:
@@ -783,14 +955,14 @@ def resumable_download_file(
     return True
 
 
-def _default_is_package_installed(pkg_name: str) -> bool:
+def is_package_installed(pkg_name: str) -> bool:
     try:
         return importlib.util.find_spec(pkg_name) is not None
     except Exception:
         return False
 
 
-def _unique_spacy_models() -> List[str]:
+def unique_spacy_models() -> List[str]:
     return sorted(set(SPACY_MODELS.values()))
 
 
@@ -819,14 +991,15 @@ class ModelManager:
         spacy_download: Optional[Callable[[str], Any]] = None,
         voices_provider: Optional[Callable[[], List[str]]] = None,
         package_installed_check: Optional[Callable[[str], bool]] = None,
+        cache_ttl: float = 5.0,
     ) -> None:
         self._bus = event_bus
         self._hf_cache_check = hf_cache_check
         self._hf_download = hf_download
-        self._spacy_installed_check = spacy_installed_check or _default_is_package_installed
+        self._spacy_installed_check = spacy_installed_check or is_package_installed
         self._spacy_download = spacy_download
         self._voices_provider = voices_provider or (lambda: list(get_voices("kokoro")))
-        self._package_installed_check = package_installed_check or _default_is_package_installed
+        self._package_installed_check = package_installed_check or is_package_installed
         self._lock = threading.RLock()
         self._downloading = False
         self._installing = False
@@ -836,6 +1009,15 @@ class ModelManager:
         self._cancel_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._install_thread: Optional[threading.Thread] = None
+        self._cache_ttl = max(0.0, float(cache_ttl))
+        self._cache_lock = threading.RLock()
+        self._status_cache: Optional[tuple] = None
+        self._catalog_cache: Optional[tuple] = None
+
+    def _invalidate_model_cache(self) -> None:
+        with self._cache_lock:
+            self._status_cache = None
+            self._catalog_cache = None
 
     @property
     def is_downloading(self) -> bool:
@@ -880,7 +1062,21 @@ class ModelManager:
                 return self._hf_cache_check, self._hf_download
             return (lambda repo_id, filename: find_cached_hf_file(repo_id, filename) is not None), None
 
-    def get_status(self) -> ModelsStatusSummary:
+    def get_status(self, *, refresh: bool = False) -> ModelsStatusSummary:
+        now = time.monotonic()
+        if not refresh:
+            with self._cache_lock:
+                cached = self._status_cache
+                if (
+                    cached is not None
+                    and now - cached[0] < self._cache_ttl
+                ):
+                    summary = cached[1]
+                    return ModelsStatusSummary(
+                        kokoro_model=list(summary.kokoro_model),
+                        kokoro_voices=list(summary.kokoro_voices),
+                        spacy_models=list(summary.spacy_models),
+                    )
         cache_fn, _ = self._resolve_hf_helpers()
 
         def _hf_installed(filename: str) -> bool:
@@ -897,7 +1093,7 @@ class ModelManager:
         kokoro_model = [
             ModelItemStatus(
                 id=fname,
-                category="config" if fname == "config.json" else "model",
+                category=kokoro_file_category(fname),
                 label=fname,
                 installed=_hf_installed(fname),
             )
@@ -909,7 +1105,7 @@ class ModelManager:
                 id=voice,
                 category="voice",
                 label=voice,
-                installed=_hf_installed(f"voices/{voice}.pt"),
+                installed=_hf_installed(kokoro_voice_filename(voice)),
             )
             for voice in self._voices_provider()
         ]
@@ -921,14 +1117,24 @@ class ModelManager:
                 label=model_name,
                 installed=bool(self._spacy_installed_check(model_name)),
             )
-            for model_name in _unique_spacy_models()
+            for model_name in unique_spacy_models()
         ]
 
-        return ModelsStatusSummary(
+        summary = ModelsStatusSummary(
             kokoro_model=kokoro_model,
             kokoro_voices=kokoro_voices,
             spacy_models=spacy_models,
         )
+        with self._cache_lock:
+            self._status_cache = (
+                time.monotonic(),
+                ModelsStatusSummary(
+                    kokoro_model=list(summary.kokoro_model),
+                    kokoro_voices=list(summary.kokoro_voices),
+                    spacy_models=list(summary.spacy_models),
+                ),
+            )
+        return summary
 
     def _is_repo_cached(self, spec: ModelCatalogSpec) -> bool:
         if spec.id == "kokoro-82m":
@@ -956,64 +1162,96 @@ class ModelManager:
                 return spec
         return None
 
-    def list_catalog(self, *, active_models: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    def list_catalog(
+        self,
+        *,
+        active_models: Optional[Mapping[str, str]] = None,
+        refresh: bool = False,
+    ) -> Dict[str, Any]:
         """Return the unified model catalog with sizes, licenses, variants, and install state."""
         models_dir = resolve_active_model_folder()
-        try:
-            probe = models_dir if models_dir.exists() else models_dir.parent
-            while not probe.exists() and probe.parent != probe:
-                probe = probe.parent
-            disk_free = int(shutil.disk_usage(probe).free)
-        except Exception:
-            disk_free = 0
+        models_dir_str = str(models_dir)
+        now = time.monotonic()
+        cached_payload = None
+        if not refresh:
+            with self._cache_lock:
+                cached = self._catalog_cache
+                if (
+                    cached is not None
+                    and cached[0] == models_dir_str
+                    and now - cached[1] < self._cache_ttl
+                ):
+                    cached_payload = cached[2]
+        if cached_payload is not None:
+            entries = copy.deepcopy(cached_payload["models"])
+            spacy_entries = copy.deepcopy(cached_payload["spacy_models"])
+            disk_free = int(cached_payload["disk_free_bytes"])
+        else:
+            try:
+                probe = models_dir if models_dir.exists() else models_dir.parent
+                while not probe.exists() and probe.parent != probe:
+                    probe = probe.parent
+                disk_free = int(shutil.disk_usage(probe).free)
+            except Exception:
+                disk_free = 0
 
-        entries: List[Dict[str, Any]] = []
-        for spec in all_catalog_specs():
-            dep_ok = (
-                True
-                if not spec.check_module
-                else bool(self._package_installed_check(spec.check_module))
-            )
-            entries.append(
-                {
-                    "id": spec.id,
-                    "engine_id": spec.engine_id,
-                    "name": spec.name,
-                    "repo_id": spec.repo_id,
-                    "size_bytes": spec.size_bytes,
-                    "size_label": format_size_bytes(spec.size_bytes),
-                    "languages": list(spec.languages),
-                    "license_name": spec.license_name,
-                    "license_url": spec.license_url,
-                    "requires_license_acceptance": spec.requires_license_acceptance,
-                    "acceptance_key": spec.acceptance_key,
-                    "quality_notes": spec.quality_notes,
-                    "supports_cloning": spec.supports_cloning,
-                    "installed": self._is_repo_cached(spec),
-                    "dependency_installed": dep_ok,
-                    "install_extra": spec.install_extra,
-                    "pip_packages": list(spec.pip_packages),
-                    "is_core": spec.is_core,
-                    "is_default": spec.is_default,
-                    "files": list(spec.files),
-                }
-            )
-        spacy_entries: List[Dict[str, Any]] = []
-        for model_name in _unique_spacy_models():
-            meta = SPACY_MODEL_META.get(model_name, {})
-            size_b = int(meta.get("size_bytes") or 15_000_000)
-            spacy_entries.append(
-                {
-                    "id": model_name,
-                    "label": str(meta.get("label") or model_name),
-                    "size_bytes": size_b,
-                    "size_label": format_size_bytes(size_b),
-                    "installed": bool(self._spacy_installed_check(model_name)),
-                    "license_name": "MIT",
-                }
-            )
+            entries = []
+            for spec in all_catalog_specs():
+                dep_ok = (
+                    True
+                    if not spec.check_module
+                    else bool(self._package_installed_check(spec.check_module))
+                )
+                entries.append(
+                    {
+                        "id": spec.id,
+                        "engine_id": spec.engine_id,
+                        "name": spec.name,
+                        "repo_id": spec.repo_id,
+                        "size_bytes": spec.size_bytes,
+                        "size_label": format_size_bytes(spec.size_bytes),
+                        "languages": list(spec.languages),
+                        "license_name": spec.license_name,
+                        "license_url": spec.license_url,
+                        "requires_license_acceptance": spec.requires_license_acceptance,
+                        "acceptance_key": spec.acceptance_key,
+                        "quality_notes": spec.quality_notes,
+                        "supports_cloning": spec.supports_cloning,
+                        "installed": self._is_repo_cached(spec),
+                        "dependency_installed": dep_ok,
+                        "install_extra": spec.install_extra,
+                        "pip_packages": list(spec.pip_packages),
+                        "is_core": spec.is_core,
+                        "is_default": spec.is_default,
+                        "files": list(spec.files),
+                    }
+                )
+            spacy_entries = []
+            for model_name in unique_spacy_models():
+                meta = SPACY_MODEL_META.get(model_name, {})
+                size_b = int(meta.get("size_bytes") or 15_000_000)
+                spacy_entries.append(
+                    {
+                        "id": model_name,
+                        "label": str(meta.get("label") or model_name),
+                        "size_bytes": size_b,
+                        "size_label": format_size_bytes(size_b),
+                        "installed": bool(self._spacy_installed_check(model_name)),
+                        "license_name": "MIT",
+                    }
+                )
+            with self._cache_lock:
+                self._catalog_cache = (
+                    models_dir_str,
+                    time.monotonic(),
+                    {
+                        "models": copy.deepcopy(entries),
+                        "spacy_models": copy.deepcopy(spacy_entries),
+                        "disk_free_bytes": disk_free,
+                    },
+                )
         return {
-            "models_dir": str(models_dir),
+            "models_dir": models_dir_str,
             "disk_free_bytes": disk_free,
             "disk_free_label": format_size_bytes(disk_free),
             "downloading": self.is_downloading,
@@ -1030,6 +1268,7 @@ class ModelManager:
         with self._lock:
             if self._downloading:
                 return False
+            self._invalidate_model_cache()
             self._downloading = True
             self._cancel_event.clear()
             self._thread = threading.Thread(
@@ -1072,6 +1311,7 @@ class ModelManager:
             check_disk_space(models_dir, spec.size_bytes + runtime_extra_bytes)
 
             self._cancel_event.clear()
+            self._invalidate_model_cache()
             self._downloading = True
             self._active_model_id = spec.id
             if install_cmd is not None:
@@ -1098,7 +1338,7 @@ class ModelManager:
 
     def start_spacy_model_install(self, model_name: str) -> Dict[str, Any]:
         """Download an allowlisted spaCy segmentation model asynchronously."""
-        valid = set(_unique_spacy_models())
+        valid = set(unique_spacy_models())
         if model_name not in valid:
             raise ValueError(f"Unknown or non-allowlisted spaCy model: {model_name}")
 
@@ -1115,6 +1355,7 @@ class ModelManager:
             cmd = [sys.executable, "-m", "spacy", "download", model_name]
             category = f"spacy:{model_name}"
             self._cancel_event.clear()
+            self._invalidate_model_cache()
             self._installing = True
             self._active_model_id = category
             self._installing_engine_id = category
@@ -1135,13 +1376,13 @@ class ModelManager:
 
     def delete_spacy_model(self, model_name: str) -> bool:
         """Uninstall an allowlisted spaCy language model package."""
-        valid = set(_unique_spacy_models())
+        valid = set(unique_spacy_models())
         if model_name not in valid:
             raise ValueError(f"Unknown or non-allowlisted spaCy model: {model_name}")
         if not self._spacy_installed_check(model_name):
             return False
         pkg_name = model_name.replace("_", "-")
-        if _default_is_package_installed("pip"):
+        if is_package_installed("pip"):
             cmd = [sys.executable, "-m", "pip", "uninstall", "-y", pkg_name]
         else:
             uv_bin = shutil.which("uv")
@@ -1149,6 +1390,8 @@ class ModelManager:
                 raise RuntimeError("Neither pip nor uv is available to uninstall spaCy model.")
             cmd = [uv_bin, "pip", "uninstall", "--python", sys.executable, pkg_name]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+        if proc.returncode == 0:
+            self._invalidate_model_cache()
         return proc.returncode == 0
 
     def start_model_download(self, model_id: str) -> bool:
@@ -1171,6 +1414,7 @@ class ModelManager:
         with self._lock:
             if self._downloading:
                 return False
+            self._invalidate_model_cache()
             self._downloading = True
             self._active_model_id = spec.id
             self._cancel_event.clear()
@@ -1193,8 +1437,9 @@ class ModelManager:
             target = resolve_supertonic_cache_dir()
             models_root = resolve_active_model_folder().resolve()
             resolved = target.resolve()
-            if resolved.exists() and (resolved == models_root or models_root in resolved.parents):
+            if resolved.exists() and is_path_within(resolved, models_root):
                 shutil.rmtree(resolved)
+                self._invalidate_model_cache()
                 return True
             return False
 
@@ -1223,6 +1468,8 @@ class ModelManager:
             shutil.rmtree(repo_dir)
             deleted_any = True
 
+        if deleted_any:
+            self._invalidate_model_cache()
         return deleted_any
 
     def _prepare_engine_install(self, engine_id: str) -> tuple[tuple[str, ...], List[str]]:
@@ -1297,6 +1544,7 @@ class ModelManager:
                 self._installing_engine_id = None
                 if not self._downloading:
                     self._active_model_id = None
+            self._invalidate_model_cache()
 
     def start_engine_install(self, engine_id: str) -> Dict[str, Any]:
         """Validate prerequisites and start optional runtime installation asynchronously."""
@@ -1307,6 +1555,7 @@ class ModelManager:
                 )
             _, cmd = self._prepare_engine_install(engine_id)
             self._cancel_event.clear()
+            self._invalidate_model_cache()
             self._installing = True
             self._installing_engine_id = engine_id
             for spec in MODEL_CATALOG_SPECS:
@@ -1337,6 +1586,7 @@ class ModelManager:
                 )
             _, cmd = self._prepare_engine_install(engine_id)
             self._cancel_event.clear()
+            self._invalidate_model_cache()
             self._installing = True
             self._installing_engine_id = engine_id
         return self._run_engine_install(engine_id, cmd)
@@ -1409,6 +1659,7 @@ class ModelManager:
                 self._installing = False
                 self._installing_engine_id = None
                 self._active_model_id = None
+            self._invalidate_model_cache()
 
     def _run_unified_model_install(self, spec: ModelCatalogSpec, install_cmd: Optional[List[str]]) -> None:
         try:
@@ -1504,6 +1755,7 @@ class ModelManager:
                 self._installing_engine_id = None
                 self._downloading = False
                 self._active_model_id = None
+            self._invalidate_model_cache()
 
     def _run_catalog_model_download(self, spec: ModelCatalogSpec) -> None:
         try:
@@ -1544,6 +1796,7 @@ class ModelManager:
             with self._lock:
                 self._downloading = False
                 self._active_model_id = None
+            self._invalidate_model_cache()
 
     def _run_download(self, selected: set[str]) -> None:
         try:
@@ -1574,45 +1827,31 @@ class ModelManager:
             with self._lock:
                 self._downloading = False
                 self._active_model_id = None
+            self._invalidate_model_cache()
 
     def _download_voices(self, cache_fn, dl_fn) -> None:
         if cache_fn is None or dl_fn is None:
             self._emit("voice", "warning", "huggingface_hub not installed; skipping voices")
             return
-        voices = self._voices_provider()
-        total = max(1, len(voices))
-        for idx, voice in enumerate(voices, start=1):
-            if self._cancel_event.is_set():
-                return
-            filename = f"voices/{voice}.pt"
-            if cache_fn(KOKORO_REPO_ID, filename):
-                self._emit("voice", "installed", f"{idx}/{total}: {voice} already present", idx / total)
-                continue
-            self._emit("voice", "downloading", f"{idx}/{total}: downloading {voice}...", (idx - 1) / total)
-            try:
-                dl_fn(KOKORO_REPO_ID, filename)
-                self._emit("voice", "downloaded", f"{voice} downloaded", idx / total)
-            except Exception as exc:
-                self._emit("voice", "warning", f"Could not download {voice}: {exc}", idx / total)
+        run_download_items(
+            kokoro_voice_download_items(self._voices_provider()),
+            is_cached=lambda item: cache_fn(KOKORO_REPO_ID, item.identifier),
+            download=lambda item: dl_fn(KOKORO_REPO_ID, item.identifier),
+            report=self._emit,
+            is_cancelled=self._cancel_event.is_set,
+        )
 
     def _download_kokoro_model(self, cache_fn, dl_fn) -> None:
         if cache_fn is None or dl_fn is None:
             self._emit("model", "warning", "huggingface_hub not installed; skipping Kokoro model")
             return
-        total = len(KOKORO_MODEL_FILES)
-        for idx, fname in enumerate(KOKORO_MODEL_FILES, start=1):
-            if self._cancel_event.is_set():
-                return
-            category = "config" if fname == "config.json" else "model"
-            if cache_fn(KOKORO_REPO_ID, fname):
-                self._emit(category, "installed", f"{fname} already present", idx / total)
-                continue
-            self._emit(category, "downloading", f"Downloading {fname}...", (idx - 1) / total)
-            try:
-                dl_fn(KOKORO_REPO_ID, fname)
-                self._emit(category, "downloaded", f"{fname} downloaded", idx / total)
-            except Exception as exc:
-                self._emit(category, "warning", f"Could not download {fname}: {exc}", idx / total)
+        run_download_items(
+            kokoro_model_download_items(),
+            is_cached=lambda item: cache_fn(KOKORO_REPO_ID, item.identifier),
+            download=lambda item: dl_fn(KOKORO_REPO_ID, item.identifier),
+            report=self._emit,
+            is_cancelled=self._cancel_event.is_set,
+        )
 
     def _download_spacy_models(self) -> None:
         dl_fn = self._spacy_download
@@ -1625,30 +1864,26 @@ class ModelManager:
                 self._emit("spacy", "warning", "spaCy not installed; skipping spaCy models")
                 return
 
-        models = _unique_spacy_models()
-        total = max(1, len(models))
-        for idx, model_name in enumerate(models, start=1):
-            if self._cancel_event.is_set():
-                return
-            if self._spacy_installed_check(model_name):
-                self._emit("spacy", "installed", f"{idx}/{total}: {model_name} already installed", idx / total)
-                continue
+        def _offline_problem(item: DownloadItem) -> Optional[str]:
             from abogen.offline_mode import is_offline_mode
 
             if is_offline_mode():
-                self._emit(
-                    "spacy",
-                    "warning",
-                    f"{idx}/{total}: {model_name} is not installed and Strict Offline Mode is enabled",
-                    idx / total,
+                return (
+                    f"{item.index}/{item.total}: {item.label} is not installed "
+                    "and Strict Offline Mode is enabled"
                 )
-                continue
-            self._emit("spacy", "downloading", f"{idx}/{total}: downloading {model_name}...", (idx - 1) / total)
-            try:
-                dl_fn(model_name)
-                self._emit("spacy", "downloaded", f"{model_name} downloaded", idx / total)
-            except Exception as exc:
-                self._emit("spacy", "warning", f"Could not download {model_name}: {exc}", idx / total)
+            return None
+
+        run_download_items(
+            spacy_model_download_items(unique_spacy_models()),
+            is_cached=lambda item: bool(
+                self._spacy_installed_check(item.identifier)
+            ),
+            download=lambda item: dl_fn(item.identifier),
+            report=self._emit,
+            is_cancelled=self._cancel_event.is_set,
+            precheck=_offline_problem,
+        )
 
 
 __all__ = [
@@ -1656,6 +1891,7 @@ __all__ = [
     "KOKORO_MODEL_FILES",
     "KOKORO_REPO_ID",
     "MODEL_CATALOG_SPECS",
+    "DownloadItem",
     "ModelCatalogSpec",
     "ModelItemStatus",
     "ModelManager",
@@ -1663,9 +1899,18 @@ __all__ = [
     "all_catalog_specs",
     "check_disk_space",
     "filter_install_packages",
+    "format_download_message",
     "get_engine_base_spec",
+    "is_package_installed",
+    "kokoro_file_category",
+    "kokoro_model_download_items",
+    "kokoro_voice_download_items",
+    "kokoro_voice_filename",
     "resumable_download_file",
     "resolve_installer_command",
     "resolve_model_target",
+    "run_download_items",
+    "spacy_model_download_items",
+    "unique_spacy_models",
     "verify_file_sha256",
 ]

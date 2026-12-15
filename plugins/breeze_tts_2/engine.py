@@ -11,8 +11,6 @@ engine, so a GPU is never held by an idle server.
 from __future__ import annotations
 
 import base64
-import inspect
-import io
 import json
 import logging
 import os
@@ -27,7 +25,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import wave
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
@@ -36,6 +33,14 @@ import numpy as np
 
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine
+from abogen.tts_plugin.utils import (
+    decode_wav_bytes,
+    find_gguf_weight,
+    raise_model_load_error,
+    require_runtime_available,
+    resolve_gguf_model_path,
+    supported_kwargs,
+)
 
 BREEZE_SAMPLE_RATE = 24000
 BREEZE_DEFAULT_MODEL = "BreezeBlue/breeze-tts-2"
@@ -279,31 +284,11 @@ def is_available() -> bool:
 
 def _find_gguf_file(model_path: Path) -> Path:
     """Return the GGUF file inside ``model_path`` (file or folders)."""
-    path = Path(model_path).expanduser()
-    if path.is_file():
-        if path.suffix.lower() != ".gguf":
-            raise ModelNotFoundError(
-                f"Breeze-TTS-2 expects a .gguf weight file, got: {path.name}"
-            )
-        return path
-    if not path.is_dir():
-        raise ModelNotFoundError(
-            f"Breeze-TTS-2 weights were not found: {path}. Install the model from Models."
-        )
-    candidates = [item for item in path.rglob("*.gguf") if item.is_file()]
-    if not candidates:
-        raise ModelNotFoundError(
-            f"No .gguf weights were found in {path}. Install the model from Models."
-        )
-
-    def _rank(item: Path) -> Tuple[int, str]:
-        name = item.name.lower()
-        for index, preferred in enumerate(BREEZE_GGUF_PREFERENCES):
-            if name == preferred:
-                return index, name
-        return len(BREEZE_GGUF_PREFERENCES), name
-
-    return sorted(candidates, key=_rank)[0]
+    return find_gguf_weight(
+        model_path,
+        BREEZE_GGUF_PREFERENCES,
+        label="Breeze-TTS-2",
+    )
 
 
 def _materialize_gguf_path(model_path: Path) -> Path:
@@ -441,40 +426,32 @@ def _model_ids(payload: Any) -> List[str]:
     return ids
 
 
+def _wav_width_error(width: int) -> ModelLoadError:
+    return ModelLoadError(f"Unsupported WAV sample width: {width}")
+
+
 def _decode_wav_bytes(data: bytes) -> Tuple[np.ndarray, int]:
     """Decode WAV bytes into a mono float32 array and its sample rate."""
     if not data:
         raise ModelLoadError("The audio.cpp server returned empty audio.")
-    try:
-        import soundfile as sf
-
-        audio, sample_rate = sf.read(io.BytesIO(data), dtype="float32")
-    except ImportError:
-        audio, sample_rate = _decode_wav_with_stdlib(data)
-    array = np.asarray(audio, dtype=np.float32)
-    if array.ndim > 1:
-        array = array.mean(axis=1)
-    return array.reshape(-1), int(sample_rate or BREEZE_SAMPLE_RATE)
+    return decode_wav_bytes(
+        data,
+        default_sample_rate=BREEZE_SAMPLE_RATE,
+        channel_axis=1,
+        allow_24bit=False,
+        unsupported_width_error=_wav_width_error,
+    )
 
 
 def _decode_wav_with_stdlib(data: bytes) -> Tuple[np.ndarray, int]:
     """Fallback PCM decoder used when libsndfile is unavailable."""
-    with wave.open(io.BytesIO(data), "rb") as handle:
-        channels = max(1, int(handle.getnchannels()))
-        width = int(handle.getsampwidth())
-        sample_rate = int(handle.getframerate())
-        frames = handle.readframes(handle.getnframes())
-    if width == 2:
-        array = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
-    elif width == 4:
-        array = np.frombuffer(frames, dtype="<i4").astype(np.float32) / 2147483648.0
-    elif width == 1:
-        array = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-    else:
-        raise ModelLoadError(f"Unsupported WAV sample width: {width}")
-    if channels > 1 and array.size % channels == 0:
-        array = array.reshape(-1, channels).mean(axis=1)
-    return array.astype(np.float32), sample_rate
+    return decode_wav_bytes(
+        data,
+        use_soundfile=False,
+        channel_axis=1,
+        allow_24bit=False,
+        unsupported_width_error=_wav_width_error,
+    )
 
 
 def _decode_speech_response(raw: bytes) -> Tuple[np.ndarray, int]:
@@ -1049,20 +1026,11 @@ class AudioCppServerRuntime:
 
 def _resolve_model_path(model_id: str, model_path: Optional[Path]) -> Path:
     """Return a local GGUF file or weights folder for the runtime."""
-    if model_path is not None:
-        candidate = Path(model_path).expanduser()
-        if candidate.exists():
-            return candidate
-        raise ModelNotFoundError(
-            f"Breeze-TTS-2 weights were not found: {candidate}. Install the model from Models."
-        )
-    target = (model_id or BREEZE_DEFAULT_MODEL).partition("::")[0].strip()
-    candidate = Path(target).expanduser()
-    if candidate.exists():
-        return candidate
-    raise ModelNotFoundError(
-        "Breeze-TTS-2 weights are not installed. Install a GGUF variant from "
-        "Models before selecting this engine."
+    return resolve_gguf_model_path(
+        model_id,
+        model_path,
+        default_model=BREEZE_DEFAULT_MODEL,
+        label="Breeze-TTS-2",
     )
 
 
@@ -1071,11 +1039,11 @@ def _default_runtime_factory(
     model_path: Optional[Path] = None,
     device: str = "cpu",
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "The Breeze-TTS-2 audio.cpp runtime is not installed. Install it from "
-            "Models in the sidebar and accept its Research & Non-Commercial license."
-        )
+    require_runtime_available(
+        is_available(),
+        "The Breeze-TTS-2 audio.cpp runtime is not installed. Install it from "
+        "Models in the sidebar and accept its Research & Non-Commercial license.",
+    )
     try:
         source = _resolve_model_path(model_id, model_path)
         gguf_path = _materialize_gguf_path(source)
@@ -1083,20 +1051,7 @@ def _default_runtime_factory(
     except (ModelNotFoundError, ModelLoadError):
         raise
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load the Breeze-TTS-2 runtime: {exc}") from exc
-
-
-def _supported_kwargs(func: Any, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop keyword arguments a callable does not declare."""
-    try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return dict(kwargs)
-    if any(
-        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
-    ):
-        return dict(kwargs)
-    return {key: value for key, value in kwargs.items() if key in parameters}
+        raise_model_load_error("the Breeze-TTS-2 runtime", exc)
 
 
 def _audio_array(value: Any) -> np.ndarray:
@@ -1189,7 +1144,7 @@ class BreezeTTS2Engine(OptionalLocalEngine):
         }
         kwargs = {
             key: value
-            for key, value in _supported_kwargs(generate, kwargs).items()
+            for key, value in supported_kwargs(generate, kwargs).items()
             if value is not None
         }
         result = generate(**kwargs)

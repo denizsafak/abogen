@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -33,7 +33,8 @@ import {
 import { FileBrowserModal } from "../FileBrowserModal";
 import { capabilityVisual, orderedCapabilityPairs } from "./CapabilityList";
 import { DeviceChip } from "./DeviceChip";
-import { EngineAboutModal } from "./EngineAboutModal";
+import { formatBytes } from "../../lib/format";
+import { invalidateModels } from "../../lib/queryInvalidation";
 import { useToast } from "../../lib/toast";
 import {
   extractInstallFailure,
@@ -42,17 +43,12 @@ import {
   visibleSetupVariants,
 } from "./setupSteps";
 
-export type EngineDialogMode = "info" | "setup";
+export type EngineDialogMode = "setup";
 
 export interface EngineDialogProps {
   open: boolean;
   engine: EngineCatalogEntry | null;
-  /**
-   * Optional for backwards compatibility with the Models page, which still
-   * opens this dialog with ``"info"`` from its About icon. That mode is a
-   * thin delegate to the shared about pop-up; the setup view below is this
-   * dialog's only layout.
-   */
+  /** Callers may pass the explicit setup layout name. */
   mode?: EngineDialogMode;
   runtimeBusy?: boolean;
   /** Acceptance keys the user already agreed to (shared settings value). */
@@ -60,8 +56,6 @@ export interface EngineDialogProps {
   /** Live activity items, used to show progress and failure reasons. */
   activityItems?: ActivityItem[];
   onClose: () => void;
-  /** Switch between the About pop-up and setup. */
-  onModeChange?: (mode: EngineDialogMode) => void;
   /** Optional direct hook that opens the shared About pop-up. */
   onOpenAbout?: (engine: EngineCatalogEntry) => void;
   onInstall: (variantIds: string[]) => void;
@@ -102,15 +96,6 @@ type BadgeTone = "neutral" | "accent" | "success" | "warning" | "danger";
 
 const kickerClass =
   "text-[10.5px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]";
-
-function formatBytes(bytes: number): string {
-  if (!bytes) return "0 MB";
-  if (bytes >= 1024 ** 3) {
-    const value = bytes / 1024 ** 3;
-    return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
-  }
-  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
-}
 
 type VariantBadge = {
   label: string;
@@ -156,13 +141,11 @@ function variantBadge(
  */
 export function EngineDialog({
   open,
-  engine,
-  mode = "setup",
+  engine: engineProp,
   runtimeBusy,
   acceptedLicenses,
   activityItems,
   onClose,
-  onModeChange,
   onOpenAbout,
   onInstall,
   onUse,
@@ -183,6 +166,9 @@ export function EngineDialog({
   const [storageBusy, setStorageBusy] = useState(false);
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const engineRef = useRef<EngineCatalogEntry | null>(engineProp);
+  if (engineProp) engineRef.current = engineProp;
+  const engine = engineProp ?? engineRef.current;
 
   useEffect(() => {
     if (!open) {
@@ -193,25 +179,19 @@ export function EngineDialog({
     }
   }, [open]);
 
-  const { data: storageData } = useQuery({
+  const {
+    data: storageData,
+    isLoading: storageLoading,
+    isError: storageError,
+    refetch: refetchStorage,
+  } = useQuery({
     queryKey: ["model-storage"],
     queryFn: api.getModelStorage,
-    enabled: open && Boolean(engine),
+    enabled: open && Boolean(engineProp),
     staleTime: 10_000,
   });
 
   if (!engine) return null;
-
-  if (mode === "info") {
-    return (
-      <EngineAboutModal
-        open={open}
-        engine={engine}
-        onClose={onClose}
-        onSetup={onModeChange ? () => onModeChange("setup") : undefined}
-      />
-    );
-  }
 
   const recommendedPath =
     storageData?.folder?.path ||
@@ -219,6 +199,7 @@ export function EngineDialog({
     storageData?.models_dir ||
     "";
   const recommendedFreeLabel = storageData?.folder?.free_label || "";
+  const storagePending = storageLoading && !storageData;
   const storageConfigured = Boolean(
     modelStorageConfigured || storageData?.model_storage_configured || storageSaved,
   );
@@ -234,8 +215,7 @@ export function EngineDialog({
       await api.setActiveModelStorageFolder(path);
       setStorageSaved(true);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["model-storage"] }),
-        queryClient.invalidateQueries({ queryKey: ["models-catalog"] }),
+        invalidateModels(queryClient),
         queryClient.invalidateQueries({ queryKey: ["settings"] }),
       ]);
       success("Models will be stored in this folder.");
@@ -323,10 +303,10 @@ export function EngineDialog({
         <Button
           size="sm"
           variant="secondary"
-          className="h-7"
+          className="min-h-[44px] sm:min-h-0"
           onClick={onOpenHfToken}
         >
-          <KeyRound className="h-3 w-3" />
+          <KeyRound className="h-3 w-3" aria-hidden="true" />
           Set Hugging Face token
         </Button>
       );
@@ -336,11 +316,11 @@ export function EngineDialog({
         <Button
           size="sm"
           variant="secondary"
-          className="h-7"
+          className="min-h-[44px] sm:min-h-0"
           disabled={runtimeBusy}
           onClick={() => onRuntimeAction(engine, "repair")}
         >
-          <Wrench className="h-3 w-3" />
+          <Wrench className="h-3 w-3" aria-hidden="true" />
           Repair runtime
         </Button>
       );
@@ -350,11 +330,11 @@ export function EngineDialog({
         <Button
           size="sm"
           variant="secondary"
-          className="h-7"
+          className="min-h-[44px] sm:min-h-0"
           disabled={!engine.compatibility.compatible || needsStorageChoice}
           onClick={() => installVariant(failureVariant)}
         >
-          <RotateCcw className="h-3 w-3" />
+          <RotateCcw className="h-3 w-3" aria-hidden="true" />
           Retry
         </Button>
       );
@@ -362,11 +342,7 @@ export function EngineDialog({
     return null;
   })();
 
-  const openAbout = onOpenAbout
-    ? () => onOpenAbout(engine)
-    : onModeChange
-      ? () => onModeChange("info")
-      : undefined;
+  const openAbout = onOpenAbout ? () => onOpenAbout(engine) : undefined;
 
   const runtime = engine.runtime;
   const runtimeStatus = runtime.installed
@@ -450,9 +426,26 @@ export function EngineDialog({
                 <div className="text-[12px] font-medium text-[var(--c-ink)]">
                   Model storage folder
                 </div>
-                <div className="break-all font-mono text-[11px] text-[var(--c-ink-2)]">
-                  {recommendedPath || "No folder suggested yet"}
-                </div>
+                {storagePending ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--c-ink-3)]"
+                  >
+                    <Loader2
+                      className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    Loading suggested folder...
+                  </div>
+                ) : (
+                  <div className="break-all font-mono text-[11px] text-[var(--c-ink-2)]">
+                    {recommendedPath ||
+                      (storageError
+                        ? "Could not load the suggested folder."
+                        : "No folder suggested yet")}
+                  </div>
+                )}
                 <div className="text-[10.5px] tabular-nums leading-relaxed text-[var(--c-ink-3)]">
                   {recommendedFreeLabel ? `${recommendedFreeLabel} free · ` : ""}
                   Chosen once, then locked while models are installed.
@@ -460,6 +453,16 @@ export function EngineDialog({
               </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {storageError && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={storageBusy}
+                  onClick={() => void refetchStorage()}
+                >
+                  Retry
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
@@ -471,7 +474,7 @@ export function EngineDialog({
               <Button
                 size="sm"
                 variant="primary"
-                disabled={storageBusy || !recommendedPath}
+                disabled={storageBusy || storagePending || !recommendedPath}
                 onClick={() => void saveDefaultFolder(recommendedPath)}
               >
                 {storageBusy ? "Saving..." : "Use this folder"}
@@ -506,7 +509,7 @@ export function EngineDialog({
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="inline-flex min-w-0 items-center gap-2 text-[var(--c-ink-2)]">
                 <Loader2
-                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)]"
+                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
                   aria-hidden="true"
                 />
                 <span className="truncate font-medium text-[var(--c-ink)]">
@@ -531,6 +534,7 @@ export function EngineDialog({
             <ProgressBar
               value={engineLive?.progress ?? 0}
               accent
+              label={`${engine.name} install progress`}
               className="h-1"
             />
           </div>
@@ -675,7 +679,7 @@ export function EngineDialog({
                                 );
                               }}
                               className={cn(
-                                "ds-focus inline-flex cursor-pointer items-center gap-1 rounded-full border border-transparent px-1.5 py-0.5 text-[10.5px] font-medium transition-colors",
+                                "ds-focus inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full border border-transparent px-1.5 py-0.5 text-[10.5px] font-medium transition-colors motion-reduce:transition-none sm:min-h-0",
                                 assigned
                                   ? "bg-[var(--c-active)] text-[var(--c-ink)]"
                                   : "text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
@@ -744,37 +748,37 @@ export function EngineDialog({
                       )}
                       {variant.installed && !variantBusy && onVerifyVariant && (
                         <IconButton
-                          className="h-8 w-8 text-[var(--c-ink-3)]"
+                          className="min-h-[44px] min-w-[44px] text-[var(--c-ink-3)] sm:min-h-0 sm:min-w-0"
                           title={`Verify ${variant.name}`}
                           aria-label={`Verify ${variant.name}`}
                           disabled={verifyingVariantId === variant.id}
                           onClick={() => void onVerifyVariant(variant)}
                         >
                           {verifyingVariantId === variant.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                           ) : (
-                            <ShieldCheck className="h-3.5 w-3.5" />
+                            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
                         </IconButton>
                       )}
                       {removable && (
                         <IconButton
-                          className="h-8 w-8 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
+                          className="min-h-[44px] min-w-[44px] text-[var(--c-ink-3)] hover:text-[var(--c-danger)] sm:min-h-0 sm:min-w-0"
                           title={`Remove ${variant.name}`}
                           aria-label={`Remove ${variant.name}`}
                           onClick={() => void handleRemoveVariant(variant)}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </IconButton>
                       )}
                       {variant.installed && removing && (
                         <IconButton
-                          className="h-8 w-8 text-[var(--c-ink-3)]"
+                          className="min-h-[44px] min-w-[44px] text-[var(--c-ink-3)] sm:min-h-0 sm:min-w-0"
                           title={`Removing ${variant.name}`}
                           aria-label={`Removing ${variant.name}`}
                           disabled
                         >
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                         </IconButton>
                       )}
                     </>
@@ -802,6 +806,7 @@ export function EngineDialog({
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="min-h-[44px] sm:min-h-0"
                     disabled={runtimeBusy}
                     onClick={() => onRuntimeAction(engine, "probe")}
                   >
@@ -810,19 +815,20 @@ export function EngineDialog({
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="min-h-[44px] sm:min-h-0"
                     disabled={runtimeBusy}
                     onClick={() => onRuntimeAction(engine, "repair")}
                   >
                     Repair
                   </Button>
                   <IconButton
-                    className="h-8 w-8 text-[var(--c-ink-3)] hover:text-[var(--c-danger)]"
+                    className="min-h-[44px] min-w-[44px] text-[var(--c-ink-3)] hover:text-[var(--c-danger)] sm:min-h-0 sm:min-w-0"
                     title="Remove runtime"
                     aria-label="Remove runtime"
                     disabled={runtimeBusy}
                     onClick={() => onRuntimeAction(engine, "remove")}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </IconButton>
                 </>
               )}

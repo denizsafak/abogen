@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import os
+import stat as stat_module
+import threading
+import time
 import zipfile
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -12,6 +16,7 @@ from xml.etree import ElementTree as ET
 from abogen.application.book_sidecar import (
     SIDECAR_SUFFIX,
     read_book_sidecar_with_status,
+    sidecar_path_for_audio,
     stable_book_id_for_path,
 )
 
@@ -28,6 +33,16 @@ SUPPORTED_BOOK_EXTENSIONS = frozenset({
 SUPPORTED_AUDIO_EXTENSIONS = frozenset({".m4b", ".mp3", ".wav", ".flac", ".opus"})
 ALL_LIBRARY_EXTENSIONS = SUPPORTED_BOOK_EXTENSIONS | SUPPORTED_AUDIO_EXTENSIONS
 DEFAULT_MAX_FILES_PER_FOLDER = 1500
+
+# Folder listing cache TTL. Directory and file mtime+size signatures are
+# re-validated on every hit, so only a directory change forces a fresh walk.
+_SCAN_CACHE_TTL_SECONDS = 2.0
+_SCAN_CACHE_MAX_ENTRIES = 128
+_METADATA_CACHE_MAX_ENTRIES = 8192
+_DIRECTORY_INDEX_MAX_ENTRIES = 512
+_SUBTITLE_CACHE_MAX_ENTRIES = 256
+
+_StatSignature = Tuple[int, int, float]
 
 
 @dataclass(frozen=True)
@@ -111,29 +126,104 @@ class LibraryScanResult:
     warnings: List[str] = field(default_factory=list)
 
 
-def _iter_folder_files(
+@dataclass(frozen=True)
+class _FolderFilesCacheEntry:
+    created_at: float
+    root_path: str
+    files: Tuple[Path, ...]
+    truncated: bool
+    error: Optional[str]
+    root_stat: Optional[Tuple[int, int]]
+    dir_stats: Tuple[Tuple[str, Optional[Tuple[int, int]]], ...]
+    file_stats: Dict[str, Optional[_StatSignature]]
+
+
+_SCAN_CACHE_LOCK = threading.RLock()
+_FOLDER_FILES_CACHE: "OrderedDict[Tuple[str, int, int], _FolderFilesCacheEntry]" = OrderedDict()
+_EPUB_META_CACHE: "OrderedDict[Tuple[str, int, int], Tuple[str, str, bool]]" = OrderedDict()
+_AUDIO_META_CACHE: "OrderedDict[Tuple[str, int, int], Tuple[str, str, Optional[float], Optional[int], bool]]" = OrderedDict()
+_SIDECAR_READ_CACHE: "OrderedDict[Tuple[str, int, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]" = OrderedDict()
+_DIRECTORY_INDEX_CACHE: "OrderedDict[Tuple[str, int, int], Dict[str, bool]]" = OrderedDict()
+_SUBTITLE_CACHE: "OrderedDict[Tuple[str, int, int], List[Dict[str, Any]]]" = OrderedDict()
+
+
+def _stat_signature(path: Path) -> Optional[_StatSignature]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (int(st.st_mtime_ns), int(st.st_size), float(st.st_mtime))
+
+
+def _stat_key(signature: Optional[_StatSignature]) -> Optional[Tuple[int, int]]:
+    if signature is None:
+        return None
+    return (signature[0], signature[1])
+
+
+def _lru_get(
+    cache: OrderedDict,
+    key: Any,
+) -> Any:
+    value = cache.get(key)
+    if value is not None:
+        cache.move_to_end(key)
+    return value
+
+
+def _lru_set(cache: OrderedDict, key: Any, value: Any, max_entries: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > max(1, max_entries):
+        cache.popitem(last=False)
+
+
+def invalidate_library_scan_cache() -> None:
+    """Clear all cached library scans, metadata, and directory indexes.
+
+    Called on explicit refresh and when a ``LibraryChangedEvent`` is observed
+    so a completed conversion or edited sidecar is picked up immediately.
+    """
+    with _SCAN_CACHE_LOCK:
+        _FOLDER_FILES_CACHE.clear()
+        _EPUB_META_CACHE.clear()
+        _AUDIO_META_CACHE.clear()
+        _SIDECAR_READ_CACHE.clear()
+        _DIRECTORY_INDEX_CACHE.clear()
+        _SUBTITLE_CACHE.clear()
+
+
+def _iter_folder_files_with_stats(
     root: Path,
     *,
     max_depth: int = 3,
     max_files: int = DEFAULT_MAX_FILES_PER_FOLDER,
-) -> Tuple[List[Path], bool, Optional[str]]:
+) -> Tuple[
+    List[Path],
+    bool,
+    Optional[str],
+    Dict[str, Optional[Tuple[int, int]]],
+    Dict[str, Optional[_StatSignature]],
+]:
     """Walk ``root`` safely up to ``max_depth`` skipping hidden directories.
 
-    Returns ``(files, truncated, error_message)``.
+    Returns ``(files, truncated, error_message, directory_stats, file_stats)``.
     """
     results: List[Path] = []
+    dir_stats: Dict[str, Optional[Tuple[int, int]]] = {}
+    file_stats: Dict[str, Optional[_StatSignature]] = {}
     try:
         if not root.exists():
-            return results, False, "Folder does not exist"
+            return results, False, "Folder does not exist", dir_stats, file_stats
         if not root.is_dir():
-            return results, False, "Path is not a folder"
+            return results, False, "Path is not a folder", dir_stats, file_stats
         # Probe directory readability upfront
         with os.scandir(root) as it:
             next(it, None)
     except PermissionError:
-        return results, False, "Folder is not readable (permission denied)"
+        return results, False, "Folder is not readable (permission denied)", dir_stats, file_stats
     except OSError as exc:
-        return results, False, f"Cannot read folder: {exc}"
+        return results, False, f"Cannot read folder: {exc}", dir_stats, file_stats
 
     root_depth = len(root.parts)
     truncated = False
@@ -143,6 +233,8 @@ def _iter_folder_files(
 
     for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
         current = Path(dirpath)
+        current_sig = _stat_signature(current)
+        dir_stats[str(current)] = _stat_key(current_sig)
         depth = len(current.parts) - root_depth
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         if depth >= max_depth:
@@ -156,16 +248,124 @@ def _iter_folder_files(
                 continue
             ext = Path(fname).suffix.lower()
             if ext in ALL_LIBRARY_EXTENSIONS:
-                results.append(current / fname)
+                file_path = current / fname
+                results.append(file_path)
+                file_stats[str(file_path)] = _stat_signature(file_path)
                 if len(results) >= max_files:
                     truncated = True
-                    return results, truncated, None
-    return results, truncated, None
+                    return results, truncated, None, dir_stats, file_stats
+    return results, truncated, None, dir_stats, file_stats
 
 
-def _find_sibling_subtitle(audio_path: Path) -> Optional[Path]:
+def _iter_folder_files(
+    root: Path,
+    *,
+    max_depth: int = 3,
+    max_files: int = DEFAULT_MAX_FILES_PER_FOLDER,
+) -> Tuple[List[Path], bool, Optional[str]]:
+    """Walk ``root`` safely up to ``max_depth`` skipping hidden directories.
+
+    Returns ``(files, truncated, error_message)``.
+    """
+    files, truncated, error, _, _ = _iter_folder_files_with_stats(
+        root, max_depth=max_depth, max_files=max_files
+    )
+    return files, truncated, error
+
+
+def _folder_cache_entry_valid(entry: _FolderFilesCacheEntry) -> bool:
+    if _stat_key(_stat_signature(Path(entry.root_path))) != entry.root_stat:
+        return False
+    # Directories were captured as string paths with their mtime+size keys.
+    for dir_path, expected in entry.dir_stats:
+        current = _stat_key(_stat_signature(Path(dir_path)))
+        if current != expected:
+            return False
+    for file_path, expected in entry.file_stats.items():
+        current = _stat_key(_stat_signature(Path(file_path)))
+        if current != _stat_key(expected):
+            return False
+    return True
+
+
+def _get_folder_files_cached(
+    root: Path,
+    *,
+    max_depth: int = 3,
+    max_files: int = DEFAULT_MAX_FILES_PER_FOLDER,
+    refresh: bool = False,
+) -> _FolderFilesCacheEntry:
+    cache_key = (str(root), int(max_depth), int(max_files))
+    now = time.monotonic()
+    if not refresh:
+        with _SCAN_CACHE_LOCK:
+            cached = _lru_get(_FOLDER_FILES_CACHE, cache_key)
+            if cached is not None:
+                age = now - cached.created_at
+                if age < _SCAN_CACHE_TTL_SECONDS and _folder_cache_entry_valid(cached):
+                    return cached
+
+    files, truncated, error, dir_stats, file_stats = _iter_folder_files_with_stats(
+        root, max_depth=max_depth, max_files=max_files
+    )
+    root_stat = _stat_key(_stat_signature(root))
+    entry = _FolderFilesCacheEntry(
+        created_at=time.monotonic(),
+        root_path=str(root),
+        files=tuple(files),
+        truncated=truncated,
+        error=error,
+        root_stat=root_stat,
+        dir_stats=tuple(dir_stats.items()),
+        file_stats=file_stats,
+    )
+    with _SCAN_CACHE_LOCK:
+        _lru_set(_FOLDER_FILES_CACHE, cache_key, entry, _SCAN_CACHE_MAX_ENTRIES)
+    return entry
+
+
+def _directory_index(parent: Path, *, refresh: bool = False) -> Dict[str, bool]:
+    """Return cached ``name -> is_file`` entries for one directory."""
+    parent_sig = _stat_key(_stat_signature(parent))
+    if parent_sig is None:
+        return {}
+    cache_key = (str(parent), parent_sig[0], parent_sig[1])
+    if not refresh:
+        with _SCAN_CACHE_LOCK:
+            cached = _lru_get(_DIRECTORY_INDEX_CACHE, cache_key)
+            if cached is not None:
+                return cached
+    index: Dict[str, bool] = {}
+    try:
+        with os.scandir(parent) as it:
+            for entry in it:
+                try:
+                    index[entry.name] = bool(entry.is_file())
+                except OSError:
+                    index[entry.name] = False
+    except OSError:
+        return {}
+    with _SCAN_CACHE_LOCK:
+        _lru_set(_DIRECTORY_INDEX_CACHE, cache_key, index, _DIRECTORY_INDEX_MAX_ENTRIES)
+    return index
+
+
+def _index_has_file(index: Optional[Mapping[str, bool]], path: Path) -> Optional[bool]:
+    if index is None:
+        return None
+    return index.get(path.name)
+
+
+def _find_sibling_subtitle(
+    audio_path: Path, *, directory_index: Optional[Mapping[str, bool]] = None
+) -> Optional[Path]:
     for ext in (".srt", ".vtt", ".ass"):
         candidate = audio_path.with_suffix(ext)
+        indexed = _index_has_file(directory_index, candidate)
+        if indexed is False:
+            continue
+        if indexed is True:
+            return candidate
         try:
             if candidate.is_file():
                 return candidate
@@ -174,13 +374,20 @@ def _find_sibling_subtitle(audio_path: Path) -> Optional[Path]:
     return None
 
 
-def _find_sibling_cover(audio_path: Path) -> Optional[Path]:
+def _find_sibling_cover(
+    audio_path: Path, *, directory_index: Optional[Mapping[str, bool]] = None
+) -> Optional[Path]:
     for ext in (".jpg", ".jpeg", ".png", ".webp"):
         for candidate in (
             audio_path.with_name(f"{audio_path.stem}.cover{ext}"),
             audio_path.with_suffix(ext),
             audio_path.parent / f"cover{ext}",
         ):
+            indexed = _index_has_file(directory_index, candidate)
+            if indexed is False:
+                continue
+            if indexed is True:
+                return candidate
             try:
                 if candidate.is_file():
                     return candidate
@@ -189,8 +396,15 @@ def _find_sibling_cover(audio_path: Path) -> Optional[Path]:
     return None
 
 
-def _find_sibling_epub(audio_path: Path) -> Optional[Path]:
+def _find_sibling_epub(
+    audio_path: Path, *, directory_index: Optional[Mapping[str, bool]] = None
+) -> Optional[Path]:
     candidate = audio_path.with_suffix(".epub")
+    indexed = _index_has_file(directory_index, candidate)
+    if indexed is False:
+        return None
+    if indexed is True:
+        return candidate
     try:
         if candidate.is_file():
             return candidate
@@ -310,12 +524,97 @@ def _read_audio_quick_meta(path: Path) -> tuple[str, str, Optional[float], Optio
     return title, author, duration, chapter_count, has_cover
 
 
+def _read_epub_quick_meta_cached(
+    path: Path, signature: Optional[_StatSignature]
+) -> Tuple[str, str, bool]:
+    if signature is None:
+        return _read_epub_quick_meta(path)
+    key = (str(path), signature[0], signature[1])
+    with _SCAN_CACHE_LOCK:
+        cached = _lru_get(_EPUB_META_CACHE, key)
+    if cached is not None:
+        return cached
+    value = _read_epub_quick_meta(path)
+    with _SCAN_CACHE_LOCK:
+        _lru_set(_EPUB_META_CACHE, key, value, _METADATA_CACHE_MAX_ENTRIES)
+    return value
+
+
+def _read_audio_quick_meta_cached(
+    path: Path, signature: Optional[_StatSignature]
+) -> Tuple[str, str, Optional[float], Optional[int], bool]:
+    if signature is None:
+        return _read_audio_quick_meta(path)
+    key = (str(path), signature[0], signature[1])
+    with _SCAN_CACHE_LOCK:
+        cached = _lru_get(_AUDIO_META_CACHE, key)
+    if cached is not None:
+        return cached
+    value = _read_audio_quick_meta(path)
+    with _SCAN_CACHE_LOCK:
+        _lru_set(_AUDIO_META_CACHE, key, value, _METADATA_CACHE_MAX_ENTRIES)
+    return value
+
+
+def _read_sidecar_cached(
+    audio_path: Path,
+    *,
+    directory_index: Optional[Mapping[str, bool]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    sidecar = sidecar_path_for_audio(audio_path)
+    if directory_index is not None and directory_index.get(sidecar.name) is not True:
+        return None, None
+    try:
+        st = os.stat(sidecar)
+    except OSError:
+        return None, None
+    key = (str(sidecar), int(st.st_mtime_ns), int(st.st_size))
+    with _SCAN_CACHE_LOCK:
+        cached = _lru_get(_SIDECAR_READ_CACHE, key)
+    if cached is not None:
+        return cached
+    value = read_book_sidecar_with_status(audio_path)
+    with _SCAN_CACHE_LOCK:
+        _lru_set(_SIDECAR_READ_CACHE, key, value, _METADATA_CACHE_MAX_ENTRIES)
+    return value
+
+
+def parse_subtitle_file_cached(path: Path) -> List[Dict[str, Any]]:
+    """Parse a subtitle file with a small path+mtime+size cache."""
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError:
+        return []
+    if not stat_module.S_ISREG(st.st_mode):
+        return []
+    key = (str(p), int(st.st_mtime_ns), int(st.st_size))
+    with _SCAN_CACHE_LOCK:
+        cached = _lru_get(_SUBTITLE_CACHE, key)
+    if cached is not None:
+        return [dict(cue) for cue in cached]
+    from abogen.domain import subtitle_parser
+
+    parsed = subtitle_parser.parse_subtitle_file(p)
+    with _SCAN_CACHE_LOCK:
+        _lru_set(
+            _SUBTITLE_CACHE,
+            key,
+            [dict(cue) for cue in parsed],
+            _SUBTITLE_CACHE_MAX_ENTRIES,
+        )
+    return [dict(cue) for cue in parsed]
+
+
 def summarize_book_folders(
     folders: Sequence[str],
     *,
     max_files_per_folder: int = DEFAULT_MAX_FILES_PER_FOLDER,
+    refresh: bool = False,
 ) -> List[BookFolderInfo]:
     """Return folder availability, readability, and file counts for configured main book folders."""
+    if refresh:
+        invalidate_library_scan_cache()
     summaries: List[BookFolderInfo] = []
     for raw in folders:
         cleaned = str(raw or "").strip()
@@ -333,12 +632,15 @@ def summarize_book_folders(
         error: Optional[str] = None
         truncated = False
         if exists:
-            files, truncated, walk_error = _iter_folder_files(p, max_files=max_files_per_folder)
-            if walk_error:
+            entry = _get_folder_files_cached(
+                p, max_files=max_files_per_folder, refresh=refresh
+            )
+            if entry.error:
                 readable = False
-                error = walk_error
+                error = entry.error
             else:
-                for item in files:
+                truncated = entry.truncated
+                for item in entry.files:
                     if item.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
                         audio_count += 1
                     else:
@@ -366,8 +668,12 @@ def scan_book_folders_detailed(
     selected_folder: Optional[str] = None,
     kind_filter: Optional[str] = None,
     max_files_per_folder: int = DEFAULT_MAX_FILES_PER_FOLDER,
+    refresh: bool = False,
 ) -> LibraryScanResult:
     """Scan configured book folders safely, returning items, folder status, and warnings."""
+    if refresh:
+        invalidate_library_scan_cache()
+
     target_folders: List[str] = []
     sel_norm = None
     if selected_folder:
@@ -395,7 +701,14 @@ def scan_book_folders_detailed(
 
     for folder_str in target_folders:
         root = Path(folder_str).expanduser()
-        files, truncated, walk_error = _iter_folder_files(root, max_files=max_files_per_folder)
+        entry = _get_folder_files_cached(
+            root,
+            max_files=max_files_per_folder,
+            refresh=refresh,
+        )
+        files = list(entry.files)
+        truncated = entry.truncated
+        walk_error = entry.error
         if walk_error is not None:
             exists = False
             try:
@@ -421,6 +734,7 @@ def scan_book_folders_detailed(
 
         folder_books = 0
         folder_audio = 0
+        dir_indices: Dict[Path, Dict[str, bool]] = {}
         for file_path in files:
             try:
                 resolved_str = str(file_path.resolve())
@@ -440,13 +754,20 @@ def scan_book_folders_detailed(
             if kind_filter and kind != kind_filter:
                 continue
 
-            try:
-                stat = file_path.stat()
-                size_bytes = int(stat.st_size)
-                modified_at = float(stat.st_mtime)
-            except OSError:
+            signature = entry.file_stats.get(str(file_path))
+            if signature is None:
+                signature = _stat_signature(file_path)
+            if signature is None:
                 # Skip inaccessible / broken symlink entries safely
                 continue
+            size_bytes = int(signature[1])
+            modified_at = float(signature[2])
+
+            parent = file_path.parent
+            directory_index = dir_indices.get(parent)
+            if directory_index is None:
+                directory_index = _directory_index(parent, refresh=refresh)
+                dir_indices[parent] = directory_index
 
             title = file_path.stem
             author = ""
@@ -470,17 +791,21 @@ def scan_book_folders_detailed(
             sidecar_warning: Optional[str] = None
 
             if ext == ".epub":
-                title, author, has_cover = _read_epub_quick_meta(file_path)
+                title, author, has_cover = _read_epub_quick_meta_cached(file_path, signature)
                 # A source book can share the `<stem>.abogen.json` sidecar
                 # with its audiobook; surface its finished mark too.
-                src_sidecar, _ = read_book_sidecar_with_status(file_path)
+                src_sidecar, _ = _read_sidecar_cached(
+                    file_path, directory_index=directory_index
+                )
                 if src_sidecar:
                     finished = bool(src_sidecar.get("finished", False))
                     finished_at = (
                         str(src_sidecar["finished_at"]) if src_sidecar.get("finished_at") else None
                     )
             elif is_audio:
-                sidecar, sidecar_warning = read_book_sidecar_with_status(file_path)
+                sidecar, sidecar_warning = _read_sidecar_cached(
+                    file_path, directory_index=directory_index
+                )
                 if sidecar_warning:
                     warnings.append(f"{file_path.name}: {sidecar_warning}")
                 if sidecar:
@@ -512,7 +837,9 @@ def scan_book_folders_detailed(
                     has_cover = bool(cover_path)
 
                 if not has_sidecar or duration is None or not has_cover:
-                    m_title, m_author, m_dur, m_ch_count, m_cover = _read_audio_quick_meta(file_path)
+                    m_title, m_author, m_dur, m_ch_count, m_cover = _read_audio_quick_meta_cached(
+                        file_path, signature
+                    )
                     if not has_sidecar:
                         title = m_title
                         author = m_author
@@ -524,21 +851,29 @@ def scan_book_folders_detailed(
                         has_cover = m_cover
 
                 if not subtitle_path:
-                    sib_sub = _find_sibling_subtitle(file_path)
+                    sib_sub = _find_sibling_subtitle(
+                        file_path, directory_index=directory_index
+                    )
                     if sib_sub:
                         subtitle_path = str(sib_sub)
                 if not epub_path:
-                    sib_epub = _find_sibling_epub(file_path)
+                    sib_epub = _find_sibling_epub(
+                        file_path, directory_index=directory_index
+                    )
                     if sib_epub:
                         epub_path = str(sib_epub)
                 if not cover_path:
-                    sib_cover = _find_sibling_cover(file_path)
+                    sib_cover = _find_sibling_cover(
+                        file_path, directory_index=directory_index
+                    )
                     if sib_cover:
                         cover_path = str(sib_cover)
                         has_cover = True
             elif not is_audio and ext != ".epub":
                 # Other source files (PDF/TXT/...) can carry the same mark.
-                src_sidecar, _ = read_book_sidecar_with_status(file_path)
+                src_sidecar, _ = _read_sidecar_cached(
+                    file_path, directory_index=directory_index
+                )
                 if src_sidecar:
                     finished = bool(src_sidecar.get("finished", False))
                     finished_at = (
@@ -600,12 +935,14 @@ def scan_book_folders(
     *,
     selected_folder: Optional[str] = None,
     kind_filter: Optional[str] = None,
+    refresh: bool = False,
 ) -> List[FolderBookItem]:
     """Scan configured book folders and return discovered books and audiobooks."""
     return scan_book_folders_detailed(
         folders,
         selected_folder=selected_folder,
         kind_filter=kind_filter,
+        refresh=refresh,
     ).books
 
 
@@ -620,6 +957,8 @@ __all__ = [
     "SUPPORTED_BOOK_EXTENSIONS",
     "configured_book_folders",
     "default_scan_folders",
+    "invalidate_library_scan_cache",
+    "parse_subtitle_file_cached",
     "scan_book_folders",
     "scan_book_folders_detailed",
     "summarize_book_folders",

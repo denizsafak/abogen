@@ -42,43 +42,44 @@ from abogen.tts_plugin.manifest import (
 # ──────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def plugins_dir() -> Path:
-    return Path(__file__).parent.parent / "plugins"
+def fixture_plugins_dir() -> Path:
+    """Fixture plugins live under tests/fixtures/plugins, separate from shipped plugins."""
+    return Path(__file__).parent.parent / "fixtures" / "plugins"
 
 
 @pytest.fixture
-def fake_plugin_dir(plugins_dir: Path) -> Path:
-    return plugins_dir / "fake_plugin"
+def fake_plugin_dir(fixture_plugins_dir: Path) -> Path:
+    return fixture_plugins_dir / "fake_plugin"
 
 
 @pytest.fixture
-def missing_manifest_dir(plugins_dir: Path) -> Path:
-    return plugins_dir / "missing_manifest"
+def missing_manifest_dir(fixture_plugins_dir: Path) -> Path:
+    return fixture_plugins_dir / "missing_manifest"
 
 
 @pytest.fixture
-def invalid_api_version_dir(plugins_dir: Path) -> Path:
-    return plugins_dir / "invalid_api_version"
+def invalid_api_version_dir(fixture_plugins_dir: Path) -> Path:
+    return fixture_plugins_dir / "invalid_api_version"
 
 
 @pytest.fixture
-def invalid_capabilities_dir(plugins_dir: Path) -> Path:
-    return plugins_dir / "invalid_capabilities"
+def invalid_capabilities_dir(fixture_plugins_dir: Path) -> Path:
+    return fixture_plugins_dir / "invalid_capabilities"
 
 
 @pytest.fixture
-def missing_create_engine_dir(plugins_dir: Path) -> Path:
-    return plugins_dir / "missing_create_engine"
+def missing_create_engine_dir(fixture_plugins_dir: Path) -> Path:
+    return fixture_plugins_dir / "missing_create_engine"
 
 
 @pytest.fixture
-def import_error_dir(plugins_dir: Path) -> Path:
-    return plugins_dir / "import_error"
+def import_error_dir(fixture_plugins_dir: Path) -> Path:
+    return fixture_plugins_dir / "import_error"
 
 
 @pytest.fixture
-def missing_model_requirements_dir(plugins_dir: Path) -> Path:
-    return plugins_dir / "missing_model_requirements"
+def missing_model_requirements_dir(fixture_plugins_dir: Path) -> Path:
+    return fixture_plugins_dir / "missing_model_requirements"
 
 
 # ──────────────────────────────────────────────────────────────
@@ -362,19 +363,19 @@ class TestInvalidPlugins:
 # ──────────────────────────────────────────────────────────────
 
 class TestDiscoverPlugins:
-    def test_discover_from_valid_dir(self, plugins_dir: Path) -> None:
-        results = discover_plugins([plugins_dir])
+    def test_discover_from_valid_dir(self, fixture_plugins_dir: Path) -> None:
+        results = discover_plugins([fixture_plugins_dir])
         # Should find multiple plugins (valid and invalid)
         assert len(results) > 0
 
-    def test_discover_includes_valid_plugin(self, plugins_dir: Path) -> None:
-        results = discover_plugins([plugins_dir])
+    def test_discover_includes_valid_plugin(self, fixture_plugins_dir: Path) -> None:
+        results = discover_plugins([fixture_plugins_dir])
         valid = [r for r in results if r.success]
         assert len(valid) >= 1
         assert any(r.manifest and r.manifest.id == "fake_plugin" for r in valid)
 
-    def test_discover_includes_invalid_plugins(self, plugins_dir: Path) -> None:
-        results = discover_plugins([plugins_dir])
+    def test_discover_includes_invalid_plugins(self, fixture_plugins_dir: Path) -> None:
+        results = discover_plugins([fixture_plugins_dir])
         invalid = [r for r in results if not r.success]
         assert len(invalid) >= 1
 
@@ -382,8 +383,8 @@ class TestDiscoverPlugins:
         results = discover_plugins([tmp_path / "nonexistent"])
         assert results == []
 
-    def test_discover_multiple_dirs(self, plugins_dir: Path, tmp_path: Path) -> None:
-        results = discover_plugins([plugins_dir, tmp_path / "nonexistent"])
+    def test_discover_multiple_dirs(self, fixture_plugins_dir: Path, tmp_path: Path) -> None:
+        results = discover_plugins([fixture_plugins_dir, tmp_path / "nonexistent"])
         assert len(results) > 0
 
 

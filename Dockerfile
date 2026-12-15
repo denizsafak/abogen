@@ -41,14 +41,18 @@ RUN pip install uv \
        uv pip install --system torch=="$TORCH_VERSION" torchvision=="$TORCH_VERSION" torchaudio=="$TORCH_VERSION" --index-url "$TORCH_INDEX_URL"; \
      else \
        uv pip install --system torch torchvision torchaudio --index-url "$TORCH_INDEX_URL"; \
-     fi \
-  && uv pip install --system . \
-    https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
-  && uv pip install --system "mutagen>=1.47.0"
+     fi
 
+# Copy package sources and built frontend assets before installing the
+# project so the wheel contains abogen/ (including VERSION and static assets)
+# and plugins/.
 COPY abogen ./abogen
 COPY plugins ./plugins
 COPY --from=frontend-build /build/abogen/adapters/http/static /app/abogen/adapters/http/static
+
+RUN uv pip install --system . \
+    https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
+  && uv pip install --system "mutagen>=1.47.0"
 
 # Install onnxruntime-gpu for CUDA acceleration (supertonic uses ONNX Runtime)
 # Set USE_GPU=false to skip this for CPU-only deployments
@@ -64,7 +68,7 @@ EXPOSE 8808
 VOLUME ["/data"]
 
 ENV ABOGEN_UPLOAD_ROOT=/data/uploads \
-  ABOGEN_OUTPUT_ROOT=/data/outputs \
+  ABOGEN_OUTPUT_DIR=/data/outputs \
   ABOGEN_TEMP_DIR=/data/cache \
   ABOGEN_VOICE_CACHE_DIR=/data/voice-cache \
   HF_HOME=/data/huggingface \

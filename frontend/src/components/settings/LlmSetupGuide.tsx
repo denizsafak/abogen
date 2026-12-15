@@ -1,7 +1,7 @@
-import { Button, Textarea, cn } from "../ui";
+import { Loader2, Sparkles } from "lucide-react";
+import { Button, CopyButton, Textarea, ToggleChip } from "../ui";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-import { Loader2, Sparkles } from "lucide-react";
 
 /**
  * Guided setup for the optional LLM cleanup feature.
@@ -16,6 +16,7 @@ export interface LlmSetupGuideProps {
   baseUrl: string;
   status?: { state: string; label: string; message: string } | null;
   fetching: boolean;
+  testing: boolean;
   onFetch: () => void;
   sample: string;
   onSampleChange: (value: string) => void;
@@ -57,10 +58,14 @@ const LLM_PRESETS: { label: string; url: string; local: boolean; note: string }[
   },
 ];
 
+const GENERIC_PRESET_NOTE =
+  "Local presets keep book text on this computer. Hosted presets send book text to the provider and may charge per token.";
+
 export function LlmSetupGuide({
   baseUrl,
   status,
   fetching,
+  testing,
   onFetch,
   sample,
   onSampleChange,
@@ -76,6 +81,8 @@ export function LlmSetupGuide({
     success(`${label} endpoint filled in. Add a model, then fetch the model list.`);
   };
 
+  const activePreset = LLM_PRESETS.find((preset) => preset.url === baseUrl);
+
   return (
     <div className="space-y-3 border-t border-[var(--c-border)] pt-4">
       <div>
@@ -88,24 +95,28 @@ export function LlmSetupGuide({
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-1.5">
-        {LLM_PRESETS.map((preset) => (
-          <button
-            key={preset.label}
-            type="button"
-            title={preset.note}
-            onClick={() => void choosePreset(preset.label, preset.url)}
-            className={cn(
-              "cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ds-focus",
-              baseUrl === preset.url
-                ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
-            )}
-          >
-            {preset.label}
-            {preset.local ? " (local)" : ""}
-          </button>
-        ))}
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap gap-1.5">
+          {LLM_PRESETS.map((preset) => (
+            <ToggleChip
+              key={preset.label}
+              active={baseUrl === preset.url}
+              title={preset.note}
+              ariaLabel={`${preset.label}${preset.local ? " local" : " hosted"} endpoint`}
+              className="min-h-11 sm:min-h-0"
+              onClick={() => void choosePreset(preset.label, preset.url)}
+            >
+              {preset.label}
+              {preset.local ? " (local)" : ""}
+            </ToggleChip>
+          ))}
+        </div>
+        <p
+          className="text-[11px] leading-relaxed text-[var(--c-ink-2)]"
+          aria-live="polite"
+        >
+          {activePreset ? activePreset.note : GENERIC_PRESET_NOTE}
+        </p>
       </div>
 
       <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-3.5 py-2.5 text-xs" role="status">
@@ -122,7 +133,11 @@ export function LlmSetupGuide({
           disabled={!baseUrl || fetching}
           onClick={onFetch}
         >
-          <Sparkles className="h-3.5 w-3.5" />
+          {fetching ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5" />
+          )}
           {fetching ? "Fetching..." : "Fetch available models"}
         </Button>
         {!baseUrl && (
@@ -147,14 +162,37 @@ export function LlmSetupGuide({
         />
       </div>
 
-      <Button size="sm" disabled={testDisabled} onClick={onTest}>
-        {fetching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-        Test AI cleanup
+      <Button
+        size="sm"
+        disabled={testDisabled || testing}
+        aria-busy={testing || undefined}
+        onClick={onTest}
+      >
+        {testing ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+        ) : null}
+        {testing ? "Testing..." : "Test AI cleanup"}
       </Button>
 
       {output !== null && (
-        <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs">
-          {output}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[var(--c-ink)]">
+              Cleaned output
+            </span>
+            <CopyButton
+              text={output}
+              label="Copy cleaned AI output"
+              title="Copy cleaned output"
+            />
+          </div>
+          <div
+            role="status"
+            aria-label="Cleaned AI output"
+            className="whitespace-pre-wrap rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs text-[var(--c-ink)]"
+          >
+            {output}
+          </div>
         </div>
       )}
     </div>

@@ -80,105 +80,129 @@ def execute_subtitle_conversion(
     output_layout = resolve_output_layout(request)
     merged_path = resolve_merged_path(output_layout, request)
     merged_path.parent.mkdir(parents=True, exist_ok=True)
+    merged_existed = merged_path.exists()
+    created_subtitle_paths: list[Path] = []
+    subtitle_writer = None
 
-    resolved_voice = voice_resolver.resolve(request.voice or "M1")
-    backend = pipeline_provider.get(
-        resolved_voice.provider,
-        request.language,
-        request.use_gpu,
-    )
-    effective_speed = resolved_voice.speed or request.speed
+    try:
+        resolved_voice = voice_resolver.resolve(request.voice or "M1")
+        backend = pipeline_provider.get(
+            resolved_voice.provider,
+            request.language,
+            request.use_gpu,
+        )
+        effective_speed = resolved_voice.speed or request.speed
 
-    def _is_cancelled() -> bool:
-        try:
-            events.check_cancelled()
-            return False
-        except ConversionCancelled:
-            return True
+        def _is_cancelled() -> bool:
+            try:
+                events.check_cancelled()
+                return False
+            except ConversionCancelled:
+                return True
 
-    def _on_progress(pct: int, etr: str) -> None:
-        events.progress(pct, etr)
+        def _on_progress(pct: int, etr: str) -> None:
+            events.progress(pct, etr)
+            check_conversion_control(events)
+
+        logging.info(
+            "[subtitle-executor] Starting: entries=%d gaps=%s speed_method=%s timestamp_text=%s",
+            len(subtitles),
+            sub_input.use_silent_gaps,
+            sub_input.subtitle_speed_method,
+            sub_input.is_timestamp_text,
+        )
+
+        audio_buffer = process_subtitle_entries(
+            subtitles,
+            backend=backend,
+            voice=resolved_voice.voice,
+            speed=effective_speed,
+            cancel_check=_is_cancelled,
+            log_callback=lambda msg: events.log(msg),
+            progress_callback=_on_progress,
+            replace_newlines=request.replace_single_newlines,
+            use_gaps=sub_input.use_silent_gaps,
+            is_timestamp_text=sub_input.is_timestamp_text,
+            subtitle_speed_method=sub_input.subtitle_speed_method,
+        )
+
         check_conversion_control(events)
 
-    logging.info(
-        "[subtitle-executor] Starting: entries=%d gaps=%s speed_method=%s timestamp_text=%s",
-        len(subtitles),
-        sub_input.use_silent_gaps,
-        sub_input.subtitle_speed_method,
-        sub_input.is_timestamp_text,
-    )
+        metadata = dict(request.metadata_tags) if request.metadata_tags else None
+        events.log("Finalizing audio...")
+        with open_audio_sink(
+            merged_path,
+            request.output_format,
+            metadata=metadata,
+            cancel_check=events.check_cancelled,
+        ) as audio_sink:
+            audio_sink.write(to_float32(audio_buffer))
 
-    audio_buffer = process_subtitle_entries(
-        subtitles,
-        backend=backend,
-        voice=resolved_voice.voice,
-        speed=effective_speed,
-        cancel_check=_is_cancelled,
-        log_callback=lambda msg: events.log(msg),
-        progress_callback=_on_progress,
-        replace_newlines=request.replace_single_newlines,
-        use_gaps=sub_input.use_silent_gaps,
-        is_timestamp_text=sub_input.is_timestamp_text,
-        subtitle_speed_method=sub_input.subtitle_speed_method,
-    )
-
-    check_conversion_control(events)
-
-    metadata = dict(request.metadata_tags) if request.metadata_tags else None
-    events.log("Finalizing audio...")
-    with open_audio_sink(
-        merged_path,
-        request.output_format,
-        metadata=metadata,
-        cancel_check=events.check_cancelled,
-    ) as audio_sink:
-        audio_sink.write(to_float32(audio_buffer))
-
-    result = ConversionResult(
-        audio_path=merged_path,
-        metadata=dict(request.metadata_tags),
-        total_chapters=1,
-        total_segments=len(subtitles),
-        total_characters=sum(len(text) for _, _, text in subtitles),
-    )
-
-    effective_sub_mode = (
-        request.subtitle.mode
-        if request.subtitle.mode != SubtitleMode.DISABLED
-        else SubtitleMode.SENTENCE
-    )
-    sub_config = SubtitleConfig(
-        mode=effective_sub_mode,
-        format=request.subtitle.format,
-        max_words=request.subtitle.max_words,
-    )
-    subtitle_writer = make_subtitle_writer(merged_path, sub_config)
-    if subtitle_writer is not None:
-        total_duration = len(audio_buffer) / float(SAMPLE_RATE)
-        fmt_str = (
-            sub_config.format.value
-            if hasattr(sub_config.format, "value")
-            else str(sub_config.format)
+        result = ConversionResult(
+            audio_path=merged_path,
+            metadata=dict(request.metadata_tags),
+            total_chapters=1,
+            total_segments=len(subtitles),
+            total_characters=sum(len(text) for _, _, text in subtitles),
+            project_root=output_layout.project_root,
         )
-        is_ass = "ass" in fmt_str.lower()
 
-        with subtitle_writer:
-            for idx, (start_time, end_time, text) in enumerate(subtitles):
-                processed_text = (
-                    text.replace("\n", " ") if request.replace_single_newlines else text
-                )
-                display_text = (
-                    processed_text if is_ass else processed_text.replace("\n", "\\N")
-                )
-                resolved_end = end_time
-                if resolved_end is None:
-                    if idx + 1 < len(subtitles):
-                        resolved_end = max(start_time + 0.1, subtitles[idx + 1][0])
-                    else:
-                        resolved_end = max(start_time + 0.1, total_duration)
-                subtitle_writer.write_entry(start_time, resolved_end, display_text)
+        effective_sub_mode = (
+            request.subtitle.mode
+            if request.subtitle.mode != SubtitleMode.DISABLED
+            else SubtitleMode.SENTENCE
+        )
+        sub_config = SubtitleConfig(
+            mode=effective_sub_mode,
+            format=request.subtitle.format,
+            max_words=request.subtitle.max_words,
+        )
+        subtitle_writer = make_subtitle_writer(merged_path, sub_config)
+        if subtitle_writer is not None:
+            if not subtitle_writer.path.exists():
+                created_subtitle_paths.append(subtitle_writer.path)
+            total_duration = len(audio_buffer) / float(SAMPLE_RATE)
+            fmt_str = (
+                sub_config.format.value
+                if hasattr(sub_config.format, "value")
+                else str(sub_config.format)
+            )
+            is_ass = "ass" in fmt_str.lower()
 
-        result.subtitle_paths.append(subtitle_writer.path)
+            with subtitle_writer:
+                for idx, (start_time, end_time, text) in enumerate(subtitles):
+                    processed_text = (
+                        text.replace("\n", " ") if request.replace_single_newlines else text
+                    )
+                    display_text = (
+                        processed_text if is_ass else processed_text.replace("\n", "\\N")
+                    )
+                    resolved_end = end_time
+                    if resolved_end is None:
+                        if idx + 1 < len(subtitles):
+                            resolved_end = max(start_time + 0.1, subtitles[idx + 1][0])
+                        else:
+                            resolved_end = max(start_time + 0.1, total_duration)
+                    subtitle_writer.write_entry(start_time, resolved_end, display_text)
 
-    events.progress(100, "00:00:00")
-    return result
+            result.subtitle_paths.append(subtitle_writer.path)
+
+        events.progress(100, "00:00:00")
+        return result
+    except BaseException:
+        if subtitle_writer is not None:
+            try:
+                subtitle_writer.close()
+            except Exception:
+                pass
+        for path in created_subtitle_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if not merged_existed:
+            try:
+                merged_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise

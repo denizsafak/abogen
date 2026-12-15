@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeft,
   BookOpen,
+  ChevronRight,
   Download,
   FileText,
   FolderOpen,
@@ -13,15 +15,38 @@ import {
 } from "lucide-react";
 import { api, type ChapterEntry, type DraftDTO } from "../api/client";
 import { FileBrowserModal } from "../components/FileBrowserModal";
+import { useModelSetup } from "../components/models/ModelSetupProvider";
 import {
   BookSettingsPanel,
   type StudioOptionsState,
 } from "../components/studio/BookSettingsPanel";
 import { ChapterEditorModal } from "../components/studio/ChapterEditorModal";
 import { StagedBookCard } from "../components/studio/StagedBookCard";
-import { Badge, Button, Input, Modal, ModalFooter, Select, Switch, Textarea, UnderlineTabs, cn } from "../components/ui";
+import {
+  Alert,
+  Badge,
+  Button,
+  ButtonLink,
+  EmptyState,
+  Input,
+  LoadingState,
+  Modal,
+  ModalFooter,
+  Select,
+  Switch,
+  Textarea,
+  UnderlineTabs,
+  cn,
+} from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { STRINGS } from "../i18n/strings";
+import { prefersReducedMotion } from "../lib/motion";
+import {
+  invalidateActivity,
+  invalidateLibrary,
+  invalidateProviders,
+} from "../lib/queryInvalidation";
+import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useSettings } from "../lib/settings";
 import { clearStudioDraft, getStudioSession, updateStudioSession } from "../lib/studioSession";
 import { useToast } from "../lib/toast";
@@ -29,11 +54,18 @@ import { useToast } from "../lib/toast";
 type IntakeTab = "upload" | "calibre" | "paste";
 
 interface OpdsEntry {
+  id?: string;
   title?: string;
   authors?: string[];
   summary?: string;
   acquisition_links?: { href: string; type?: string; title?: string }[];
   links?: { href: string; rel?: string; title?: string }[];
+}
+
+interface CalibreLocation {
+  href?: string;
+  query: string;
+  title: string;
 }
 
 const DEFAULT_STUDIO_OPTIONS: StudioOptionsState = {
@@ -190,6 +222,7 @@ export function NewAudiobookPage() {
   const { draftId } = useParams<{ draftId?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { openEngineSetup } = useModelSetup();
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -198,6 +231,7 @@ export function NewAudiobookPage() {
   const initialTabParam =
     searchParams.get("source") === "calibre" ? "calibre" : savedSession.intakeTab;
   const [intakeTab, setIntakeTab] = useState<IntakeTab>(initialTabParam);
+  useScrollMemoryKey(`new-book:${intakeTab}`);
   const [dragOver, setDragOver] = useState(false);
   const [stagedDraft, setStagedDraft] = useState<DraftDTO | null>(savedSession.stagedDraft);
   const [stagingBusy, setStagingBusy] = useState(false);
@@ -216,6 +250,7 @@ export function NewAudiobookPage() {
   const [calibreQuery, setCalibreQuery] = useState(savedSession.calibreQuery);
   const [calibreQueryDraft, setCalibreQueryDraft] = useState(savedSession.calibreQuery);
   const [calibreHref, setCalibreHref] = useState<string | undefined>(savedSession.calibreHref);
+  const [calibreHistory, setCalibreHistory] = useState<CalibreLocation[]>([]);
   const [importingCalibreHref, setImportingCalibreHref] = useState<string | null>(null);
 
   // Speakers / Pronunciations modal state for staged draft
@@ -223,6 +258,7 @@ export function NewAudiobookPage() {
   const [speakers, setSpeakers] = useState<Record<string, Record<string, unknown>>>({});
   const [manualOverridesText, setManualOverridesText] = useState("");
   const [analyzingBusy, setAnalyzingBusy] = useState<string | null>(null);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
 
   const { values: settingValues, setValue: setSetting, setValues: setSettings, schemaByKey } =
     useSettings();
@@ -267,6 +303,57 @@ export function NewAudiobookPage() {
     // loads instead of flashing back to the loading placeholder.
     placeholderData: keepPreviousData,
   });
+
+  const calibreFeed = (calibreData?.feed ?? {}) as {
+    title?: string;
+    entries?: OpdsEntry[];
+  };
+  const calibreEntries = calibreFeed.entries ?? [];
+  const calibreAtRoot = !calibreHref && !calibreQuery.trim();
+  const calibreCurrentLabel = calibreQuery.trim()
+    ? `Search: "${calibreQuery.trim()}"`
+    : calibreHref
+      ? calibreFeed.title || "Catalog results"
+      : "Calibre Library";
+
+  const handleCalibreSearch = () => {
+    setCalibreHistory([]);
+    setCalibreHref(undefined);
+    setCalibreQuery(calibreQueryDraft.trim());
+  };
+
+  const openCalibreHref = (href: string) => {
+    setCalibreHistory((previous) => [
+      ...previous,
+      {
+        href: calibreHref,
+        query: calibreQuery,
+        title: calibreFeed.title || "Calibre Library",
+      },
+    ]);
+    setCalibreHref(href);
+    setCalibreQuery("");
+    setCalibreQueryDraft("");
+  };
+
+  const goCalibreRoot = () => {
+    setCalibreHistory([]);
+    setCalibreHref(undefined);
+    setCalibreQuery("");
+    setCalibreQueryDraft("");
+  };
+
+  const goCalibreBack = () => {
+    if (calibreHistory.length === 0) {
+      goCalibreRoot();
+      return;
+    }
+    const previous = calibreHistory[calibreHistory.length - 1];
+    setCalibreHistory((history) => history.slice(0, -1));
+    setCalibreHref(previous.href);
+    setCalibreQuery(previous.query);
+    setCalibreQueryDraft(previous.query);
+  };
 
   // Per-book options are seeded from the global settings (the shared
   // store) but then diverge intentionally: changing a field here only
@@ -419,7 +506,11 @@ export function NewAudiobookPage() {
   };
 
   const resetOption = <K extends keyof StudioOptionsState>(key: K) => {
-    setOptions((prev) => ({ ...prev, [key]: defaultOptions[key] }));
+    const nextValue = defaultOptions[key];
+    setOptions((prev) => ({ ...prev, [key]: nextValue }));
+    if (GLOBAL_OPTION_KEYS.has(key)) {
+      void setSetting(key, nextValue, { notify: false });
+    }
   };
 
   const stageDraftAndOpenChapters = (draft: DraftDTO) => {
@@ -433,6 +524,7 @@ export function NewAudiobookPage() {
   };
 
   const handleStageFile = async (file: File) => {
+    if (stagingBusy) return;
     setStagingBusy(true);
     try {
       const draft = await api.uploadDraft(file);
@@ -445,6 +537,7 @@ export function NewAudiobookPage() {
   };
 
   const handleStagePath = async (path: string) => {
+    if (stagingBusy) return;
     setStagingBusy(true);
     try {
       const draft = await api.createPathDraft(path, options as unknown as Record<string, unknown>);
@@ -461,7 +554,7 @@ export function NewAudiobookPage() {
   };
 
   const handleStagePastedText = async () => {
-    if (!pasteText.trim()) return;
+    if (!pasteText.trim() || stagingBusy || submitting !== null) return;
     setStagingBusy(true);
     try {
       const draft = await api.createTextDraft(
@@ -492,7 +585,7 @@ export function NewAudiobookPage() {
   });
 
   const handleListenOnly = async () => {
-    if (!stagedDraft) return;
+    if (!stagedDraft || submitting !== null) return;
     setSubmitting("listen");
     try {
       const enabled = stagedDraft.chapters.filter((c) => c.enabled);
@@ -534,7 +627,7 @@ export function NewAudiobookPage() {
   };
 
   const handleCommit = async (mode: "live" | "queue") => {
-    if (!stagedDraft) return;
+    if (!stagedDraft || submitting !== null) return;
     setSubmitting(mode);
     try {
       const manualList = manualOverridesText
@@ -555,7 +648,8 @@ export function NewAudiobookPage() {
       });
 
       const job = await api.commitDraft(stagedDraft.id, buildOverridesPayload());
-      await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      await invalidateActivity(queryClient);
+      await invalidateLibrary(queryClient);
       clearStudioDraft();
       setStagedDraft(null);
       setPasteText("");
@@ -594,14 +688,29 @@ export function NewAudiobookPage() {
       : [...favoriteVoices, voiceKey];
     // Silent store write: the star toggle itself is the feedback.
     await setSetting("favorite_voices", next, { notify: false });
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await invalidateProviders(queryClient);
   };
 
-  const calibreFeed = (calibreData?.feed ?? {}) as {
-    title?: string;
-    entries?: OpdsEntry[];
+  const detectSpeakers = async () => {
+    if (!stagedDraft || analyzingBusy !== null) return;
+    setAnalyzingBusy("speakers");
+    setDetailsError(null);
+    try {
+      const updated = await api.analyzeDraftSpeakers(stagedDraft.id);
+      const detected = (updated.speaker_analysis?.speakers ?? {}) as Record<
+        string,
+        Record<string, unknown>
+      >;
+      setSpeakers((prev) => ({ ...detected, ...prev }));
+      if (updated.speaker_analysis?.suggest_multi) setSpeakerMode("multi");
+    } catch (err) {
+      setDetailsError(
+        err instanceof Error ? err.message : "Could not detect speakers.",
+      );
+    } finally {
+      setAnalyzingBusy(null);
+    }
   };
-  const calibreEntries = calibreFeed.entries ?? [];
 
   const settingsPanelNode = (
     <BookSettingsPanel
@@ -638,7 +747,7 @@ export function NewAudiobookPage() {
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => navigate("/models")}
+            onClick={() => openEngineSetup("kokoro")}
           >
             Choose an engine
           </Button>
@@ -659,9 +768,14 @@ export function NewAudiobookPage() {
               onAddToQueue={() => void handleCommit("queue")}
               onOpenChapters={() => setChapterModalOpen(true)}
               onOpenVoicePicker={() => setVoicePickerOpen(true)}
-              onOpenSpeakersAndDetails={() => setDetailsOpen(true)}
+              onOpenSpeakersAndDetails={() => {
+                setDetailsError(null);
+                setDetailsOpen(true);
+              }}
               onOpenSettingsDrawer={() => {
-                document.getElementById("book-settings-section")?.scrollIntoView({ behavior: "smooth" });
+                document.getElementById("book-settings-section")?.scrollIntoView({
+                  behavior: prefersReducedMotion() ? "auto" : "smooth",
+                });
               }}
               onRemove={() => void handleRemoveStaged()}
               onDraftUpdated={setStagedDraft}
@@ -682,19 +796,9 @@ export function NewAudiobookPage() {
 
               {intakeTab === "upload" && (
                 <div
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Choose or drop a book file"
-                  onClick={() => {
-                    if (!stagingBusy) void handlePickFile();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if ((e.key === "Enter" || e.key === " ") && !stagingBusy) {
-                      e.preventDefault();
-                      void handlePickFile();
-                    }
-                  }}
+                  role="group"
+                  aria-labelledby="studio-upload-heading"
+                  aria-busy={stagingBusy || undefined}
                   onDragOver={(e) => {
                     e.preventDefault();
                     if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
@@ -708,11 +812,12 @@ export function NewAudiobookPage() {
                   onDrop={(e) => {
                     e.preventDefault();
                     setDragOver(false);
+                    if (stagingBusy) return;
                     const file = e.dataTransfer.files?.[0];
                     if (file) void handleStageFile(file);
                   }}
                   className={cn(
-                    "abogen-shimmer-layer group flex flex-col items-center justify-center rounded-lg border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] cursor-pointer ds-focus motion-reduce:transition-none",
+                    "abogen-shimmer-layer group flex flex-col items-center justify-center rounded-lg border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] motion-reduce:transition-none",
                     dragOver
                       ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/40"
                       : "border-[var(--c-border-strong)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-hover)]"
@@ -724,7 +829,7 @@ export function NewAudiobookPage() {
                     type="file"
                     accept=".epub,.pdf,.txt,.md,.markdown,.srt,.ass,.vtt"
                     className="hidden"
-                    onClick={(e) => e.stopPropagation()}
+                    disabled={stagingBusy}
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) void handleStageFile(file);
@@ -738,41 +843,39 @@ export function NewAudiobookPage() {
                     )}
                   >
                     {stagingBusy ? (
-                      <Sparkles className="h-5 w-5 animate-spin motion-reduce:animate-none" />
+                      <Sparkles className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     ) : (
-                      <Upload className="h-5 w-5" />
+                      <Upload className="h-5 w-5" aria-hidden="true" />
                     )}
                   </div>
-                  <h2 className="text-[15px] font-semibold text-[var(--c-ink)]">
+                  <h2
+                    id="studio-upload-heading"
+                    className="text-[15px] font-semibold text-[var(--c-ink)]"
+                  >
                     {stagingBusy ? "Analyzing chapters and text..." : STRINGS.studio.dropTitle}
                   </h2>
                   <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-[var(--c-ink-2)]">
-                    {STRINGS.studio.dropSubtitle}
+                    Drop a file here, or choose a file from your computer. Chapters
+                    open for review before anything starts.
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                     <Button
                       variant="accent"
                       disabled={stagingBusy}
-                      onKeyDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handlePickFile();
-                      }}
+                      className="min-h-11 sm:min-h-0"
+                      onClick={() => void handlePickFile()}
                     >
-                      <FileText className="h-4 w-4" />
-                      {STRINGS.studio.chooseFile}
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                      {stagingBusy ? "Analyzing..." : STRINGS.studio.chooseFile}
                     </Button>
                     {(caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0) && (
                       <Button
                         variant="secondary"
                         disabled={stagingBusy}
-                        onKeyDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setFileBrowserOpen(true);
-                        }}
+                        className="min-h-11 sm:min-h-0"
+                        onClick={() => setFileBrowserOpen(true)}
                       >
-                        <FolderOpen className="h-4 w-4" />
+                        <FolderOpen className="h-4 w-4" aria-hidden="true" />
                         {STRINGS.studio.browseFolders}
                       </Button>
                     )}
@@ -781,74 +884,147 @@ export function NewAudiobookPage() {
               )}
 
               {intakeTab === "calibre" && (
-                <div className="space-y-4">
+                <div className="space-y-4" aria-busy={calibreLoading || undefined}>
                   <form
-                    className="flex gap-2"
+                    className="flex flex-wrap gap-2"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      setCalibreHref(undefined);
-                      setCalibreQuery(calibreQueryDraft);
+                      handleCalibreSearch();
                     }}
                   >
                     <Input
                       value={calibreQueryDraft}
                       onChange={(e) => setCalibreQueryDraft(e.target.value)}
                       placeholder="Search Calibre books or authors..."
-                      className="flex-1"
+                      aria-label="Search Calibre books or authors"
+                      className="min-w-40 flex-1"
                     />
-                    <Button type="submit" variant="primary" size="sm">
-                      <Search className="h-3.5 w-3.5" />
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={!calibreConfigured}
+                      className="min-h-11 sm:min-h-0"
+                    >
+                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
                       Search
                     </Button>
                   </form>
 
+                  {calibreConfigured && !calibreAtRoot && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 sm:min-h-0"
+                        onClick={goCalibreBack}
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        Back
+                      </Button>
+                      <nav aria-label="Calibre feed path" className="min-w-0">
+                        <ol className="flex flex-wrap items-center gap-1 text-xs text-[var(--c-ink-3)]">
+                          <li>
+                            <button
+                              type="button"
+                              onClick={goCalibreRoot}
+                              className="min-h-11 cursor-pointer rounded-md px-1.5 hover:text-[var(--c-ink)] ds-focus sm:min-h-0"
+                            >
+                              Calibre Library
+                            </button>
+                          </li>
+                          <li className="flex min-w-0 items-center gap-1">
+                            <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span
+                              aria-current="page"
+                              className="max-w-64 truncate font-medium text-[var(--c-ink)]"
+                            >
+                              {calibreCurrentLabel}
+                            </span>
+                          </li>
+                        </ol>
+                      </nav>
+                    </div>
+                  )}
+
                   {!calibreConfigured ? (
                     // No request is fired in this state (the query stays
                     // disabled), so an unconfigured install never logs 400s.
-                    <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-8 text-center space-y-3">
-                      <BookOpen className="mx-auto h-6 w-6 text-[var(--c-ink-3)]" />
-                      <div className="text-sm font-medium">Calibre OPDS not connected</div>
-                      <p className="text-xs text-[var(--c-ink-2)]">
-                        Configure your Calibre OPDS server URL in Settings under Book Folders.
-                      </p>
-                      <Link to="/settings?section=folders">
-                        <Button size="sm" variant="secondary">
+                    <EmptyState
+                      icon={<BookOpen className="h-5 w-5" />}
+                      title="Calibre OPDS not connected"
+                      description="Configure your Calibre OPDS server URL in Settings."
+                      action={
+                        <ButtonLink to="/settings/folders" size="sm" variant="secondary">
                           Open Settings
-                        </Button>
-                      </Link>
-                    </div>
+                        </ButtonLink>
+                      }
+                    />
                   ) : calibreError ? (
-                    <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/45 p-8 text-center space-y-3">
-                      <BookOpen className="mx-auto h-6 w-6 text-[var(--c-ink-3)]" />
-                      <div className="text-sm font-medium">Calibre catalog could not be loaded</div>
-                      <p className="text-xs text-[var(--c-ink-2)]">
-                        {calibreError instanceof Error
-                          ? calibreError.message
-                          : "Check the OPDS URL and credentials in Settings, then try again."}
-                      </p>
-                      <div className="flex items-center justify-center gap-2">
-                        <Button size="sm" variant="secondary" onClick={() => void refetchCalibre()}>
-                          Try again
-                        </Button>
-                        <Link to="/settings?section=folders">
-                          <Button size="sm" variant="ghost">
-                            Open Settings
+                    <Alert
+                      tone="danger"
+                      title="Calibre catalog could not be loaded"
+                      action={
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => void refetchCalibre()}
+                          >
+                            Try again
                           </Button>
-                        </Link>
-                      </div>
-                    </div>
+                          <ButtonLink to="/settings/folders" size="sm" variant="ghost">
+                            Open Settings
+                          </ButtonLink>
+                        </div>
+                      }
+                    >
+                      {calibreError instanceof Error
+                        ? calibreError.message
+                        : "Check the OPDS URL and credentials in Settings, then try again."}
+                    </Alert>
                   ) : calibreLoading && !calibreData ? (
-                    <div className="py-10 text-center text-xs text-[var(--c-ink-2)]">
-                      Loading Calibre catalog...
-                    </div>
+                    <LoadingState label="Loading Calibre catalog..." />
+                  ) : calibreEntries.length === 0 ? (
+                    <EmptyState
+                      icon={<BookOpen className="h-5 w-5" />}
+                      title="No Calibre books found"
+                      description={
+                        calibreQuery.trim()
+                          ? `No books matched "${calibreQuery.trim()}". Try another search or go back to the catalog.`
+                          : "This catalog did not return any books to stage."
+                      }
+                      action={
+                        !calibreAtRoot ? (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={goCalibreBack}
+                          >
+                            Go back
+                          </Button>
+                        ) : undefined
+                      }
+                    />
                   ) : (
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div
+                      className={cn(
+                        "grid grid-cols-1 gap-2.5 sm:grid-cols-2",
+                        calibreLoading && "opacity-60",
+                      )}
+                    >
                       {calibreEntries.map((entry, idx) => {
                         const dl = entry.acquisition_links?.[0];
-                        const navLink = entry.links?.find((l) => l.href);
+                        const navLink = entry.links?.find(
+                          (link) =>
+                            link.href &&
+                            !String(link.rel ?? "")
+                              .toLowerCase()
+                              .includes("acquisition"),
+                        );
                         return (
                           <div
-                            key={idx}
+                            key={entry.id ?? idx}
                             className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/40 p-3.5"
                           >
                             <div>
@@ -866,7 +1042,11 @@ export function NewAudiobookPage() {
                             </div>
                             <div className="flex justify-end gap-2">
                               {navLink && !dl && (
-                                <Button size="sm" onClick={() => setCalibreHref(navLink.href)}>
+                                <Button
+                                  size="sm"
+                                  className="min-h-11 sm:min-h-0"
+                                  onClick={() => openCalibreHref(navLink.href)}
+                                >
                                   Open
                                 </Button>
                               )}
@@ -875,7 +1055,10 @@ export function NewAudiobookPage() {
                                   size="sm"
                                   variant="primary"
                                   disabled={importingCalibreHref !== null}
+                                  aria-busy={importingCalibreHref === dl.href || undefined}
+                                  className="min-h-11 sm:min-h-0"
                                   onClick={async () => {
+                                    if (importingCalibreHref !== null) return;
                                     setImportingCalibreHref(dl.href);
                                     try {
                                       const draft = await api.importCalibreBook(dl.href, {
@@ -892,7 +1075,7 @@ export function NewAudiobookPage() {
                                     }
                                   }}
                                 >
-                                  <Download className="h-3.5 w-3.5" />
+                                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
                                   {importingCalibreHref === dl.href ? "Importing..." : "Stage Book"}
                                 </Button>
                               )}
@@ -912,24 +1095,29 @@ export function NewAudiobookPage() {
                       value={pasteTitle}
                       onChange={(e) => setPasteTitle(e.target.value)}
                       placeholder={STRINGS.studio.pasteTitlePlaceholder}
+                      aria-label="Book or article title"
                       className="max-w-xs"
                     />
                     <div className="flex gap-1.5">
                       <Button
                         size="sm"
                         variant="ghost"
+                        disabled={stagingBusy || submitting !== null}
+                        className="min-h-11 sm:min-h-0"
                         onClick={() =>
                           setPasteText((prev) =>
                             prev ? `${prev.trimEnd()}\n<<VOICE:${options.voice}>>\n` : `<<VOICE:${options.voice}>>\n`
                           )
                         }
                       >
-                        <Plus className="h-3.5 w-3.5" />
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         Voice Tag
                       </Button>
                       <Button
                         size="sm"
                         variant="ghost"
+                        disabled={stagingBusy || submitting !== null}
+                        className="min-h-11 sm:min-h-0"
                         onClick={() =>
                           setPasteText((prev) =>
                             prev
@@ -938,7 +1126,7 @@ export function NewAudiobookPage() {
                           )
                         }
                       >
-                        <Plus className="h-3.5 w-3.5" />
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         Chapter Break
                       </Button>
                     </div>
@@ -948,12 +1136,16 @@ export function NewAudiobookPage() {
                     value={pasteText}
                     onChange={(e) => setPasteText(e.target.value)}
                     placeholder={STRINGS.studio.pasteTextPlaceholder}
+                    aria-label="Book text"
                   />
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <Button
                       variant="secondary"
                       disabled={stagingBusy || submitting !== null || !pasteText.trim()}
+                      aria-busy={submitting === "listen" || undefined}
+                      className="min-h-11 sm:min-h-0"
                       onClick={async () => {
+                        if (submitting !== null || stagingBusy || !pasteText.trim()) return;
                         setSubmitting("listen");
                         try {
                           const session = await api.createListenOnlySession({
@@ -981,7 +1173,9 @@ export function NewAudiobookPage() {
                     </Button>
                     <Button
                       variant="accent"
-                      disabled={stagingBusy || !pasteText.trim()}
+                      disabled={stagingBusy || submitting !== null || !pasteText.trim()}
+                      aria-busy={stagingBusy || undefined}
+                      className="min-h-11 sm:min-h-0"
                       onClick={() => void handleStagePastedText()}
                     >
                       {stagingBusy ? "Staging..." : STRINGS.studio.stageText}
@@ -1061,43 +1255,50 @@ export function NewAudiobookPage() {
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-3">
-                <span className="text-sm font-medium">Multi-Speaker Dialogue Mode</span>
+                <span className="text-sm font-medium text-[var(--c-ink)]">
+                  Multi-Speaker Dialogue Mode
+                </span>
                 <Switch
                   checked={speakerMode === "multi"}
                   onChange={(v) => setSpeakerMode(v ? "multi" : "single")}
+                  label="Multi-speaker dialogue mode"
                 />
               </div>
               <Button
                 size="sm"
                 variant="secondary"
                 disabled={analyzingBusy !== null}
-                onClick={async () => {
-                  setAnalyzingBusy("speakers");
-                  try {
-                    const updated = await api.analyzeDraftSpeakers(stagedDraft.id);
-                    const detected = (updated.speaker_analysis?.speakers ?? {}) as Record<
-                      string,
-                      Record<string, unknown>
-                    >;
-                    setSpeakers((prev) => ({ ...detected, ...prev }));
-                    if (updated.speaker_analysis?.suggest_multi) setSpeakerMode("multi");
-                  } finally {
-                    setAnalyzingBusy(null);
-                  }
-                }}
+                aria-busy={analyzingBusy === "speakers" || undefined}
+                className="min-h-11 sm:min-h-0"
+                onClick={() => void detectSpeakers()}
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles
+                  className={cn(
+                    "h-3.5 w-3.5",
+                    analyzingBusy === "speakers" &&
+                      "animate-spin motion-reduce:animate-none",
+                  )}
+                  aria-hidden="true"
+                />
                 {analyzingBusy === "speakers" ? "Detecting..." : "Detect Speakers"}
               </Button>
             </div>
 
+            {detailsError && (
+              <Alert tone="danger" title="Could not detect speakers">
+                {detailsError}
+              </Alert>
+            )}
+
             {Object.keys(speakers).length > 0 && (
               <div className="overflow-hidden divide-y divide-[var(--c-border)] rounded-md border border-[var(--c-border)]">
                 {Object.entries(speakers).map(([sid, info]) => (
-                  <div key={sid} className="flex items-center justify-between gap-3 p-2.5 text-xs">
+                  <div key={sid} className="flex flex-wrap items-center justify-between gap-3 p-2.5 text-xs">
                     <div>
-                      <div className="font-medium">{String(info.label ?? sid)}</div>
-                      <div className="text-[var(--c-ink-3)]">
+                      <div className="font-medium text-[var(--c-ink)]">
+                        {String(info.label ?? sid)}
+                      </div>
+                      <div className="tabular-nums text-[var(--c-ink-3)]">
                         {String(info.count ?? 0)} lines
                       </div>
                     </div>
@@ -1109,6 +1310,7 @@ export function NewAudiobookPage() {
                           [sid]: { ...info, voice: e.target.value },
                         }))
                       }
+                      aria-label={`Voice for ${String(info.label ?? sid)}`}
                       className="w-52"
                     >
                       <option value="">Narrator voice (selected)</option>
@@ -1126,14 +1328,19 @@ export function NewAudiobookPage() {
             )}
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--c-ink-2)]">
+              <label
+                htmlFor="book-pronunciations"
+                className="block text-xs font-medium text-[var(--c-ink-2)]"
+              >
                 Book-Specific Pronunciations (one per line: word=pronunciation)
               </label>
               <Textarea
+                id="book-pronunciations"
                 rows={4}
                 value={manualOverridesText}
                 onChange={(e) => setManualOverridesText(e.target.value)}
                 placeholder="Acheron=Ack-uh-ron"
+                aria-label="Book-specific pronunciations"
               />
             </div>
           </div>

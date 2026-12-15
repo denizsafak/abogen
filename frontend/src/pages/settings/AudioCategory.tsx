@@ -8,6 +8,7 @@ export function AudioCategory(props: {
   baseUrl: string;
   status?: { state: string; label: string; message: string } | null;
   fetching: boolean;
+  testing: boolean;
   onFetch: () => void;
   sample: string;
   onSampleChange: (value: string) => void;

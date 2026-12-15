@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from abogen.application.cleanup import register_worker_temp_dir
+from abogen.domain.audio_decode import decode_audio_to_mono
 from abogen.domain.cloned_voices import process_audio_bytes
 from abogen.domain.model_paths import resolve_models_dir
 
@@ -164,26 +165,12 @@ def _load_mono_16k_audio(path: Path) -> Any:
 
     ``faster-whisper`` passes ``metadata_errors="ignore"`` to ``av.open()`` when
     given a file path, which breaks on PyAV 19+. Passing a 16 kHz float32
-    NumPy array directly bypasses PyAV completely.
+    NumPy array directly bypasses PyAV completely. If local decoding fails,
+    return the path so faster-whisper can try its own decoder; callers treat
+    an error here as a missing transcript, never a hard failure.
     """
     try:
-        import numpy as np
-        import soundfile as sf
-
-        samples, sample_rate = sf.read(str(path), dtype="float32", always_2d=False)
-        audio = np.asarray(samples, dtype=np.float32)
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1, dtype=np.float32)
-        audio = audio.reshape(-1)
-        if audio.size == 0:
-            return audio
-        sr = int(sample_rate or 16000)
-        if sr != 16000:
-            target_len = max(1, int(round(audio.size * 16000 / sr)))
-            old_idx = np.linspace(0.0, 1.0, num=audio.size, endpoint=False)
-            new_idx = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-            audio = np.interp(new_idx, old_idx, audio).astype(np.float32)
-        return audio
+        return decode_audio_to_mono(path, 16000, ffmpeg_fallback=False)
     except Exception:
         return str(path)
 

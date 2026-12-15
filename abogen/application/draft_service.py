@@ -39,8 +39,8 @@ from abogen.domain.enums import InputFormat
 from abogen.domain.file_type import auto_select_relevant_chapters, infer_file_type
 from abogen.domain.subtitle_processor import parse_subtitle_file
 from abogen.domain.text_utils import calculate_text_length
-from abogen.subtitle_utils import detect_timestamps_in_text
-from abogen.text_extractor import ExtractedChapter, extract_from_path
+from abogen.domain.subtitle_utils import detect_timestamps_in_text
+from abogen.domain.text_extractor import ExtractedChapter, extract_from_path
 
 
 @dataclass
@@ -458,6 +458,21 @@ class DraftService:
         assert self._store is not None
         return self._store.delete_draft(draft_id)
 
+    def cleanup(self) -> None:
+        """Release memory drafts and remove their ephemeral source files.
+
+        Called by the runtime on shutdown so uploaded temp books do not
+        outlive the server process.
+        """
+        with self._lock:
+            drafts = list(self._memory_drafts.values())
+            self._memory_drafts.clear()
+        for draft in drafts:
+            self._cleanup_ephemeral_file(draft.ephemeral_source_path)
+
+    def close(self) -> None:
+        self.cleanup()
+
     def purge_expired(self, now: Optional[float] = None) -> int:
         ts = time.time() if now is None else float(now)
         if not self._persist_enabled:
@@ -485,6 +500,8 @@ class DraftService:
         request_overrides: Optional[Mapping[str, Any]] = None,
         base_settings: Optional[Mapping[str, Any]] = None,
     ) -> ManagedJob:
+        # Callers rely on commit being synchronous; enqueue transfers
+        # ephemeral source ownership to the job before the draft is removed.
         draft = self.get(draft_id)
         if draft is None:
             raise KeyError(f"Draft not found: {draft_id}")

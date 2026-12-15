@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ProviderDescriptor } from "../../api/types";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
@@ -35,7 +35,7 @@ function modelLevelParams(provider: ProviderDescriptor) {
  * directly). Global Speed and GPU remain unified in Audio / System Settings.
  */
 export function ProviderSettingsModal({
-  provider,
+  provider: providerProp,
   open,
   onClose,
 }: ProviderSettingsModalProps) {
@@ -44,6 +44,9 @@ export function ProviderSettingsModal({
 
   const [extraParams, setExtraParams] = useState<Record<string, unknown>>({});
   const [saving, setSaving] = useState(false);
+  const providerRef = useRef<ProviderDescriptor | null>(providerProp);
+  if (providerProp) providerRef.current = providerProp;
+  const provider = providerProp ?? providerRef.current;
 
   useEffect(() => {
     if (!open || !provider) return;
@@ -198,6 +201,7 @@ export function ProviderSettingsModal({
                             onChange={(checked) =>
                               setExtraParams((prev) => ({ ...prev, [pKey]: checked }))
                             }
+                            label={pLabel}
                           />
                         )}
                         {hasRange && (
@@ -228,6 +232,7 @@ export function ProviderSettingsModal({
                           max={Number(param.max)}
                           step={param.step ?? (pType === "int" ? 1 : 0.05)}
                           value={Number(val)}
+                          label={pLabel}
                           onChange={(e) => {
                             const num = Number(e.target.value);
                             setExtraParams((prev) => ({
@@ -245,6 +250,7 @@ export function ProviderSettingsModal({
                           max={param.max ?? undefined}
                           step={param.step ?? (pType === "float" ? "0.05" : undefined)}
                           value={String(val)}
+                          aria-label={pLabel}
                           onChange={(e) => {
                             const raw = e.target.value;
                             const parsed =

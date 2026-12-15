@@ -120,7 +120,7 @@ def _resolve_formula_voice(
     cached = cache.get(spec)
     if cached is not None:
         return cached
-    from abogen.voice_formulas import get_new_voice
+    from abogen.domain.voice_formulas import get_new_voice
 
     tensor = get_new_voice(pipeline, spec, False)
     cache[spec] = tensor
@@ -226,7 +226,12 @@ class KokoroSession:
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
         """Synthesize audio from text using Kokoro."""
         segments = tuple(segment for _, segment in self.synthesizeBatch([request]))
-        data = b"".join(segment.audio for segment in segments)
+        if len(segments) == 1:
+            data = segments[0].audio
+        elif segments:
+            data = b"".join(segment.audio for segment in segments)
+        else:
+            data = b""
         samples = len(data) // np.dtype("float32").itemsize
         return SynthesizedAudio(
             data=data,
@@ -247,14 +252,16 @@ class KokoroSession:
         self, requests: Iterable[SynthesisRequest]
     ) -> Iterator[tuple[int, AudioSegment]]:
         request_list = list(requests)
-        residuals = [
+        speed_parts = [
             split_speed(
                 request.parameters.values.get("speed", 1.0), KOKORO_SPEED_RANGE
-            )[1]
+            )
             for request in request_list
         ]
+        native_speeds = [part[0] for part in speed_parts]
+        residuals = [part[1] for part in speed_parts]
         try:
-            for index, result in self._results(request_list):
+            for index, result in self._results(request_list, native_speeds):
                 segment = _to_audio_segment(result)
                 if segment is not None:
                     yield index, _apply_residual_tempo(segment, residuals[index])
@@ -263,11 +270,22 @@ class KokoroSession:
         except Exception as e:
             raise EngineError(f"Synthesis failed: {e}") from e
 
-    def _results(self, requests: Iterable[SynthesisRequest]) -> Iterator[tuple[int, Any]]:
+    def _results(
+        self,
+        requests: Iterable[SynthesisRequest],
+        native_speeds: list[float] | None = None,
+    ) -> Iterator[tuple[int, Any]]:
         """Yield (request index, Kokoro result), batched when possible."""
         from abogen.domain.voice_loader import validate_voice_spec
 
         requests = list(requests)
+        if native_speeds is None:
+            native_speeds = [
+                split_speed(
+                    request.parameters.values.get("speed", 1.0), KOKORO_SPEED_RANGE
+                )[0]
+                for request in requests
+            ]
         voices: list[Any] = []
         for _request in requests:
             try:
@@ -288,9 +306,7 @@ class KokoroSession:
             dict(
                 text=request.text,
                 voice=voices[index],
-                speed=split_speed(
-                    request.parameters.values.get("speed", 1.0), KOKORO_SPEED_RANGE
-                )[0],
+                speed=native_speeds[index],
                 split_pattern=request.parameters.values.get("split_pattern", None),
             )
             for index, request in enumerate(requests)

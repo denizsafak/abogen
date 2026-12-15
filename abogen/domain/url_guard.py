@@ -17,8 +17,8 @@ well-known metadata endpoints, which are the realistic SSRF targets.
 from __future__ import annotations
 
 import ipaddress
-from typing import Optional, Tuple
-from urllib.parse import urlparse
+from typing import Dict, Iterable, Mapping, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 _BLOCKED_HOSTNAMES = frozenset({
     "metadata.google.internal",
@@ -78,6 +78,21 @@ def same_origin(first: str, second: str) -> bool:
     return first_origin is not None and first_origin == origin_of(second)
 
 
+def origin_changed(old_url: Optional[str], new_url: Optional[str]) -> bool:
+    """True when a credential bound to ``old_url`` must not follow ``new_url``.
+
+    Two empty URLs are not a change. Any missing/invalid origin on either side
+    counts as a change so an unbound or malformed stored secret is never
+    reused for a newly configured origin.
+    """
+    old = (old_url or "").strip()
+    new = (new_url or "").strip()
+    if not old and not new:
+        return False
+    old_origin = origin_of(old)
+    return old_origin is None or old_origin != origin_of(new)
+
+
 def validate_base_url(url: str, *, field: str = "Base URL") -> str:
     """Return ``url`` stripped, raising ValueError when it is not a
     fetchable http(s) URL to an allowed host."""
@@ -109,6 +124,56 @@ def assert_fetch_url(url: str, base_url: Optional[str] = None) -> str:
     return cleaned
 
 
+def join_api_url(base_url: str, path: str) -> str:
+    """Join an API base URL and endpoint path without duplicating ``/v1``.
+
+    Bases already ending in ``/v1`` keep that prefix and callers may still
+    pass ``v1/...`` paths; the duplicate prefix is removed instead of being
+    appended twice.
+    """
+    trimmed = (base_url or "").strip()
+    if not trimmed:
+        raise ValueError("Base URL is required")
+    if not trimmed.endswith("/"):
+        trimmed += "/"
+    trimmed_path = (path or "").lstrip("/")
+    parsed = urlparse(trimmed)
+    if parsed.path.rstrip("/").lower().endswith("/v1") and trimmed_path.startswith(
+        "v1/"
+    ):
+        trimmed_path = trimmed_path[len("v1/") :]
+    return urljoin(trimmed, trimmed_path)
+
+
+def with_bearer_auth(
+    headers: Mapping[str, str],
+    api_key: str,
+    *,
+    skip_tokens: Iterable[str] = (),
+) -> Dict[str, str]:
+    """Return a header copy with ``Authorization: Bearer`` added when needed.
+
+    An existing Authorization header (any casing) is preserved. Empty tokens
+    and tokens listed in ``skip_tokens`` (for example local ``ollama``)
+    leave the headers unchanged.
+    """
+    result = dict(headers)
+    token = (api_key or "").strip()
+    if not token:
+        return result
+    skipped = {
+        str(item).strip().lower()
+        for item in skip_tokens
+        if str(item).strip()
+    }
+    if token.lower() in skipped:
+        return result
+    if any(str(key).lower() == "authorization" for key in result):
+        return result
+    result["Authorization"] = f"Bearer {token}"
+    return result
+
+
 def strip_userinfo(url: str) -> str:
     """URL without embedded credentials, safe to put in error messages."""
     try:
@@ -127,8 +192,11 @@ def strip_userinfo(url: str) -> str:
 __all__ = [
     "assert_fetch_url",
     "is_blocked_host",
+    "join_api_url",
+    "origin_changed",
     "origin_of",
     "same_origin",
     "strip_userinfo",
     "validate_base_url",
+    "with_bearer_auth",
 ]

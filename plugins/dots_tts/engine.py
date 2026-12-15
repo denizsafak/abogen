@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
 import numpy as np
 
 from abogen.offline_mode import is_offline_mode
-from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    accepts_keyword,
+    existing_local_path,
+    packages_installed,
+    require_runtime_available,
+    require_weights_or_offline,
+)
 from abogen.tts_plugin.precision import cuda_precision_name, select_runtime_dtype
 from abogen.tts_plugin.seeding import apply_seed
 
@@ -35,25 +41,12 @@ _RUNTIME_MISMATCH_MARKERS = (
 
 def is_available() -> bool:
     """Return True when ``dots_tts`` is installed."""
-    return is_package_installed("dots_tts") and is_package_installed("torch")
+    return packages_installed(is_package_installed, "dots_tts", "torch")
 
 
 def _is_cpu_device(device: str) -> bool:
     return not str(device or "").strip().lower().startswith(
         ("cuda", "gpu", "mps", "xpu")
-    )
-
-
-def _accepts_keyword(func: Any, name: str) -> bool:
-    """Return True when a callable declares ``name`` (or takes ``**kwargs``)."""
-    try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return True
-    if name in parameters:
-        return True
-    return any(
-        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
     )
 
 
@@ -169,24 +162,25 @@ def _default_runtime_factory(
     device: str,
     model_path: Optional[Path] = None,
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "Dot.TTS runtime is not installed. Install it from Settings > Providers & Models."
-        )
-    if model_path is None and is_offline_mode():
-        raise ModelNotFoundError(
-            "Dot.TTS weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
+    require_runtime_available(
+        is_available(),
+        "Dot.TTS runtime is not installed. Install it from Settings > Providers & Models.",
+    )
+    require_weights_or_offline(
+        model_path,
+        "Dot.TTS weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads.",
+        is_offline=is_offline_mode,
+    )
     target = str(model_path or model_id)
-    is_local = model_path is not None and Path(model_path).expanduser().exists()
+    is_local = existing_local_path(model_path)
     precision = _select_precision(device)
     try:
         from dots_tts.runtime import DotsTtsRuntime  # type: ignore[import-not-found]
 
         kwargs: dict[str, Any] = {"precision": precision}
-        if is_local and _accepts_keyword(
-            DotsTtsRuntime.from_pretrained, "local_files_only"
+        if is_local and accepts_keyword(
+            DotsTtsRuntime.from_pretrained, "local_files_only", on_error=True
         ):
             # Keep the Hub out of the load path for a recorded local snapshot.
             kwargs["local_files_only"] = True

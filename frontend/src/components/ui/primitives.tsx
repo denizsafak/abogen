@@ -1,11 +1,20 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Link, type LinkProps } from "react-router-dom";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { AlertTriangle, CheckCircle2, Info, Loader2, RotateCcw, Search, X } from "lucide-react";
 import { Dropdown, type DropdownOption } from "./Dropdown";
 import { clampToStep } from "../../lib/sliderMath";
-import { usePresence } from "../../hooks/usePresence";
+import { useOverlayLayer } from "../../lib/overlayStack";
+import {
+  ANCHORED_VIEWPORT_MARGIN,
+  placeAnchoredPanel,
+  useAnchoredPanelPosition,
+  useAnchoredPanelPresence,
+  useOutsideClick,
+  type AnchoredLayout,
+} from "./anchoredPanel";
 
 /**
  * Shared UI primitives (the design system core).
@@ -54,8 +63,47 @@ export function Card({ className, children, ...props }: CardProps) {
   );
 }
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "accent";
-type ButtonSize = "sm" | "md" | "lg";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "accent";
+export type ButtonSize = "sm" | "md" | "lg";
+
+const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
+  primary:
+    "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)] active:opacity-90 border border-transparent",
+  accent:
+    "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] active:opacity-90 border border-transparent",
+  secondary:
+    "bg-transparent text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)]",
+  ghost:
+    "bg-transparent text-[var(--c-ink-2)] hover:text-[var(--c-ink)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)] border border-transparent",
+  danger:
+    "bg-[var(--c-danger)] text-white hover:opacity-90 active:opacity-85 border border-transparent",
+};
+
+const BUTTON_SIZES: Record<ButtonSize, string> = {
+  sm: "px-3 text-xs gap-1.5",
+  md: "px-3.5 text-[13px] gap-2",
+  lg: "px-5 text-sm gap-2 font-medium",
+};
+
+export interface ButtonStyleOptions {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  className?: string;
+}
+
+/** Shared button class recipe for native buttons, links and custom triggers. */
+export function buttonClassName({
+  variant = "secondary",
+  size = "md",
+  className,
+}: ButtonStyleOptions = {}) {
+  return cn(
+    "inline-flex h-[var(--control-height)] items-center justify-center rounded-md font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ds-focus",
+    BUTTON_VARIANTS[variant],
+    BUTTON_SIZES[size],
+    className,
+  );
+}
 
 /**
  * The one button design. Every size renders at `--control-height` so
@@ -73,36 +121,39 @@ export function Button({
   variant?: ButtonVariant;
   size?: ButtonSize;
 }) {
-  const variants: Record<ButtonVariant, string> = {
-    primary:
-      "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)] active:opacity-90 border border-transparent",
-    accent:
-      "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] active:opacity-90 border border-transparent",
-    secondary:
-      "bg-transparent text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)]",
-    ghost:
-      "bg-transparent text-[var(--c-ink-2)] hover:text-[var(--c-ink)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)] border border-transparent",
-    danger:
-      "bg-[var(--c-danger)] text-white hover:opacity-90 active:opacity-85 border border-transparent",
-  };
-  const sizes: Record<ButtonSize, string> = {
-    sm: "px-3 text-xs gap-1.5",
-    md: "px-3.5 text-[13px] gap-2",
-    lg: "px-5 text-sm gap-2 font-medium",
-  };
   return (
     <button
       type={type}
-      className={cn(
-        "inline-flex h-[var(--control-height)] items-center justify-center rounded-md font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap ds-focus",
-        variants[variant],
-        sizes[size],
-        className
-      )}
+      className={buttonClassName({ variant, size, className })}
       {...props}
     >
       {children}
     </button>
+  );
+}
+
+export interface ButtonLinkProps extends Omit<LinkProps, "className"> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  className?: string;
+}
+
+/**
+ * Router link styled as the shared Button. Use this instead of wrapping a
+ * `<Button>` inside `<Link>` so links keep link semantics and there is never
+ * an interactive control nested inside another one.
+ */
+export function ButtonLink({
+  variant = "secondary",
+  size = "md",
+  className,
+  children,
+  ...props
+}: ButtonLinkProps) {
+  return (
+    <Link className={buttonClassName({ variant, size, className })} {...props}>
+      {children}
+    </Link>
   );
 }
 
@@ -215,10 +266,13 @@ export function Badge({
 /** Shared text input: control height, shared radius, neutral focus outline. */
 export function Input({
   className,
+  label,
+  "aria-label": ariaLabel,
   ...props
-}: React.InputHTMLAttributes<HTMLInputElement>) {
+}: React.InputHTMLAttributes<HTMLInputElement> & { label?: string }) {
   return (
     <input
+      aria-label={ariaLabel ?? label}
       className={cn(
         "h-[var(--control-height)] w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-ink-3)] focus:border-[var(--c-focus-border)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55",
         className
@@ -311,7 +365,10 @@ export function Select({
   disabled,
   id,
   name,
+  title,
   "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   const options = React.useMemo<DropdownOption[]>(() => {
@@ -349,6 +406,9 @@ export function Select({
       value={value !== undefined ? String(value) : ""}
       disabled={disabled}
       ariaLabel={ariaLabel}
+      ariaLabelledBy={ariaLabelledBy}
+      ariaDescribedBy={ariaDescribedBy}
+      title={title}
       className={className}
       options={options}
       onValueChange={(next) => {
@@ -367,21 +427,28 @@ export function Select({
  * color only - no glow or shadow ring. Keyboard focus uses the shared
  * thin `.ds-focus` outline.
  */
+type SwitchProps = Omit<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  "onChange" | "onClick" | "type" | "role" | "aria-checked" | "disabled" | "children"
+> & {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  label?: string;
+};
+
 export function Switch({
   checked,
   onChange,
   disabled,
   label,
+  className,
   "aria-label": ariaLabel,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  disabled?: boolean;
-  label?: string;
-  "aria-label"?: string;
-}) {
+  ...props
+}: SwitchProps) {
   return (
     <button
+      {...props}
       type="button"
       role="switch"
       aria-checked={checked}
@@ -392,7 +459,8 @@ export function Switch({
         "relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-[var(--duration-normal)] ease-[var(--ease-out)] ds-focus disabled:cursor-not-allowed disabled:opacity-50",
         checked
           ? "border-transparent bg-[var(--c-accent)] hover:bg-[var(--c-accent-hover)]"
-          : "border-[var(--c-border-strong)] bg-[var(--c-elevated)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-active)]"
+          : "border-[var(--c-border-strong)] bg-[var(--c-elevated)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-active)]",
+        className,
       )}
     >
       <span
@@ -868,7 +936,7 @@ export function ToggleChip({
         "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-45",
         active
           ? tone === "amber"
-            ? "border-amber-500/45 bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            ? "border-[var(--c-warning)] bg-[var(--c-warning-soft)] text-[var(--c-warning)]"
             : "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
           : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
         className,
@@ -880,56 +948,25 @@ export function ToggleChip({
   );
 }
 
-const POPOVER_VIEWPORT_MARGIN = 8;
-const POPOVER_GAP = 6;
-
-interface PopoverPosition {
-  left: number;
-  top: number;
-  maxHeight: number;
-  placement: "above" | "below";
-}
-
 /**
- * Place an anchored panel: aligned to the trigger's start or end edge,
- * below it when it fits, above it otherwise (or on the roomier side with
- * internal scrolling when neither fits), always inside the viewport.
- * Mirrors the `Dropdown` placement rules so every pop-up behaves alike.
+ * Place an anchored panel with the shared Dropdown placement rules so every
+ * pop-up behaves alike: aligned to the trigger's start or end edge, below it
+ * when it fits, above it otherwise (or on the roomier side with internal
+ * scrolling when neither fits), always inside the viewport.
  */
 function measurePopover(
   trigger: HTMLElement,
   panel: HTMLElement,
   align: "start" | "end",
-): PopoverPosition {
-  const rect = trigger.getBoundingClientRect();
-  const viewportWidth = window.innerWidth;
-  const viewportHeight = window.innerHeight;
-
-  const width = Math.min(panel.offsetWidth, viewportWidth - POPOVER_VIEWPORT_MARGIN * 2);
-  let left = align === "end" ? rect.right - width : rect.left;
-  left = Math.max(
-    POPOVER_VIEWPORT_MARGIN,
-    Math.min(left, viewportWidth - width - POPOVER_VIEWPORT_MARGIN),
-  );
-
-  const contentHeight = panel.scrollHeight;
-  const spaceBelow = viewportHeight - rect.bottom - POPOVER_VIEWPORT_MARGIN - POPOVER_GAP;
-  const spaceAbove = rect.top - POPOVER_VIEWPORT_MARGIN - POPOVER_GAP;
-
-  let placement: "above" | "below";
-  if (contentHeight <= spaceBelow) placement = "below";
-  else if (contentHeight <= spaceAbove) placement = "above";
-  else placement = spaceBelow >= spaceAbove ? "below" : "above";
-
-  const available = placement === "below" ? spaceBelow : spaceAbove;
-  const maxHeight = Math.max(80, Math.min(contentHeight, Math.max(available, 80)));
-  let top = placement === "below" ? rect.bottom + POPOVER_GAP : rect.top - POPOVER_GAP - maxHeight;
-  top = Math.max(
-    POPOVER_VIEWPORT_MARGIN,
-    Math.min(top, Math.max(POPOVER_VIEWPORT_MARGIN, viewportHeight - POPOVER_VIEWPORT_MARGIN - maxHeight)),
-  );
-
-  return { left, top, maxHeight, placement };
+): AnchoredLayout {
+  return placeAnchoredPanel({
+    triggerRect: trigger.getBoundingClientRect(),
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    width: panel.offsetWidth,
+    contentHeight: panel.scrollHeight,
+    align,
+  });
 }
 
 /** Props handed to the `Popover` trigger render prop; spread them onto a button. */
@@ -986,9 +1023,7 @@ export function Popover({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [internalOpen, setInternalOpen] = useState(false);
   const open = openProp ?? internalOpen;
-  const [position, setPosition] = useState<PopoverPosition | null>(null);
-  const { mounted, closing } = usePresence(open, 120);
-
+  const { mounted, closing } = useAnchoredPanelPresence(open);
   const setOpen = React.useCallback(
     (next: boolean) => {
       if (next && disabled) return;
@@ -997,66 +1032,23 @@ export function Popover({
     },
     [disabled, openProp, onOpenChange],
   );
+  const position = useAnchoredPanelPosition({
+    open,
+    triggerRef,
+    panelRef,
+    measure: (triggerEl, panelEl) =>
+      panelEl ? measurePopover(triggerEl, panelEl, align) : null,
+    deps: [align],
+  });
 
-  // Keep the panel anchored while open. The rAF loop covers transform
-  // entrance animations on hosting panels (modals/drawers), which fire no
-  // scroll or resize event; listeners handle the common cases immediately.
-  useLayoutEffect(() => {
-    if (!open) return;
-    let raf = 0;
-    let lastKey = "";
-    const update = (force = false) => {
-      const triggerEl = triggerRef.current;
-      const panelEl = panelRef.current;
-      if (!triggerEl || !panelEl) return;
-      const rect = triggerEl.getBoundingClientRect();
-      const key = `${rect.top}:${rect.left}:${rect.width}:${rect.height}:${panelEl.offsetWidth}:${panelEl.scrollHeight}`;
-      if (force || key !== lastKey) {
-        lastKey = key;
-        setPosition(measurePopover(triggerEl, panelEl, align));
-      }
-    };
-    update(true);
-    const loop = () => {
-      update();
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    const onScrollOrResize = () => update(true);
-    window.addEventListener("resize", onScrollOrResize);
-    window.addEventListener("scroll", onScrollOrResize, true);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onScrollOrResize);
-      window.removeEventListener("scroll", onScrollOrResize, true);
-    };
-  }, [open, align]);
+  // Outside click closes the panel; Escape is handled by the shared overlay
+  // stack so only the topmost popover closes and hosting modals stay open.
+  useOutsideClick(open, [rootRef, panelRef], () => setOpen(false));
 
-  // Outside click and Escape close the panel without closing hosting modals.
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent | TouchEvent) => {
-      const target = event.target as Node;
-      if (rootRef.current?.contains(target) || panelRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("touchstart", onPointerDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("touchstart", onPointerDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [open, setOpen]);
+  useOverlayLayer(panelId, open, () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  });
 
   useEffect(() => {
     if (open && mounted) panelRef.current?.focus({ preventScroll: true });
@@ -1088,7 +1080,7 @@ export function Popover({
             style={{
               left: position?.left ?? 0,
               top: position?.top ?? 0,
-              maxWidth: `calc(100vw - ${POPOVER_VIEWPORT_MARGIN * 2}px)`,
+              maxWidth: `calc(100vw - ${ANCHORED_VIEWPORT_MARGIN * 2}px)`,
               maxHeight: position?.maxHeight,
               visibility: position ? "visible" : "hidden",
               transformOrigin: position?.placement === "above" ? "bottom center" : "top center",
@@ -1125,6 +1117,8 @@ export interface SliderProps extends Omit<React.InputHTMLAttributes<HTMLInputEle
   /** Wheel sensitivity in accumulated pixels per step (default 100, so a
    *  standard mouse-wheel notch moves exactly one step). */
   wheelStepPx?: number;
+  /** Convenience accessible label when `aria-label` is not passed separately. */
+  label?: string;
 }
 
 /**
@@ -1136,6 +1130,7 @@ export interface SliderProps extends Omit<React.InputHTMLAttributes<HTMLInputEle
 export function Slider({
   className,
   wheelStepPx = 100,
+  label,
   min = 0,
   max = 100,
   step = 1,
@@ -1145,6 +1140,7 @@ export function Slider({
   onChange,
   onInput,
   style: propsStyle,
+  "aria-label": ariaLabel,
   ...props
 }: SliderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -1227,6 +1223,7 @@ export function Slider({
       disabled={disabled}
       onChange={handleChange}
       onInput={handleInput}
+      aria-label={ariaLabel ?? label}
       className={cn("ds-slider block w-full min-w-0", className)}
       style={
         { ...propsStyle, "--slider-fill": `${fillPercent}%` } as React.CSSProperties
@@ -1266,8 +1263,8 @@ export function ListRow({
         "flex items-center gap-3 rounded-md px-2.5 py-2 transition-colors",
         onClick && "cursor-pointer",
         active ? "bg-[var(--c-active)]" : onClick && "hover:bg-[var(--c-hover)]",
-        dirty && (active ? "bg-amber-500/20" : "bg-amber-500/12 hover:bg-amber-500/20"),
-        !dirty && invalid && "bg-red-500/12 hover:bg-red-500/20",
+        dirty && "bg-[var(--c-warning-soft)] hover:bg-[var(--c-warning-soft)]",
+        !dirty && invalid && "bg-[var(--c-danger-soft)] hover:bg-[var(--c-danger-soft)]",
         className,
       )}
       {...props}
@@ -1344,14 +1341,42 @@ export function ProgressBar({
   value,
   className,
   accent = false,
+  label,
+  valueText,
+  min = 0,
+  max = 100,
 }: {
+  /** Completion ratio from 0 to 1 used to paint the bar. */
   value: number;
   className?: string;
   accent?: boolean;
+  /** Accessible name for the progress bar. */
+  label?: string;
+  /** Optional human-readable value text (for example `1.4 GB of 8 GB`). */
+  valueText?: string;
+  /** Accessible minimum (default 0). */
+  min?: number;
+  /** Accessible maximum (default 100). */
+  max?: number;
 }) {
-  const pct = Math.max(0, Math.min(100, value * 100));
+  const safeValue = Number.isFinite(value) ? value : 0;
+  const clamped = Math.max(0, Math.min(1, safeValue));
+  const pct = clamped * 100;
+  const span = max - min;
+  const rawNow = min + clamped * span;
+  const now = Number.isFinite(rawNow)
+    ? span <= 1
+      ? Number(rawNow.toFixed(2))
+      : Math.round(rawNow)
+    : min;
   return (
     <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={now}
+      aria-valuetext={valueText}
       className={cn(
         "h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-elevated)]",
         className
@@ -1359,7 +1384,7 @@ export function ProgressBar({
     >
       <div
         className={cn(
-          "h-full rounded-full transition-all duration-[var(--duration-slow)] ease-[var(--ease-out)]",
+          "h-full rounded-full transition-all duration-[var(--duration-slow)] ease-[var(--ease-out)] motion-reduce:transition-none",
           accent ? "bg-[var(--c-accent)]" : "bg-[var(--c-primary)]"
         )}
         style={{ width: `${pct}%` }}
@@ -1371,14 +1396,15 @@ export function ProgressBar({
 export function StatusDot({ status }: { status: string }) {
   const colors: Record<string, string> = {
     pending: "bg-[var(--c-ink-3)]",
-    running: "bg-emerald-500 animate-pulse",
-    paused: "bg-amber-500",
-    completed: "bg-emerald-500",
-    failed: "bg-red-500",
+    running: "bg-[var(--c-success)] animate-pulse",
+    paused: "bg-[var(--c-warning)]",
+    completed: "bg-[var(--c-success)]",
+    failed: "bg-[var(--c-danger)]",
     cancelled: "bg-[var(--c-ink-3)]",
   };
   return (
     <span
+      aria-hidden="true"
       className={cn(
         "inline-block h-2 w-2 shrink-0 rounded-full",
         colors[status] ?? "bg-[var(--c-ink-3)]"

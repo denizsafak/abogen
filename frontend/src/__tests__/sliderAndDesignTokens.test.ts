@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import test from "node:test";
 import { clampToStep, sliderValueForWheelDelta } from "../lib/sliderMath.ts";
+import {
+  formatBytes,
+  formatClockTime,
+  formatDuration,
+  formatFileSize,
+  formatRelativeTime,
+  formatShortDate,
+  modelMemoryBytes,
+  usageRatio,
+} from "../lib/format.ts";
 
 function readSrc(relativePath: string): string {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -79,6 +89,44 @@ test("corners come from one native system: theme scale, squircle enhancement, co
     assert.ok(!text.includes("clipPath"), `${file} must not clip corners with clip-path`);
     assert.ok(!/rounded-\[/.test(text), `${file} must use theme rounded-* classes, not arbitrary radius values`);
   }
+});
+
+test("shared display formatters match the canonical readouts", () => {
+  assert.equal(formatBytes(0), "0 MB");
+  assert.equal(formatBytes(512 * 1024 ** 2), "512 MB");
+  assert.equal(formatBytes(1.5 * 1024 ** 3), "1.5 GB");
+  assert.equal(formatBytes(12 * 1024 ** 3), "12 GB");
+
+  assert.equal(formatFileSize(0), "0 KB");
+  assert.equal(formatFileSize(1536), "1.5 KB");
+  assert.equal(formatFileSize(2.5 * 1024 * 1024), "2.5 MB");
+
+  assert.equal(formatDuration(null), "--");
+  assert.equal(formatDuration(45), "45s");
+  assert.equal(formatDuration(190), "3m 10s");
+  assert.equal(formatDuration(7500), "2h 5m");
+
+  assert.equal(formatClockTime(-2), "0:00");
+  assert.equal(formatClockTime(65), "1:05");
+  assert.equal(formatClockTime(3665), "1:01:05");
+
+  const now = Date.UTC(2026, 11, 15, 12, 0, 0);
+  assert.equal(formatRelativeTime(now - 30_000, now), "just now");
+  assert.equal(formatRelativeTime(now - 5 * 60_000, now), "5m ago");
+  assert.equal(formatRelativeTime(now - 2 * 3600_000, now), "2h ago");
+  assert.equal(formatRelativeTime(now - 3 * 86400_000, now), "3d ago");
+
+  assert.equal(formatShortDate(0), "");
+  assert.ok(formatShortDate(Math.floor(now / 1000)).length > 0);
+
+  assert.equal(modelMemoryBytes({ measured_bytes: 100 }), 100);
+  assert.equal(
+    modelMemoryBytes({ memory_bytes: 300, measured_bytes: 200, estimated_bytes: 100 }),
+    300,
+  );
+  assert.equal(usageRatio(1, 4), 0.25);
+  assert.equal(usageRatio(5, 4), 1);
+  assert.equal(usageRatio(0, 0), 0);
 });
 
 test("no page uses a raw range input or the orange input focus", () => {

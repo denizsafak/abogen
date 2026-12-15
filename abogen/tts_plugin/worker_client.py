@@ -169,7 +169,12 @@ def _stderr_level(line: str) -> str:
 
 
 def _format_bytes(value: Any) -> str:
-    """Compact human readable size for log lines (``3.6 GB``, ``512 MB``)."""
+    """Compact human readable size for log lines (``3.6 GB``, ``512 MB``).
+
+    Intentionally separate from ``domain.model_paths.format_size_bytes``:
+    log labels use one decimal for KB/MB/GB, report ``0 MB`` for zero, and
+    render invalid values as ``unknown``.
+    """
     try:
         size = float(value or 0)
     except (TypeError, ValueError):
@@ -666,6 +671,7 @@ class WorkerEngineSession(EngineSession):
     def __init__(self, engine: "WorkerEngine") -> None:
         self._engine = engine
         self._disposed = False
+        self._selection_cache: Dict[tuple, Any] = {}
 
     def _select(self, request: SynthesisRequest):
         from abogen.application.engines.selection import resolve_variant_for_voice
@@ -676,16 +682,29 @@ class WorkerEngineSession(EngineSession):
             else (request.parameters or {})
         )
         voice = str(request.voice.key or "")
-        # Resolve the exact weights for this voice before anything loads.
-        # Preset speakers never borrow the VoiceDesign checkpoint, and a
-        # designed voice pinned to an anchor uses the cloning weights.
-        selection = resolve_variant_for_voice(
+        explicit_model = str(params.get("model") or "")
+        clone_audio = str(params.get("clone_audio_path") or "")
+        design_prompt = str(params.get("design") or "")
+        cache_key = (
             self._engine.engine_id,
             voice,
-            str(params.get("model") or ""),
-            clone_audio_path=str(params.get("clone_audio_path") or ""),
-            design_prompt=str(params.get("design") or ""),
+            explicit_model,
+            clone_audio,
+            design_prompt,
         )
+        selection = self._selection_cache.get(cache_key)
+        if selection is None:
+            # Resolve the exact weights for this voice before anything loads.
+            # Preset speakers never borrow the VoiceDesign checkpoint, and a
+            # designed voice pinned to an anchor uses the cloning weights.
+            selection = resolve_variant_for_voice(
+                self._engine.engine_id,
+                voice,
+                explicit_model,
+                clone_audio_path=clone_audio,
+                design_prompt=design_prompt,
+            )
+            self._selection_cache[cache_key] = selection
         return params, selection
 
     def synthesize(self, request: SynthesisRequest) -> SynthesizedAudio:
@@ -705,6 +724,7 @@ class WorkerEngineSession(EngineSession):
 
         out_dir = Path(tempfile.mkdtemp(prefix="abogen-worker-"))
         out_path = out_dir / "result.wav"
+        segment_pcm_path = out_dir / "segments.pcm"
         timeout = synthesis_timeout_seconds(text, self._engine.device)
         language = str(
             params.get("language") or self._engine.default_language or "en-US"
@@ -736,6 +756,11 @@ class WorkerEngineSession(EngineSession):
                 "clone_transcript": clone_transcript,
                 "instruct": instruct,
                 "out_path": str(out_path),
+                # New workers transfer one raw PCM file for all segments and
+                # skip result.wav/per-segment WAV files; older workers ignore
+                # these optional fields and keep the legacy path.
+                "segment_pcm_path": str(segment_pcm_path),
+                "skip_result_with_segments": True,
             }
             tag = self._engine.worker_tag
             _log.info(
@@ -753,33 +778,73 @@ class WorkerEngineSession(EngineSession):
                 float(response.get("duration") or 0.0),
                 time.monotonic() - started,
             )
-            wav_bytes = out_path.read_bytes()
+            result_skipped = bool(response.get("result_skipped"))
+            wav_bytes = b"" if result_skipped else out_path.read_bytes()
             segments: list[AudioSegment] = []
-            for item in response.get("segments") or []:
-                audio_path = Path(str(item.get("audio_path") or ""))
-                if not audio_path.is_file():
-                    continue
-                pcm, sample_rate = sf.read(str(audio_path), dtype="float32", always_2d=False)
-                pcm = np.asarray(pcm, dtype=np.float32).reshape(-1)
-                tokens = tuple(
-                    TokenTiming(
-                        text=str(token.get("text") or ""),
-                        whitespace=str(token.get("whitespace") or ""),
-                        start=float(token.get("start") or 0.0),
-                        end=float(token.get("end") or 0.0),
+            response_items = list(response.get("segments") or [])
+            pcm_blob: Optional[bytes] = None
+            pcm_file = str(response.get("pcm_path") or "")
+            if response_items and any("pcm_offset" in item for item in response_items):
+                candidate = Path(pcm_file) if pcm_file else segment_pcm_path
+                if candidate.is_file():
+                    pcm_blob = candidate.read_bytes()
+            if pcm_blob is not None:
+                for item in response_items:
+                    offset = int(item.get("pcm_offset") or 0)
+                    length = int(item.get("pcm_length") or 0)
+                    if length <= 0:
+                        continue
+                    pcm_bytes = pcm_blob[offset : offset + length]
+                    if not pcm_bytes:
+                        continue
+                    tokens = tuple(
+                        TokenTiming(
+                            text=str(token.get("text") or ""),
+                            whitespace=str(token.get("whitespace") or ""),
+                            start=float(token.get("start") or 0.0),
+                            end=float(token.get("end") or 0.0),
+                        )
+                        for token in (item.get("tokens") or [])
+                        if token.get("text")
                     )
-                    for token in (item.get("tokens") or [])
-                    if token.get("text")
-                )
-                segments.append(
-                    AudioSegment(
-                        graphemes=str(item.get("graphemes") or text),
-                        audio=pcm.tobytes(),
-                        sample_rate=int(sample_rate),
-                        tokens=tokens,
+                    segments.append(
+                        AudioSegment(
+                            graphemes=str(item.get("graphemes") or text),
+                            audio=pcm_bytes,
+                            sample_rate=int(
+                                item.get("sample_rate")
+                                or response.get("sample_rate")
+                                or 24000
+                            ),
+                            tokens=tokens,
+                        )
                     )
-                )
-            if not segments:
+            else:
+                for item in response_items:
+                    audio_path = Path(str(item.get("audio_path") or ""))
+                    if not audio_path.is_file():
+                        continue
+                    pcm, sample_rate = sf.read(str(audio_path), dtype="float32", always_2d=False)
+                    pcm = np.asarray(pcm, dtype=np.float32).reshape(-1)
+                    tokens = tuple(
+                        TokenTiming(
+                            text=str(token.get("text") or ""),
+                            whitespace=str(token.get("whitespace") or ""),
+                            start=float(token.get("start") or 0.0),
+                            end=float(token.get("end") or 0.0),
+                        )
+                        for token in (item.get("tokens") or [])
+                        if token.get("text")
+                    )
+                    segments.append(
+                        AudioSegment(
+                            graphemes=str(item.get("graphemes") or text),
+                            audio=pcm.tobytes(),
+                            sample_rate=int(sample_rate),
+                            tokens=tokens,
+                        )
+                    )
+            if not segments and wav_bytes:
                 pcm, sample_rate = sf.read(
                     io.BytesIO(wav_bytes), dtype="float32", always_2d=False
                 )
@@ -791,6 +856,13 @@ class WorkerEngineSession(EngineSession):
                         tokens=(),
                     )
                 )
+            if result_skipped:
+                if len(segments) == 1:
+                    wav_bytes = segments[0].audio
+                elif segments:
+                    wav_bytes = b"".join(segment.audio for segment in segments)
+                else:
+                    wav_bytes = b""
             return SynthesizedAudio(
                 data=wav_bytes,
                 format=AudioFormat(mime="audio/wav", extension="wav"),
@@ -810,6 +882,7 @@ class WorkerEngineSession(EngineSession):
 
     def dispose(self) -> None:
         self._disposed = True
+        self._selection_cache.clear()
 
 
 class WorkerEngine(Engine):

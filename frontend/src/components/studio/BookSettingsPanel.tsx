@@ -4,13 +4,11 @@ import { ChevronRight, Loader2, Play, Square } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import type { ProviderDescriptor } from "../../api/types";
-import { STRINGS } from "../../i18n/strings";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-import {
-  useVoicePreview,
-  type VoicePreviewStructuredError,
-} from "../../lib/voicePreviewPlayer";
+import { presentVoicePreviewFailure } from "../../lib/voicePreviewErrors";
+import { useVoicePreview } from "../../lib/voicePreviewPlayer";
+import { useModelSetup } from "../models/ModelSetupProvider";
 import { SettingsField, SettingsGroupHeading } from "../settings/SettingsField";
 import { RestoreDefaultButton, Select, cn, useDialog } from "../ui";
 import {
@@ -73,37 +71,6 @@ export interface BookSettingsPanelProps {
   onOpenVoicePicker: () => void;
 }
 
-/** Plain toast title for one structured preview failure. */
-function previewFailureTitle(failure: VoicePreviewStructuredError): string {
-  switch (failure.code) {
-    case "variant_not_installed":
-    case "model_not_installed":
-      return "This voice needs a model that is not installed";
-    case "gpu_fallback_required":
-      return "This preview needs the CPU";
-    case "out_of_memory":
-      return "Not enough memory for this voice";
-    case "gpu_busy":
-      return "The GPU is busy with another job";
-    case "kernel_missing":
-      return "This engine is missing a required component";
-    case "invalid_input":
-      return "This voice request was rejected";
-    default:
-      return STRINGS.voices.previewError;
-  }
-}
-
-/**
- * Failure message plus the raw GPU error the engine reported, so a repair
- * decision carries the real cause instead of a generic summary.
- */
-function previewFailureDescription(failure: VoicePreviewStructuredError): string {
-  const gpuError = failure.gpuError?.trim();
-  if (!gpuError || failure.message.includes(gpuError)) return failure.message;
-  return `${failure.message} (${gpuError})`;
-}
-
 function FieldHeader({
   label,
   customized,
@@ -113,10 +80,10 @@ function FieldHeader({
   customized: boolean;
   onReset: () => void;
 }) {
-  // Per-book override of a global default: while this book's value
-  // differs from the saved global default, the shared icon-only
-  // restore-to-default button sits directly next to the title (the same
-  // component the Settings page uses) and resets just this book's field.
+  // Per-book override of a shared setting: while this book's value differs
+  // from your saved global value, the shared icon-only restore button sits
+  // next to the title (the same component the Settings page uses) and resets
+  // just this book's field.
   return (
     <div className="flex items-center gap-1.5">
       <span className="text-xs font-medium text-[var(--c-ink-2)]">{label}</span>
@@ -151,6 +118,7 @@ export function BookSettingsPanel({
   const { error: toastError } = useToast();
   const { confirm } = useDialog();
   const navigate = useNavigate();
+  const { openEngineSetup } = useModelSetup();
   const { schemaByKey, categories } = useSettings();
   const categoryTitle = (key: string, fallback: string) => categories[key] ?? fallback;
   const settingLabel = (key: string, fallback: string) =>
@@ -170,42 +138,20 @@ export function BookSettingsPanel({
   // One failed preview produces at most ONE toast across the app: the first
   // consumer to claim the ticket wins, and the controller clears the error
   // synchronously, so a StrictMode remount or a second mounted panel gets
-  // false for the same errorId instead of repeating the toast. Structured
-  // failures carry their own action (install weights, repair the runtime,
-  // retry on the CPU); plain failures keep the generic message.
+  // false for the same errorId instead of repeating the toast. The shared
+  // presenter maps structured failures to install/repair actions or the one
+  // CPU fallback confirmation.
   useEffect(() => {
     if (!previewError && !structuredError) return;
     if (!consumeError(errorId)) return;
-    if (structuredError) {
-      const failure = structuredError;
-      const description = previewFailureDescription(failure);
-      if (
-        failure.code === "variant_not_installed" ||
-        failure.code === "model_not_installed" ||
-        failure.action?.type === "repair_runtime"
-      ) {
-        toastError(previewFailureTitle(failure), {
-          description,
-          action: { label: "Open Models", onClick: () => navigate("/models") },
-        });
-        return;
-      }
-      if (failure.code === "gpu_fallback_required") {
-        // Same dialog the catalog and studios use, so every preview surface
-        // asks for the CPU retry in exactly one way.
-        const fallback = extractGpuFallback(failure);
-        if (!fallback) return;
-        void (async () => {
-          const ok = await confirmCpuFallback(confirm, fallback);
-          if (ok) await retryWithCpuFallback();
-        })();
-        return;
-      }
-      toastError(previewFailureTitle(failure), { description });
-      return;
-    }
-    toastError(STRINGS.voices.previewError, {
-      description: previewError ?? undefined,
+    void presentVoicePreviewFailure(previewError, structuredError, {
+      toastError,
+      openEngineSetup,
+      openModels: () => navigate("/models"),
+      confirm,
+      retryWithCpuFallback,
+      extractGpuFallback,
+      confirmCpuFallback,
     });
   }, [
     previewError,
@@ -214,6 +160,7 @@ export function BookSettingsPanel({
     consumeError,
     toastError,
     navigate,
+    openEngineSetup,
     confirm,
     retryWithCpuFallback,
   ]);
@@ -361,9 +308,11 @@ export function BookSettingsPanel({
           Audiobook Creation Settings
         </h2>
         <p className="max-w-xl text-xs leading-relaxed text-[var(--c-ink-3)]">
-          Narrator voice, language and speed are your shared settings and change
-          everywhere. The other fields are per-book overrides for this book only;
-          the restore button next to a title returns a field to your saved value.
+          Narrator voice, language, and speed are your shared settings and
+          change everywhere. The other fields are per-book overrides for this
+          book only: the restore button next to an override returns it to your
+          saved global value, while shared settings restore to their factory
+          default.
         </p>
       </div>
 
@@ -373,7 +322,8 @@ export function BookSettingsPanel({
           label={settingLabel("voice", "Voice")}
           customized={
             isOptionCustomized(options.voice, defaults.voice) ||
-            isOptionCustomized(options.tts_provider, defaults.tts_provider)
+            isOptionCustomized(options.tts_provider, defaults.tts_provider) ||
+            isOptionCustomized(options.tts_model, defaults.tts_model)
           }
           onReset={() => {
             onResetField("tts_provider");
@@ -381,41 +331,30 @@ export function BookSettingsPanel({
             onResetField("voice");
           }}
         />
-        {/* Voice panel: the whole container opens the voice picker; the
-            circular preview button inside it stops propagation so
-            playing a sample never opens the picker. */}
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label={`Change narrator voice, current voice ${voiceLabel}`}
-          title="Change narrator voice"
-          onClick={onOpenVoicePicker}
-          onKeyDown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onOpenVoicePicker();
-            }
-          }}
-          className="group flex cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/55 px-3 py-2.5 transition-colors hover:border-[var(--c-ink-3)] ds-focus"
-        >
+        {/* Voice panel: the preview button and the voice-picker button are
+            siblings, never nested interactive controls. */}
+        <div className="group flex items-center gap-2.5 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/55 px-3 py-2.5 transition-colors hover:border-[var(--c-ink-3)]">
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleTogglePreview();
-            }}
-            aria-label={isPreviewPlaying ? "Stop sample" : "Play sample"}
+            onClick={() => void handleTogglePreview()}
+            aria-label={
+              isPreviewLoading
+                ? "Loading voice sample"
+                : isPreviewPlaying
+                  ? "Stop sample"
+                  : "Play sample"
+            }
+            aria-busy={isPreviewLoading || undefined}
             title={isPreviewPlaying ? "Stop sample" : "Preview voice"}
             className={cn(
-              "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus",
+              "flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus sm:h-9 sm:w-9",
               isPreviewPlaying
                 ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
                 : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",
             )}
           >
             {isPreviewLoading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
             ) : isPreviewPlaying ? (
               <Square className="h-3 w-3 fill-current" />
             ) : (
@@ -423,49 +362,57 @@ export function BookSettingsPanel({
             )}
           </button>
 
-          <div className="min-w-0 flex-1">
-            {/* Same fields as a voice catalog row: name, then Custom Mix
-                (profiles) or the mono voice id. */}
-            <div className="flex items-center gap-2">
-              <span className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
-                {voiceLabel}
-              </span>
-              {isProfileVoice ? (
-                <CustomMixLabel />
-              ) : (
-                <span className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
-                  {activeVoice?.id || options.voice}
+          <button
+            type="button"
+            onClick={onOpenVoicePicker}
+            aria-label={`Change narrator voice, current voice ${voiceLabel}`}
+            title="Change narrator voice"
+            className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md text-left ds-focus"
+          >
+            <div className="min-w-0 flex-1">
+              {/* Same fields as a voice catalog row: name, then Custom Mix
+                  (profiles) or the mono voice id. */}
+              <div className="flex items-center gap-2">
+                <span className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
+                  {voiceLabel}
                 </span>
-              )}
+                {isProfileVoice ? (
+                  <CustomMixLabel />
+                ) : (
+                  <span className="truncate font-mono text-[11px] text-[var(--c-ink-3)]">
+                    {activeVoice?.id || options.voice}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
+                <span>{providerLabel}</span>
+                <span aria-hidden="true">·</span>
+                {!isProfileVoice && (
+                  <LanguageFlagIcon
+                    code={activeVoiceLangCode}
+                    label={activeVoiceLangLabel}
+                  />
+                )}
+                <span className="truncate">{activeVoiceLangLabel}</span>
+                {!isProfileVoice && activeVoice?.gender && (
+                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+                    <GenderIcon gender={activeVoice.gender} className="h-3 w-3" />
+                    <span>{activeVoice.gender}</span>
+                  </span>
+                )}
+                {isApiProvider(activeProvider) && <ApiVoiceBadge />}
+                {isProfileVoice && profileFormula && (
+                  <span className="min-w-0 truncate font-mono text-[10.5px] opacity-80">
+                    {profileFormula}
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-[var(--c-ink-3)]">
-              <span>{providerLabel}</span>
-              <span aria-hidden="true">·</span>
-              {!isProfileVoice && (
-                <LanguageFlagIcon
-                  code={activeVoiceLangCode}
-                  label={activeVoiceLangLabel}
-                />
-              )}
-              <span className="truncate">{activeVoiceLangLabel}</span>
-              {!isProfileVoice && activeVoice?.gender && (
-                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-                  <GenderIcon gender={activeVoice.gender} className="h-3 w-3" />
-                  <span>{activeVoice.gender}</span>
-                </span>
-              )}
-              {isApiProvider(activeProvider) && <ApiVoiceBadge />}
-              {isProfileVoice && profileFormula && (
-                <span className="min-w-0 truncate font-mono text-[10.5px] opacity-80">
-                  {profileFormula}
-                </span>
-              )}
-            </div>
-          </div>
-          <span className="inline-flex shrink-0 items-center gap-0.5 pr-1.5 text-xs font-medium text-[var(--c-ink-3)] transition-colors group-hover:text-[var(--c-accent)]">
-            Change
-            <ChevronRight className="h-3.5 w-3.5" />
-          </span>
+            <span className="inline-flex shrink-0 items-center gap-0.5 pr-1.5 text-xs font-medium text-[var(--c-ink-3)] transition-colors group-hover:text-[var(--c-accent)] group-focus-within:text-[var(--c-accent)]">
+              Change
+              <ChevronRight className="h-3.5 w-3.5" />
+            </span>
+          </button>
         </div>
       </div>
 
@@ -492,6 +439,7 @@ export function BookSettingsPanel({
               <Select
                 value={options.tts_model}
                 onChange={(e) => onChange("tts_model", e.target.value)}
+                aria-label={settingLabel("tts_model", "Model")}
               >
                 {(activeProvider?.models ?? []).map((m) => (
                   <option key={m.id} value={m.id}>

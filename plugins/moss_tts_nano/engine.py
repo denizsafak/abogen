@@ -11,16 +11,23 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import wave
 from pathlib import Path
 from typing import Any, Callable, Optional, Tuple
 
 import numpy as np
 
 from abogen.offline_mode import is_offline_mode
-from abogen.tts_plugin.errors import EngineError, ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import EngineError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    coerce_mono_audio as _downmix_to_mono,
+    decode_wav_file,
+    raise_model_load_error,
+    require_weights_or_offline,
+    resolve_configured_model,
+    to_float32_audio as _to_float_array,
+)
 
 MOSS_NANO_SAMPLE_RATE = 48000
 MOSS_NANO_DEFAULT_MODEL = "OpenMOSS-Team/MOSS-TTS-Nano-100M"
@@ -45,19 +52,6 @@ def is_available() -> bool:
     return is_package_installed("moss_tts_nano_runtime") or is_package_installed(
         "moss_tts_nano"
     )
-
-
-def _resolve_model_target(model_path: Optional[Path], config: Any) -> str:
-    """Pick the local weights directory, the configured model, or the default."""
-    if model_path is not None:
-        return str(model_path)
-    for attribute in ("model", "model_id"):
-        value = getattr(config, attribute, None)
-        if value:
-            return str(value).strip()
-    if isinstance(config, str) and config.strip():
-        return config.strip()
-    return MOSS_NANO_DEFAULT_MODEL
 
 
 def _find_audio_tokenizer(local_dir: str) -> Optional[Path]:
@@ -101,12 +95,15 @@ def _default_runtime_factory(model_path: Optional[Path], config: Any) -> Any:
                 "MOSS-TTS-Nano runtime is not installed. Install it from Models."
             ) from exc
 
-    if model_path is None and is_offline_mode():
-        raise ModelNotFoundError(
-            "MOSS-TTS-Nano weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
-    local_dir = _resolve_model_target(model_path, config)
+    require_weights_or_offline(
+        model_path,
+        "MOSS-TTS-Nano weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads.",
+        is_offline=is_offline_mode,
+    )
+    local_dir = resolve_configured_model(
+        model_path, config, MOSS_NANO_DEFAULT_MODEL
+    )
     output_dir = tempfile.mkdtemp(prefix="abogen-moss-nano-")
     kwargs: dict[str, Any] = {"checkpoint_path": local_dir, "output_dir": output_dir}
     tokenizer = _find_audio_tokenizer(local_dir)
@@ -119,94 +116,26 @@ def _default_runtime_factory(model_path: Optional[Path], config: Any) -> Any:
             preload(load_model=True)
     except Exception as exc:
         shutil.rmtree(output_dir, ignore_errors=True)
-        raise ModelLoadError(
-            f"Failed to load MOSS-TTS-Nano '{local_dir}': {exc}"
-        ) from exc
+        raise_model_load_error("MOSS-TTS-Nano", exc, target=local_dir)
     _MANAGED_OUTPUT_DIRS[id(service)] = output_dir
     return service
 
 
-def _as_numpy(samples: Any) -> np.ndarray:
-    tensor = samples
-    if hasattr(tensor, "detach"):
-        tensor = tensor.detach()
-    if hasattr(tensor, "cpu"):
-        try:
-            tensor = tensor.cpu()
-        except Exception:
-            pass
-    if hasattr(tensor, "numpy"):
-        try:
-            tensor = tensor.numpy()
-        except Exception:
-            pass
-    return np.asarray(tensor)
-
-
-def _to_float_array(samples: Any) -> np.ndarray:
-    """Convert tensors, arrays and integer PCM to float32 samples."""
-    array = _as_numpy(samples)
-    if np.issubdtype(array.dtype, np.integer):
-        info = np.iinfo(array.dtype)
-        scale = float(max(abs(int(info.min)), int(info.max))) or 32768.0
-        return array.astype(np.float32) / scale
-    return array.astype(np.float32, copy=False)
-
-
-def _downmix_to_mono(samples: Any) -> np.ndarray:
-    """Flatten any channel layout to one contiguous mono float32 array.
-
-    Both ``(channels, samples)`` and ``(samples, channels)`` are accepted. The
-    shorter axis is treated as the channel axis, so a stereo pair is averaged
-    instead of interleaved.
-    """
-    array = _to_float_array(samples)
-    while array.ndim > 2:
-        if array.shape[0] == 1:
-            array = array[0]
-        elif array.shape[-1] == 1:
-            array = array[..., 0]
-        else:
-            array = array.reshape(array.shape[-2], array.shape[-1])
-    if array.ndim == 2:
-        rows, columns = array.shape
-        if rows <= columns:
-            array = array.mean(axis=0)
-        else:
-            array = array.mean(axis=1)
-    return np.ascontiguousarray(array, dtype=np.float32).reshape(-1)
+def _wav_width_error(width: int) -> EngineError:
+    return EngineError(f"Unsupported WAV sample width: {width} bytes")
 
 
 def _read_wave_file(path: Path) -> Tuple[np.ndarray, int]:
     """Read a WAV file written by the service and convert it to mono."""
-    try:
-        import soundfile as sf
-
-        data, sample_rate = sf.read(str(path), dtype="float32", always_2d=True)
-        return _downmix_to_mono(data), int(sample_rate)
-    except ImportError:
-        pass
-    with wave.open(str(path), "rb") as handle:
-        channels = handle.getnchannels()
-        width = handle.getsampwidth()
-        sample_rate = handle.getframerate()
-        frames = handle.readframes(handle.getnframes())
-    if width == 1:
-        data = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-    elif width == 2:
-        data = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
-    elif width == 3:
-        raw = np.frombuffer(frames, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
-        packed = raw[:, 0] | (raw[:, 1] << 8) | (raw[:, 2] << 16)
-        packed = np.where(packed & 0x800000, packed - 0x1000000, packed)
-        data = packed.astype(np.float32) / 8388608.0
-    elif width == 4:
-        data = np.frombuffer(frames, dtype="<i4").astype(np.float32) / 2147483648.0
-    else:
-        raise EngineError(f"Unsupported WAV sample width: {width} bytes")
-    if channels > 1:
-        data = data.reshape(-1, channels)
-    return _downmix_to_mono(data), int(sample_rate)
+    return decode_wav_file(
+        path,
+        always_2d=True,
+        channel_axis=None,
+        stdlib_fallback=True,
+        allow_24bit=True,
+        strict_channel_frames=True,
+        unsupported_width_error=_wav_width_error,
+    )
 
 
 def _extract_audio(

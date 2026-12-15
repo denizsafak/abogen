@@ -266,8 +266,8 @@ test("ActivityPage renders notification cards, a top-right copy and dismiss, gro
     "copy and dismiss share the top-right cluster",
   );
   assert.ok(
-    source.includes('className="h-7 w-7 text-[var(--c-ink-3)]"'),
-    "the dismiss button uses the compact top-right sizing",
+    source.includes("h-7 w-7 min-h-11 min-w-11 text-[var(--c-ink-3)] sm:min-h-0 sm:min-w-0"),
+    "the top-right icon buttons keep compact desktop sizing with 44px mobile targets",
   );
   assert.ok(source.includes('aria-label={`Dismiss ${item.title}`}'), "dismiss is labelled per card");
   assert.ok(source.includes("<X className=\"h-3.5 w-3.5\" />"), "dismiss uses an X icon");
@@ -300,6 +300,24 @@ test("ActivityPage renders notification cards, a top-right copy and dismiss, gro
   }
   assert.ok(source.includes("Cleared activity."), "Clear shows the activity toast");
   assert.ok(source.includes("api.clearActivity()"), "Clear clears the registry");
+
+  // Loading, error, and retry states replace the empty state until data loads.
+  assert.ok(source.includes("SkeletonRows"), "the activity list shows skeleton rows while loading");
+  assert.ok(source.includes("activityLoading"), "the loading state uses the query flag");
+  assert.ok(source.includes("activityError"), "the error state uses the query flag");
+  assert.ok(source.includes("refetchActivity"), "activity errors offer a retry");
+  assert.ok(source.includes("LoadingState"), "the log details show a shared loading state");
+  assert.ok(source.includes("logError"), "the log details show an error alert");
+  assert.ok(source.includes("refetchLog"), "log errors offer a retry");
+  assert.ok(source.includes("invalidateActivity"), "activity refreshes share the query invalidation helper");
+  assert.ok(source.includes("min-h-11 min-w-11"), "compact icon buttons have 44px mobile targets");
+  assert.ok(source.includes("formatRelativeTime"), "timestamps use the shared formatter");
+  assert.ok(source.includes("setInterval"), "relative timestamps tick periodically");
+  assert.ok(source.includes("clearInterval"), "the timestamp interval is cleaned up");
+
+  // Clear history is destructive and explains what is removed.
+  assert.ok(source.includes("Clear history"), "the clear action names what it clears");
+  assert.ok(source.includes("completed job records"), "the confirmation names completed job records");
 });
 
 test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a calm two-row toolbar", () => {
@@ -418,6 +436,26 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
     foldersCategory.includes("ModelFoldersControl"),
     "Settings > Library & Integrations shares ModelFoldersControl",
   );
+});
+
+test("Models capability filters derive labels and order from the shared capability metadata", () => {
+  const source = readSrc("pages/ModelsPage.tsx");
+  assert.ok(
+    source.includes("CAPABILITY_ORDER.map"),
+    "capability filters follow the shared canonical order",
+  );
+  assert.ok(
+    source.includes("capabilityVisual(capability)"),
+    "capability filter labels come from the shared metadata",
+  );
+  for (const duplicate of [
+    'label: "Voice cloning"',
+    'label: "Voice design"',
+    'label: "Preset voices"',
+    'label: "Voice mixing"',
+  ]) {
+    assert.equal(source.includes(duplicate), false, `ModelsPage does not duplicate ${duplicate}`);
+  }
 });
 
 test("EngineDialog uses a simple variant list without radio wizard steps or checkbox multi-select", () => {

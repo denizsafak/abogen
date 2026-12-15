@@ -1,5 +1,5 @@
 import pytest
-from abogen.kokoro_text_normalization import (
+from abogen.domain.normalization.kokoro_text_normalization import (
     _normalize_grouped_numbers,
     ApostropheConfig,
 )

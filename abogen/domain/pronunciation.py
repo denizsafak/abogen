@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
-from abogen.entity_analysis import normalize_token as normalize_entity_token
-from abogen.entity_analysis import normalize_manual_override_token
+from abogen.domain.entity_analysis import normalize_token as normalize_entity_token
+from abogen.domain.entity_analysis import normalize_manual_override_token
 
 
 def compile_pronunciation_rules(

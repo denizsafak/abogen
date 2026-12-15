@@ -94,6 +94,9 @@ def test_accelerate_available_probes_without_importing(monkeypatch) -> None:
     import importlib.util
 
     seen: list[str] = []
+    # Other tests in a full-suite run may already have imported accelerate;
+    # isolate the probe check so it verifies this function never imports it.
+    monkeypatch.delitem(sys.modules, "accelerate", raising=False)
 
     def _find_spec(name, *args, **kwargs):
         seen.append(name)

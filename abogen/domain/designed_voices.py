@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from abogen.domain.path_utils import atomic_write_bytes, atomic_write_text
 from abogen.domain.engine_manifest import (
     CAPABILITY_VOICE_DESIGN,
     ENGINE_MANIFESTS,
@@ -385,6 +386,20 @@ def audit_designed_voice(rec: "DesignedVoiceRecord") -> Dict[str, Any]:
 # ─── Storage paths ───────────────────────────────────────────────────
 
 
+def _chmod_private(path: Path, mode: int = 0o600) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _ensure_private_dir(path: Path) -> Path:
+    path = Path(path)
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _chmod_private(path, 0o700)
+    return path
+
+
 def resolve_designed_voices_path(base_dir: Optional[Path] = None) -> Path:
     """Return path to ``designed_voices.json`` inside Abogen's settings directory."""
     if base_dir is not None:
@@ -443,13 +458,10 @@ def save_designed_voice_anchor(
     folder = _anchor_dir(voice_id, base_dir)
     if folder is None:
         raise ValueError("Invalid designed voice identifier.")
-    folder.mkdir(parents=True, exist_ok=True)
+    _ensure_private_dir(resolve_designed_voices_dir(base_dir))
+    _ensure_private_dir(folder)
     anchor_path = folder / ANCHOR_AUDIO_FILENAME
-    anchor_path.write_bytes(wav_bytes)
-    try:
-        os.chmod(anchor_path, 0o600)
-    except OSError:
-        pass
+    atomic_write_bytes(anchor_path, bytes(wav_bytes), fsync=True)
     meta = {
         "transcript": (transcript or "").strip(),
         "anchor_variant_id": (anchor_variant_id or "").strip(),
@@ -458,11 +470,11 @@ def save_designed_voice_anchor(
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     meta_path = folder / ANCHOR_META_FILENAME
-    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-    try:
-        os.chmod(meta_path, 0o600)
-    except OSError:
-        pass
+    atomic_write_text(
+        meta_path,
+        json.dumps(meta, indent=2, ensure_ascii=False),
+        fsync=True,
+    )
     return anchor_path
 
 
@@ -597,14 +609,13 @@ def _read_all(path: Path) -> List[DesignedVoiceRecord]:
 
 def _write_all(path: Path, records: List[DesignedVoiceRecord]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"version": 1, "voices": [r.to_dict() for r in records]}, indent=2),
-        encoding="utf-8",
+    atomic_write_text(
+        path,
+        json.dumps(
+            {"version": 1, "voices": [r.to_dict() for r in records]}, indent=2
+        ),
+        fsync=True,
     )
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
 def list_designed_voices(
@@ -829,21 +840,14 @@ def duplicate_designed_voice(
     if source_anchor is not None:
         target_folder = _anchor_dir(duplicate.id, base_dir)
         if target_folder is not None:
-            target_folder.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(resolve_designed_voices_dir(base_dir))
+            _ensure_private_dir(target_folder)
             target = target_folder / source_anchor.name
-            shutil.copy2(source_anchor, target)
-            try:
-                os.chmod(target, 0o600)
-            except OSError:
-                pass
+            atomic_write_bytes(target, source_anchor.read_bytes(), fsync=True)
             source_meta = source_anchor.parent / ANCHOR_META_FILENAME
             if source_meta.is_file():
                 meta_target = target_folder / ANCHOR_META_FILENAME
-                shutil.copy2(source_meta, meta_target)
-                try:
-                    os.chmod(meta_target, 0o600)
-                except OSError:
-                    pass
+                atomic_write_bytes(meta_target, source_meta.read_bytes(), fsync=True)
     return duplicate
 
 

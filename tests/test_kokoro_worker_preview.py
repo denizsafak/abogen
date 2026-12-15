@@ -89,7 +89,7 @@ class _FakeKokoroPipeline:
 @pytest.fixture(autouse=True)
 def _known_voices(monkeypatch):
     """Keep formula parsing independent from the installed voice catalog."""
-    import abogen.voice_formulas as formulas
+    import abogen.domain.voice_formulas as formulas
 
     monkeypatch.setattr(
         formulas, "get_voices", lambda plugin_id: ("af_heart", "af_bella")

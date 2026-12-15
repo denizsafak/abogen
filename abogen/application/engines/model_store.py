@@ -30,6 +30,11 @@ from abogen.domain.engine_manifest import (
     VariantManifest,
     get_variant,
 )
+from abogen.domain.path_utils import (
+    is_path_within,
+    normalize_path_key,
+    same_path,
+)
 from abogen.domain.model_paths import (
     KOKORO_REPO_ID,
     find_cached_hf_file,
@@ -44,6 +49,7 @@ from abogen.domain.model_paths import (
     standard_hf_hub_cache_dirs,
     validate_model_folder,
 )
+from abogen.infrastructure.json_store import write_json
 
 INSTALL_STATE_NOT_INSTALLED = "not_installed"
 INSTALL_STATE_DOWNLOADING = "downloading"
@@ -120,6 +126,7 @@ class InstallRecord:
     installed_path: str
     installed_at: float
     verified_at: float = 0.0
+    size_on_disk: int = 0
     files: List[InstallFile] = field(default_factory=list)
     revision: str = ""
     source: str = "huggingface"
@@ -174,6 +181,7 @@ class InstallRecord:
             installed_path=str(raw.get("installed_path") or ""),
             installed_at=float(raw.get("installed_at") or 0.0),
             verified_at=float(raw.get("verified_at") or 0.0),
+            size_on_disk=int(raw.get("size_on_disk") or 0),
             files=files,
             revision=str(raw.get("revision") or ""),
             source=str(raw.get("source") or "huggingface"),
@@ -244,12 +252,7 @@ def _iter_files(path: Path) -> Iterable[Path]:
 
 
 def _path_is_inside(path: Path, root: Path) -> bool:
-    try:
-        resolved = path.resolve()
-        base = root.resolve()
-    except OSError:
-        return False
-    return resolved == base or resolved.is_relative_to(base)
+    return is_path_within(path, root)
 
 
 def _safe_component(value: str) -> str:
@@ -258,10 +261,7 @@ def _safe_component(value: str) -> str:
 
 
 def _same_path(first: Path, second: Path) -> bool:
-    try:
-        return first.expanduser().resolve() == second.expanduser().resolve()
-    except OSError:
-        return str(first) == str(second)
+    return same_path(first, second)
 
 
 def _mount_root_missing(path: Path) -> bool:
@@ -428,6 +428,61 @@ class ModelStore:
         self._lock = threading.RLock()
         self._records: Optional[Dict[str, InstallRecord]] = None
         self._known_roots: set[Path] = set()
+        # Verified states and resolved paths are safe to reuse between
+        # catalogue reads and per-sentence voice resolution. Every mutation
+        # (install, remove, verify, move, folder switch) clears them.
+        self._state_cache: Dict[str, Tuple[Tuple[Any, ...], VariantState]] = {}
+        self._path_cache: Dict[str, Path] = {}
+        self._cache_revision = 0
+
+    @property
+    def cache_revision(self) -> int:
+        """Monotonic cache generation used by callers that cache projections."""
+        with self._lock:
+            return self._cache_revision
+
+    def _record_cache_key(self, record: InstallRecord) -> Tuple[Any, ...]:
+        return (
+            id(record),
+            record.variant_id,
+            record.engine_id,
+            record.installed_path,
+            record.folder_root,
+            record.installed_at,
+            record.verified_at,
+            record.size_on_disk,
+            record.source,
+            record.storage,
+            record.manifest_version,
+            len(record.files),
+        )
+
+    def _invalidate_variant_cache_locked(self, variant_id: str) -> None:
+        self._state_cache.pop(variant_id, None)
+        self._path_cache.pop(variant_id, None)
+
+    def invalidate_cache(self, *, reload_records: bool = False) -> None:
+        """Drop cached states/paths after an external storage change.
+
+        Passing ``reload_records=True`` also re-reads every folder's
+        ``installs.json`` so a storage-folder switch discovers records on the
+        new folder immediately.
+        """
+        with self._lock:
+            if reload_records:
+                self._records = None
+            self._state_cache.clear()
+            self._path_cache.clear()
+            self._cache_revision += 1
+
+    def invalidate_variant(self, variant_id: str) -> None:
+        """Force the next state/path read for one variant to check the disk."""
+        with self._lock:
+            self._invalidate_variant_cache_locked(variant_id)
+            self._cache_revision += 1
+
+    def _invalidate_variant_cache(self, variant_id: str) -> None:
+        self.invalidate_variant(variant_id)
 
     # -- paths ---------------------------------------------------------
 
@@ -464,7 +519,7 @@ class ModelStore:
         seen: set[str] = set()
         for root in candidates:
             try:
-                key = str(Path(root).expanduser().resolve())
+                key = normalize_path_key(root)
             except OSError:
                 key = str(root)
             if key in seen:
@@ -550,13 +605,7 @@ class ModelStore:
             "updated_at": self._clock(),
             "installs": [record.to_dict() for record in records],
         }
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        write_json(path, payload, indent=2)
 
     def _write_records(self) -> None:
         with self._lock:
@@ -565,7 +614,7 @@ class ModelStore:
             for record in records.values():
                 root = self._record_root(record)
                 try:
-                    key = str(root.expanduser().resolve())
+                    key = normalize_path_key(root)
                 except OSError:
                     key = str(root)
                 groups.setdefault(key, (root, []))[1].append(record)
@@ -573,7 +622,7 @@ class ModelStore:
             roots.add(self.models_dir)
             for root in roots:
                 try:
-                    key = str(Path(root).expanduser().resolve())
+                    key = normalize_path_key(root)
                 except OSError:
                     key = str(root)
                 if _same_path(root, self.models_dir):
@@ -678,7 +727,38 @@ class ModelStore:
                     continue
         return _mount_root_missing(installed)
 
-    def _record_state(self, record: InstallRecord) -> VariantState:
+    def _record_size(self, record: InstallRecord) -> int:
+        """Return the size recorded at install/verify time.
+
+        Older records did not persist ``size_on_disk``; their file list still
+        carries every recorded size, so no directory walk is needed on reads.
+        Only a truly fileless legacy record falls back to a one-time scan (and
+        its VariantState is cached).
+        """
+        if record.size_on_disk > 0:
+            return int(record.size_on_disk)
+        if record.files:
+            return int(sum(int(item.size or 0) for item in record.files))
+        return self._tree_size(Path(record.installed_path))
+
+    def _record_state(
+        self,
+        record: InstallRecord,
+        *,
+        _verified: Optional[Tuple[bool, str]] = None,
+    ) -> VariantState:
+        variant_id = record.variant_id
+        cache_key = self._record_cache_key(record)
+        with self._lock:
+            cached = self._state_cache.get(variant_id)
+            if cached is not None and cached[0] == cache_key:
+                state = cached[1]
+                if not state.installed_path or Path(
+                    state.installed_path
+                ).expanduser().exists():
+                    return state
+                self._invalidate_variant_cache_locked(variant_id)
+
         folder = str(self._record_root(record))
         if record.source == "huggingface" and not record.installed_path:
             return VariantState(
@@ -690,6 +770,8 @@ class ModelStore:
                 storage_folder=folder,
             )
         if self._record_folder_unavailable(record):
+            # Never cache "unavailable": reconnecting the drive must restore
+            # the install immediately on the next read.
             return VariantState(
                 engine_id=record.engine_id,
                 variant_id=record.variant_id,
@@ -702,18 +784,16 @@ class ModelStore:
                 legacy=record.legacy,
                 storage_folder=folder,
             )
-        ok, reason = self._verify_record(record)
-        size = 0
-        try:
-            for file in _iter_files(Path(record.installed_path)):
-                size += file.stat().st_size
-        except OSError:
-            pass
+        if _verified is None:
+            ok, reason = self._verify_record(record)
+        else:
+            ok, reason = _verified
+        size = self._record_size(record)
         pair = get_variant(record.variant_id)
         if pair is not None:
             engine, variant = pair
             if record.manifest_version and record.manifest_version != engine.version:
-                return VariantState(
+                state = VariantState(
                     engine_id=record.engine_id,
                     variant_id=record.variant_id,
                     state=INSTALL_STATE_UPDATE_AVAILABLE,
@@ -722,11 +802,14 @@ class ModelStore:
                     size_on_disk=size,
                     installed_at=record.installed_at,
                     verified_at=record.verified_at,
-                        legacy=record.legacy,
+                    legacy=record.legacy,
                     storage_folder=folder,
                 )
+                with self._lock:
+                    self._state_cache[variant_id] = (cache_key, state)
+                return state
         if not ok:
-            return VariantState(
+            state = VariantState(
                 engine_id=record.engine_id,
                 variant_id=record.variant_id,
                 state=INSTALL_STATE_BROKEN,
@@ -739,7 +822,10 @@ class ModelStore:
                 legacy=record.legacy,
                 storage_folder=folder,
             )
-        return VariantState(
+            with self._lock:
+                self._state_cache[variant_id] = (cache_key, state)
+            return state
+        state = VariantState(
             engine_id=record.engine_id,
             variant_id=record.variant_id,
             state=INSTALL_STATE_INSTALLED,
@@ -751,6 +837,9 @@ class ModelStore:
             legacy=record.legacy,
             storage_folder=folder,
         )
+        with self._lock:
+            self._state_cache[variant_id] = (cache_key, state)
+        return state
 
     def detect_existing(self, engine: EngineManifest, variant: VariantManifest) -> Optional[Path]:
         """Find weights already present in a legacy cache without downloading."""
@@ -818,6 +907,7 @@ class ModelStore:
             installed_path=str(path.resolve()),
             installed_at=now,
             verified_at=now,
+            size_on_disk=int(sum(item.size for item in files)),
             files=files,
             revision=variant.revision or "",
             source=variant.source,
@@ -829,6 +919,7 @@ class ModelStore:
         with self._lock:
             self._load_records()[variant.id] = record
             self._write_records()
+        self._invalidate_variant_cache(variant.id)
         return record
 
     def verify(self, variant_id: str, *, full_hash: bool = True) -> VariantState:
@@ -838,16 +929,19 @@ class ModelStore:
             record = self.get_record(variant_id)
             if record is None:
                 raise KeyError(f"Unknown variant: {variant_id}")
+            self._invalidate_variant_cache(variant_id)
             return self._record_state(record)
         engine, variant = pair
         record = self.get_record(variant_id)
         if record is None:
             return self.state_for(engine, variant)
         ok, reason = self._verify_record(record, full_hash=full_hash)
+        record.size_on_disk = self._tree_size(Path(record.installed_path))
         if ok:
             record.verified_at = self._clock()
             self._write_records()
-        return self._record_state(record)
+        self._invalidate_variant_cache(variant_id)
+        return self._record_state(record, _verified=(ok, reason))
 
     # -- resolution ----------------------------------------------------
 
@@ -861,6 +955,10 @@ class ModelStore:
                 message=f"Unknown weights '{variant_id}' for {engine_id}.",
             )
         engine, variant = pair
+        with self._lock:
+            cached_path = self._path_cache.get(variant_id)
+        if cached_path is not None and cached_path.exists():
+            return cached_path
         record = self.get_record(variant_id)
         if record is None:
             existing = self.detect_existing(engine, variant)
@@ -895,6 +993,8 @@ class ModelStore:
                 variant_id=variant.id,
                 reason="installed folder is missing",
             )
+        with self._lock:
+            self._path_cache[variant_id] = path
         return path
 
     # -- download ------------------------------------------------------
@@ -1274,6 +1374,7 @@ class ModelStore:
             installed_path=str(downloaded.resolve()),
             installed_at=self._clock(),
             verified_at=self._clock(),
+            size_on_disk=int(sum(item.size for item in files)),
             files=files,
             revision=revision or "",
             source=source,
@@ -1288,6 +1389,7 @@ class ModelStore:
             self._load_records()[variant_id] = record
             self._known_roots.add(Path(folder))
             self._write_records()
+        self._invalidate_variant_cache(variant_id)
         reporter(1.0, f"{name} is installed")
         self._emit(
             {
@@ -1478,6 +1580,10 @@ class ModelStore:
                 installed_path=str(destination.resolve()),
                 folder_root=str(target),
                 verified_at=self._clock(),
+                size_on_disk=int(
+                    record.size_on_disk
+                    or sum(int(item.size or 0) for item in expected)
+                ),
                 legacy=False,
             )
             with self._lock:
@@ -1486,6 +1592,7 @@ class ModelStore:
                 self._known_roots.add(target)
                 self._known_roots.add(old_root)
                 self._write_records()
+            self._invalidate_variant_cache(variant_id)
             reporter(1.0, "Model moved")
 
             # Old copy is removed only after the new record is verified.
@@ -1678,6 +1785,7 @@ class ModelStore:
                         f"Could not delete {repo_root}: {error}"
                     )
                     return report
+            self._invalidate_variant_cache(variant_id)
             report["removed"] = True
             return report
 
@@ -1686,6 +1794,7 @@ class ModelStore:
             with self._lock:
                 self._load_records().pop(variant_id, None)
                 self._write_records()
+            self._invalidate_variant_cache(variant_id)
             report["removed"] = True
             return report
         path = Path(record.installed_path).expanduser()
@@ -1694,6 +1803,7 @@ class ModelStore:
             with self._lock:
                 self._load_records().pop(variant_id, None)
                 self._write_records()
+            self._invalidate_variant_cache(variant_id)
             report["removed"] = True
             return report
 
@@ -1753,6 +1863,7 @@ class ModelStore:
         with self._lock:
             self._load_records().pop(variant_id, None)
             self._write_records()
+        self._invalidate_variant_cache(variant_id)
         report["removed"] = True
         return report
 
@@ -1784,6 +1895,14 @@ def reset_model_store() -> None:
         _STORE = None
 
 
+def invalidate_model_store_cache(*, reload_records: bool = False) -> None:
+    """Invalidate the process-wide store cache after a storage config change."""
+    with _STORE_LOCK:
+        store = _STORE
+    if store is not None:
+        store.invalidate_cache(reload_records=reload_records)
+
+
 __all__ = [
     "BrokenVariantError",
     "DownloadCancelled",
@@ -1800,6 +1919,7 @@ __all__ = [
     "VariantNotInstalledError",
     "VariantState",
     "get_model_store",
+    "invalidate_model_store_cache",
     "reset_model_store",
     "sha256_file",
 ]

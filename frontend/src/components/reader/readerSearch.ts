@@ -15,6 +15,115 @@ export interface FormattedWordToken {
   spaceBefore: boolean;
 }
 
+export interface TimedCueRange {
+  start: number;
+  end: number;
+}
+
+export interface TimedChapterRange {
+  start?: number;
+  end?: number;
+}
+
+/**
+ * Format a playback rate once for every player surface so speed readouts
+ * never drift between the reader and the bottom player bar.
+ */
+export function formatPlaybackRate(rate: number): string {
+  const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  return `${Number(safeRate.toFixed(2))}x`;
+}
+
+/**
+ * Binary-search the active cue for the current playback time. Cues are
+ * ordered by start time in reader manifests. The edge behavior mirrors the
+ * previous linear scan: before the first cue returns index 0, a gap holds the
+ * last started cue, and overlapping cues resolve to the earliest containing
+ * cue.
+ */
+export function findActiveCueIndex<T extends TimedCueRange>(
+  cues: T[],
+  currentTime: number,
+): number {
+  if (cues.length === 0) return -1;
+  let low = 0;
+  let high = cues.length - 1;
+  let lastAtOrBefore = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (cues[mid].start <= currentTime) {
+      lastAtOrBefore = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (lastAtOrBefore === -1) return 0;
+
+  let hit = lastAtOrBefore;
+  while (
+    hit > 0 &&
+    cues[hit - 1].start <= currentTime &&
+    cues[hit - 1].end >= currentTime
+  ) {
+    hit -= 1;
+  }
+  if (currentTime >= cues[hit].start && currentTime <= cues[hit].end) {
+    return hit;
+  }
+  return lastAtOrBefore;
+}
+
+/**
+ * Binary-search the active chapter index for the current playback time.
+ * Chapters are ordered by start time. Before the first chapter starts the
+ * result is 0, matching the previous fallback that initialized lastPassed=0.
+ */
+export function findActiveChapterIndex<T extends TimedChapterRange>(
+  chapters: T[],
+  currentTime: number,
+): number {
+  if (chapters.length === 0) return 0;
+  const startOf = (chapter: T) => chapter.start ?? 0;
+  const effectiveEndOf = (chapter: T) => {
+    const start = startOf(chapter);
+    const end = chapter.end ?? 0;
+    return end > start ? end : Number.POSITIVE_INFINITY;
+  };
+
+  let low = 0;
+  let high = chapters.length - 1;
+  let lastAtOrBefore = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (startOf(chapters[mid]) <= currentTime) {
+      lastAtOrBefore = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (lastAtOrBefore === -1) return 0;
+
+  let hit = lastAtOrBefore;
+  while (hit > 0) {
+    const prev = chapters[hit - 1];
+    if (startOf(prev) <= currentTime && currentTime < effectiveEndOf(prev)) {
+      hit -= 1;
+    } else {
+      break;
+    }
+  }
+  const candidate = chapters[hit];
+  if (
+    startOf(candidate) <= currentTime &&
+    currentTime < effectiveEndOf(candidate)
+  ) {
+    return hit;
+  }
+  return lastAtOrBefore;
+}
+
 const ATTACHING_PUNCT_RE = /^[.,!?;:%)\]\}”’»›…]+$/;
 const CONTRACTION_RE = /^['’](?:s|t|re|ve|ll|d|m)|^n['’]t$/i;
 const OPENING_PUNCT_CHARS = new Set(["(", "[", "{", "“", "‘", "«", "‹", "$", "€", "£", "¥"]);

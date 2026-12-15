@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import List, Tuple
 
-from abogen.subtitle_utils import clean_text
+from abogen.domain.subtitle_utils import clean_text
 
 
 _CHAPTER_MARKER_RE = re.compile(r"<<CHAPTER_MARKER:(.*?)>>", re.IGNORECASE)

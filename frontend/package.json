@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/__tests__/studioLogic.test.ts src/__tests__/readerAndVoices.test.ts src/__tests__/sliderAndDesignTokens.test.ts src/__tests__/settingsDialogsMotion.test.ts src/__tests__/connectionGate.test.ts src/__tests__/singleSourceSelection.test.ts src/__tests__/chapterEditorSettingsMixer.test.ts src/__tests__/designDocTokens.test.ts src/__tests__/settingsCategoriesAndStudios.test.ts src/__tests__/engineSetupSteps.test.ts src/__tests__/apiColorAndVoiceCatalog.test.ts src/__tests__/voiceStudiosAndActivity.test.ts src/__tests__/toast.test.ts src/__tests__/noPresetVoices.test.ts src/__tests__/voiceCloner.test.ts src/__tests__/voiceDesignerA11y.test.ts src/__tests__/gpuFallback.test.ts",
+    "test": "node --test \"src/__tests__/*.test.ts\"",
     "preview": "vite preview"
   },
   "overrides": {
@@ -31,7 +31,6 @@
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",
     "@vitejs/plugin-react": "^4.3.4",
-    "openapi-typescript": "^7.6.1",
     "tailwindcss": "^4.0.6",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"

@@ -113,14 +113,29 @@ export function ModelFoldersControl({
   return (
     <div className={cn("space-y-2", className)}>
       {isPending ? (
-        <p className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]">
-          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        <p
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-1.5 text-[11px] text-[var(--c-ink-3)]"
+        >
+          <Loader2
+            className="h-3 w-3 animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
           Loading model folder...
         </p>
       ) : isError ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--c-ink-3)]">
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--c-ink-3)]"
+        >
           <span>Could not load the model folder.</span>
-          <Button size="sm" variant="ghost" className="h-7" onClick={() => void refetch()}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="min-h-[44px] sm:min-h-0"
+            onClick={() => void refetch()}
+          >
             Retry
           </Button>
         </div>
@@ -128,9 +143,7 @@ export function ModelFoldersControl({
         <div
           className={cn(
             "min-w-0 space-y-1.5",
-            compact
-              ? "rounded-md border border-[var(--c-border)] p-2.5"
-              : "rounded-lg border border-[var(--c-border)] p-3",
+            !compact && "rounded-lg border border-[var(--c-border)] p-3",
           )}
         >
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -193,7 +206,7 @@ export function ModelFoldersControl({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7"
+                className="min-h-[44px] sm:min-h-0"
                 onClick={() => void handleOpen()}
               >
                 <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -204,7 +217,7 @@ export function ModelFoldersControl({
               <Button
                 size="sm"
                 variant="secondary"
-                className={compact ? "h-8" : undefined}
+                className="min-h-[44px] sm:min-h-0"
                 disabled={busy}
                 onClick={() => setBrowserOpen(true)}
               >

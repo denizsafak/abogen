@@ -95,13 +95,15 @@ All fonts are bundled locally for offline-first desktop and web reliability:
 
 Every control imports from `frontend/src/components/ui/` (`primitives.tsx`, `Dropdown.tsx`, `Modal.tsx`, `Dialog.tsx`, `StatusBadge.tsx`, `ToastContainer.tsx`, `SelectionPill.tsx`). Never build raw HTML `<select>` or `<input type="range">` in feature pages.
 
-- **Buttons (`Button`, `IconButton`):** Fixed shared height `--control-height` (`36px`; square icon `--control-height-icon` `36px`) and `rounded-md` (`--radius-md`). Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. All interactive states use clean color transitions + flat active press tint (`--c-active`), plus `.ds-focus` for keyboard navigation.
+- **Buttons (`Button`, `ButtonLink`, `IconButton`):** Fixed shared height `--control-height` (`36px`; square icon `--control-height-icon` `36px`) and `rounded-md` (`--radius-md`). Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. `ButtonLink` and `buttonClassName` reuse the same recipe for router links and custom triggers so interactive controls are never nested inside one another. All interactive states use clean color transitions + flat active press tint (`--c-active`), plus `.ds-focus` for keyboard navigation.
 - **Inputs & Textareas (`Input`, `Textarea`, `SearchInput`):** Control height `--control-height`, `--c-border-strong` resting border, `--c-ink-3` on hover, and thin neutral `--c-focus-border` outline-free focus. Disabled controls drop to 55% opacity with `cursor-not-allowed`.
-- **Dropdowns, Popovers & Sliders (`Select`, `Dropdown`, `Popover`, `Slider`):** Custom accessible popovers (`--c-surface`), anchored `Popover` panels with viewport-safe placement, and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome.
-- **Badges & Status (`Badge`, `StatusBadge`, `StatusDot`, `Alert`):** Compact pill badges (`--radius-full`) and flat inline `Alert` banners (`--radius-md`) powered strictly by semantic `--c-success`, `--c-warning`, `--c-danger`, and `--c-accent` tokens.
+- **Dropdowns, Popovers & Sliders (`Select`, `Dropdown`, `ActionMenu`, `Popover`, `Slider`):** Custom accessible popovers (`--c-surface`), anchored panels with viewport-safe placement, and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome. `Dropdown`, `ActionMenu`, and `Popover` share placement, re-measure, outside-click and presence internals through `anchoredPanel.ts`.
+- **Badges & Status (`Badge`, `StatusBadge`, `StatusDot`, `Alert`, `ProgressBar`):** Compact pill badges (`--radius-full`), flat inline `Alert` banners (`--radius-md`) powered strictly by semantic `--c-success`, `--c-warning`, `--c-danger`, and `--c-accent` tokens, and `ProgressBar` with progressbar ARIA values (min, max, now, value text).
+- **Overlays & Escape layering (`overlayStack`):** Modals, dialogs, Popovers, Dropdowns, ActionMenus, the mobile drawer and `SelectionPill` register on one shared overlay stack. Escape closes only the topmost layer, so a nested menu or popover closes before its hosting modal, and Tab stays trapped inside the topmost modal.
 - **Lists & Selection (`ListRow`, `SelectionPill`):** Shared row padding, active selection fill (`--c-active`), Shift/Ctrl range support, and consistent dirty/invalid row states across Chapters and the Kokoro Voice Mixer.
 - **Choice cards (`RadioCard`, `RadioCardGroup`):** Flat bordered cards (`rounded-md`, `--c-border`, `--c-surface`) for richer single-choice options with a title, description, icon or badge. The selected card uses `--c-accent` border with a soft accent fill plus a radio indicator; arrow keys move and select within the group, and `.ds-focus` keeps focus neutral.
 - **Dialogs & Modals (`Modal`, `ModalFooter`, `useDialog`):** Smooth keyframe presence transitions (`--duration-fast` / `--duration-normal` / `--duration-slow` with `--ease-out` / `--ease-in-out`) using `--radius-xl` containers with zero backdrop-blur distortion.
+- **Toasts (`ToastContainer`):** Minimal neutral cards anchored bottom-right above the persistent player bar and mobile navigation using their measured height, a `--space-4` gap and safe-area inset, so notifications stay visible without covering playback or navigation controls.
 
 ### Unified Corner Scale
 
@@ -150,8 +152,8 @@ Abogen intentionally uses **0dp flat elevation**:
 
 ## 8. Responsive Behavior
 
-- **Desktop (`>= 768px`):** Persistent collapsible/resizable left sidebar (`--c-sidebar`), sticky bottom player bar when audio is active, multi-column grids where content density benefits (e.g. Library book grid, Voice Catalog groups).
-- **Mobile (`< 768px`):** Sidebar collapses cleanly into an off-canvas slide-over drawer triggered by a top navigation menu button; header action bars wrap cleanly via `flex-wrap`; stacked single-column forms preserve full `--control-height` (`36px+`) tap targets and prevent horizontal overflow (`overflow-x-hidden`).
+- **Desktop (`>= 768px`):** Persistent collapsible/resizable left sidebar (`--c-sidebar`), sticky bottom player bar when audio is active, multi-column grids where content density benefits (e.g. Library book grid, Voice Catalog groups). Toasts clear the player bar instead of overlapping it.
+- **Mobile (`< 768px`):** Sidebar collapses cleanly into an off-canvas slide-over drawer triggered by a top navigation menu button; header action bars wrap cleanly via `flex-wrap`; stacked single-column forms preserve full `--control-height` (`36px+`) tap targets and prevent horizontal overflow (`overflow-x-hidden`). Toasts sit above the combined player bar and bottom navigation with safe-area padding.
 
 ---
 
@@ -159,6 +161,7 @@ Abogen intentionally uses **0dp flat elevation**:
 
 When building or updating any UI surface in Abogen:
 1. Check `DESIGN.md` first for color tokens (`--c-*`), type sizes (`--font-*`), spacing (`--space-*`), and corner rules (`--radius-*`).
-2. Import primitives (`Button`, `Input`, `Textarea`, `Select`, `Switch`, `Slider`, `Card`, `Badge`, `Alert`, `LoadingState`, `PageHeader`, `Modal`, `Popover`, `useDialog`, `ListRow`, `RadioCardGroup`, `SelectionPill`) from `frontend/src/components/ui`.
-3. Never hand-roll settings widgets (`<SettingsField>` handles them cleanly from `SETTINGS_REGISTRY`).
-4. Verify in both **light and dark** themes, **desktop and mobile** viewports, and run `cd frontend && npm run typecheck && npm test && npm run build`.
+2. Import primitives (`Button`, `ButtonLink`, `Input`, `Textarea`, `Select`, `Dropdown`, `ActionMenu`, `Switch`, `Slider`, `Card`, `Badge`, `ProgressBar`, `Alert`, `LoadingState`, `PageHeader`, `Modal`, `Popover`, `useDialog`, `ListRow`, `RadioCardGroup`, `SelectionPill`) from `frontend/src/components/ui`.
+3. Reuse shared helpers for formatting (`lib/format.ts`), query invalidation (`lib/queryInvalidation.ts`), structured preview errors (`lib/previewErrorPayload.ts`, `lib/voicePreviewErrors.ts`), overlay Escape/focus layering (`lib/overlayStack.ts`) and scroll memory (`lib/scrollMemory.ts`, `useScrollMemoryKey`) instead of adding local copies.
+4. Never hand-roll settings widgets (`<SettingsField>` handles them cleanly from `SETTINGS_REGISTRY`).
+5. Verify in both **light and dark** themes, **desktop and mobile** viewports, and run `cd frontend && npm run typecheck && npm test && npm run build`.

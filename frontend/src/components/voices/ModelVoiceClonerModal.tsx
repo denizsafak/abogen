@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -32,9 +33,13 @@ import {
   cn,
   useDialog,
 } from "../ui";
+import { formatFileSize } from "../../lib/format";
+import { invalidateVoices } from "../../lib/queryInvalidation";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
+import { presentVoicePreviewFailure } from "../../lib/voicePreviewErrors";
+import { useModelSetup } from "../models/ModelSetupProvider";
 import { LanguageSelect } from "./LanguageSelect";
 import { AudioWaveform, MicrophoneLevelMeter, clipLengthAdvice } from "./ReferenceAudio";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
@@ -55,12 +60,29 @@ const TOUCH_TARGET = "min-h-11 sm:min-h-0";
 
 export const CLONE_STEPS = ["Add sample", "Check & trim", "Name & preview", "Save"] as const;
 
-function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
+/** Plain-language microphone failure copy for permission and device errors. */
+export function microphoneErrorMessage(err: unknown): string {
+  const name =
+    err && typeof err === "object" && "name" in err
+      ? String((err as { name?: unknown }).name || "")
+      : "";
+  if (
+    name === "NotAllowedError" ||
+    name === "PermissionDeniedError" ||
+    name === "SecurityError"
+  ) {
+    return "Microphone access was denied. Allow microphone access in your browser settings, or choose an audio file instead.";
   }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No microphone was found. Connect a microphone and try again, or choose an audio file instead.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "The microphone is busy or unavailable. Close other apps using it, or choose an audio file instead.";
+  }
+  if (err instanceof Error && err.message) {
+    return `Could not access the microphone: ${err.message}. Choose an audio file instead.`;
+  }
+  return "Could not access the microphone. Choose an audio file instead.";
 }
 
 /**
@@ -133,13 +155,15 @@ function base64ToFile(base64: string, filename: string): File {
 export function ModelVoiceClonerModal({
   open,
   onClose,
-  provider,
+  provider: providerProp,
   catalogEntry,
-  initialVoice = null,
+  initialVoice: initialVoiceProp = null,
   onSaved,
   onUseVoice,
 }: ModelVoiceClonerModalProps) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const { openEngineSetup } = useModelSetup();
   const { success, error: toastError } = useToast();
   const { confirm } = useDialog();
   const { values: settingValues } = useSettings();
@@ -154,6 +178,23 @@ export function ModelVoiceClonerModal({
     consumeError,
     retryWithCpuFallback,
   } = useVoicePreview();
+  // Keep the last open provider/clone snapshot so the shared Modal can play
+  // its exit animation after the caller clears its selection state.
+  const [exitSnapshot, setExitSnapshot] = useState<{
+    provider: ProviderDescriptor | null;
+    initialVoice: ClonedVoiceRecord | null;
+  }>({ provider: providerProp, initialVoice: initialVoiceProp });
+  useEffect(() => {
+    if (open) {
+      setExitSnapshot({ provider: providerProp, initialVoice: initialVoiceProp });
+    }
+  }, [open, providerProp, initialVoiceProp]);
+  const provider = open
+    ? providerProp
+    : providerProp ?? exitSnapshot.provider;
+  const initialVoice = open
+    ? initialVoiceProp
+    : initialVoiceProp ?? exitSnapshot.initialVoice;
 
   const [step, setStep] = useState(0);
   const [name, setName] = useState("");
@@ -421,22 +462,15 @@ export function ModelVoiceClonerModal({
     if (!open) return;
     if (!previewError && !structuredError) return;
     if (!consumeError(errorId)) return;
-    if (!structuredError) {
-      toastError("Could not preview this voice", { description: previewError ?? undefined });
-      return;
-    }
-    const failure = structuredError;
-    if (failure.code === "gpu_fallback_required") {
-      // Same confirmation as the catalog and designer: ask once, then retry.
-      const fallback = extractGpuFallback(failure);
-      if (!fallback) return;
-      void (async () => {
-        const ok = await confirmCpuFallback(confirm, fallback);
-        if (ok) await retryWithCpuFallback();
-      })();
-      return;
-    }
-    toastError("Could not preview this voice", { description: failure.message });
+    void presentVoicePreviewFailure(previewError, structuredError, {
+      toastError,
+      openEngineSetup,
+      openModels: () => navigate("/models"),
+      confirm,
+      retryWithCpuFallback,
+      extractGpuFallback,
+      confirmCpuFallback,
+    });
   }, [
     open,
     previewError,
@@ -444,6 +478,8 @@ export function ModelVoiceClonerModal({
     errorId,
     consumeError,
     toastError,
+    navigate,
+    openEngineSetup,
     retryWithCpuFallback,
     confirm,
   ]);
@@ -489,11 +525,7 @@ export function ModelVoiceClonerModal({
       recorder.start();
       setRecording(true);
     } catch (err) {
-      setFormError(
-        err instanceof Error
-          ? `Could not access the microphone: ${err.message}`
-          : "Could not access the microphone.",
-      );
+      setFormError(microphoneErrorMessage(err));
       stopRecordingStream();
     }
   };
@@ -802,8 +834,7 @@ export function ModelVoiceClonerModal({
         success(`Replaced the sample for "${saved.name}".`);
       }
 
-      await queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await invalidateVoices(queryClient);
 
       onSaved?.(saved);
       if (useAfter && onUseVoice) {
@@ -900,7 +931,7 @@ export function ModelVoiceClonerModal({
         }
       }}
       className={cn(
-        "relative flex flex-col items-center justify-center rounded-lg border border-dashed px-4 text-center transition-colors",
+        "relative flex flex-col items-center justify-center rounded-lg border border-dashed px-4 text-center transition-colors motion-reduce:transition-none",
         audioFile && !recording
           ? "gap-3 border-[var(--c-local)]/55 bg-[var(--c-local-soft)]/35 py-7"
           : "gap-3 border-[var(--c-border)] bg-[var(--c-elevated)]/30 py-8",
@@ -928,9 +959,9 @@ export function ModelVoiceClonerModal({
             onClick={clearAudio}
             aria-label="Remove audio file"
             title="Remove audio file"
-            className="absolute right-3 top-3 inline-flex cursor-pointer items-center justify-center rounded-md bg-transparent border-0 p-1 text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus motion-reduce:transition-none"
+            className="absolute right-3 top-3 inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md bg-transparent border-0 p-1 text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
 
           <span
@@ -1053,7 +1084,7 @@ export function ModelVoiceClonerModal({
 
       {analyzing ? (
         <p className="inline-flex items-center gap-2 text-[11.5px] text-[var(--c-ink-3)]">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           Checking the sample...
         </p>
       ) : analysisError ? (
@@ -1112,7 +1143,7 @@ export function ModelVoiceClonerModal({
           onClick={() => void handleProcessAudio("trim")}
         >
           {processing === "trim" ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           ) : (
             <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
           )}
@@ -1126,7 +1157,7 @@ export function ModelVoiceClonerModal({
           onClick={() => void handleProcessAudio("normalize")}
         >
           {processing === "normalize" ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           ) : (
             <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
           )}
@@ -1203,7 +1234,7 @@ export function ModelVoiceClonerModal({
           onClick={() => void handleAutoTranscribe()}
         >
           {transcribing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           ) : (
             <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />
           )}
@@ -1224,9 +1255,7 @@ export function ModelVoiceClonerModal({
         }}
         placeholder="Leave blank to detect the words automatically..."
       />
-      {transcribeError && (
-        <p className="text-[11px] text-[var(--c-warning)]">{transcribeError}</p>
-      )}
+      {transcribeError && <Alert tone="warning">{transcribeError}</Alert>}
     </div>
   ) : null;
 
@@ -1290,7 +1319,7 @@ export function ModelVoiceClonerModal({
           onClick={handlePreview}
         >
           {loadingKey === previewKey ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           ) : playingKey === previewKey ? (
             <Square className="h-3.5 w-3.5" aria-hidden="true" />
           ) : (
@@ -1306,7 +1335,7 @@ export function ModelVoiceClonerModal({
     <div className="space-y-3">
       <label
         htmlFor="model-cloner-consent"
-        className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/30 px-3.5 py-2.5 transition-colors hover:border-[var(--c-border-strong)] has-[:checked]:border-[var(--c-accent)]/60 has-[:checked]:bg-[var(--c-accent-soft)]/35"
+        className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/30 px-3.5 py-2.5 transition-colors motion-reduce:transition-none hover:border-[var(--c-border-strong)] has-[:checked]:border-[var(--c-accent)]/60 has-[:checked]:bg-[var(--c-accent-soft)]/35"
       >
         <input
           id="model-cloner-consent"
@@ -1318,9 +1347,9 @@ export function ModelVoiceClonerModal({
         <span
           aria-hidden="true"
           className={cn(
-            "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors peer-focus-visible:outline-none peer-focus-visible:border-[var(--c-focus-border)]",
+            "flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors motion-reduce:transition-none peer-focus-visible:outline-none peer-focus-visible:border-[var(--c-focus-border)]",
             consentConfirmed
-              ? "border-[var(--c-accent)] bg-[var(--c-accent)] text-[var(--c-accent-ink)]"
+              ? "border-[var(--c-accent)] bg-[var(--c-accent)] text-[var(--c-primary-ink)]"
               : "border-[var(--c-border-strong)] bg-[var(--c-surface)] text-transparent",
           )}
         >
@@ -1471,7 +1500,7 @@ export function ModelVoiceClonerModal({
               onClick={() => void handleSave(false)}
             >
               {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
               )}
@@ -1513,7 +1542,7 @@ export function ModelVoiceClonerModal({
                 onClick={() => void handleSave(true)}
               >
                 {saving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 ) : (
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 )}

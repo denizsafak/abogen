@@ -30,12 +30,16 @@ import {
   type ProviderDescriptor,
 } from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
+import { invalidateProviders, invalidateVoices } from "../../lib/queryInvalidation";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
+import { presentVoicePreviewFailure } from "../../lib/voicePreviewErrors";
 import {
   ActionMenu,
+  Alert,
   Button,
+  ButtonLink,
   Dropdown,
   Input,
   ListRow,
@@ -45,6 +49,7 @@ import {
   useDialog,
 } from "../ui";
 import { ListSection } from "../ui/primitives";
+import { useModelSetup } from "../models/ModelSetupProvider";
 import { LanguageSelect } from "./LanguageSelect";
 import { NoPresetVoicesNotice } from "./NoPresetVoicesNotice";
 import { PresetVoiceDirectionModal } from "./PresetVoiceDirectionModal";
@@ -59,11 +64,10 @@ import {
 import {
   extractAvailableLanguages,
   groupAndFilterVoices,
-  isPlaceholderVoice,
   isVoiceSelected,
   makeVoiceKey,
-  providerSupportsCapability,
   providerSupportsVoiceDirection,
+  providerVoiceNotice,
   type EnrichedVoiceItem,
   type KokoroProfileEntry,
 } from "./voiceUtils";
@@ -72,7 +76,17 @@ export interface VoiceCatalogProps {
   providers: ProviderDescriptor[];
   /** True while the first providers request is still pending. */
   loading?: boolean;
+  /** Message shown when providers could not be loaded. */
+  error?: string | null;
+  /** Retries the providers request from the error notice. */
+  onRetry?: () => void;
   profiles?: Record<string, KokoroProfileEntry>;
+  /** True while custom voice mixes are still loading. */
+  profilesLoading?: boolean;
+  /** Message shown when custom voice mixes could not be loaded. */
+  profilesError?: string | null;
+  /** Retries the custom voice mixes request from the error notice. */
+  onRetryProfiles?: () => void;
   selectedProviderId?: string;
   selectedVoiceId?: string;
   favoriteVoices?: string[];
@@ -127,7 +141,12 @@ function stageLabel(isLoading: boolean, stage: string | null): string {
 export function VoiceCatalog({
   providers,
   loading = false,
+  error = null,
+  onRetry,
   profiles = {},
+  profilesLoading = false,
+  profilesError = null,
+  onRetryProfiles,
   selectedProviderId,
   selectedVoiceId,
   favoriteVoices = [],
@@ -147,6 +166,7 @@ export function VoiceCatalog({
 }: VoiceCatalogProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { openEngineSetup } = useModelSetup();
   const { confirm, prompt } = useDialog();
   const { success, error: toastError } = useToast();
   const { values: settingValues, setValue: setSetting } = useSettings();
@@ -231,56 +251,20 @@ export function VoiceCatalog({
 
   // One failed preview produces at most one toast: consumeError() claims the
   // ticket synchronously, so StrictMode mounts or a second panel get false.
-  // Structured engine failures carry the action the user can take: install
-  // the missing weights, repair the runtime, or confirm the slower CPU retry.
+  // The shared presenter maps structured failures to install/repair actions
+  // or the one CPU fallback confirmation.
   useEffect(() => {
     if (!previewError && !structuredError) return;
     if (!consumeError(errorId)) return;
-    if (!structuredError) {
-      toastError(STRINGS.voices.previewError, {
-        description: previewError ?? undefined,
-      });
-      return;
-    }
-    const failure = structuredError;
-    // The real engine text (gpu_error) is far more useful than the generic
-    // summary when a GPU attempt fails, so always prefer it when present.
-    const detail = failure.gpuError || failure.message;
-    if (failure.action?.type === "repair_runtime") {
-      toastError("This model needs a quick repair", {
-        description: detail,
-        action: { label: "Open Models", onClick: () => navigate("/models") },
-      });
-      return;
-    }
-    if (failure.code === "variant_not_installed" || failure.code === "model_not_installed") {
-      toastError("This voice needs a model that is not installed", {
-        description: detail,
-        action: { label: "Open Models", onClick: () => navigate("/models") },
-      });
-      return;
-    }
-    if (failure.code === "gpu_fallback_required") {
-      // Shared dialog so every preview surface asks the same question.
-      const fallback = extractGpuFallback(failure);
-      if (!fallback) return;
-      void (async () => {
-        const ok = await confirmCpuFallback(confirm, fallback);
-        if (ok) await retryWithCpuFallback();
-      })();
-      return;
-    }
-    const title =
-      failure.code === "out_of_memory"
-        ? "Not enough memory for this voice"
-        : failure.code === "gpu_busy"
-          ? "The GPU is busy with another job"
-          : failure.code === "kernel_missing"
-            ? "This engine is missing a required component"
-            : failure.code === "invalid_input"
-              ? "This voice request was rejected"
-              : "Could not play voice sample";
-    toastError(title, { description: detail });
+    void presentVoicePreviewFailure(previewError, structuredError, {
+      toastError,
+      openEngineSetup,
+      openModels: () => navigate("/models"),
+      confirm,
+      retryWithCpuFallback,
+      extractGpuFallback,
+      confirmCpuFallback,
+    });
   }, [
     previewError,
     structuredError,
@@ -288,6 +272,7 @@ export function VoiceCatalog({
     consumeError,
     toastError,
     navigate,
+    openEngineSetup,
     confirm,
     retryWithCpuFallback,
   ]);
@@ -410,7 +395,7 @@ export function VoiceCatalog({
       toastError("Could not save this voice direction");
       return;
     }
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await invalidateProviders(queryClient);
     success(
       clean
         ? `Saved voice direction for ${voice.display_name || voice.id}.`
@@ -422,13 +407,11 @@ export function VoiceCatalog({
   // Saved clones and designed voices belong to one model. Their row menu
   // keeps management where the voice is used, never in a separate studio.
   const invalidateClones = async () => {
-    await queryClient.invalidateQueries({ queryKey: ["cloned-voices"] });
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await invalidateVoices(queryClient);
   };
 
-  const invalidateDesigned = async (providerId: string) => {
-    await queryClient.invalidateQueries({ queryKey: ["designed-voices", providerId] });
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+  const invalidateDesigned = async () => {
+    await invalidateVoices(queryClient);
   };
 
   const cloneIdOf = (voice: EnrichedVoiceItem) => voice.id.replace(/^clone:/, "");
@@ -548,7 +531,7 @@ export function VoiceCatalog({
         variant_id: record.variant_id,
         takes_history: record.takes_history,
       });
-      await invalidateDesigned(provider.id);
+      await invalidateDesigned();
       success(`Renamed to "${clean}".`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to rename designed voice");
@@ -570,23 +553,17 @@ export function VoiceCatalog({
     onOpenVoiceDesigner(provider, record);
   };
 
-  const handleDuplicateDesigned = async (
-    provider: ProviderDescriptor,
-    voice: EnrichedVoiceItem,
-  ) => {
+  const handleDuplicateDesigned = async (voice: EnrichedVoiceItem) => {
     try {
       const res = await api.duplicateDesignedVoice(designedIdOf(voice));
-      await invalidateDesigned(provider.id);
+      await invalidateDesigned();
       success(`Duplicated "${voice.display_name}" as "${res.voice.name}".`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to duplicate designed voice");
     }
   };
 
-  const handleDeleteDesigned = async (
-    provider: ProviderDescriptor,
-    voice: EnrichedVoiceItem,
-  ) => {
+  const handleDeleteDesigned = async (voice: EnrichedVoiceItem) => {
     const ok = await confirm({
       title: `Delete designed voice "${voice.display_name}"?`,
       description: "The saved voice and its description will be permanently deleted.",
@@ -596,7 +573,7 @@ export function VoiceCatalog({
     if (!ok) return;
     try {
       await api.deleteDesignedVoice(designedIdOf(voice));
-      await invalidateDesigned(provider.id);
+      await invalidateDesigned();
       success(`Removed designed voice "${voice.display_name}".`);
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to delete designed voice");
@@ -608,7 +585,10 @@ export function VoiceCatalog({
       {/* Minimal Inline Filter Bar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[200px] flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]" />
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--c-ink-3)]"
+            aria-hidden="true"
+          />
           <Input
             type="text"
             value={search}
@@ -622,9 +602,9 @@ export function VoiceCatalog({
               type="button"
               onClick={() => setSearch("")}
               aria-label="Clear voice search"
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xs p-1 text-[var(--c-ink-3)] hover:text-[var(--c-ink)] cursor-pointer"
+              className="absolute right-2 top-1/2 inline-flex min-h-11 min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0 sm:min-w-0"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -664,14 +644,26 @@ export function VoiceCatalog({
                   value: "female",
                   title: "Female voices",
                   ariaLabel: "Female voices",
-                  icon: <GenderIcon gender="female" className="h-3.5 w-3.5" />,
+                  icon: (
+                    <GenderIcon
+                      gender="female"
+                      className="h-3.5 w-3.5"
+                      decorative
+                    />
+                  ),
                   label: <span className="hidden sm:inline">Female</span>,
                 },
                 {
                   value: "male",
                   title: "Male voices",
                   ariaLabel: "Male voices",
-                  icon: <GenderIcon gender="male" className="h-3.5 w-3.5" />,
+                  icon: (
+                    <GenderIcon
+                      gender="male"
+                      className="h-3.5 w-3.5"
+                      decorative
+                    />
+                  ),
                   label: <span className="hidden sm:inline">Male</span>,
                 },
                 ...(onToggleFavorite
@@ -683,9 +675,10 @@ export function VoiceCatalog({
                         icon: (
                           <Star
                             className={cn(
-                              "h-3.5 w-3.5 text-amber-500",
+                              "h-3.5 w-3.5 text-[var(--c-warning)]",
                               favoritesOnly && "fill-current",
                             )}
+                            aria-hidden="true"
                           />
                         ),
                         label: (
@@ -711,58 +704,85 @@ export function VoiceCatalog({
             className="px-4 py-2 sm:px-5"
           />
         </ListSection>
-      ) : groups.length === 0 ? (
-        <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] py-10 text-center space-y-1.5">
-          <p className="text-sm font-medium text-[var(--c-ink)]">No voices match your filters</p>
-          <p className="text-xs text-[var(--c-ink-2)]">
-            Clear your search or filters to see all available voices.
-          </p>
-        </div>
       ) : (
+        <>
+          {error && (
+            <Alert
+              tone="danger"
+              title="Could not load voices"
+              action={
+                onRetry ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="min-h-11 sm:min-h-0"
+                    onClick={onRetry}
+                  >
+                    Retry
+                  </Button>
+                ) : (
+                  <ButtonLink to="/models" size="sm" variant="secondary">
+                    Open Models
+                  </ButtonLink>
+                )
+              }
+            >
+              {error}
+            </Alert>
+          )}
+          {profilesLoading && (
+            <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]">
+              <SkeletonRows
+                rows={1}
+                label="Loading custom voice mixes..."
+                className="px-4 py-2 sm:px-5"
+              />
+            </div>
+          )}
+          {profilesError && (
+            <Alert
+              tone="danger"
+              title="Could not load custom voice mixes"
+              action={
+                onRetryProfiles ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="min-h-11 sm:min-h-0"
+                    onClick={onRetryProfiles}
+                  >
+                    Retry
+                  </Button>
+                ) : undefined
+              }
+            >
+              {profilesError}
+            </Alert>
+          )}
+          {groups.length === 0 ? (
+            error && providers.length === 0 ? null : (
+              <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] py-10 text-center space-y-1.5">
+                <p className="text-sm font-medium text-[var(--c-ink)]">No voices match your filters</p>
+                <p className="text-xs text-[var(--c-ink-2)]">
+                  Clear your search or filters to see all available voices.
+                </p>
+              </div>
+            )
+          ) : (
         <ListSection>
           {orderedGroups.map((group) => {
             const pid = group.provider.id;
             const isExpanded = isFiltering ? true : Boolean(expandedMap[pid]);
             const isApi = group.kind === "openai-compatible";
             const isKokoro = pid === "kokoro";
-            const supportsCloning = providerSupportsCapability(
-              group.provider,
-              "voice_cloning",
-            );
-            const supportsDesign = providerSupportsCapability(
-              group.provider,
-              "voice_design",
-            );
-            // The notice keys off what the model declares, not off the ready
-            // variant: a clone-only engine whose runtime is not ready yet must
-            // still explain itself and offer setup.
-            const declaresCloning =
-              (group.provider.capabilities ?? []).includes("voice_cloning") ||
-              (group.provider.all_capabilities ?? []).includes("voice_cloning") ||
-              (group.provider.variants ?? []).some((variant) =>
-                (variant.capabilities ?? []).includes("voice_cloning"),
-              );
-            const variants = group.provider.variants ?? [];
-            // Weights without a finished runtime are not usable yet, so only a
-            // ready variant counts as set up.
-            const isSetUp =
-              variants.length === 0 ||
-              variants.some((variant) => variant.ready ?? variant.installed);
+            const notice = providerVoiceNotice(group.provider);
+            const supportsCloning = notice.canClone;
+            const supportsDesign = notice.canDesign;
             // Multi-variant local engines (such as Qwen3-TTS) keep preset
             // speakers in a separate checkpoint. Hide unplayable preset rows
             // when that preset variant is not installed yet, while keeping
             // any designed or cloned voices the user created.
-            const presetVariants = !isApi
-              ? variants.filter((variant) =>
-                  (variant.capabilities ?? []).includes("preset_voices"),
-                )
-              : [];
-            const presetVariantMissing =
-              presetVariants.length > 0 &&
-              !presetVariants.some((variant) => variant.ready ?? variant.installed);
-            const missingPresetName = presetVariants[0]?.name || "the preset voices model";
-            // Placeholder entries never reach a group (groupAndFilterVoices
-            // drops them), so every row here is a real voice.
+            const presetVariantMissing = notice.hidePresetRows;
             const visibleVoices = presetVariantMissing
               ? group.voices.filter(
                   (voice) =>
@@ -772,23 +792,6 @@ export function VoiceCatalog({
             const usableTotalVoices = presetVariantMissing
               ? visibleVoices.length
               : group.totalVoices;
-            const providerVoices = (group.provider.voices ?? []).filter(
-              (voice) => !isPlaceholderVoice(voice),
-            );
-            const hasPresetRows =
-              !presetVariantMissing &&
-              providerVoices.some(
-                (voice) =>
-                  !voice.id.startsWith("clone:") && !voice.id.startsWith("design:"),
-              );
-            const hasCloneRows = providerVoices.some((voice) =>
-              voice.id.startsWith("clone:"),
-            );
-            const showNoPresetNotice =
-              !presetVariantMissing &&
-              declaresCloning &&
-              !hasPresetRows &&
-              !hasCloneRows;
 
             return (
               <section key={pid} className="px-4 py-1 sm:px-5">
@@ -798,14 +801,24 @@ export function VoiceCatalog({
                     type="button"
                     onClick={() => handleToggleGroup(group.provider, isExpanded)}
                     aria-expanded={isExpanded}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                    aria-controls={`voice-provider-${pid}`}
+                    className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-sm text-left ds-focus sm:min-h-0"
                   >
                     {isExpanded ? (
-                      <ChevronDown className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
+                      <ChevronDown
+                        className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]"
+                        aria-hidden="true"
+                      />
                     ) : (
-                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
+                      <ChevronRight
+                        className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]"
+                        aria-hidden="true"
+                      />
                     )}
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+                    <span
+                      className="flex h-6 w-6 shrink-0 items-center justify-center"
+                      aria-hidden="true"
+                    >
                       {isApi ? (
                         <Cloud className="h-3.5 w-3.5 text-[var(--c-api)]" />
                       ) : (
@@ -834,9 +847,12 @@ export function VoiceCatalog({
                         onClick={() => onOpenVoiceMixer()}
                         aria-label={STRINGS.voices.voiceMixer}
                         title={STRINGS.voices.voiceMixer}
-                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                        className="h-7 min-h-11 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)] sm:min-h-0"
                       >
-                        <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                        <SlidersHorizontal
+                          className="h-3.5 w-3.5 text-[var(--c-accent)]"
+                          aria-hidden="true"
+                        />
                         <span className="hidden sm:inline">{STRINGS.voices.voiceMixer}</span>
                       </Button>
                     )}
@@ -848,9 +864,12 @@ export function VoiceCatalog({
                         onClick={() => onOpenVoiceDesigner(group.provider)}
                         aria-label={`${group.displayName} ${STRINGS.voices.voiceDesigner}`}
                         title={`${group.displayName} ${STRINGS.voices.voiceDesigner}`}
-                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                        className="h-7 min-h-11 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)] sm:min-h-0"
                       >
-                        <Sparkles className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                        <Sparkles
+                          className="h-3.5 w-3.5 text-[var(--c-accent)]"
+                          aria-hidden="true"
+                        />
                         <span className="hidden sm:inline">{STRINGS.voices.voiceDesigner}</span>
                       </Button>
                     )}
@@ -862,9 +881,12 @@ export function VoiceCatalog({
                         onClick={() => onOpenVoiceCloner(group.provider)}
                         aria-label={`${group.displayName} ${STRINGS.voices.voiceCloner}`}
                         title={`${group.displayName} ${STRINGS.voices.voiceCloner}`}
-                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                        className="h-7 min-h-11 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)] sm:min-h-0"
                       >
-                        <Mic className="h-3.5 w-3.5 text-[var(--c-accent)]" />
+                        <Mic
+                          className="h-3.5 w-3.5 text-[var(--c-accent)]"
+                          aria-hidden="true"
+                        />
                         <span className="hidden sm:inline">{STRINGS.voices.voiceCloner}</span>
                       </Button>
                     )}
@@ -882,7 +904,10 @@ export function VoiceCatalog({
                           value: model.id,
                           label: model.name || model.id,
                           icon: (
-                            <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" />
+                            <Layers
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]"
+                              aria-hidden="true"
+                            />
                           ),
                         }))}
                       />
@@ -895,9 +920,9 @@ export function VoiceCatalog({
                         onClick={() => onConfigureProvider(group.provider)}
                         title={`${group.displayName} settings`}
                         aria-label={`${group.displayName} settings`}
-                        className="h-7 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
+                        className="h-7 min-h-11 rounded-sm px-2.5 text-xs text-[var(--c-ink-2)] hover:text-[var(--c-ink)] sm:min-h-0"
                       >
-                        <Settings className="h-3.5 w-3.5" />
+                        <Settings className="h-3.5 w-3.5" aria-hidden="true" />
                         <span className="hidden sm:inline">Settings</span>
                       </Button>
                     )}
@@ -906,67 +931,54 @@ export function VoiceCatalog({
 
                 {/* Hairline Voice Rows (selected uses the sidebar nav active fill) */}
                 {isExpanded && (
-                  <div className="space-y-1 pb-3 pl-5 sm:pl-7">
-                    {presetVariantMissing && (
-                      <p className="text-xs leading-relaxed text-[var(--c-ink-2)]">
-                        Built-in preset voices require{" "}
-                        <span className="font-medium text-[var(--c-ink)]">
-                          {missingPresetName}
-                        </span>
-                        .{" "}
-                        <button
-                          type="button"
-                          onClick={() => navigate("/models")}
-                          className="ds-focus inline-flex cursor-pointer items-center px-0.5 font-medium text-[var(--c-accent)] underline underline-offset-2 transition-colors hover:text-[var(--c-ink)]"
-                        >
-                          Install in Models
-                        </button>
-                        {supportsDesign && onOpenVoiceDesigner && (
-                          <>
-                            {" or "}
-                            <button
-                              type="button"
-                              onClick={() => onOpenVoiceDesigner(group.provider)}
-                              className="ds-focus inline-flex cursor-pointer items-center px-0.5 font-medium text-[var(--c-accent)] underline underline-offset-2 transition-colors hover:text-[var(--c-ink)]"
-                            >
-                              Design a voice
-                            </button>
-                          </>
-                        )}
-                        {supportsCloning && onOpenVoiceCloner && (
-                          <>
-                            {" or "}
-                            <button
-                              type="button"
-                              onClick={() => onOpenVoiceCloner(group.provider)}
-                              className="ds-focus inline-flex cursor-pointer items-center px-0.5 font-medium text-[var(--c-accent)] underline underline-offset-2 transition-colors hover:text-[var(--c-ink)]"
-                            >
-                              Clone a voice
-                            </button>
-                          </>
-                        )}
-                        .
-                      </p>
-                    )}
-                    {showNoPresetNotice && (
+                  <div
+                    id={`voice-provider-${pid}`}
+                    className="space-y-1 pb-3 pl-5 sm:pl-7"
+                  >
+                    {notice.kind === "missing_preset" && (
                       <NoPresetVoicesNotice
                         engineName={group.displayName}
-                        isSetUp={isSetUp}
-                        onSetUp={() => navigate("/models")}
+                        isSetUp={notice.isSetUp}
+                        missingPresetName={notice.missingPresetName}
+                        onInstallPreset={() =>
+                          openEngineSetup(pid, {
+                            variantId: notice.missingPresetVariantId,
+                          })
+                        }
+                        onDesignVoice={
+                          supportsDesign && onOpenVoiceDesigner
+                            ? () => onOpenVoiceDesigner(group.provider)
+                            : undefined
+                        }
                         onCloneVoice={
-                          onOpenVoiceCloner
+                          supportsCloning && onOpenVoiceCloner
                             ? () => onOpenVoiceCloner(group.provider)
                             : undefined
                         }
                       />
                     )}
-                    {!showNoPresetNotice &&
-                      !presetVariantMissing &&
-                      visibleVoices.length === 0 && (
-                        <p className="text-xs leading-relaxed text-[var(--c-ink-3)]">
-                          No voices available for this model yet.
-                        </p>
-                      )}
+                    {notice.kind === "no_preset" && (
+                      <NoPresetVoicesNotice
+                        engineName={group.displayName}
+                        isSetUp={notice.isSetUp}
+                        onSetUp={() => openEngineSetup(pid)}
+                        onDesignVoice={
+                          supportsDesign && onOpenVoiceDesigner
+                            ? () => onOpenVoiceDesigner(group.provider)
+                            : undefined
+                        }
+                        onCloneVoice={
+                          supportsCloning && onOpenVoiceCloner
+                            ? () => onOpenVoiceCloner(group.provider)
+                            : undefined
+                        }
+                      />
+                    )}
+                    {notice.kind === "none" && visibleVoices.length === 0 && (
+                      <p className="text-xs leading-relaxed text-[var(--c-ink-3)]">
+                        No voices available for this model yet.
+                      </p>
+                    )}
                     {visibleVoices.map((v) => {
                       const voiceKey = makeVoiceKey(v.providerId, v.id);
                       const isSelected = isVoiceSelected(
@@ -1023,20 +1035,30 @@ export function VoiceCatalog({
                                 ? `Stop preview for ${v.display_name}`
                                 : `Preview ${v.display_name}`
                             }
+                            aria-pressed={isPlaying}
                             title={isPlaying ? "Stop preview" : "Preview voice"}
                             className={cn(
-                              "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus",
+                              "flex h-7 w-7 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
                               isPlaying
                                 ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
                                 : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]"
                             )}
                           >
                             {isLoading ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <Loader2
+                                className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                                aria-hidden="true"
+                              />
                             ) : isPlaying ? (
-                              <Square className="h-2.5 w-2.5 fill-current" />
+                              <Square
+                                className="h-2.5 w-2.5 fill-current"
+                                aria-hidden="true"
+                              />
                             ) : (
-                              <Play className="h-3 w-3 ml-0.5 fill-current" />
+                              <Play
+                                className="h-3 w-3 ml-0.5 fill-current"
+                                aria-hidden="true"
+                              />
                             )}
                           </button>
 
@@ -1045,6 +1067,7 @@ export function VoiceCatalog({
                               selects it in the picker popup). */}
                           <button
                             type="button"
+                            aria-pressed={isSelected}
                             title={
                               mode === "page"
                                 ? STRINGS.voices.useAsCurrent
@@ -1074,6 +1097,7 @@ export function VoiceCatalog({
                                   <LanguageFlagIcon
                                     code={v.language}
                                     label={v.language_label || cleanAccent}
+                                    decorative
                                   />
                                   <span>{cleanAccent}</span>
                                 </span>
@@ -1082,7 +1106,11 @@ export function VoiceCatalog({
                                   Custom Mix label above already says it. */}
                               {v.gender && !v.isProfile && (
                                 <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
-                                  <GenderIcon gender={v.gender} className="h-3 w-3" />
+                                  <GenderIcon
+                                    gender={v.gender}
+                                    className="h-3 w-3"
+                                    decorative
+                                  />
                                   <span>{v.gender}</span>
                                 </span>
                               )}
@@ -1122,9 +1150,9 @@ export function VoiceCatalog({
                                 }}
                                 title={`Edit ${v.display_name} in Voice Mixer`}
                                 aria-label={`Edit ${v.display_name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer ds-focus"
+                                className="flex h-7 w-7 min-h-11 min-w-11 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] cursor-pointer ds-focus sm:min-h-0 sm:min-w-0"
                               >
-                                <Pencil className="h-3.5 w-3.5" />
+                                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                             )}
 
@@ -1137,9 +1165,9 @@ export function VoiceCatalog({
                                 }}
                                 title={`Delete ${v.display_name}`}
                                 aria-label={`Delete ${v.display_name}`}
-                                className="flex h-7 w-7 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-red-500/10 hover:text-red-500 cursor-pointer ds-focus"
+                                className="flex h-7 w-7 min-h-11 min-w-11 items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-danger-soft)] hover:text-[var(--c-danger)] cursor-pointer ds-focus sm:min-h-0 sm:min-w-0"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                             )}
 
@@ -1147,37 +1175,62 @@ export function VoiceCatalog({
                               <div onClick={(e) => e.stopPropagation()}>
                                 <ActionMenu
                                   ariaLabel={`Actions for "${v.display_name || v.id}"`}
-                                  triggerClassName="h-7 w-7 rounded-sm"
+                                  triggerClassName="h-7 w-7 min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
                                   items={[
                                     {
                                       id: "rename",
                                       label: "Rename",
-                                      icon: <Pencil className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Pencil
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       onSelect: () => void handleRenameClone(v),
                                     },
                                     {
                                       id: "replace",
                                       label: "Replace sample",
-                                      icon: <Upload className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Upload
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       onSelect: () =>
                                         handleReplaceCloneSample(group.provider, v),
                                     },
                                     {
                                       id: "duplicate",
                                       label: "Duplicate",
-                                      icon: <Copy className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Copy
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       onSelect: () => void handleDuplicateClone(v),
                                     },
                                     {
                                       id: "export",
                                       label: "Export WAV",
-                                      icon: <Download className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Download
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       onSelect: () => handleExportClone(v),
                                     },
                                     {
                                       id: "delete",
                                       label: "Delete",
-                                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Trash2
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       destructive: true,
                                       onSelect: () => void handleDeleteClone(v),
                                     },
@@ -1190,36 +1243,55 @@ export function VoiceCatalog({
                               <div onClick={(e) => e.stopPropagation()}>
                                 <ActionMenu
                                   ariaLabel={`Actions for "${v.display_name || v.id}"`}
-                                  triggerClassName="h-7 w-7 rounded-sm"
+                                  triggerClassName="h-7 w-7 min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
                                   items={[
                                     {
                                       id: "rename",
                                       label: "Rename",
-                                      icon: <Pencil className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Pencil
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       onSelect: () =>
                                         void handleRenameDesigned(group.provider, v),
                                     },
                                     {
                                       id: "edit",
                                       label: "Edit",
-                                      icon: <Sparkles className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Sparkles
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       onSelect: () =>
                                         void handleEditDesigned(group.provider, v),
                                     },
                                     {
                                       id: "duplicate",
                                       label: "Duplicate",
-                                      icon: <Copy className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Copy
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       onSelect: () =>
-                                        void handleDuplicateDesigned(group.provider, v),
+                                        void handleDuplicateDesigned(v),
                                     },
                                     {
                                       id: "delete",
                                       label: "Delete",
-                                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                                      icon: (
+                                        <Trash2
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      ),
                                       destructive: true,
-                                      onSelect: () =>
-                                        void handleDeleteDesigned(group.provider, v),
+                                      onSelect: () => void handleDeleteDesigned(v),
                                     },
                                   ]}
                                 />
@@ -1233,14 +1305,19 @@ export function VoiceCatalog({
                                 <div onClick={(e) => e.stopPropagation()}>
                                   <ActionMenu
                                     ariaLabel={`Actions for "${v.display_name || v.id}"`}
-                                    triggerClassName="h-7 w-7 rounded-sm"
+                                    triggerClassName="h-7 w-7 min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
                                     items={[
                                       {
                                         id: "direction",
                                         label: v.instruct?.trim()
                                           ? "Edit voice direction"
                                           : "Set voice direction",
-                                        icon: <SlidersHorizontal className="h-3.5 w-3.5" />,
+                                        icon: (
+                                          <SlidersHorizontal
+                                            className="h-3.5 w-3.5"
+                                            aria-hidden="true"
+                                          />
+                                        ),
                                         onSelect: () =>
                                           setDirectionTarget({
                                             provider: group.provider,
@@ -1252,7 +1329,12 @@ export function VoiceCatalog({
                                             {
                                               id: "clear-direction",
                                               label: "Clear voice direction",
-                                              icon: <X className="h-3.5 w-3.5" />,
+                                              icon: (
+                                                <X
+                                                  className="h-3.5 w-3.5"
+                                                  aria-hidden="true"
+                                                />
+                                              ),
                                               onSelect: () =>
                                                 void savePresetDirection(
                                                   group.provider,
@@ -1277,16 +1359,18 @@ export function VoiceCatalog({
                                 aria-label={
                                   v.isFavorite ? "Remove from favorites" : "Add to favorites"
                                 }
+                                aria-pressed={v.isFavorite}
                                 title={v.isFavorite ? "Remove from favorites" : "Favorite"}
                                 className={cn(
-                                  "flex h-7 w-7 items-center justify-center rounded-sm transition-colors cursor-pointer ds-focus",
+                                  "flex h-7 w-7 min-h-11 min-w-11 items-center justify-center rounded-sm transition-colors cursor-pointer ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
                                   v.isFavorite
-                                    ? "text-amber-500 hover:bg-amber-500/10"
+                                    ? "text-[var(--c-warning)] hover:bg-[var(--c-warning-soft)]"
                                     : "text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
                                 )}
                               >
                                 <Star
                                   className={cn("h-3.5 w-3.5", v.isFavorite && "fill-current")}
+                                  aria-hidden="true"
                                 />
                               </button>
                             )}
@@ -1300,6 +1384,8 @@ export function VoiceCatalog({
             );
           })}
         </ListSection>
+          )}
+        </>
       )}
 
       <PresetVoiceDirectionModal

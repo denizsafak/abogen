@@ -11,9 +11,15 @@ from typing import Any, Callable, Optional, Tuple
 import numpy as np
 
 from abogen.offline_mode import is_offline_mode
-from abogen.tts_plugin.errors import ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+    require_weights_or_offline,
+)
 from abogen.tts_plugin.seeding import apply_seed
 
 CHATTERBOX_VOICES: tuple[VoiceManifest, ...] = (
@@ -29,7 +35,7 @@ _CONDITIONALS_CACHE_SIZE = 16
 
 def is_available() -> bool:
     """Return True when ``chatterbox`` and ``torch`` are installed."""
-    return is_package_installed("chatterbox") and is_package_installed("torch")
+    return packages_installed(is_package_installed, "chatterbox", "torch")
 
 
 def _default_runtime_factory(
@@ -37,18 +43,18 @@ def _default_runtime_factory(
     variant: str,
     model_path: Optional[Path] = None,
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "Chatterbox runtime is not installed. Install it from Models in the sidebar."
-        )
+    require_runtime_available(
+        is_available(),
+        "Chatterbox runtime is not installed. Install it from Models in the sidebar.",
+    )
     offline = is_offline_mode()
-    if model_path is None and offline:
-        # Strict Offline Mode must never reach snapshot_download or
-        # from_pretrained, which both try the Hub.
-        raise ModelNotFoundError(
-            "Chatterbox weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
+    weights_message = (
+        "Chatterbox weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads."
+    )
+    # Strict Offline Mode must never reach snapshot_download or
+    # from_pretrained, which both try the Hub.
+    require_weights_or_offline(model_path, weights_message, is_offline=lambda: offline)
     try:
         if model_path is not None and model_path.is_dir():
             if "turbo" in variant:
@@ -63,10 +69,7 @@ def _default_runtime_factory(
 
             return ChatterboxTTS.from_local(str(model_path), device=device)
         if offline:
-            raise ModelNotFoundError(
-                "Chatterbox weights are not installed. Install them from Models; "
-                "Strict Offline Mode stops model downloads."
-            )
+            raise ModelNotFoundError(weights_message)
         if variant == "chatterbox-multilingual":
             from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # type: ignore[import-not-found]
 
@@ -87,7 +90,7 @@ def _default_runtime_factory(
     except ModelNotFoundError:
         raise
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load Chatterbox ({variant}): {exc}") from exc
+        raise_model_load_error(f"Chatterbox ({variant})", exc)
 
 
 class ChatterboxEngine(OptionalLocalEngine):

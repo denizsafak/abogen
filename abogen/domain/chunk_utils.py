@@ -7,10 +7,9 @@ text for TTS synthesis.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, Iterable, Mapping
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional
 
 from abogen.domain.enums import Language
-from abogen.pronunciation_store import increment_usage
 
 
 def safe_int(value: Any, default: int = 0) -> int:
@@ -41,8 +40,15 @@ def record_override_usage(
     job: Any,
     usage_counter: Mapping[str, int],
     token_map: Mapping[str, str],
+    *,
+    increment_usage: Optional[Callable[..., None]] = None,
 ) -> None:
-    if not usage_counter:
+    """Report pronunciation override usage without owning persistence.
+
+    The domain stays free of infrastructure imports: callers in the
+    application layer inject the persistence callback.
+    """
+    if not usage_counter or increment_usage is None:
         return
 
     language = getattr(job, "language", Language.EN_US) or Language.EN_US

@@ -30,7 +30,6 @@ interface NumericSliderSpec {
   min: number;
   max: number;
   step: number;
-  unit: string;
   presets?: number[];
 }
 
@@ -82,6 +81,24 @@ const VoicePickerModal = lazy(async () => {
   return { default: mod.VoicePickerModal };
 });
 
+/** Decimal places needed to render a slider step without rounding drift. */
+function stepDecimals(step: number): number {
+  if (!Number.isFinite(step) || step <= 0) return 0;
+  const text = String(step);
+  const dot = text.indexOf(".");
+  return dot >= 0 ? Math.min(4, text.length - dot - 1) : 0;
+}
+
+/**
+ * Format a numeric registry value with the step's precision and the
+ * registry unit, so sliders and their preset labels always read alike.
+ */
+function formatNumericValue(item: SettingSchemaItem, value: number): string {
+  const decimals = item.type === "int" ? 0 : stepDecimals(item.step ?? 0.1);
+  const numeric = Number.isFinite(value) ? value : 0;
+  return `${numeric.toFixed(decimals)}${item.unit ?? ""}`;
+}
+
 /** Wrap case-insensitive matches of any search term in <mark>. */
 function highlightMatches(text: string, query?: string): ReactNode {
   const terms = (query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -108,7 +125,7 @@ function highlightMatches(text: string, query?: string): ReactNode {
     parts.push(
       <mark
         key={key++}
-        className="rounded-xs bg-amber-300/50 px-px text-[var(--c-ink)] dark:bg-amber-400/30"
+        className="rounded-xs bg-[var(--c-accent-soft)] px-px text-[var(--c-ink)]"
       >
         {rest.slice(bestIdx, bestIdx + bestTerm.length)}
       </mark>,
@@ -395,12 +412,11 @@ export function SettingsField({
         min: item.min_value ?? 0,
         max: item.max_value ?? 100,
         step: item.step ?? (item.type === "int" ? 1 : 0.1),
-        unit: item.unit ?? "",
         presets: item.presets ?? undefined,
       };
       const numVal = Number(value ?? item.default ?? spec.min);
       const displayVal = sliderPreview ?? numVal;
-      const formatted = item.type === "int" ? String(Math.round(displayVal)) : displayVal.toFixed(2).replace(/\.00$/, ".0");
+      const formatted = formatNumericValue(item, displayVal);
       const toTyped = (n: number) => (item.type === "int" ? Math.round(n) : n);
 
       return (
@@ -416,9 +432,8 @@ export function SettingsField({
               ariaLabel={title}
               className="flex-1"
             />
-            <span className="min-w-16 text-right font-mono text-xs text-[var(--c-ink)]">
+            <span className="min-w-16 text-right font-mono text-xs tabular-nums text-[var(--c-ink)]">
               {formatted}
-              {spec.unit}
             </span>
           </div>
           {spec.presets && (
@@ -430,9 +445,8 @@ export function SettingsField({
               options={spec.presets.map((pr) => ({
                 value: String(pr),
                 label: (
-                  <span className="font-mono">
-                    {pr}
-                    {spec.unit === "x" || spec.unit === "s" ? spec.unit : ""}
+                  <span className="font-mono tabular-nums">
+                    {formatNumericValue(item, pr)}
                   </span>
                 ),
               }))}
@@ -495,7 +509,7 @@ export function SettingsField({
         ariaLabel={title}
         secret={item.widget === "secret"}
         inputType={isNumber ? "number" : undefined}
-        className={isNumber ? "font-mono text-xs" : undefined}
+        className={isNumber ? "font-mono text-xs tabular-nums" : undefined}
         validate={(text) => {
           const parsed = parseTextSettingValue(item, text);
           return parsed.ok ? null : parsed.error;

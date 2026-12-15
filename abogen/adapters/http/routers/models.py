@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from abogen.adapters.http.deps import get_runtime
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
     ModelDownloadRequest,
@@ -57,10 +58,6 @@ def _storage_path(runtime: AppRuntime, raw: str) -> str:
     return str(info["path"])
 
 
-def _get_runtime(request: Request) -> AppRuntime:
-    return request.app.state.runtime
-
-
 def _accepted_licenses(runtime: AppRuntime) -> list:
     settings = runtime.settings_service.get_all()
     accepted = settings.get("accepted_engine_licenses") or []
@@ -85,7 +82,7 @@ def _require_license(runtime: AppRuntime, engine_id: str, variant_id: str) -> No
 
 @router.get("/status")
 def models_status(request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     summary = runtime.model_manager.get_status().to_dict()
     catalog = runtime.engine_service.catalog()
     active = catalog.get("active_models") or {}
@@ -187,12 +184,12 @@ def models_unload(
 
 @router.get("/catalog")
 def models_catalog(request: Request) -> dict:
-    return _catalog_payload(_get_runtime(request))
+    return _catalog_payload(get_runtime(request))
 
 
 @router.get("/engines")
 def engines_catalog(request: Request) -> dict:
-    return _catalog_payload(_get_runtime(request))
+    return _catalog_payload(get_runtime(request))
 
 
 # -- model storage folders -------------------------------------------------
@@ -200,14 +197,14 @@ def engines_catalog(request: Request) -> dict:
 
 @router.get("/storage")
 def get_model_storage(request: Request) -> dict:
-    return _get_runtime(request).engine_service.list_storage_folders()
+    return get_runtime(request).engine_service.list_storage_folders()
 
 
 @router.put("/storage/active")
 def set_active_model_storage(
     payload: StorageFolderRequest, request: Request
 ) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     path = _storage_path(runtime, payload.path)
     result = runtime.engine_service.set_active_storage_folder(path)
     if result.get("locked"):
@@ -223,7 +220,7 @@ def install_variant(
     request: Request,
     payload: Optional[ModelInstallRequest] = None,
 ) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     record = runtime.engine_service.store.get_record(variant_id)
     engine_id = record.engine_id if record is not None else ""
     if not engine_id:
@@ -251,7 +248,7 @@ def install_variant(
 @router.post("/variants/{variant_id}/verify")
 def verify_variant(variant_id: str, request: Request) -> dict:
     """Re-verify installed weights, hashing every recorded file."""
-    result = _get_runtime(request).engine_service.verify_variant(
+    result = get_runtime(request).engine_service.verify_variant(
         variant_id, full_hash=True
     )
     if not result.get("known"):
@@ -266,7 +263,7 @@ def verify_variant(variant_id: str, request: Request) -> dict:
 
 @router.delete("/variants/{variant_id}")
 def remove_variant(variant_id: str, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     result = runtime.engine_service.remove_variant(variant_id)
     if not result.get("removed"):
         if "Unknown model" in str(result.get("message", "")):
@@ -281,7 +278,7 @@ def set_active_engine_model(
     payload: SetActiveEngineModelRequest,
     request: Request,
 ) -> dict:
-    result = _get_runtime(request).engine_service.set_active_variant(
+    result = get_runtime(request).engine_service.set_active_variant(
         engine_id, (payload.model_id or "").strip()
     )
     if not result.get("ok"):
@@ -295,7 +292,7 @@ def set_capability_preference(
     payload: CapabilityPreferenceRequest,
     request: Request,
 ) -> dict:
-    result = _get_runtime(request).engine_service.set_capability_preference(
+    result = get_runtime(request).engine_service.set_capability_preference(
         engine_id,
         (payload.capability or "").strip(),
         (payload.model_id or "").strip(),
@@ -309,7 +306,7 @@ def set_capability_preference(
 def install_engine_runtime(engine_id: str, request: Request) -> dict:
     if get_engine(engine_id) is None:
         raise HTTPException(status_code=400, detail=f"Unknown engine: {engine_id}")
-    result = _get_runtime(request).engine_service.start_runtime_install(engine_id)
+    result = get_runtime(request).engine_service.start_runtime_install(engine_id)
     if not result.get("started"):
         raise HTTPException(
             status_code=400 if result.get("incompatible") else 409,
@@ -322,7 +319,7 @@ def install_engine_runtime(engine_id: str, request: Request) -> dict:
 def repair_engine_runtime(engine_id: str, request: Request) -> dict:
     if get_engine(engine_id) is None:
         raise HTTPException(status_code=400, detail=f"Unknown engine: {engine_id}")
-    result = _get_runtime(request).engine_service.start_runtime_install(
+    result = get_runtime(request).engine_service.start_runtime_install(
         engine_id, repair=True
     )
     if not result.get("started"):
@@ -342,12 +339,12 @@ def install_engine_runtime_legacy(engine_id: str, request: Request) -> dict:
 
 @router.post("/engines/{engine_id}/runtime/probe")
 def probe_engine_runtime(engine_id: str, request: Request) -> dict:
-    return _get_runtime(request).engine_service.probe_runtime(engine_id)
+    return get_runtime(request).engine_service.probe_runtime(engine_id)
 
 
 @router.delete("/engines/{engine_id}/runtime")
 def remove_engine_runtime(engine_id: str, request: Request) -> dict:
-    result = _get_runtime(request).engine_service.remove_runtime(engine_id)
+    result = get_runtime(request).engine_service.remove_runtime(engine_id)
     if not result.get("removed"):
         raise HTTPException(status_code=409, detail=result)
     return result
@@ -355,7 +352,7 @@ def remove_engine_runtime(engine_id: str, request: Request) -> dict:
 
 @router.post("/engines/{engine_id}/cancel")
 def cancel_engine_operation(engine_id: str, request: Request) -> dict:
-    return _get_runtime(request).engine_service.cancel(engine_id)
+    return get_runtime(request).engine_service.cancel(engine_id)
 
 
 @router.get("/hf-token")
@@ -384,7 +381,7 @@ def test_hf_token(payload: Optional[HfTokenRequest] = None) -> dict:
 
 @router.post("/{model_id}/install")
 def model_install_by_id(model_id: str, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     record = runtime.engine_service.store.get_record(model_id)
     engine_id = record.engine_id if record is not None else ""
     if not engine_id:
@@ -419,14 +416,14 @@ def models_download(
     payload: ModelDownloadRequest = ModelDownloadRequest(),
 ) -> dict:
     """Legacy batch download for the built-in Kokoro/Supertonic/spaCy assets."""
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     started = runtime.model_manager.start_download(categories=payload.categories)
     return {"started": started, "downloading": runtime.model_manager.is_downloading}
 
 
 @router.post("/download/cancel")
 def models_download_cancel(request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     cancelled = runtime.model_manager.cancel()
     engine = runtime.engine_service.cancel_any()
     if engine.get("cancelled"):
@@ -436,7 +433,7 @@ def models_download_cancel(request: Request) -> dict:
 
 @router.post("/spacy/{model_name}/install")
 def install_spacy_language_model(model_name: str, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     try:
         return runtime.model_manager.start_spacy_model_install(model_name)
     except ValueError as exc:
@@ -447,7 +444,7 @@ def install_spacy_language_model(model_name: str, request: Request) -> dict:
 
 @router.delete("/spacy/{model_name}")
 def uninstall_spacy_language_model(model_name: str, request: Request) -> dict:
-    runtime = _get_runtime(request)
+    runtime = get_runtime(request)
     try:
         deleted = runtime.model_manager.delete_spacy_model(model_name)
     except ValueError as exc:

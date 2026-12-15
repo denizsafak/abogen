@@ -9,25 +9,19 @@ back every file if any section fails.
 from __future__ import annotations
 
 import copy
-import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from abogen.application.settings_service import SettingsService, SettingsValidationError
+from abogen.application.settings_service import (
+    SettingsService,
+    SettingsValidationError,
+    is_env_reference,
+)
 from abogen.domain.settings_core import get_setting, validate_setting
+from abogen.domain.url_guard import origin_changed
 
 BACKUP_FORMAT = "abogen-settings-backup"
 BACKUP_SCHEMA_VERSION = 2
-
-def _is_env_reference(value: str) -> bool:
-    # Anchored whole-value references only (``{env:VAR}`` / ``$VAR``),
-    # matching the resolver in api_providers; a value merely *starting*
-    # with ``$`` is a literal secret, not a reference.
-    text = (value or "").strip()
-    return bool(
-        re.fullmatch(r"\{env:[A-Za-z_][A-Za-z0-9_]*\}", text)
-        or re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", text)
-    )
 
 
 def _strip_provider_secrets(provider_entry: Mapping[str, Any]) -> Dict[str, Any]:
@@ -35,7 +29,7 @@ def _strip_provider_secrets(provider_entry: Mapping[str, Any]) -> Dict[str, Any]
 
     cleaned = copy.deepcopy(dict(provider_entry))
     api_key = str(cleaned.get("api_key") or "").strip()
-    if api_key and not _is_env_reference(api_key):
+    if api_key and not is_env_reference(api_key):
         cleaned["api_key"] = ""
     raw_headers = cleaned.get("headers")
     if isinstance(raw_headers, Mapping):
@@ -46,7 +40,7 @@ def _strip_provider_secrets(provider_entry: Mapping[str, Any]) -> Dict[str, Any]
             # fixed denylist: ``x-goog-api-key``, ``xi-api-key`` and
             # arbitrary ``X-Custom-Auth`` must not survive an export
             # that the UI describes as secret-free).
-            if is_sensitive_header_name(str(k)) and not _is_env_reference(v_str):
+            if is_sensitive_header_name(str(k)) and not is_env_reference(v_str):
                 sanitized_headers[str(k)] = ""
             else:
                 sanitized_headers[str(k)] = v_str
@@ -56,10 +50,10 @@ def _strip_provider_secrets(provider_entry: Mapping[str, Any]) -> Dict[str, Any]
 
 def export_settings_backup(settings_service: SettingsService) -> Dict[str, Any]:
     """Build a complete, secret-free JSON-serializable backup payload."""
-    from abogen.pronunciation_store import _load_db as load_pronunciations_db
-    from abogen.speaker_configs import load_configs as load_speaker_configs
+    from abogen.infrastructure.pronunciation_store import _load_db as load_pronunciations_db
+    from abogen.domain.speaker_configs import load_configs as load_speaker_configs
     from abogen.tts_plugin.api_providers import ApiProviderStore
-    from abogen.voice_profiles import load_profiles as load_voice_profiles
+    from abogen.domain.voice_profiles import load_profiles as load_voice_profiles
 
     all_settings = copy.deepcopy(settings_service.get_all())
     # Strip secrets from exported settings
@@ -225,7 +219,7 @@ def _validate_backup_payload(
         if vp is not None:
             if not isinstance(vp, Mapping):
                 raise ValueError("'voice_profiles' must be an object.")
-            from abogen.voice_profiles import normalize_profile_entry
+            from abogen.domain.voice_profiles import normalize_profile_entry
 
             raw_vp = vp.get("abogen_voice_profiles") if "abogen_voice_profiles" in vp else vp
             if not isinstance(raw_vp, Mapping):
@@ -269,7 +263,10 @@ def _validate_backup_payload(
             raw_providers = ap.get("providers") if "providers" in ap else ap
             if not isinstance(raw_providers, Mapping):
                 raise ValueError("'api_providers.providers' must be an object.")
-            from abogen.tts_plugin.api_providers import ApiProviderConfig
+            from abogen.tts_plugin.api_providers import (
+                ApiProviderConfig,
+                provider_secret_env_references,
+            )
 
             for pid, entry in raw_providers.items():
                 if not isinstance(entry, Mapping):
@@ -277,6 +274,11 @@ def _validate_backup_payload(
                 cfg = ApiProviderConfig.from_dict(str(pid), entry)
                 if not cfg.base_url:
                     raise ValueError(f"API provider '{pid}' is missing 'base_url'.")
+                if provider_secret_env_references(entry.get("api_key"), entry.get("headers")):
+                    raise ValueError(
+                        f"API provider '{pid}' contains environment variable "
+                        "references, which are not allowed in imported backups."
+                    )
             normalized["api_providers"] = {"version": 1, "providers": copy.deepcopy(dict(raw_providers))}
 
     if not normalized:
@@ -292,10 +294,10 @@ def import_settings_backup(
     """Validate and transactionally apply a settings backup, rolling back on any failure."""
     normalized, warnings, source_version = _validate_backup_payload(payload)
 
-    from abogen.pronunciation_store import _load_db as load_pron_db, _save_db as save_pron_db
-    from abogen.speaker_configs import load_configs as load_speaker_configs, save_configs as save_speaker_configs
+    from abogen.infrastructure.pronunciation_store import _load_db as load_pron_db, _save_db as save_pron_db
+    from abogen.domain.speaker_configs import load_configs as load_speaker_configs, save_configs as save_speaker_configs
     from abogen.tts_plugin.api_providers import ApiProviderStore
-    from abogen.voice_profiles import load_profiles as load_voice_profiles, save_profiles as save_voice_profiles
+    from abogen.domain.voice_profiles import load_profiles as load_voice_profiles, save_profiles as save_voice_profiles
 
     # Snapshot every target store prior to applying changes so failure never leaves partial state
     prev_raw_settings = copy.deepcopy(settings_service._load_fn() or {})
@@ -348,29 +350,36 @@ def import_settings_backup(
             for pid, entry in raw_incoming.items():
                 merged_entry = copy.deepcopy(dict(entry))
                 existing_entry = merged_providers.get(pid)
-                existing_headers = (
-                    existing_entry.get("headers")
-                    if isinstance(existing_entry, Mapping)
-                    else None
+                existing_map = (
+                    existing_entry if isinstance(existing_entry, Mapping) else {}
                 )
-                incoming_key = str(merged_entry.get("api_key") or "")
-                if not _is_env_reference(incoming_key):
-                    merged_entry["api_key"] = (
-                        existing_entry.get("api_key", "")
-                        if isinstance(existing_entry, Mapping)
-                        else ""
+                existing_headers = existing_map.get("headers")
+                changed_origin = origin_changed(
+                    str(existing_map.get("base_url") or ""),
+                    str(merged_entry.get("base_url") or ""),
+                )
+                # Backup literal secrets are always stripped. Existing
+                # local credentials are preserved only when the provider
+                # stays on the same origin; an origin change clears them.
+                if changed_origin:
+                    merged_entry["api_key"] = ""
+                else:
+                    merged_entry["api_key"] = str(
+                        existing_map.get("api_key") or ""
                     )
                 if isinstance(merged_entry.get("headers"), dict):
                     for hk in list(merged_entry["headers"].keys()):
                         hv = str(merged_entry["headers"].get(hk) or "")
-                        if is_sensitive_header_name(str(hk)) and not _is_env_reference(hv):
-                            merged_entry["headers"][hk] = (
-                                existing_headers.get(hk, "")
-                                if isinstance(existing_headers, Mapping)
-                                else ""
-                            )
+                        if is_sensitive_header_name(str(hk)):
+                            if changed_origin or not isinstance(existing_headers, Mapping):
+                                merged_entry["headers"][hk] = ""
+                            else:
+                                merged_entry["headers"][hk] = str(
+                                    existing_headers.get(hk) or ""
+                                )
                         elif (
-                            not hv.strip()
+                            not changed_origin
+                            and not hv.strip()
                             and isinstance(existing_headers, Mapping)
                             and existing_headers.get(hk)
                         ):

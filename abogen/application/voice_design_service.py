@@ -7,11 +7,11 @@ are persisted, through the designed voice and cloned voice domain modules.
 
 from __future__ import annotations
 
-import inspect
 import io
 import random
 import re
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -37,12 +37,12 @@ from abogen.domain.engine_manifest import (
     get_engine,
     variant_supports,
 )
+from abogen.tts_plugin.seeding import SEED_MASK, normalize_seed
+from abogen.tts_plugin.utils import accepts_keyword
 
 #: Bounded, process-local audition cache. Nothing here is ever written to disk.
 MAX_CACHED_TAKES = 24
-
-#: Seeds are 32-bit so every engine and NumPy accept them.
-_SEED_MASK = 0xFFFFFFFF
+TAKE_CACHE_TTL_SECONDS = 600.0
 
 #: The shortest anchor clip that still carries a usable voice identity.
 MIN_ANCHOR_SECONDS = 3.0
@@ -196,12 +196,37 @@ def clear_take_cache() -> None:
         _takes.clear()
 
 
+def _prune_takes_locked(now: Optional[float] = None) -> None:
+    if not _takes:
+        return
+    current = time.time() if now is None else float(now)
+    ttl = float(TAKE_CACHE_TTL_SECONDS)
+    expired = [
+        key
+        for key, entry in _takes.items()
+        if ttl >= 0 and current - float(entry.get("_cached_at") or 0.0) >= ttl
+    ]
+    for key in expired:
+        _takes.pop(key, None)
+
+
+def cleanup_take_cache(now: Optional[float] = None) -> int:
+    """Drop expired audition takes and return how many were removed."""
+    with _takes_lock:
+        before = len(_takes)
+        _prune_takes_locked(now)
+        return before - len(_takes)
+
+
 def _store_take(entry: Dict[str, Any]) -> None:
     take_id = str(entry.get("take_id") or "")
     if not take_id:
         return
+    stored = dict(entry)
+    stored["_cached_at"] = time.time()
     with _takes_lock:
-        _takes[take_id] = entry
+        _prune_takes_locked(stored["_cached_at"])
+        _takes[take_id] = stored
         _takes.move_to_end(take_id)
         while len(_takes) > MAX_CACHED_TAKES:
             _takes.popitem(last=False)
@@ -213,6 +238,7 @@ def get_take_audio(take_id: str) -> Optional[bytes]:
     if not key:
         return None
     with _takes_lock:
+        _prune_takes_locked()
         entry = _takes.get(key)
         if entry is None:
             return None
@@ -243,17 +269,8 @@ def _resolve_language(raw: Any) -> Any:
         return Language.EN_US
 
 
-def _normalize_seed(seed: Optional[int]) -> Optional[int]:
-    if seed is None:
-        return None
-    try:
-        return int(seed) & _SEED_MASK
-    except (TypeError, ValueError):
-        return None
-
-
 def _random_seed() -> int:
-    return random.SystemRandom().randint(0, _SEED_MASK)
+    return random.SystemRandom().randint(0, SEED_MASK)
 
 
 def _wav_duration(wav_bytes: bytes) -> float:
@@ -325,7 +342,7 @@ def _generate_wav(
         else {"design": "1"}
     )
     kwargs: Dict[str, Any] = {}
-    if cancel_event is not None and _accepts_cancel_event(generate_preview_wav):
+    if cancel_event is not None and accepts_keyword(generate_preview_wav, "cancel_event"):
         # Forward the studio cancel flag when the preview path supports one, so
         # an abandoned batch stops at the next engine checkpoint.
         kwargs["cancel_event"] = cancel_event
@@ -348,24 +365,19 @@ def _generate_wav(
     )
 
 
-def _accepts_cancel_event(func: Any) -> bool:
-    """True when a preview callable can take a ``cancel_event`` keyword."""
-    try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-    if "cancel_event" in parameters:
-        return True
-    return any(
-        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
-    )
-
-
 def _activity_start(registry: Any, title: str, metadata: Optional[Dict[str, Any]] = None) -> Optional[str]:
     if registry is None:
         return None
     try:
-        record = registry.start(kind="voice_design", title=title, metadata=metadata or {})
+        try:
+            record = registry.start(
+                kind="voice_design",
+                title=title,
+                metadata=metadata or {},
+                ephemeral=True,
+            )
+        except TypeError:
+            record = registry.start(kind="voice_design", title=title, metadata=metadata or {})
         return str(getattr(record, "id", "") or "")
     except Exception:
         return None
@@ -432,7 +444,7 @@ def generate_takes(
 
     seed_list: List[int] = []
     for raw in seeds or []:
-        value = _normalize_seed(raw)
+        value = normalize_seed(raw)
         if value is not None and value not in seed_list:
             seed_list.append(value)
     while len(seed_list) < take_count:
@@ -585,7 +597,7 @@ def _anchor_clip(
     if ok:
         return wav_bytes, seed, ""
 
-    retry_seed = (seed + 1) & _SEED_MASK
+    retry_seed = (seed + 1) & SEED_MASK
     try:
         retry = _generate_wav(
             engine_id=engine_id,
@@ -662,7 +674,7 @@ def lock_and_save_designed_voice(
     if not clean_instruct:
         raise ValueError("Design prompt or attributes must not be empty.")
 
-    final_seed = _normalize_seed(seed)
+    final_seed = normalize_seed(seed)
     if final_seed is None:
         final_seed = _random_seed()
     clean_attributes = _derive_attributes(engine.id, clean_instruct, attributes)
@@ -800,9 +812,9 @@ def upgrade_designed_voice_anchor(
             "anchor_upgrade_available": _upgrade_available(engine, anchor_variant_id),
         }
 
-    used_seed = _normalize_seed(seed)
+    used_seed = normalize_seed(seed)
     if used_seed is None:
-        used_seed = _normalize_seed(record.seed)
+        used_seed = normalize_seed(record.seed)
     if used_seed is None:
         used_seed = _random_seed()
 
@@ -858,6 +870,8 @@ def upgrade_designed_voice_anchor(
 __all__ = [
     "ANCHOR_PASSAGES",
     "MAX_CACHED_TAKES",
+    "TAKE_CACHE_TTL_SECONDS",
+    "cleanup_take_cache",
     "cancel_designed_takes",
     "check_anchor_quality",
     "clear_take_cache",

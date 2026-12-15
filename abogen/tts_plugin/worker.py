@@ -286,10 +286,15 @@ class WorkerState:
         """Remember one file this worker created so it can be removed on exit.
 
         Only paths inside a worker temp directory are tracked, so a caller
-        supplied output location is never deleted behind its back.
+        supplied output location is never deleted behind its back. Dead
+        entries (already removed by the client) are pruned so the list stays
+        bounded across many syntheses.
         """
         try:
-            if path.parent.name.startswith(WORKER_TEMP_PREFIX):
+            if not path.parent.name.startswith(WORKER_TEMP_PREFIX):
+                return
+            self._temp_paths = [item for item in self._temp_paths if item.exists()]
+            if len(self._temp_paths) < 512:
                 self._temp_paths.append(path)
         except Exception:
             pass
@@ -520,6 +525,9 @@ class WorkerState:
         out_path = Path(str(request.get("out_path") or ""))
         if not out_path.name:
             raise ValueError("out_path is required")
+        pcm_path_raw = str(request.get("segment_pcm_path") or "").strip()
+        pcm_path = Path(pcm_path_raw) if pcm_path_raw else None
+        skip_result_with_segments = bool(request.get("skip_result_with_segments"))
         params = dict(request.get("parameters") or {})
         params["language"] = str(request.get("language") or params.get("language") or "en-US")
         seed = self._resolve_seed(request, params)
@@ -550,37 +558,79 @@ class WorkerState:
 
         from abogen.tts_plugin.optional_engine import encode_wav_and_segment
 
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(result.data)
-        self._register_temp_path(out_path)
+        result_segments = list(getattr(result, "segments", ()) or ())
         segments = []
-        for index, segment in enumerate(getattr(result, "segments", ()) or ()):
-            segment_path = out_path.with_name(f"{out_path.stem}.segment{index:03d}.wav")
-            wav_bytes, _, _ = encode_wav_and_segment(
-                np.frombuffer(segment.audio, dtype=np.float32),
-                int(segment.sample_rate),
-                segment.graphemes,
-            )
-            segment_path.write_bytes(wav_bytes)
-            self._register_temp_path(segment_path)
-            segments.append(
-                {
-                    "graphemes": segment.graphemes,
-                    "sample_rate": int(segment.sample_rate),
-                    "audio_path": str(segment_path),
-                    "tokens": [
+        pcm_mode = bool(result_segments and pcm_path is not None)
+        result_written = False
+        if pcm_mode:
+            # Transfer all segments as one raw float32 PCM file with offsets,
+            # skipping both result.wav and per-segment WAV files.
+            pcm_path.parent.mkdir(parents=True, exist_ok=True)
+            offset = 0
+            with pcm_path.open("wb") as pcm_handle:
+                for index, segment in enumerate(result_segments):
+                    audio_bytes = bytes(segment.audio)
+                    pcm_handle.write(audio_bytes)
+                    segments.append(
                         {
-                            "text": token.text,
-                            "whitespace": token.whitespace,
-                            "start": token.start,
-                            "end": token.end,
+                            "graphemes": segment.graphemes,
+                            "sample_rate": int(segment.sample_rate),
+                            "pcm_offset": offset,
+                            "pcm_length": len(audio_bytes),
+                            "tokens": [
+                                {
+                                    "text": token.text,
+                                    "whitespace": token.whitespace,
+                                    "start": token.start,
+                                    "end": token.end,
+                                }
+                                for token in getattr(segment, "tokens", ()) or ()
+                            ],
                         }
-                        for token in getattr(segment, "tokens", ()) or ()
-                    ],
-                }
-            )
+                    )
+                    offset += len(audio_bytes)
+            self._register_temp_path(pcm_path)
+            if not skip_result_with_segments:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(result.data)
+                self._register_temp_path(out_path)
+                result_written = True
+        else:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(result.data)
+            self._register_temp_path(out_path)
+            result_written = True
+            for index, segment in enumerate(result_segments):
+                segment_path = out_path.with_name(
+                    f"{out_path.stem}.segment{index:03d}.wav"
+                )
+                wav_bytes, _, _ = encode_wav_and_segment(
+                    np.frombuffer(segment.audio, dtype=np.float32),
+                    int(segment.sample_rate),
+                    segment.graphemes,
+                )
+                segment_path.write_bytes(wav_bytes)
+                self._register_temp_path(segment_path)
+                segments.append(
+                    {
+                        "graphemes": segment.graphemes,
+                        "sample_rate": int(segment.sample_rate),
+                        "audio_path": str(segment_path),
+                        "tokens": [
+                            {
+                                "text": token.text,
+                                "whitespace": token.whitespace,
+                                "start": token.start,
+                                "end": token.end,
+                            }
+                            for token in getattr(segment, "tokens", ()) or ()
+                        ],
+                    }
+                )
         return {
-            "audio_path": str(out_path),
+            "audio_path": str(out_path) if result_written else "",
+            "result_skipped": not result_written,
+            "pcm_path": str(pcm_path) if pcm_mode and pcm_path is not None else "",
             "duration": float(getattr(getattr(result, "duration", None), "seconds", 0.0)),
             "sample_rate": int(segments[0]["sample_rate"]) if segments else 24000,
             "segments": segments,

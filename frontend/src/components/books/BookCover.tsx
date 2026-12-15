@@ -3,11 +3,11 @@ import { cn } from "../ui";
 
 const COVER_PALETTES = [
   "from-stone-700 via-stone-800 to-neutral-900 text-stone-100",
-  "from-amber-800 via-stone-800 to-stone-950 text-amber-50",
+  "from-[var(--c-accent)] via-stone-800 to-stone-950 text-stone-100",
   "from-slate-700 via-slate-800 to-zinc-950 text-slate-100",
-  "from-emerald-800 via-teal-900 to-zinc-950 text-emerald-50",
-  "from-rose-900 via-stone-900 to-neutral-950 text-rose-50",
-  "from-indigo-900 via-slate-900 to-zinc-950 text-indigo-50",
+  "from-[var(--c-local)] via-slate-900 to-zinc-950 text-stone-100",
+  "from-[var(--c-danger)] via-stone-900 to-neutral-950 text-stone-100",
+  "from-[var(--c-api)] via-slate-900 to-zinc-950 text-stone-100",
 ];
 
 function hashTitle(value: string): number {
@@ -35,6 +35,13 @@ export interface BookCoverProps {
   coverUrl?: string | null;
   size?: "xs" | "sm" | "md" | "lg";
   className?: string;
+  /**
+   * True when the cover sits next to a visible title (or inside a link that
+   * already has its own accessible name). The image and the typographic
+   * fallback are then hidden from assistive technology so the book is not
+   * announced twice.
+   */
+  decorative?: boolean;
 }
 
 const SIZE_CLASSES: Record<NonNullable<BookCoverProps["size"]>, string> = {
@@ -68,6 +75,7 @@ export function BookCover({
   coverUrl,
   size = "md",
   className,
+  decorative = false,
 }: BookCoverProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -89,13 +97,24 @@ export function BookCover({
           className
         )}
       >
-        <img
-          src={coverUrl}
-          alt={title}
-          onError={() => setImgFailed(true)}
-          className="h-full w-full object-cover"
-          loading="lazy"
-        />
+        {decorative ? (
+          <img
+            src={coverUrl}
+            alt=""
+            aria-hidden="true"
+            onError={() => setImgFailed(true)}
+            className="h-full w-full object-cover"
+            loading="lazy"
+          />
+        ) : (
+          <img
+            src={coverUrl}
+            alt={title}
+            onError={() => setImgFailed(true)}
+            className="h-full w-full object-cover"
+            loading="lazy"
+          />
+        )}
       </div>
     );
   }
@@ -103,21 +122,23 @@ export function BookCover({
   return (
     <div
       className={cn(
-        "relative flex shrink-0 flex-col justify-between overflow-hidden border border-white/10 bg-gradient-to-br p-2 select-none",
+        "relative flex shrink-0 flex-col justify-between overflow-hidden border border-[var(--c-border-strong)] bg-gradient-to-br p-2 select-none",
         SIZE_RADIUS_CLASSES[size],
         palette,
         SIZE_CLASSES[size],
         className
       )}
-      aria-label={title}
+      role={decorative ? undefined : "img"}
+      aria-label={decorative ? undefined : title}
+      aria-hidden={decorative ? "true" : undefined}
     >
       {/* Subtle spine accent */}
-      <div className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-white/15" />
-      <div className="pl-1 font-semibold tracking-tight leading-none opacity-90">
+      <div className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-white/15" aria-hidden="true" />
+      <div className="pl-1 font-semibold tracking-tight leading-none opacity-90" aria-hidden="true">
         {initials}
       </div>
       {(size === "md" || size === "lg") && (
-        <div className="pl-1 space-y-0.5">
+        <div className="pl-1 space-y-0.5" aria-hidden="true">
           <div className="line-clamp-2 text-[10px] font-medium leading-tight opacity-90">
             {title}
           </div>

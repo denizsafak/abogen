@@ -85,12 +85,13 @@ or SVG.
 
 | Component | Use |
 | --- | --- |
-| `Button` | All buttons. Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. Sizes only change padding - the height is always `--control-height`. |
+| `Button` | All buttons. Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. Sizes only change padding - the height is always `--control-height`. `buttonClassName` exposes the shared recipe for custom triggers. |
+| `ButtonLink` | Router link styled through the same button recipe. Use it instead of wrapping a `<Button>` inside a `<Link>`, so links keep link semantics without nested interactive controls. |
 | `IconButton` | Square icon-only buttons at the control height. |
 | `Input` / `Textarea` | Text fields with the shared height, radius and thin neutral focus border. |
-| `Dropdown` | The one dropdown. Options array API, portal menu, keyboard navigation, outside-click/Escape close, viewport-safe placement. |
-| `Popover` | Anchored pop-up panel (`rounded-lg`, `--c-border-strong`, `--c-surface`, no shadow or blur) opened from a trigger render prop. Rendered in a portal with outside-click and Escape close, viewport-safe start/end placement and the shared popover motion, so it never clips inside scroll areas or modals and never closes the hosting modal. Use it for rich anchored content that is not a select list or action menu. |
-| `ActionMenu` | Three-dot trigger (`orientation`: vertical for list rows, horizontal for header/toolbar overflow) opening a portal menu of imperative actions (Export/Rename/Delete, Import/Export All), sharing `Dropdown`'s placement, keyboard and motion behaviour. Items support icons, `disabled`, and a `destructive` danger tone; open state is internal unless controlled; no item is pre-highlighted on open. Use it instead of hand-rolled popovers or rows of icon buttons. |
+| `Dropdown` | The one dropdown. Options array API, portal menu, keyboard navigation and typeahead, outside-click/Escape close, viewport-safe placement. Anchored-panel internals are shared through `anchoredPanel.ts`. |
+| `Popover` | Anchored pop-up panel (`rounded-lg`, `--c-border-strong`, `--c-surface`, no shadow or blur) opened from a trigger render prop. Rendered in a portal with outside-click and Escape close, viewport-safe start/end placement and the shared popover motion, so it never clips inside scroll areas or modals and never closes the hosting modal. Use it for rich anchored content that is not a select list or action menu. Shares anchored placement, re-measure, outside-click and presence helpers with `Dropdown` and `ActionMenu` via `anchoredPanel.ts`. |
+| `ActionMenu` | Three-dot trigger (`orientation`: vertical for list rows, horizontal for header/toolbar overflow) opening a portal menu of imperative actions (Export/Rename/Delete, Import/Export All), sharing `Dropdown`'s placement, keyboard and motion behaviour through `anchoredPanel.ts`. Items support icons, `disabled`, and a `destructive` danger tone; open state is internal unless controlled; no item is pre-highlighted on open. Use it instead of hand-rolled popovers or rows of icon buttons. |
 | `Select` | Compatibility wrapper with the classic `<select>`/`<option>` API, rendered through `Dropdown`. Prefer `Dropdown` for new code. |
 | `Slider` | Range inputs. No outline, shared track/thumb, mouse-wheel support that respects min/max/step and does not scroll the page. |
 | `Switch` | Toggles (44x24px) with hover and neutral focus states. |
@@ -99,7 +100,7 @@ or SVG.
 | `UnderlineTabs` | Page/filter/view tab rows with an accent underline on the active tab. |
 | `ToggleChip` | Pill toggle for tag/multi-select rows (language chips, quick templates, shortcuts), with `accent` (default) and `amber` (favorite) tones. |
 | `Checkbox` | Shared checkbox. |
-| `Card`, `Badge`, `ProgressBar`, `StatusDot`, `EmptyState` | Surfaces and status primitives. |
+| `Card`, `Badge`, `ProgressBar`, `StatusDot`, `EmptyState` | Surfaces and status primitives. `ProgressBar` renders `role="progressbar"` with `aria-label`, `aria-valuemin`, `aria-valuemax`, `aria-valuenow` and optional `aria-valuetext`; its 0..1 ratio is clamped before painting. |
 | `ListSection` / `ListSectionRow` | The one grouped list surface (Models local engines, API providers and spaCy languages): a single `Card` supplies the `lg` corner level and clipping, optional header kicker/description, and flat rows separated by hairline dividers. Never nest another bordered, rounded container inside a list; rows stay flat so the outer radius is the only radius. |
 | `Modal` | Pop-ups/dialogs with shared header/body/footer, Escape handling, a Tab focus trap, initial focus and focus return to the opener (nested modals close one layer at a time). Two body layouts: `bodyLayout="scroll"` (default) makes the body the scroll container with `p-5` padding and scrollbar compensation; `bodyLayout="fill"` makes a fixed app shell - the body never scrolls or pads, the panel takes the `height` class (mirroring `maxWidth`), and the content fills the body height with its own internal scroll regions. Use fill for workspace pop-ups (the Kokoro Voice Mixer); never fake flush edges inside a scrolling body with negative margins or scrollbar-width variables. Entrance/exit are the shared `animate-modal-*` / `animate-backdrop-*` keyframe animations driven by `usePresence`, so they play on every open - including first mount and quick reopen - and respect reduced-motion. |
 | `ModalFooter` | The shared footer layout for every pop-up and dialog: optional info on the left, actions (Cancel/Save) right-aligned. |
@@ -111,6 +112,48 @@ or SVG.
 Feature dropdowns with icons (for example `LanguageSelect`) are built on
 `Dropdown` by passing an `icon` per option, so they inherit the same
 height, focus, keyboard and portal behaviour.
+
+## Shared interaction and data helpers
+
+- **Anchored panels (`components/ui/anchoredPanel.ts`):** shared constants
+  (`ANCHORED_VIEWPORT_MARGIN`, `ANCHORED_GAP`, `ANCHORED_MIN_HEIGHT`),
+  `placeAnchoredPanel` viewport placement, `useAnchoredPanelPosition` rAF
+  re-measure loop, `useOutsideClick` and `useAnchoredPanelPresence`. Used by
+  `Dropdown`, `ActionMenu` and `Popover`; component-specific sizing, trigger
+  keyboard navigation and menu roles stay in each component. `SelectionPill`
+  is container-anchored rather than portalled and keeps its own scroll-clamp
+  and drag logic.
+- **Overlay Escape layering (`lib/overlayStack.ts`):** `useOverlayLayer`,
+  `isTopmostOverlay`, `getFocusableElements` and `trapTabKey` provide one
+  window Escape listener and topmost-only Tab trap. Modals, dialogs, popovers,
+  dropdowns, action menus, selection pills and the mobile drawer register on
+  this stack instead of installing local Escape listeners, so a nested overlay
+  closes before its hosting modal.
+- **Formatting (`lib/format.ts`):** canonical display helpers (`formatBytes`,
+  `formatFileSize`, `formatDuration`, `formatClockTime`, `formatRelativeTime`,
+  `formatShortDate`, `modelMemoryBytes`, `usageRatio`) keep numeric readouts
+  consistent across pages.
+- **Query invalidation (`lib/queryInvalidation.ts`):** canonical query-key
+  groups and invalidation helpers (`invalidateModels`, `invalidateProviders`,
+  `invalidateVoices`, `invalidateActivity`, `invalidateLibrary`) refresh every
+  related React Query cache prefix so callers do not drift.
+- **Preview errors (`lib/previewErrorPayload.ts`, `lib/voicePreviewErrors.ts`,
+  `components/voices/gpuFallback.ts`):** parse structured snake_case preview
+  failure payloads, extract the real `gpu_error` text, recognise missing
+  engine setup and confirm CPU fallback through the shared dialog. The shared
+  failure presenter turns those errors into one toast, setup action or CPU
+  retry prompt per failure.
+- **Scroll memory (`lib/scrollMemory.ts`,
+  `components/layout/ScrollManager.tsx`):** stores only numeric scroll offsets
+  per route and inner tab in `sessionStorage` under
+  `abogen.scrollPositions.v1`, disables native history restoration, retries
+  async content restoration for a bounded window and cancels on user intent.
+  Pages with inner tabs declare their scope with `useScrollMemoryKey`.
+- **Toast placement (`components/ui/ToastContainer.tsx`):** measures the
+  actual height of the persistent player bar and mobile bottom navigation,
+  then positions the fixed stack above them with a `--space-4` gap and a
+  safe-area bottom inset. Stacking, dedupe, swipe and presence transitions are
+  unchanged.
 
 ## Voice studio components (`components/voices/`)
 
@@ -210,7 +253,10 @@ thin neutral border for every tone (no colored outlines, no blur, no
 shadows), tone carried only by a small soft-tinted glyph chip,
 title/detail typography, low-key copy/dismiss icon buttons, hover or
 focus pauses auto-dismiss, and the shared fade/slide `toast-in` /
-`toast-out` token animations.
+`toast-out` token animations. The fixed stack measures the persistent
+player bar and mobile bottom navigation and sits above them with a
+`--space-4` gap plus safe-area bottom inset, so it clears the bottom
+chrome at every breakpoint.
 
 ## Rules for new elements
 

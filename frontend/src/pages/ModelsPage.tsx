@@ -30,7 +30,11 @@ import {
 } from "../api/client";
 import type { ModelDownloadNotice } from "../api/sse";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
-import { CapabilityList, capabilityVisual } from "../components/models/CapabilityList";
+import {
+  CAPABILITY_ORDER,
+  CapabilityList,
+  capabilityVisual,
+} from "../components/models/CapabilityList";
 import { DeviceChip } from "../components/models/DeviceChip";
 import { formatHardwareLabel, formatHardwareTitle } from "../components/models/hardwareLabel";
 import { EngineAboutModal } from "../components/models/EngineAboutModal";
@@ -42,6 +46,7 @@ import {
   Badge,
   Button,
   Dropdown,
+  EmptyState,
   IconButton,
   Input,
   ListSection,
@@ -63,6 +68,14 @@ import {
   licenseInfoForEngine,
   type EngineLicenseInfo,
 } from "../lib/engineLicenses";
+import { errorMessage } from "../lib/errors";
+import { formatBytes, modelMemoryBytes, usageRatio } from "../lib/format";
+import {
+  invalidateActivity,
+  invalidateModels,
+  invalidateProviders,
+} from "../lib/queryInvalidation";
+import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
@@ -77,45 +90,53 @@ const INSTALL_FILTERS: { value: InstallFilter; label: string }[] = [
 
 const CAPABILITY_FILTERS = [
   { value: "all", label: "All capabilities" },
-  { value: "preset_voices", label: "Preset voices" },
-  { value: "voice_cloning", label: "Voice cloning" },
-  { value: "voice_design", label: "Voice design" },
-  { value: "voice_blend", label: "Voice mixing" },
+  ...CAPABILITY_ORDER.map((capability) => {
+    const visual = capabilityVisual(capability);
+    return { value: visual.key, label: visual.label };
+  }),
 ];
 
-/** Shared human size label for storage and GPU readouts. */
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
-  if (bytes >= 1024 ** 3) {
-    const value = bytes / 1024 ** 3;
-    return `${value.toFixed(value >= 10 ? 0 : 1)} GB`;
+const NOTICE_STATUS_LABELS: Record<string, string> = {
+  starting: "Starting",
+  preparing: "Preparing",
+  downloading: "Downloading",
+  installing: "Installing",
+  extracting: "Extracting",
+  verifying: "Verifying",
+  downloaded: "Downloaded",
+  completed: "Completed",
+  installed: "Installed",
+  cancelled: "Cancelled",
+  canceled: "Cancelled",
+  failed: "Failed",
+  warning: "Warning",
+};
+
+function humanizeNoticeStatus(status: string): string {
+  const key = status.trim().toLowerCase();
+  if (!key) return "Model update";
+  if (NOTICE_STATUS_LABELS[key]) return NOTICE_STATUS_LABELS[key];
+  return key
+    .replace(/[_-]+/g, " ")
+    .replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+}
+
+function noticeBadgeTone(
+  status: string,
+): "neutral" | "accent" | "success" | "warning" | "danger" {
+  const key = status.trim().toLowerCase();
+  if (["completed", "downloaded", "installed"].includes(key)) return "success";
+  if (key === "failed") return "danger";
+  if (["warning", "cancelled", "canceled"].includes(key)) return "warning";
+  if (["downloading", "installing", "extracting", "verifying"].includes(key)) {
+    return "accent";
   }
-  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
-}
-
-/** Fall back through reported, measured and estimated model memory. */
-function modelMemoryBytes(model: {
-  memory_bytes?: number;
-  measured_bytes?: number;
-  estimated_bytes?: number;
-}): number {
-  return (
-    model.memory_bytes ||
-    model.measured_bytes ||
-    model.estimated_bytes ||
-    0
-  );
-}
-
-/** Clamp a usage ratio to [0, 1] so progress bars never overflow. */
-function usageRatio(used: number, total: number): number {
-  if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) return 0;
-  return Math.max(0, Math.min(1, used / total));
+  return "neutral";
 }
 
 /** Quiet pill used for the header's storage and Hugging Face controls. */
 const chipTriggerClass =
-  "ds-focus inline-flex h-[var(--control-height-icon)] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]";
+  "ds-focus inline-flex h-[var(--control-height-icon)] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] motion-reduce:transition-none";
 
 /** Small uppercase section label shared by the popover sections. */
 const kickerClass =
@@ -123,7 +144,7 @@ const kickerClass =
 
 /** Low-key inline text action (Unload, and similar row actions). */
 const inlineActionClass =
-  "cursor-pointer rounded-xs px-1 text-[10.5px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45";
+  "inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-xs px-1 text-[10.5px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none sm:min-h-0";
 
 /**
  * Unified top-level Models workspace (moved from Settings > Providers & Models).
@@ -144,6 +165,7 @@ export function ModelsPage({
   const { values: settingValues, setValue: setSetting } = useSettings();
 
   const [tab, setTab] = useState<ModelsTab>("local");
+  useScrollMemoryKey(`models:${tab}`);
   const [search, setSearch] = useState("");
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
   const [capabilityFilter, setCapabilityFilter] = useState("all");
@@ -173,17 +195,30 @@ export function ModelsPage({
   const [hfOpen, setHfOpen] = useState(false);
   const [hfTokenDraft, setHfTokenDraft] = useState("");
   const [hfBusy, setHfBusy] = useState(false);
+  const [noticeBusy, setNoticeBusy] = useState(false);
   const [unloading, setUnloading] = useState<string | null>(null);
   const [verifyingVariantId, setVerifyingVariantId] = useState<string | null>(
     null,
   );
 
-  const { data: providersData, isLoading: providersLoading } = useQuery({
+  const {
+    data: providersData,
+    isLoading: providersLoading,
+    isError: providersError,
+    error: providersErrorDetail,
+    refetch: refetchProviders,
+  } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
   });
 
-  const { data: catalogData, isLoading: catalogLoading } = useQuery({
+  const {
+    data: catalogData,
+    isLoading: catalogLoading,
+    isError: catalogError,
+    error: catalogErrorDetail,
+    refetch: refetchCatalog,
+  } = useQuery({
     queryKey: ["models-catalog"],
     queryFn: api.getModelsCatalog,
   });
@@ -229,9 +264,8 @@ export function ModelsPage({
     (p) => p.source === "api" || p.kind === "openai-compatible",
   );
 
-  // Combined list matching Settings' unified API provider pattern:
-  // preset rows get Configure; configured providers get the API blue
-  // status plus Test/Edit/Remove.
+  // Unified API provider list: preset rows get Configure; configured
+  // providers get the API blue status plus Test/Edit/Remove.
   const providerListItems = useMemo(() => {
     const byPreset = new Map<string, ProviderDescriptor>();
     const customOnly: ProviderDescriptor[] = [];
@@ -310,12 +344,11 @@ export function ModelsPage({
   };
 
   const refreshModels = async () => {
-    await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-    await queryClient.invalidateQueries({ queryKey: ["models-status"] });
-    await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
-    await queryClient.invalidateQueries({ queryKey: ["activity"] });
-    await queryClient.invalidateQueries({ queryKey: ["model-storage"] });
+    await Promise.all([
+      invalidateModels(queryClient),
+      invalidateProviders(queryClient),
+      invalidateActivity(queryClient),
+    ]);
   };
 
   const runInstallBatch = async (variantIds: string[]) => {
@@ -437,6 +470,26 @@ export function ModelsPage({
     }
   };
 
+  const handleCancelModelDownload = async () => {
+    if (noticeBusy) return;
+    setNoticeBusy(true);
+    try {
+      const res = await api.cancelModelDownload();
+      if (res && res.cancelled === false) {
+        toastError("There is no active model download to cancel.");
+        return;
+      }
+      success("Model download cancelled.");
+      await refreshModels();
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : "Could not cancel the model download.",
+      );
+    } finally {
+      setNoticeBusy(false);
+    }
+  };
+
   const handleRemoveVariant = async (entry: EngineVariantEntry) => {
     const ok = await confirm({
       title: `Remove "${entry.name}"?`,
@@ -484,8 +537,8 @@ export function ModelsPage({
     try {
       await api.setCapabilityPreference(engine.id, capability, variant.id);
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["models-catalog"] }),
-        queryClient.invalidateQueries({ queryKey: ["providers"] }),
+        invalidateModels(queryClient),
+        invalidateProviders(queryClient),
       ]);
       success(
         `${variant.name} now handles ${capabilityVisual(capability).label}.`,
@@ -503,7 +556,7 @@ export function ModelsPage({
     setVerifyingVariantId(variant.id);
     try {
       const res = await api.verifyVariant(variant.id);
-      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+      await invalidateModels(queryClient);
       if (res.ok) {
         success(res.message || `${variant.name} verified.`);
       } else {
@@ -523,7 +576,7 @@ export function ModelsPage({
     try {
       const res = await api.installSpacyModel(entry.id);
       success(res.message || `Downloading ${entry.id}...`);
-      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+      await invalidateModels(queryClient);
     } catch (err) {
       toastError(err instanceof Error ? err.message : `Failed to download ${entry.id}`);
     } finally {
@@ -543,8 +596,7 @@ export function ModelsPage({
     try {
       await api.deleteSpacyModel(entry.id);
       success(`Removed ${entry.id}.`);
-      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-      await queryClient.invalidateQueries({ queryKey: ["models-status"] });
+      await invalidateModels(queryClient);
     } catch (err) {
       toastError(err instanceof Error ? err.message : `Failed to remove ${entry.id}`);
     } finally {
@@ -556,9 +608,10 @@ export function ModelsPage({
     setProviderBusy(true);
     try {
       await api.reloadProviders();
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
-      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
-      await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+      await Promise.all([
+        invalidateProviders(queryClient),
+        invalidateModels(queryClient),
+      ]);
       success("Reloaded models and providers.");
     } catch (err) {
       toastError(
@@ -566,6 +619,59 @@ export function ModelsPage({
       );
     } finally {
       setProviderBusy(false);
+    }
+  };
+
+  const handleTestApiProvider = async (provider: ProviderDescriptor) => {
+    setTestingId(provider.id);
+    try {
+      const res = await api.testApiProvider({
+        provider_id: provider.id,
+        base_url: provider.base_url || "",
+        adapter: provider.adapter,
+        preset: provider.preset,
+        use_saved_key: true,
+      });
+      setProviderTestResults((prev) => ({
+        ...prev,
+        [provider.id]: { ok: res.ok, message: res.message },
+      }));
+      if (res.ok) success(`${provider.name}: ${res.message}`);
+      else toastError(`${provider.name}: ${res.message}`);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "The provider test failed.";
+      setProviderTestResults((prev) => ({
+        ...prev,
+        [provider.id]: { ok: false, message },
+      }));
+      toastError(`${provider.name}: ${message}`);
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const handleRemoveApiProvider = async (provider: ProviderDescriptor) => {
+    const ok = await confirm({
+      title: `Remove "${provider.name}"?`,
+      description: "This API provider and its saved settings will be removed.",
+      confirmLabel: "Remove Provider",
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteApiProvider(provider.id);
+      await invalidateProviders(queryClient);
+      setProviderTestResults((prev) => {
+        const next = { ...prev };
+        delete next[provider.id];
+        return next;
+      });
+      success(`Removed ${provider.name}.`);
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : `Could not remove ${provider.name}.`,
+      );
     }
   };
 
@@ -629,7 +735,7 @@ export function ModelsPage({
       queryClient.setQueryData(["models-memory"], next);
       await queryClient.invalidateQueries({ queryKey: ["models-memory"] });
       await queryClient.refetchQueries({ queryKey: ["models-memory"] });
-      await queryClient.invalidateQueries({ queryKey: ["models-catalog"] });
+      await invalidateModels(queryClient);
       if ((next.unloaded ?? 0) > 0) {
         success(payload?.engine_id ? "Model unloaded." : "All loaded models unloaded.");
       } else {
@@ -948,32 +1054,96 @@ export function ModelsPage({
               disabled={providerBusy}
               onClick={() => void refreshAll()}
             >
-              <RefreshCw className={cn("h-4 w-4", providerBusy && "animate-spin")} />
+              <RefreshCw
+                className={cn(
+                  "h-4 w-4",
+                  providerBusy && "animate-spin motion-reduce:animate-none",
+                )}
+                aria-hidden="true"
+              />
             </IconButton>
           </div>
         }
       />
 
       {modelNotice && (catalogData?.downloading || catalogData?.installing || modelNotice.status !== "installed") && (
-        <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-3 space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="truncate font-medium text-[var(--c-ink)]">{modelNotice.message}</span>
-            <div className="flex items-center gap-2 shrink-0">
-              <Badge>{modelNotice.status}</Badge>
+        <div
+          role="status"
+          className="space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="min-w-0 font-medium text-[var(--c-ink)]">
+              {modelNotice.message || "Model download update"}
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <Badge tone={noticeBadgeTone(modelNotice.status)}>
+                {humanizeNoticeStatus(modelNotice.status)}
+              </Badge>
               {(catalogData?.downloading || catalogData?.installing) && (
                 <Button
                   size="sm"
                   variant="danger"
-                  onClick={() => void api.cancelModelDownload()}
+                  className="min-h-[44px] sm:min-h-0"
+                  disabled={noticeBusy}
+                  onClick={() => void handleCancelModelDownload()}
                 >
-                  <Square className="h-3 w-3" />
-                  Cancel
+                  <Square className="h-3 w-3" aria-hidden="true" />
+                  {noticeBusy ? "Cancelling..." : "Cancel"}
                 </Button>
               )}
             </div>
           </div>
           {modelNotice.progress !== null && (
-            <ProgressBar value={modelNotice.progress} accent />
+            <ProgressBar
+              value={modelNotice.progress}
+              accent
+              label="Model download progress"
+            />
+          )}
+        </div>
+      )}
+
+      {(catalogError || providersError) && (
+        <div className="space-y-2">
+          {catalogError && (
+            <Alert
+              tone="danger"
+              title="Could not load the model catalog"
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void refetchCatalog()}
+                >
+                  Retry
+                </Button>
+              }
+            >
+              {errorMessage(
+                catalogErrorDetail,
+                "The model catalog could not be loaded.",
+              ).trim()}
+            </Alert>
+          )}
+          {providersError && (
+            <Alert
+              tone="danger"
+              title="Could not load providers"
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void refetchProviders()}
+                >
+                  Retry
+                </Button>
+              }
+            >
+              {errorMessage(
+                providersErrorDetail,
+                "Provider settings could not be loaded.",
+              ).trim()}
+            </Alert>
           )}
         </div>
       )}
@@ -1093,7 +1263,7 @@ export function ModelsPage({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-7 w-full justify-start"
+                    className="w-full justify-start min-h-[44px] sm:min-h-0"
                     onClick={() => {
                       setInstallFilter("all");
                       setCapabilityFilter("all");
@@ -1252,7 +1422,7 @@ export function ModelsPage({
                     </span>
                     {rowBusy ? (
                       <span className="inline-flex items-center gap-1 text-[11px] text-[var(--c-accent)]">
-                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                         Installing
                       </span>
                     ) : engine.ready_count > 0 ? (
@@ -1292,6 +1462,7 @@ export function ModelsPage({
                       <ProgressBar
                         value={live?.progress ?? 0}
                         accent
+                        label={`${engineLabel} install progress`}
                         className="h-1"
                       />
                     </div>
@@ -1331,10 +1502,49 @@ export function ModelsPage({
               </ListSectionRow>
             );
           })}
-            {!catalogLoading && engineGroups.length === 0 && (
-              <div className="py-10 text-center text-xs text-[var(--c-ink-3)]">
-                No local engines match the current search or filters.
-              </div>
+            {!catalogLoading && engineGroups.length === 0 && !catalogError && (
+              <EmptyState
+                icon={<AudioLines className="h-5 w-5" aria-hidden="true" />}
+                title={
+                  q
+                    ? "No local models match your search"
+                    : activeFilterCount > 0
+                      ? "No local models match these filters"
+                      : "No local engines available"
+                }
+                description={
+                  q || activeFilterCount > 0
+                    ? "Try a different search or clear the active filters to see every local engine."
+                    : "No local engines are reported by the catalog yet."
+                }
+                action={
+                  q || activeFilterCount > 0 ? (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {q && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setSearch("")}
+                        >
+                          Clear search
+                        </Button>
+                      )}
+                      {activeFilterCount > 0 && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setInstallFilter("all");
+                            setCapabilityFilter("all");
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      )}
+                    </div>
+                  ) : undefined
+                }
+              />
             )}
           </ListSection>
         </div>
@@ -1360,7 +1570,9 @@ export function ModelsPage({
               className="px-4 py-2 sm:px-5"
             />
           )}
-          {!providersLoading && filteredCloud.map((item) => {
+          {!providersError && (
+            <>
+              {!providersLoading && filteredCloud.map((item) => {
             const configured = item.configured;
             const preset = item.preset;
             const title = configured?.name || preset?.name || "API Provider";
@@ -1391,7 +1603,7 @@ export function ModelsPage({
                     <p className="text-xs text-[var(--c-ink-2)]">{description}</p>
                   )}
                   {testResult && !testResult.ok && (
-                    <p className="text-[11px] text-[var(--c-danger)]">
+                    <p role="alert" className="text-[11px] text-[var(--c-danger)]">
                       {testResult.message}
                     </p>
                   )}
@@ -1417,26 +1629,7 @@ export function ModelsPage({
                         size="sm"
                         variant="ghost"
                         disabled={testingId === configured.id}
-                        onClick={async () => {
-                          setTestingId(configured.id);
-                          try {
-                            const res = await api.testApiProvider({
-                              provider_id: configured.id,
-                              base_url: configured.base_url || "",
-                              adapter: configured.adapter,
-                              preset: configured.preset,
-                              use_saved_key: true,
-                            });
-                            setProviderTestResults((prev) => ({
-                              ...prev,
-                              [configured.id]: { ok: res.ok, message: res.message },
-                            }));
-                            if (res.ok) success(`${configured.name}: ${res.message}`);
-                            else toastError(`${configured.name}: ${res.message}`);
-                          } finally {
-                            setTestingId(null);
-                          }
-                        }}
+                        onClick={() => void handleTestApiProvider(configured)}
                       >
                         <PlugZap className="h-3.5 w-3.5 text-[var(--c-api)]" />
                         {testingId === configured.id ? "Testing..." : "Test"}
@@ -1456,22 +1649,7 @@ export function ModelsPage({
                         title={`Remove ${configured.name}`}
                         aria-label={`Remove ${configured.name}`}
                         className="hover:text-[var(--c-danger)]"
-                        onClick={async () => {
-                          await confirm({
-                            title: `Remove "${configured.name}"?`,
-                            description:
-                              "This API provider and its saved settings will be removed.",
-                            confirmLabel: "Remove Provider",
-                            destructive: true,
-                            onConfirm: async () => {
-                              await api.deleteApiProvider(configured.id);
-                              await queryClient.invalidateQueries({
-                                queryKey: ["providers"],
-                              });
-                              success(`Removed ${configured.name}.`);
-                            },
-                          });
-                        }}
+                        onClick={() => void handleRemoveApiProvider(configured)}
                       >
                         <Trash2 className="h-4 w-4" />
                       </IconButton>
@@ -1480,7 +1658,35 @@ export function ModelsPage({
                 </div>
               </ListSectionRow>
             );
-          })}
+              })}
+              {!providersLoading && filteredCloud.length === 0 && (
+                <EmptyState
+                  icon={<Cloud className="h-5 w-5" aria-hidden="true" />}
+                  title={
+                    q
+                      ? "No API providers match your search"
+                      : "No API providers available"
+                  }
+                  description={
+                    q
+                      ? "Try a different search or clear it to see every API provider."
+                      : "Add an API provider to connect a cloud or self-hosted speech service."
+                  }
+                  action={
+                    q ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setSearch("")}
+                      >
+                        Clear search
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              )}
+            </>
+          )}
         </ListSection>
       )}
 
@@ -1501,7 +1707,7 @@ export function ModelsPage({
                 className="px-4 py-2 sm:px-5"
               />
             )}
-            {!catalogLoading && filteredSpacy.map((entry) => {
+            {!catalogLoading && !catalogError && filteredSpacy.map((entry) => {
               const taskId = `spacy:${entry.id}`;
               const isRowActive = activeModelId === taskId || busyId === taskId;
               return (
@@ -1540,9 +1746,10 @@ export function ModelsPage({
                       <Button
                         size="sm"
                         variant="danger"
-                        onClick={() => void api.cancelModelDownload()}
+                        disabled={noticeBusy}
+                        onClick={() => void handleCancelModelDownload()}
                       >
-                        <Square className="h-3.5 w-3.5" />
+                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
                         Cancel
                       </Button>
                     ) : entry.installed ? (
@@ -1570,6 +1777,32 @@ export function ModelsPage({
                 </ListSectionRow>
               );
             })}
+            {!catalogLoading && filteredSpacy.length === 0 && !catalogError && (
+              <EmptyState
+                icon={<Languages className="h-5 w-5" aria-hidden="true" />}
+                title={
+                  q
+                    ? "No spaCy languages match your search"
+                    : "No spaCy languages available"
+                }
+                description={
+                  q
+                    ? "Try a different search or clear it to see every spaCy language."
+                    : "No spaCy language models are listed in the catalog yet."
+                }
+                action={
+                  q ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setSearch("")}
+                    >
+                      Clear search
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )}
           </ListSection>
         </div>
       )}

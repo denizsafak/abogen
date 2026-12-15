@@ -1,13 +1,16 @@
 import { useState } from "react";
 import { FolderPlus, Trash2 } from "lucide-react";
 import { api } from "../../api/client";
-import { Button, Input, useDialog } from "../../components/ui";
+import { Alert, Badge, Button, Input, useDialog } from "../../components/ui";
 import {
   API_PROVIDER_TERMS,
   ENGINE_LICENSES,
   type EngineLicenseInfo,
 } from "../../lib/engineLicenses";
 import { useToast } from "../../lib/toast";
+
+const LICENSING_DOCS_URL =
+  "https://github.com/denizsafak/abogen/blob/main/docs/licensing-and-terms.md";
 
 /**
  * System & Maintenance category: custom plugin scaffolding, local maintenance
@@ -30,6 +33,9 @@ export function SystemCategory({
   const [pluginName, setPluginName] = useState("");
   const [pluginDesc, setPluginDesc] = useState("");
   const [busy, setBusy] = useState(false);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheError, setCacheError] = useState<string | null>(null);
 
   const scaffold = async () => {
     if (!pluginId.trim() || !pluginName.trim()) return;
@@ -57,10 +63,12 @@ export function SystemCategory({
         <div className="flex items-center gap-2">
           <FolderPlus className="h-4 w-4 text-[var(--c-ink-2)]" />
           <div>
-            <h3 className="text-sm font-semibold">Custom local Python plugins</h3>
+            <h3 className="text-sm font-semibold text-[var(--c-ink)]">
+              Custom local Python plugins
+            </h3>
             <p className="text-xs text-[var(--c-ink-3)]">
               Scaffold a starter plugin inside{" "}
-              <code className="font-mono">{userPluginsDir}</code>
+              <code className="font-mono text-[var(--c-ink-2)]">{userPluginsDir}</code>
             </p>
           </div>
         </div>
@@ -88,9 +96,11 @@ export function SystemCategory({
           size="sm"
           variant="secondary"
           disabled={busy || !pluginId.trim() || !pluginName.trim()}
+          aria-busy={busy || undefined}
+          className="min-h-11 sm:min-h-0"
           onClick={() => void scaffold()}
         >
-          Create plugin template
+          {busy ? "Creating..." : "Create plugin template"}
         </Button>
       </div>
 
@@ -99,26 +109,51 @@ export function SystemCategory({
           <Button
             size="sm"
             variant="secondary"
+            disabled={cacheBusy}
+            aria-busy={cacheBusy || undefined}
+            className="min-h-11 sm:min-h-0"
             onClick={async () => {
               await confirm({
-                title: "Clear temporary cache?",
+                title: "Clear cached files?",
                 description:
-                  "Temporary cached files will be removed. Downloaded models and voices are kept.",
+                  "Removes Abogen's temporary preview and cache files only. Generated audiobooks and outputs, downloaded models, saved web uploads, and settings are kept.",
                 confirmLabel: "Clear cache",
+                destructive: true,
                 onConfirm: async () => {
-                  const res = await api.clearCache();
-                  success(`Cleared ${res.cleared_entries} cached items.`);
+                  setCacheBusy(true);
+                  setCacheError(null);
+                  try {
+                    const res = await api.clearCache();
+                    success(
+                      `Cleared ${res.cleared_entries} cached ${
+                        res.cleared_entries === 1 ? "entry" : "entries"
+                      }.`,
+                    );
+                  } catch (err) {
+                    const message =
+                      err instanceof Error
+                        ? err.message
+                        : "Could not clear cached files.";
+                    setCacheError(message);
+                    throw new Error(message);
+                  } finally {
+                    setCacheBusy(false);
+                  }
                 },
               });
             }}
           >
-            <Trash2 className="h-3.5 w-3.5" />
-            Clear temporary cache
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            {cacheBusy ? "Clearing..." : "Clear cached files"}
           </Button>
           <Button
             size="sm"
             variant="secondary"
+            disabled={shortcutBusy}
+            aria-busy={shortcutBusy || undefined}
+            className="min-h-11 sm:min-h-0"
             onClick={async () => {
+              setShortcutBusy(true);
               try {
                 const res = await api.createShortcut();
                 success(`Shortcut created at ${res.path}`);
@@ -126,20 +161,39 @@ export function SystemCategory({
                 toastError(
                   err instanceof Error ? err.message : "Could not create shortcut",
                 );
+              } finally {
+                setShortcutBusy(false);
               }
             }}
           >
-            Create desktop shortcut
+            {shortcutBusy ? "Creating..." : "Create desktop shortcut"}
           </Button>
+          {cacheError && (
+            <Alert tone="danger" title="Could not clear cached files" className="w-full">
+              {cacheError}
+            </Alert>
+          )}
         </div>
       )}
 
       <div className="space-y-3 border-t border-[var(--c-border)] pt-4">
         <div>
-          <h3 className="text-sm font-semibold">Licenses &amp; terms</h3>
-          <p className="mt-0.5 text-xs text-[var(--c-ink-3)]">
+          <h3 className="text-sm font-semibold text-[var(--c-ink)]">
+            Licenses &amp; terms
+          </h3>
+          <p className="mt-0.5 text-xs leading-relaxed text-[var(--c-ink-3)]">
             License terms for the voice engines and providers Abogen works with.
-            Full details and re-check dates: docs/licensing-and-terms.md.
+            Full details and re-check dates are in the{" "}
+            <a
+              href={LICENSING_DOCS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-[var(--c-accent)] underline-offset-2 hover:underline ds-focus"
+            >
+              licensing notes
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+            .
           </p>
         </div>
         <div className="divide-y divide-[var(--c-border)]">
@@ -151,25 +205,40 @@ export function SystemCategory({
                 className="flex flex-wrap items-center justify-between gap-2 py-2.5"
               >
                 <div className="min-w-0">
-                  <div className="text-[13px] font-medium text-[var(--c-ink)]">
-                    {info.engineName}
+                  <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--c-ink)]">
+                    <span>{info.engineName}</span>
                     {info.requiresAcceptance && (
-                      <span className="ml-2 text-[11px] font-normal text-[var(--c-ink-3)]">
+                      <Badge tone={accepted ? "success" : "neutral"}>
                         {accepted ? "Terms accepted" : "Acceptance on first use"}
-                      </span>
+                      </Badge>
                     )}
                   </div>
                   <div className="text-[11px] text-[var(--c-ink-3)]">
                     {info.licenseName}
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => onReviewLicense(info)}
-                >
-                  Review terms
-                </Button>
+                <div className="flex flex-wrap items-center gap-1">
+                  {info.licenseUrl && (
+                    <a
+                      href={info.licenseUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Open ${info.engineName} license terms (opens in a new tab)`}
+                      className="inline-flex min-h-11 items-center rounded-md px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0"
+                    >
+                      License
+                    </a>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-11 sm:min-h-0"
+                    aria-label={`Review license terms for ${info.engineName}`}
+                    onClick={() => onReviewLicense(info)}
+                  >
+                    Review terms
+                  </Button>
+                </div>
               </div>
             );
           })}
@@ -190,8 +259,9 @@ export function SystemCategory({
               <a
                 href={term.url}
                 target="_blank"
-                rel="noreferrer"
-                className="text-xs font-medium text-[var(--c-accent)] hover:underline ds-focus"
+                rel="noopener noreferrer"
+                aria-label={`${term.name} official terms (opens in a new tab)`}
+                className="inline-flex min-h-11 items-center rounded-md px-2.5 text-xs font-medium text-[var(--c-accent)] underline-offset-2 hover:underline ds-focus sm:min-h-0"
               >
                 Official terms
               </a>

@@ -10,11 +10,13 @@ Usage:
 
 from __future__ import annotations
 
+import os
 import queue
 import subprocess
 import tempfile
 import threading
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Callable, Optional
 
@@ -30,12 +32,29 @@ class AudioSink:
 
     write: Callable[[np.ndarray], None]
     close: Callable[[], None]
+    abort: Optional[Callable[[], None]] = field(
+        default=None, repr=False, compare=False
+    )
 
     def __enter__(self) -> AudioSink:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        self.close()
+        if exc_type is not None and self.abort is not None:
+            self.abort()
+        else:
+            self.close()
+
+
+def _temp_output_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class _BackgroundWriter:
@@ -121,33 +140,62 @@ def open_audio_sink(
     """
     fmt = fmt.lower()
     rate = int(sample_rate or SAMPLE_RATE)
+    path = Path(path)
 
     if fmt in {"wav", "flac"}:
         import soundfile as sf
 
+        tmp_path = _temp_output_path(path)
         soundfile_obj = sf.SoundFile(
-            path,
+            str(tmp_path),
             mode="w",
             samplerate=rate,
             channels=1,
             format=fmt.upper(),
         )
+        state = {"done": False}
 
         def _write_wav(data: np.ndarray) -> None:
+            if state["done"]:
+                return
             if cancel_check and cancel_check():
                 return
             soundfile_obj.write(data)
 
-        def _close_wav() -> None:
-            soundfile_obj.close()
+        def _abort_wav() -> None:
+            if state["done"]:
+                return
+            state["done"] = True
+            try:
+                soundfile_obj.close()
+            except Exception:
+                pass
+            _unlink_quietly(tmp_path)
 
-        return AudioSink(write=_write_wav, close=_close_wav)
+        def _close_wav() -> None:
+            if state["done"]:
+                return
+            state["done"] = True
+            try:
+                soundfile_obj.close()
+                os.replace(tmp_path, path)
+            except Exception:
+                _unlink_quietly(tmp_path)
+                raise
+
+        return AudioSink(write=_write_wav, close=_close_wav, abort=_abort_wav)
 
     # Compressed formats: pipe through ffmpeg
     _ensure_ffmpeg()
 
+    tmp_path = _temp_output_path(path)
     if ffmpeg_cmd is not None:
         cmd = list(ffmpeg_cmd)
+        final_arg = str(path)
+        for index in range(len(cmd) - 1, -1, -1):
+            if cmd[index] == final_arg:
+                cmd[index] = str(tmp_path)
+                break
     else:
         if rate != SAMPLE_RATE:
             cmd = build_ffmpeg_command(path, fmt, metadata=metadata, sample_rate=rate)
@@ -155,6 +203,8 @@ def open_audio_sink(
             cmd = build_ffmpeg_command(path, fmt, metadata=metadata)
         if extra_ffmpeg_args:
             cmd[2:2] = extra_ffmpeg_args
+        if cmd and cmd[-1] == str(path):
+            cmd[-1] = str(tmp_path)
 
     # Keep ffmpeg's stderr so a failed encode can be explained. It goes to an
     # unnamed temp file, which leaves nothing next to the user's output.
@@ -165,8 +215,11 @@ def open_audio_sink(
     )
 
     writer = _BackgroundWriter(process.stdin)
+    state = {"done": False}
 
     def _write_compressed(data: np.ndarray) -> None:
+        if state["done"]:
+            return
         if (cancel_check and cancel_check()) or process.stdin.closed:
             return
         writer.write(data.tobytes())
@@ -177,10 +230,43 @@ def open_audio_sink(
         except Exception:  # some callers signal cancellation by raising
             return True
 
+    def _abort_compressed() -> None:
+        if state["done"]:
+            return
+        state["done"] = True
+        try:
+            if not process.stdin.closed:
+                try:
+                    writer.close(discard=True)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        except Exception:
+            pass
+        try:
+            if not stderr_file.closed:
+                stderr_file.close()
+        except Exception:
+            pass
+        _unlink_quietly(tmp_path)
+
     def _close_compressed() -> None:
+        if state["done"]:
+            return
+        state["done"] = True
+        cancelled = _is_cancelled()
         write_error = None
         if not process.stdin.closed:
-            write_error = writer.close(discard=_is_cancelled())
+            write_error = writer.close(discard=cancelled)
         # stdin is closed, so ffmpeg only needs to flush its trailer;
         # bound the wait so a hung encoder cannot pin the job forever.
         timeout_note = ""
@@ -200,15 +286,28 @@ def open_audio_sink(
         if returncode != 0:
             # Surface the real ffmpeg failure instead of letting a truncated
             # file cascade into the metadata-embed step with a misleading error.
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            _unlink_quietly(tmp_path)
             raise RuntimeError(
                 f"audio-sink ffmpeg failed (exit {returncode}) for {path}. "
                 f"stderr tail:\n{tail}"
             )
+        if cancelled:
+            _unlink_quietly(tmp_path)
+            if write_error is not None:
+                raise write_error
+            return
         if write_error is not None:
+            _unlink_quietly(tmp_path)
             raise write_error
+        if tmp_path.exists():
+            try:
+                os.replace(tmp_path, path)
+            except OSError:
+                _unlink_quietly(tmp_path)
+                raise
 
-    return AudioSink(write=_write_compressed, close=_close_compressed)
+    return AudioSink(
+        write=_write_compressed,
+        close=_close_compressed,
+        abort=_abort_compressed,
+    )

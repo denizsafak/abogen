@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProviderDescriptor } from "../api/types.ts";
 import {
+  findActiveChapterIndex,
+  findActiveCueIndex,
   findChapterCueMatches,
+  formatPlaybackRate,
   formatWordSpacing,
   groupCuesIntoParagraphs,
   splitTextHighlightSegments,
@@ -170,6 +173,48 @@ test("isVoiceSelected matches custom Kokoro mixes across profile:, speaker:, bar
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart*0.7500 + af_bella*0.2500"), true);
   assert.equal(isVoiceSelected(mixVoice, "supertonic", "speaker:Night Story"), false);
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart"), false);
+});
+
+test("readerSearch binary active lookups keep edge behavior and share rate formatting", () => {
+  const cues = [
+    { start: 0, end: 1 },
+    { start: 2, end: 3 },
+    { start: 4, end: 5 },
+  ];
+  assert.equal(findActiveCueIndex([], 0), -1);
+  assert.equal(findActiveCueIndex(cues, -1), 0);
+  assert.equal(findActiveCueIndex(cues, 0), 0);
+  assert.equal(findActiveCueIndex(cues, 1), 0);
+  assert.equal(findActiveCueIndex(cues, 1.5), 0);
+  assert.equal(findActiveCueIndex(cues, 2), 1);
+  assert.equal(findActiveCueIndex(cues, 5), 2);
+  assert.equal(findActiveCueIndex(cues, 99), 2);
+
+  // Overlapping cues resolve to the earliest cue containing the time.
+  const overlapping = [
+    { start: 0, end: 5 },
+    { start: 1, end: 6 },
+  ];
+  assert.equal(findActiveCueIndex(overlapping, 2), 0);
+  assert.equal(findActiveCueIndex(overlapping, 5.5), 1);
+
+  const chapters = [
+    { start: 0, end: 10 },
+    { start: 10, end: 20 },
+    { start: 30, end: 40 },
+  ];
+  assert.equal(findActiveChapterIndex([], 5), 0);
+  assert.equal(findActiveChapterIndex(chapters, 0), 0);
+  assert.equal(findActiveChapterIndex(chapters, 10), 1);
+  assert.equal(findActiveChapterIndex(chapters, 25), 1);
+  assert.equal(findActiveChapterIndex(chapters, 30), 2);
+  assert.equal(findActiveChapterIndex(chapters, 100), 2);
+  assert.equal(findActiveChapterIndex([{ start: 5, end: 9 }], 0), 0);
+
+  assert.equal(formatPlaybackRate(1), "1x");
+  assert.equal(formatPlaybackRate(1.15), "1.15x");
+  assert.equal(formatPlaybackRate(1.25), "1.25x");
+  assert.equal(formatPlaybackRate(Number.NaN), "1x");
 });
 
 test("readerSearch handles multi-word phrase matches and ASCII quote/currency spacing", () => {

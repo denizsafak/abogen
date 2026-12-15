@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 import shutil
 import sys
 from ebooklib import epub
@@ -7,7 +8,7 @@ from ebooklib import epub
 # Ensure import path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from abogen.book_parser import get_book_parser
+from abogen.pyqt.book_parser import get_book_parser
 
 
 class TestEpubContentSlicing(unittest.TestCase):
@@ -18,15 +19,12 @@ class TestEpubContentSlicing(unittest.TestCase):
     """
 
     def setUp(self):
-        self.test_dir = "tests/test_data_slicing"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-")
         self.epub_path = os.path.join(self.test_dir, "slicing_test.epub")
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_single_file_multiple_chapters(self):
         """

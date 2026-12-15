@@ -11,6 +11,13 @@ import {
   validateSettingValue,
 } from "../lib/settingsCore.ts";
 import { MOTION } from "../lib/motion.ts";
+import {
+  invalidateActivity,
+  invalidateLibrary,
+  invalidateModels,
+  invalidateProviders,
+  invalidateVoices,
+} from "../lib/queryInvalidation.ts";
 
 function readSrc(relativePath: string): string {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -229,9 +236,288 @@ test("settings UI uses the shared store with instant apply and no page Save butt
   assert.ok(toast.includes("dedupeKey"), "toasts support in-place deduped updates");
 });
 
+test("shared invalidation helpers refresh every canonical query key group", async () => {
+  const cases: Array<[typeof invalidateModels, string[]]> = [
+    [invalidateModels, ["models-catalog", "models-status", "models-memory", "model-storage"]],
+    [invalidateProviders, ["providers"]],
+    [
+      invalidateVoices,
+      ["providers", "voice-profiles", "cloned-voices", "designed-voices", "speaker-configs"],
+    ],
+    [invalidateActivity, ["activity", "activity-summary", "jobs"]],
+    [
+      invalidateLibrary,
+      ["library-books", "book-folders", "folder-books", "jobs", "progress"],
+    ],
+  ];
+  for (const [invalidate, expected] of cases) {
+    const calls: unknown[] = [];
+    const client = {
+      invalidateQueries: async (filters: { queryKey: unknown[] }) => {
+        calls.push(filters.queryKey[0]);
+      },
+    };
+    await invalidate(client as never);
+    assert.deepEqual(calls, expected);
+  }
+});
+
+test("shared foundation exposes accessible primitives, overlay layering and lazy routes", () => {
+  const stack = readSrc("../lib/overlayStack.ts");
+  for (const marker of ["useOverlayLayer", "isTopmostOverlay", "trapTabKey", "Escape"]) {
+    assert.ok(stack.includes(marker), `overlayStack must provide ${marker}`);
+  }
+
+  const modal = readSrc("../components/ui/Modal.tsx");
+  assert.ok(modal.includes("useOverlayLayer"), "Modal registers on the shared overlay stack");
+  assert.ok(modal.includes("isTopmostOverlay"), "only the topmost modal traps Tab");
+  assert.ok(!modal.includes("const modalStack: string[]"), "Modal uses the shared stack");
+  for (const file of ["../components/ui/Dropdown.tsx", "../components/ui/primitives.tsx"]) {
+    const source = readSrc(file);
+    assert.ok(
+      !source.includes('window.addEventListener("keydown"'),
+      `${file} delegates Escape to the shared overlay stack`,
+    );
+  }
+
+  const primitives = readSrc("../components/ui/primitives.tsx");
+  for (const marker of [
+    'role="progressbar"',
+    "aria-valuemin",
+    "aria-valuemax",
+    "aria-valuenow",
+    "aria-valuetext",
+    "export function ButtonLink",
+  ]) {
+    assert.ok(primitives.includes(marker), `primitives must provide ${marker}`);
+  }
+
+  const shell = readSrc("../components/layout/AppShell.tsx");
+  for (const marker of [
+    'id="main-content"',
+    "Skip to main content",
+    'role="dialog"',
+    'aria-modal="true"',
+    "useScrollLock",
+    "useOverlayLayer",
+    "aria-current",
+    "bg-[var(--c-success)]",
+    "bg-[var(--c-warning)]",
+  ]) {
+    assert.ok(shell.includes(marker), `AppShell must provide ${marker}`);
+  }
+  assert.ok(!shell.includes("<h1"), "the global header must not duplicate the page h1");
+  assert.ok(shell.includes('to: "/models"'), "the sidebar still includes Models");
+  assert.ok(shell.includes('queryKey: ["models-memory"]'), "sidebar memory query stays shared");
+
+  const palette = readSrc("../components/layout/CommandPalette.tsx");
+  for (const marker of [
+    'role="combobox"',
+    'role="listbox"',
+    "aria-activedescendant",
+    "STRINGS.nav.models",
+    "useDialog",
+    "invalidateActivity",
+  ]) {
+    assert.ok(palette.includes(marker), `CommandPalette must provide ${marker}`);
+  }
+
+  const app = readSrc("../App.tsx");
+  assert.ok(app.includes("lazy("), "route pages are lazy loaded");
+  assert.ok(app.includes("<Suspense"), "lazy routes render behind Suspense");
+  assert.ok(app.includes("<ModelSetupProvider>"), "ModelSetupProvider still wraps the routes");
+  assert.ok(app.includes("<ConnectionGate>"), "ConnectionGate still wraps the app");
+
+  const browser = readSrc("../components/FileBrowserModal.tsx");
+  assert.ok(browser.includes('role="listbox"'), "directory list keeps listbox semantics");
+  assert.ok(browser.includes('role="option"'), "directory entries are listbox options");
+  assert.ok(!browser.includes('role="option"\n                    aria-selected={selected || focused}'));
+  const picker = readSrc("../components/FolderPicker.tsx");
+  assert.equal((picker.match(/<Button\b/g) ?? []).length, 1, "FolderPicker has one trigger button");
+  assert.ok(!picker.includes("<button"), "FolderPicker has no duplicate raw trigger");
+});
+
+test("settings and studio surfaces expose loading, error, accessible and touch states", () => {
+  const settings = readSrc("../pages/SettingsPage.tsx");
+  for (const marker of [
+    "LoadingState",
+    "Could not load settings",
+    "TOOL_SEARCH_ITEMS",
+    "ButtonLink",
+    "EmptyState",
+    'aria-current={active ? "page" : undefined}',
+    "ds-focus",
+  ]) {
+    assert.ok(settings.includes(marker), `SettingsPage must provide ${marker}`);
+  }
+  assert.ok(!settings.includes("custom:ai-cleanup-test"), "custom search tools jump to sections instead of duplicating controls");
+  assert.ok(!settings.includes('sectionLabel: "Audio"'), "search labels derive from the registry sections");
+  assert.ok(!settings.includes("border-amber-500"), "settings banners use semantic tokens");
+
+  const backup = readSrc("../pages/settings/BackupCategory.tsx");
+  assert.ok(backup.includes("<Alert"), "BackupCategory uses the shared Alert banner");
+  assert.ok(backup.includes("Custom voice mixes"), "imported sections use human labels");
+  assert.ok(backup.includes("migrated_from_version < CURRENT_BACKUP_VERSION"), "migration text only appears for older backups");
+
+  const system = readSrc("../pages/settings/SystemCategory.tsx");
+  assert.ok(system.includes("destructive: true"), "clear cache uses a destructive confirmation");
+  assert.ok(system.includes("rel=\"noopener noreferrer\""), "license links open safely");
+  assert.ok(!system.includes("Downloaded models and voices are kept"), "clear cache copy matches the backend cache behavior");
+
+  const folders = readSrc("../pages/settings/FoldersCategory.tsx");
+  for (const marker of ["LoadingState", "restoreIntegrationField", "BookFoldersManager", "aria-labelledby"]) {
+    assert.ok(folders.includes(marker), `FoldersCategory must provide ${marker}`);
+  }
+  assert.ok(!folders.includes("FolderPicker"), "FoldersCategory delegates folder picking to BookFoldersManager");
+  assert.ok(!folders.includes("addBookFolder"), "FoldersCategory delegates adding folders to BookFoldersManager");
+  assert.ok(!folders.includes("removeBookFolder"), "FoldersCategory delegates removing folders to BookFoldersManager");
+
+  const bookFolders = readSrc("../components/books/BookFoldersManager.tsx");
+  for (const marker of [
+    "Could not load book folders",
+    "Could not add folder",
+    "Could not remove folder",
+    "invalidateLibrary",
+    "destructive: true",
+    "FolderPicker",
+    "No book folders selected yet.",
+  ]) {
+    assert.ok(bookFolders.includes(marker), `BookFoldersManager must provide ${marker}`);
+  }
+
+  const pronunciations = readSrc("../pages/settings/PronunciationsCategory.tsx");
+  for (const marker of ["EmptyState", "CopyButton", "<Alert", "<ul", "<li", "option_labels", "aria-busy"]) {
+    assert.ok(pronunciations.includes(marker), `PronunciationsCategory must provide ${marker}`);
+  }
+  assert.ok(!pronunciations.includes("PRONUNCIATION_LANGS"), "pronunciation language options come from the registry");
+
+  const llm = readSrc("../components/settings/LlmSetupGuide.tsx");
+  for (const marker of ["testing", "CopyButton", "aria-live=\"polite\"", "Cleaned output"]) {
+    assert.ok(llm.includes(marker), `LlmSetupGuide must provide ${marker}`);
+  }
+
+  const deferred = readSrc("../components/settings/DeferredValueInput.tsx");
+  assert.ok(deferred.includes("var(--c-danger)"), "deferred input errors use the danger token");
+
+  const field = readSrc("../components/settings/SettingsField.tsx");
+  assert.ok(field.includes("tabular-nums"), "numeric setting readouts use tabular numbers");
+  assert.ok(field.includes("formatNumericValue"), "slider values and presets share one formatter");
+
+  const studio = readSrc("../pages/NewAudiobookPage.tsx");
+  assert.ok(!studio.includes("role=\"button\""), "the upload dropzone no longer nests buttons inside role=button");
+  for (const marker of [
+    "prefersReducedMotion",
+    "detectSpeakers",
+    "EmptyState",
+    "LoadingState",
+    "ButtonLink",
+    "aria-label=\"Search Calibre books or authors\"",
+    "aria-label=\"Book or article title\"",
+    "aria-label=\"Book text\"",
+    "label=\"Multi-speaker dialogue mode\"",
+    "Could not detect speakers",
+  ]) {
+    assert.ok(studio.includes(marker), `NewAudiobookPage must provide ${marker}`);
+  }
+
+  const staged = readSrc("../components/studio/StagedBookCard.tsx");
+  for (const marker of ["coverError", "Uploading cover image", "Edit title and author", "handleCoverFile", "ds-focus", "min-h-11"]) {
+    assert.ok(staged.includes(marker), `StagedBookCard must provide ${marker}`);
+  }
+
+  const chapters = readSrc("../components/studio/ChapterEditorModal.tsx");
+  assert.ok(chapters.includes('role="grid"'), "chapter list uses valid grid semantics");
+  assert.ok(!chapters.includes('role="option"'), "chapter rows are not ARIA options");
+  for (const marker of ["requestClose", "Discard chapter changes?", "saveError", "previewError", "min-h-11", "setPreviewError"]) {
+    assert.ok(chapters.includes(marker), `ChapterEditorModal must provide ${marker}`);
+  }
+
+  const panel = readSrc("../components/studio/BookSettingsPanel.tsx");
+  assert.ok(!panel.includes('role="button"'), "the voice card no longer nests the preview button inside role=button");
+  assert.ok(panel.includes("aria-label={settingLabel(\"tts_model\", \"Model\")}"), "the custom model select has an accessible name");
+  assert.ok(panel.includes("saved global value"), "restore-to-default semantics are clarified");
+});
+
+test("connection screens, setup modal exit and EngineAboutModal stay accessible and semantic", () => {
+  const screens = readSrc("../components/layout/ConnectionScreens.tsx");
+  assert.ok(
+    screens.includes("bg-[var(--c-success-soft)]") &&
+      screens.includes("text-[var(--c-success)]"),
+    "connection progress checks use the semantic success tokens",
+  );
+  assert.ok(
+    !/(?:bg|text|border)-(?:red|amber|emerald|green|yellow)-[0-9]/.test(screens),
+    "connection screens keep no raw palette classes",
+  );
+  assert.ok(
+    screens.includes('role="status"') && screens.includes('aria-live="polite"'),
+    "ReconnectingNote announces its status through aria-live",
+  );
+  assert.ok(
+    !screens.includes("paste its token below") &&
+      !screens.includes("paste the token above"),
+    "sign-in copy points to the Use a different token dialog instead of a stale position",
+  );
+  assert.ok(
+    screens.includes("select Use a different token"),
+    "sign-in copy names the token dialog action",
+  );
+
+  const host = readSrc("../components/models/ModelSetupProvider.tsx");
+  assert.ok(
+    host.includes("lastEngine") &&
+      host.includes("if (dialogEngine) setLastEngine(dialogEngine)"),
+    "ModelSetupProvider remembers the last engine for the closing animation",
+  );
+  assert.ok(
+    host.includes("engine={resolvedEngine}") &&
+      host.includes("open={open && dialogEngine !== null}"),
+    "EngineDialog stays mounted and receives open=false while closing",
+  );
+
+  const about = readSrc("../components/models/EngineAboutModal.tsx");
+  assert.ok(about.includes("ds-focus"), "EngineAboutModal links use the shared focus treatment");
+  assert.ok(
+    about.includes("text-[var(--c-ink-2)]") &&
+      about.includes("hover:text-[var(--c-ink)]"),
+    "EngineAboutModal links use semantic text tokens",
+  );
+});
+
 test("presence hook drives keyframe entrances and exits without rAF tricks", () => {
   const presence = readSrc("../hooks/usePresence.ts");
   assert.ok(presence.includes('"closing"'), "presence must model the closing phase");
   assert.ok(!/requestAnimationFrame\(/.test(presence), "presence must not depend on double-rAF");
   assert.ok(presence.includes("prefersReducedMotion"), "presence must respect reduced motion");
+});
+
+test("anchored overlays share placement, reflow, outside-click and presence helpers", () => {
+  const anchored = readSrc("../components/ui/anchoredPanel.ts");
+  for (const marker of [
+    "export function placeAnchoredPanel",
+    "export function useAnchoredPanelPosition",
+    "export function useOutsideClick",
+    "export function useAnchoredPanelPresence",
+    "ANCHORED_VIEWPORT_MARGIN",
+    "ANCHORED_GAP",
+    "requestAnimationFrame",
+    "usePresence",
+  ]) {
+    assert.ok(anchored.includes(marker), `anchoredPanel.ts must provide ${marker}`);
+  }
+  assert.ok(!anchored.includes('addEventListener("keydown"'), "Escape stays in the shared overlay stack");
+
+  const dropdown = readSrc("../components/ui/Dropdown.tsx");
+  assert.ok(dropdown.includes("useAnchoredPanelPosition"), "Dropdown and ActionMenu share anchored positioning");
+  assert.ok(dropdown.includes("useOutsideClick"), "menus share outside-click handling");
+  assert.ok(dropdown.includes("useAnchoredPanelPresence"), "menus share presence handling");
+  assert.ok(dropdown.includes("placeAnchoredPanel"), "menus share viewport placement");
+  assert.ok(!dropdown.includes("useLayoutEffect"), "menus do not duplicate the rAF re-measure loop");
+
+  const primitives = readSrc("../components/ui/primitives.tsx");
+  assert.ok(primitives.includes("useAnchoredPanelPosition"), "Popover shares anchored positioning");
+  assert.ok(primitives.includes("useOutsideClick"), "Popover shares outside-click handling");
+  assert.ok(primitives.includes("useAnchoredPanelPresence"), "Popover shares presence handling");
+  assert.ok(primitives.includes("placeAnchoredPanel"), "Popover shares viewport placement");
+  assert.ok(!primitives.includes("POPOVER_VIEWPORT_MARGIN"), "no duplicate popover placement constants");
 });

@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from abogen.application.events import ActivityEvent
+from abogen.domain.path_utils import cleanup_temp_files
+from abogen.infrastructure.json_store import write_json
 
 ACTIVITY_KINDS = (
     "audiobook",
@@ -46,6 +48,14 @@ STATE_NEEDS_ATTENTION = "needs_attention"
 
 _ACTIVE_STATES = {STATE_QUEUED, STATE_RUNNING, STATE_PAUSED}
 _ATTENTION_STATES = {STATE_FAILED, STATE_NEEDS_ATTENTION}
+
+#: Transient records (voice previews, designed takes) stay in memory only
+#: and expire quickly instead of accumulating in activity history or on disk.
+_EPHEMERAL_ACTIVITY_TTL_SECONDS = 300.0
+
+#: Progress-only updates are coalesced on disk to at most once per interval.
+#: State transitions, completion, and metadata changes still flush immediately.
+_PERSIST_MIN_INTERVAL_SECONDS = 2.0
 
 #: Metadata keys that are safe to keep. Anything else is dropped so book text
 #: or audio content can never be persisted by accident.
@@ -154,6 +164,34 @@ class ActivityRecord:
         }
         return payload
 
+    def copy(self) -> "ActivityRecord":
+        """Return an isolated snapshot without recursive ``asdict`` work."""
+        metadata: Dict[str, Any] = {}
+        for key, value in self.metadata.items():
+            if key in _STRUCTURED_METADATA_KEYS and isinstance(value, list):
+                metadata[key] = [dict(item) if isinstance(item, dict) else item for item in value]
+            else:
+                metadata[key] = value
+        return ActivityRecord(
+            id=self.id,
+            kind=self.kind,
+            title=self.title,
+            state=self.state,
+            subtitle=self.subtitle,
+            progress=self.progress,
+            speed_bps=self.speed_bps,
+            eta_seconds=self.eta_seconds,
+            started_at=self.started_at,
+            finished_at=self.finished_at,
+            updated_at=self.updated_at,
+            result_summary=self.result_summary,
+            error=self.error,
+            log_path=self.log_path,
+            route=self.route,
+            actions=list(self.actions),
+            metadata=metadata,
+        )
+
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "ActivityRecord":
         return cls(
@@ -201,6 +239,8 @@ class ActivityRegistry:
         clock: Callable[[], float] = time.time,
         title_provider: Optional[Callable[[str], str]] = None,
         persist: bool = True,
+        ephemeral_ttl_seconds: float = _EPHEMERAL_ACTIVITY_TTL_SECONDS,
+        persist_min_interval_seconds: float = _PERSIST_MIN_INTERVAL_SECONDS,
     ) -> None:
         self._path = Path(path) if path is not None else _default_activity_path()
         self._persist = bool(persist)
@@ -208,9 +248,14 @@ class ActivityRegistry:
         self._max_history = max(10, int(max_history))
         self._clock = clock
         self._title_provider = title_provider
+        self._ephemeral_ttl = float(ephemeral_ttl_seconds)
+        self._persist_min_interval = max(0.0, float(persist_min_interval_seconds))
+        self._last_persist_at: Optional[float] = None
+        self._persist_dirty = False
         self._lock = threading.RLock()
         self._records: Dict[str, ActivityRecord] = {}
         self._cancel_callbacks: Dict[str, Callable[[], Any]] = {}
+        self._ephemeral_ids: set[str] = set()
         self._load()
 
     # -- persistence ---------------------------------------------------
@@ -243,27 +288,82 @@ class ActivityRegistry:
             self._records[record.id] = record
         self._trim()
         if changed:
-            self._save()
+            self._persist_locked(force=True)
 
-    def _save(self) -> None:
+    def _persist_locked(self, *, force: bool = False) -> None:
         if not self._persist:
             return
+        if not force and self._persist_min_interval > 0 and self._last_persist_at is not None:
+            now = self._clock()
+            if (now - self._last_persist_at) < self._persist_min_interval:
+                self._persist_dirty = True
+                return
+        self._save(force=True)
+
+    def _save(self, *, force: bool = True) -> None:
+        if not self._persist:
+            return
+        now = self._clock()
+        if (
+            not force
+            and self._persist_min_interval > 0
+            and self._last_persist_at is not None
+            and (now - self._last_persist_at) < self._persist_min_interval
+        ):
+            self._persist_dirty = True
+            return
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "version": 1,
-                "updated_at": self._clock(),
-                "items": [record.to_dict() for record in self._records.values()],
+                "updated_at": now,
+                "items": [
+                    record.to_dict()
+                    for record in self._records.values()
+                    if record.id not in self._ephemeral_ids
+                ],
             }
-            tmp = self._path.with_name(f".{self._path.name}.tmp")
-            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            os.replace(tmp, self._path)
-            try:
-                os.chmod(self._path, 0o600)
-            except OSError:
-                pass
-        except OSError:
-            pass
+            write_json(
+                self._path,
+                payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            self._last_persist_at = now
+            self._persist_dirty = False
+        except Exception:
+            self._persist_dirty = True
+
+    def _prune_ephemeral_locked(self, now: Optional[float] = None, *, force: bool = False) -> int:
+        if not self._ephemeral_ids:
+            return 0
+        current = self._clock() if now is None else float(now)
+        ttl = self._ephemeral_ttl
+        removed = 0
+        for activity_id in list(self._ephemeral_ids):
+            record = self._records.get(activity_id)
+            if record is None:
+                self._ephemeral_ids.discard(activity_id)
+                continue
+            if force or (ttl >= 0 and current - record.updated_at >= ttl):
+                self._records.pop(activity_id, None)
+                self._cancel_callbacks.pop(activity_id, None)
+                self._ephemeral_ids.discard(activity_id)
+                removed += 1
+        return removed
+
+    def cleanup_ephemeral(self, now: Optional[float] = None, *, force: bool = False) -> int:
+        """Expire transient records (or remove all when ``force`` is true)."""
+        with self._lock:
+            return self._prune_ephemeral_locked(now, force=force)
+
+    def clear_ephemeral(self) -> int:
+        with self._lock:
+            return self._prune_ephemeral_locked(force=True)
+
+    def cleanup(self) -> None:
+        """Drop transient activity data and any leftover temp files."""
+        self.clear_ephemeral()
+        cleanup_temp_files(self._path)
 
     def _trim(self) -> None:
         if len(self._records) <= self._max_history:
@@ -273,9 +373,16 @@ class ActivityRegistry:
             for record in self._records.values()
             if record.state not in _ACTIVE_STATES and record.state not in _ATTENTION_STATES
         ]
-        finished.sort(key=lambda record: record.finished_at or record.updated_at)
+        finished.sort(
+            key=lambda record: (
+                record.id not in self._ephemeral_ids,
+                record.finished_at or record.updated_at,
+            )
+        )
         for record in finished[: max(0, len(self._records) - self._max_history)]:
             self._records.pop(record.id, None)
+            self._ephemeral_ids.discard(record.id)
+            self._cancel_callbacks.pop(record.id, None)
 
     # -- notifications -------------------------------------------------
 
@@ -321,11 +428,14 @@ class ActivityRegistry:
         activity_id: Optional[str] = None,
         log_path: str = "",
         state: str = STATE_RUNNING,
+        ephemeral: bool = False,
     ) -> ActivityRecord:
         """Create an activity and return its record.
 
         ``state`` lets the engine service register queued installs before
         their worker starts; the default keeps every other caller running.
+        ``ephemeral`` keeps transient work (voice previews/takes) out of the
+        persisted history and lets it expire after a short in-memory TTL.
         """
         now = self._clock()
         safe_meta = _safe_metadata(metadata)
@@ -348,9 +458,15 @@ class ActivityRegistry:
             log_path=log_path,
         )
         with self._lock:
+            self._prune_ephemeral_locked(now)
+            if ephemeral:
+                self._ephemeral_ids.add(record.id)
+            else:
+                self._ephemeral_ids.discard(record.id)
             self._records[record.id] = record
             self._trim()
-            self._save()
+            if not ephemeral:
+                self._persist_locked(force=True)
         self._notify(record)
         return record
 
@@ -372,6 +488,7 @@ class ActivityRegistry:
         """Update an activity. Unknown ids return None (never raise)."""
         now = self._clock()
         with self._lock:
+            self._prune_ephemeral_locked(now)
             record = self._records.get(activity_id)
             if record is None:
                 return None
@@ -395,6 +512,7 @@ class ActivityRegistry:
             if metadata:
                 for key, value in _safe_metadata(metadata).items():
                     record.metadata[key] = value
+            state_changed = state is not None and state != record.state
             if state is not None:
                 record.state = state
                 if state in {STATE_COMPLETED, STATE_FAILED, STATE_CANCELLED, STATE_NEEDS_ATTENTION}:
@@ -403,8 +521,21 @@ class ActivityRegistry:
                         record.progress = 1.0 if record.progress is not None else record.progress
             record.updated_at = now
             self._trim()
-            self._save()
-            snapshot = ActivityRecord.from_dict(record.to_dict())
+            has_progress_fields = (
+                progress is not None or speed_bps is not None or eta_seconds is not None
+            )
+            force_persist = (
+                state_changed
+                or result_summary is not None
+                or error is not None
+                or title is not None
+                or actions is not None
+                or bool(metadata)
+                or (message is not None and not has_progress_fields)
+            )
+            if activity_id not in self._ephemeral_ids:
+                self._persist_locked(force=force_persist)
+            snapshot = record.copy()
         self._notify(snapshot)
         return snapshot
 
@@ -474,8 +605,15 @@ class ActivityRegistry:
 
     def get(self, activity_id: str) -> Optional[ActivityRecord]:
         with self._lock:
+            self._prune_ephemeral_locked()
             record = self._records.get(activity_id)
-            return ActivityRecord.from_dict(record.to_dict()) if record else None
+            return record.copy() if record else None
+
+    def has(self, activity_id: str) -> bool:
+        """Check existence without copying the record."""
+        with self._lock:
+            self._prune_ephemeral_locked()
+            return activity_id in self._records
 
     def list(
         self,
@@ -487,6 +625,7 @@ class ActivityRegistry:
         kind_set = {k for k in (kinds or ()) if k}
         state_set = {s for s in (states or ()) if s}
         with self._lock:
+            self._prune_ephemeral_locked()
             records = [
                 record
                 for record in self._records.values()
@@ -498,6 +637,7 @@ class ActivityRegistry:
 
     def summary(self) -> Dict[str, Any]:
         with self._lock:
+            self._prune_ephemeral_locked()
             items = list(self._records.values())
         running = sum(1 for item in items if item.state == STATE_RUNNING)
         attention = sum(1 for item in items if item.state in _ATTENTION_STATES)
@@ -510,15 +650,20 @@ class ActivityRegistry:
 
     def dismiss(self, activity_id: str) -> bool:
         removed: Optional[ActivityRecord] = None
+        was_ephemeral = False
         with self._lock:
+            self._prune_ephemeral_locked()
             record = self._records.get(activity_id)
             if record is None:
                 return False
             if record.state in _ACTIVE_STATES:
                 return False
             removed = self._records.pop(activity_id, None)
+            was_ephemeral = activity_id in self._ephemeral_ids
+            self._ephemeral_ids.discard(activity_id)
             self._cancel_callbacks.pop(activity_id, None)
-            self._save()
+            if not was_ephemeral:
+                self._persist_locked(force=True)
         if removed is not None:
             # Broadcast the removal so SSE clients and badges refresh now.
             self._notify(removed)
@@ -526,6 +671,7 @@ class ActivityRegistry:
 
     def clear_finished(self) -> int:
         with self._lock:
+            self._prune_ephemeral_locked()
             removable = [
                 key
                 for key, record in self._records.items()
@@ -538,10 +684,16 @@ class ActivityRegistry:
                 }
             ]
             removed = [self._records[key] for key in removable]
+            removed_persistent = False
             for key in removable:
                 self._records.pop(key, None)
-            if removable:
-                self._save()
+                if key in self._ephemeral_ids:
+                    self._ephemeral_ids.discard(key)
+                    self._cancel_callbacks.pop(key, None)
+                else:
+                    removed_persistent = True
+            if removed_persistent:
+                self._persist_locked(force=True)
         for record in removed:
             # One change event per removed record keeps SSE clients and
             # badges in sync immediately after a bulk clear.
@@ -580,7 +732,7 @@ class ActivityRegistry:
             if envelope.type == "job.status":
                 status = str(data.get("status") or "")
                 if status == "running":
-                    if self.get(activity_id) is None:
+                    if not self.has(activity_id):
                         self.start(
                             kind="audiobook",
                             title="",
@@ -604,8 +756,7 @@ class ActivityRegistry:
                 elif status == "paused":
                     self.update(activity_id, state=STATE_PAUSED, message="Paused")
             elif envelope.type == "job.progress":
-                record = self.get(activity_id)
-                if record is None:
+                if not self.has(activity_id):
                     self.start(
                         kind="audiobook",
                         title="",

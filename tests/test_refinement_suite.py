@@ -406,7 +406,7 @@ class TestSupertonic3AndLiveChapters:
     ) -> None:
         import logging
 
-        from abogen.llm_client import LLMClientError
+        from abogen.integrations.llm import LLMClientError
 
         seen_texts: list[str] = []
 
@@ -417,13 +417,13 @@ class TestSupertonic3AndLiveChapters:
             return text
 
         monkeypatch.setattr(
-            "abogen.kokoro_text_normalization.normalize_for_pipeline",
+            "abogen.domain.normalization.kokoro_text_normalization.normalize_for_pipeline",
             _fake_normalize,
         )
         # The fallback re-reads runtime settings at call time via a local
         # import, so patching the source module is enough.
         monkeypatch.setattr(
-            "abogen.normalization_settings.get_runtime_settings",
+            "abogen.domain.normalization.normalization_settings.get_runtime_settings",
             lambda: {"normalization_apostrophe_mode": "llm"},
         )
 

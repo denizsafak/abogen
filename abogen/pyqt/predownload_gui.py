@@ -7,8 +7,6 @@ and handles optional dependencies gracefully.
 """
 
 from typing import List, Optional, Tuple
-import importlib
-import importlib.util
 
 from PyQt6.QtWidgets import (
     QDialog,
@@ -28,28 +26,44 @@ try:
 except Exception:
     pass
 
+from abogen.application.model_manager import (
+    KOKORO_MODEL_FILES,
+    KOKORO_REPO_ID,
+    DownloadItem,
+    is_package_installed,
+    kokoro_model_download_items,
+    kokoro_voice_download_items,
+    run_download_items,
+    spacy_model_download_items,
+    unique_spacy_models,
+)
 from abogen.constants import COLORS
-from abogen.domain.model_paths import find_cached_hf_file
+from abogen.domain.model_paths import KOKORO_REPO_REVISION, find_cached_hf_file
 from abogen.tts_plugin.utils import get_voices
-from abogen.spacy_utils import SPACY_MODELS
-import abogen.hf_tracker
+import abogen.infrastructure.huggingface
 
 
-# Helpers
-def _unique_sorted_models() -> List[str]:
-    """Return a sorted list of unique spaCy model package names."""
-    return sorted(set(SPACY_MODELS.values()))
-
-
-def _is_package_installed(pkg_name: str) -> bool:
-    """Return True if a package with the given name can be imported (site-packages)."""
-    try:
-        return importlib.util.find_spec(pkg_name) is not None
-    except Exception:
-        return False
-
-
-# NOTE: explicit HF cache helper removed; we use try_to_load_from_cache in-scope where needed
+def _worker_message(item: DownloadItem, status: str, detail: str = "") -> str:
+    """Progress text for the legacy PyQt pre-download dialog."""
+    if status == "installed":
+        if item.category == "voice":
+            return f"{item.index}/{item.total}: {item.label} already present"
+        if item.category == "spacy":
+            return f"{item.index}/{item.total}: {item.label} already installed"
+        return f"file {item.label} already present"
+    if status == "downloading":
+        if item.category in {"voice", "spacy"}:
+            return f"{item.index}/{item.total}: {item.label}..."
+        return f"file {item.label}..."
+    if status == "downloaded":
+        if item.category in {"voice", "spacy"}:
+            return f"{item.label} downloaded"
+        return f"file {item.label} downloaded"
+    if status == "warning":
+        if item.category in {"voice", "spacy"}:
+            return f"could not download {item.label}: {detail}"
+        return f"could not download file {item.label}: {detail}"
+    return item.label
 
 
 class PreDownloadWorker(QThread):
@@ -70,21 +84,21 @@ class PreDownloadWorker(QThread):
         super().__init__(parent)
         self._cancelled = False
         # repo and filenames used for Kokoro model
-        self._repo_id = "hexgrad/Kokoro-82M"
-        self._model_files = ["kokoro-v1_0.pth", "config.json"]
+        self._repo_id = KOKORO_REPO_ID
+        self._model_files = list(KOKORO_MODEL_FILES)
         # Track download success per category
         self._voices_success = False
         self._model_success = False
         self._spacy_success = False
         # Suppress HF tracker warnings during downloads
-        self._original_emitter = abogen.hf_tracker.show_warning_signal_emitter
+        self._original_emitter = abogen.infrastructure.huggingface.show_warning_signal_emitter
 
     def cancel(self) -> None:
         self._cancelled = True
 
     def run(self) -> None:
         # Suppress HF tracker warnings during downloads
-        abogen.hf_tracker.show_warning_signal_emitter = None
+        abogen.infrastructure.huggingface.show_warning_signal_emitter = None
         try:
             self._download_kokoro_voices()
             if self._cancelled:
@@ -109,11 +123,20 @@ class PreDownloadWorker(QThread):
             self.error.emit(str(exc))
         finally:
             # Restore original emitter
-            abogen.hf_tracker.show_warning_signal_emitter = self._original_emitter
+            abogen.infrastructure.huggingface.show_warning_signal_emitter = self._original_emitter
+
+    def _emit_progress(
+        self,
+        category: str,
+        status: str,
+        message: str,
+        progress: Optional[float] = None,
+    ) -> None:
+        del progress
+        self.progress.emit(category, status, message)
 
     # Kokoro voices
     def _download_kokoro_voices(self) -> None:
-        self._voices_success = True
         try:
             from huggingface_hub import hf_hub_download
         except Exception:
@@ -123,40 +146,23 @@ class PreDownloadWorker(QThread):
             self._voices_success = False
             return
 
-        voice_list = get_voices("kokoro")
-        for idx, voice in enumerate(voice_list, start=1):
-            if self._cancelled:
-                self._voices_success = False
-                return
-            filename = f"voices/{voice}.pt"
-            if find_cached_hf_file(self._repo_id, filename) is not None:
-                self.progress.emit(
-                    "voice",
-                    "installed",
-                    f"{idx}/{len(voice_list)}: {voice} already present",
-                )
-                continue
-            self.progress.emit(
-                "voice", "downloading", f"{idx}/{len(voice_list)}: {voice}..."
-            )
-            try:
-                from abogen.domain.model_paths import KOKORO_REPO_REVISION
-
-                hf_hub_download(
-                    repo_id=self._repo_id,
-                    filename=filename,
-                    revision=KOKORO_REPO_REVISION,
-                )
-                self.progress.emit("voice", "downloaded", f"{voice} downloaded")
-            except Exception as exc:
-                self.progress.emit(
-                    "voice", "warning", f"could not download {voice}: {exc}"
-                )
-                self._voices_success = False
+        self._voices_success = run_download_items(
+            kokoro_voice_download_items(get_voices("kokoro")),
+            is_cached=lambda item: (
+                find_cached_hf_file(self._repo_id, item.identifier) is not None
+            ),
+            download=lambda item: hf_hub_download(
+                repo_id=self._repo_id,
+                filename=item.identifier,
+                revision=KOKORO_REPO_REVISION,
+            ),
+            report=self._emit_progress,
+            is_cancelled=lambda: self._cancelled,
+            format_message=_worker_message,
+        )
 
     # Kokoro model
     def _download_kokoro_model(self) -> None:
-        self._model_success = True
         try:
             from huggingface_hub import hf_hub_download
         except Exception:
@@ -165,31 +171,20 @@ class PreDownloadWorker(QThread):
             )
             self._model_success = False
             return
-        for fname in self._model_files:
-            if self._cancelled:
-                self._model_success = False
-                return
-            category = "config" if fname == "config.json" else "model"
-            if find_cached_hf_file(self._repo_id, fname) is not None:
-                self.progress.emit(
-                    category, "installed", f"file {fname} already present"
-                )
-                continue
-            self.progress.emit(category, "downloading", f"file {fname}...")
-            try:
-                from abogen.domain.model_paths import KOKORO_REPO_REVISION
-
-                hf_hub_download(
-                    repo_id=self._repo_id,
-                    filename=fname,
-                    revision=KOKORO_REPO_REVISION,
-                )
-                self.progress.emit(category, "downloaded", f"file {fname} downloaded")
-            except Exception as exc:
-                self.progress.emit(
-                    category, "warning", f"could not download file {fname}: {exc}"
-                )
-                self._model_success = False
+        self._model_success = run_download_items(
+            kokoro_model_download_items(self._model_files),
+            is_cached=lambda item: (
+                find_cached_hf_file(self._repo_id, item.identifier) is not None
+            ),
+            download=lambda item: hf_hub_download(
+                repo_id=self._repo_id,
+                filename=item.identifier,
+                revision=KOKORO_REPO_REVISION,
+            ),
+            report=self._emit_progress,
+            is_cancelled=lambda: self._cancelled,
+            format_message=_worker_message,
+        )
 
     # spaCy models
     def _download_spacy_models(self) -> None:
@@ -197,11 +192,10 @@ class PreDownloadWorker(QThread):
 
         Parent dialog will populate _spacy_models_missing during checking.
         """
-        self._spacy_success = True
         # Determine which models to process: prefer parent-provided missing list to avoid
         # re-checking everything; otherwise use the full unique list.
         parent = self.parent()
-        models_to_process: List[str] = _unique_sorted_models()
+        models_to_process: List[str] = unique_spacy_models()
         try:
             if (
                 parent is not None
@@ -222,30 +216,14 @@ class PreDownloadWorker(QThread):
             self._spacy_success = False
             return
 
-        for idx, model_name in enumerate(models_to_process, start=1):
-            if self._cancelled:
-                self._spacy_success = False
-                return
-            if _is_package_installed(model_name):
-                self.progress.emit(
-                    "spacy",
-                    "installed",
-                    f"{idx}/{len(models_to_process)}: {model_name} already installed",
-                )
-                continue
-            self.progress.emit(
-                "spacy",
-                "downloading",
-                f"{idx}/{len(models_to_process)}: {model_name}...",
-            )
-            try:
-                _spacy_cli.download(model_name)
-                self.progress.emit("spacy", "downloaded", f"{model_name} downloaded")
-            except Exception as exc:
-                self.progress.emit(
-                    "spacy", "warning", f"could not download {model_name}: {exc}"
-                )
-                self._spacy_success = False
+        self._spacy_success = run_download_items(
+            spacy_model_download_items(models_to_process),
+            is_cached=lambda item: is_package_installed(item.identifier),
+            download=lambda item: _spacy_cli.download(item.identifier),
+            report=self._emit_progress,
+            is_cancelled=lambda: self._cancelled,
+            format_message=_worker_message,
+        )
 
 
 class PreDownloadDialog(QDialog):
@@ -379,11 +357,11 @@ class PreDownloadDialog(QDialog):
             self.config_checked.emit(config_ok)
 
             # Check spaCy models by package name to detect site-package installs
-            unique = _unique_sorted_models()
+            unique = unique_spacy_models()
             missing: List[str] = []
             for name in unique:
                 self.spacy_model_checking.emit(name)
-                ok = _is_package_installed(name)
+                ok = is_package_installed(name)
                 self.spacy_model_result.emit(name, ok)
                 if not ok:
                     missing.append(name)
@@ -481,19 +459,19 @@ class PreDownloadDialog(QDialog):
         """Return (ok, missing_list) for Kokoro voices check."""
         missing = []
         for voice in get_voices("kokoro"):
-            if find_cached_hf_file("hexgrad/Kokoro-82M", f"voices/{voice}.pt") is None:
+            if find_cached_hf_file(KOKORO_REPO_ID, f"voices/{voice}.pt") is None:
                 missing.append(voice)
         return (len(missing) == 0), missing
 
     def _check_kokoro_model(self) -> bool:
-        return find_cached_hf_file("hexgrad/Kokoro-82M", "kokoro-v1_0.pth") is not None
+        return find_cached_hf_file(KOKORO_REPO_ID, "kokoro-v1_0.pth") is not None
 
     def _check_kokoro_config(self) -> bool:
-        return find_cached_hf_file("hexgrad/Kokoro-82M", "config.json") is not None
+        return find_cached_hf_file(KOKORO_REPO_ID, "config.json") is not None
 
     def _check_spacy_models(self) -> bool:
-        unique = _unique_sorted_models()
-        missing = [m for m in unique if not _is_package_installed(m)]
+        unique = unique_spacy_models()
+        missing = [m for m in unique if not is_package_installed(m)]
         self._spacy_models_missing = missing
         return len(missing) == 0
 

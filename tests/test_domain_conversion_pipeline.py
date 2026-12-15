@@ -255,7 +255,7 @@ class TestSpacyPreTtsSegmentation:
         from abogen.domain.conversion_pipeline import spacy_pre_tts_segmentation
         from abogen.domain.enums import Language
 
-        with patch("abogen.spacy_utils.segment_sentences", return_value=None):
+        with patch("abogen.domain.normalization.spacy_utils.segment_sentences", return_value=None):
             segments, split = spacy_pre_tts_segmentation(
                 "",
                 Language.FR,

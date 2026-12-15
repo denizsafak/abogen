@@ -23,10 +23,13 @@ from __future__ import annotations
 import gc
 import importlib.util
 import shutil
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Tuple
+
+from abogen.tts_plugin.precision import device_index
 
 #: Attribute (or runtime dict key) holding an engine's offload folder.
 OFFLOAD_DIR_ATTR = "_abogen_offload_dir"
@@ -174,15 +177,12 @@ def is_cuda_oom(exc: BaseException) -> bool:
     return False
 
 
-def clear_cuda_cache() -> None:
-    """Collect garbage and release cached CUDA blocks before a retry."""
+def empty_torch_cuda_cache() -> None:
+    """Release cached CUDA blocks without importing torch into the process."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
     try:
-        gc.collect()
-    except Exception:
-        pass
-    try:
-        import torch
-
         cuda = getattr(torch, "cuda", None)
         if cuda is not None and cuda.is_available():
             cuda.empty_cache()
@@ -190,18 +190,17 @@ def clear_cuda_cache() -> None:
         pass
 
 
-def _device_index(target_device: str) -> int:
-    """Return the CUDA index named by ``target_device`` (0 when unqualified)."""
+def clear_cuda_cache() -> None:
+    """Collect garbage and release cached CUDA blocks before a retry."""
     try:
-        text = str(target_device or "").strip().lower()
+        gc.collect()
     except Exception:
-        return 0
-    if ":" not in text:
-        return 0
+        pass
     try:
-        return max(0, int(text.split(":", 1)[1]))
-    except (TypeError, ValueError):
-        return 0
+        import torch  # noqa: F401
+    except Exception:
+        return
+    empty_torch_cuda_cache()
 
 
 def _cuda_free_mib() -> Optional[int]:
@@ -255,7 +254,7 @@ def build_accelerate_offload_kwargs(
     Returns the kwargs and the created folder, which the caller must free with
     :func:`cleanup_offload_dir` when the runtime is disposed.
     """
-    index = _device_index(target_device)
+    index = device_index(target_device)
     free_gpu = _cuda_free_mib()
     if free_gpu is None:
         gpu_budget = MIN_GPU_BUDGET_MIB
@@ -383,6 +382,7 @@ __all__ = [
     "cleanup_offload_dir",
     "clear_cuda_cache",
     "cuda_parameter_dtype_hook",
+    "empty_torch_cuda_cache",
     "is_cuda_oom",
     "managed_offload_dir",
     "release_offload_dir",

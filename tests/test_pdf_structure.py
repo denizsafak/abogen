@@ -1,21 +1,19 @@
 import unittest
 import os
+import tempfile
 import shutil
 import fitz  # PyMuPDF
-from abogen.book_parser import PdfParser
+from abogen.pyqt.book_parser import PdfParser
 
 class TestPdfStructure(unittest.TestCase):
 
     def setUp(self):
-        self.test_dir = "tests/test_data_pdf"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-")
         self.pdf_path = os.path.join(self.test_dir, "structure_test.pdf")
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_pdf_structure_with_toc(self):
         # Create PDF

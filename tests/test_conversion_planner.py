@@ -424,7 +424,7 @@ class TestVoiceMarkerSplitting:
     """Verify voice marker splitting produces correct segment structure."""
 
     def test_no_voice_markers(self):
-        from abogen.subtitle_utils import split_text_by_voice_markers
+        from abogen.domain.subtitle_utils import split_text_by_voice_markers
         text = "Just plain text without any voice markers."
         segments, last_voice, valid, invalid = split_text_by_voice_markers(text, "M1")
         assert len(segments) == 1
@@ -432,7 +432,7 @@ class TestVoiceMarkerSplitting:
         assert "plain text" in segments[0][1]
 
     def test_single_voice_marker(self):
-        from abogen.subtitle_utils import split_text_by_voice_markers
+        from abogen.domain.subtitle_utils import split_text_by_voice_markers
         text = "<<VOICE:F1>> Hello from female voice."
         segments, last_voice, valid, invalid = split_text_by_voice_markers(text, "M1")
         assert len(segments) >= 1
@@ -440,7 +440,7 @@ class TestVoiceMarkerSplitting:
         assert "Hello from female" in all_text
 
     def test_voice_marker_preserves_text(self):
-        from abogen.subtitle_utils import split_text_by_voice_markers
+        from abogen.domain.subtitle_utils import split_text_by_voice_markers
         text = "<<VOICE:F1>> First sentence. <<VOICE:M1>> Second sentence."
         segments, last_voice, valid, invalid = split_text_by_voice_markers(text, "M1")
         all_text = " ".join(seg[1] for seg in segments)
@@ -448,7 +448,7 @@ class TestVoiceMarkerSplitting:
         assert "Second sentence" in all_text
 
     def test_voice_marker_persistence(self):
-        from abogen.subtitle_utils import split_text_by_voice_markers
+        from abogen.domain.subtitle_utils import split_text_by_voice_markers
         text = "<<VOICE:F1>> First part."
         segments, last_voice, valid, invalid = split_text_by_voice_markers(text, "M1")
         assert last_voice in ("f1", "F1", "M1")

@@ -244,7 +244,7 @@ def _process_spacy_sentences(
 ) -> None:
     """Process tokens using spaCy for sentence boundary detection."""
     try:
-        from abogen.spacy_utils import get_spacy_model
+        from abogen.domain.normalization.spacy_utils import get_spacy_model
     except ImportError:
         # Fall back to regex if spaCy is not available
         _process_regex_sentences(

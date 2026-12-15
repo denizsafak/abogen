@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import os
@@ -6,18 +7,56 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import warnings
 import zipfile
 from contextlib import contextmanager
 from threading import Thread
-from typing import Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from functools import lru_cache
 
-from dotenv import load_dotenv, find_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 logger = logging.getLogger(__name__)
+
+
+# An auto-discovered .env file in the current working directory is untrusted
+# input: launching Abogen inside a downloaded folder must not be able to
+# redirect plugins, settings, storage, bind host, auth, or filesystem roots.
+# Explicit ABOGEN_ENV_FILE files are operator-controlled and load normally.
+_SENSITIVE_AUTO_ENV_PREFIXES = (
+    "ABOGEN_",
+    "LD_",
+    "DYLD_",
+    "PYTHON",
+    "XDG_",
+)
+_SENSITIVE_AUTO_ENV_KEYS = {
+    "PATH",
+    "HOME",
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "TRANSFORMERS_CACHE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+}
+
+
+def _is_sensitive_auto_env_key(key: object) -> bool:
+    name = str(key or "").strip().upper()
+    if not name:
+        return True
+    if name in _SENSITIVE_AUTO_ENV_KEYS:
+        return True
+    return any(name.startswith(prefix) for prefix in _SENSITIVE_AUTO_ENV_PREFIXES)
 
 
 def _load_environment() -> None:
@@ -27,7 +66,10 @@ def _load_environment() -> None:
         return
     dotenv_path = find_dotenv(usecwd=True)
     if dotenv_path:
-        load_dotenv(dotenv_path, override=False)
+        for key, value in (dotenv_values(dotenv_path) or {}).items():
+            if value is None or _is_sensitive_auto_env_key(key):
+                continue
+            os.environ.setdefault(key, value)
 
 
 _load_environment()
@@ -121,23 +163,81 @@ def console_handler(show_level=True):
     return handler
 
 
+_TOKEN_QUERY_RE = re.compile(r"([?&]t=)[^&\s\"'<>]+")
+
+
+def _redact_token_query(text: str) -> str:
+    """Remove launch tokens from a formatted log line destined for disk."""
+    try:
+        return _TOKEN_QUERY_RE.sub(r"\1<redacted>", text)
+    except Exception:
+        return text
+
+
+def _ensure_private_log_dir(log_path: str) -> None:
+    directory = os.path.dirname(log_path)
+    if not directory:
+        return
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+
+
+def _build_file_handler(log_path: str):
+    from logging.handlers import RotatingFileHandler
+
+    class _PrivateRotatingFileHandler(RotatingFileHandler):
+        """Rotating log handler that keeps owner-only permissions and drops
+        tokenized sign-in URLs plus console-only records from persistent logs.
+        """
+
+        def _open(self):
+            _ensure_private_log_dir(self.baseFilename)
+            fd = os.open(
+                self.baseFilename,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                0o600,
+            )
+            try:
+                os.chmod(self.baseFilename, 0o600)
+            except OSError:
+                pass
+            return os.fdopen(
+                fd,
+                self.mode,
+                encoding=self.encoding or "utf-8",
+                errors=self.errors or "strict",
+            )
+
+        def emit(self, record):
+            if getattr(record, "abogen_console_only", False):
+                return
+            super().emit(record)
+
+        def format(self, record):
+            return _redact_token_query(super().format(record))
+
+    return _PrivateRotatingFileHandler(
+        log_path,
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+
+
 def setup_console_logging(level=logging.INFO):
-    """Configure the root logger once with a colored console handler and rotating log file."""
+    """Configure the root logger once with a colored console handler and a
+    private rotating log file (0700 directory, 0600 file, token-redacted)."""
     root = logging.getLogger()
     if not root.handlers:
         root.addHandler(console_handler())
     if not any(getattr(h, "_abogen_file_handler", False) for h in root.handlers):
         try:
-            from logging.handlers import RotatingFileHandler
-
             log_path = get_user_log_path()
-            os.makedirs(os.path.dirname(log_path), exist_ok=True)
-            file_handler = RotatingFileHandler(
-                log_path,
-                maxBytes=5 * 1024 * 1024,
-                backupCount=3,
-                encoding="utf-8",
-            )
+            _ensure_private_log_dir(log_path)
+            file_handler = _build_file_handler(log_path)
             file_handler.setFormatter(
                 logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
             )
@@ -308,35 +408,15 @@ def ensure_directory(path):
 
 @lru_cache(maxsize=1)
 def get_user_settings_dir():
-    override = os.environ.get("ABOGEN_SETTINGS_DIR")
-    if override:
-        return ensure_directory(override)
+    """Return the cached settings directory as an absolute path string.
 
-    data_root = os.environ.get("ABOGEN_DATA") or os.environ.get("ABOGEN_DATA_DIR")
-    if data_root:
-        try:
-            return ensure_directory(os.path.join(data_root, "settings"))
-        except OSError:
-            pass
+    Resolution lives in ``abogen.domain.path_utils.resolve_settings_dir`` so
+    isolated engine workers and the app use one rule. The lru_cache wrapper is
+    kept because callers (and tests) clear it when the environment changes.
+    """
+    from abogen.domain.path_utils import resolve_settings_dir
 
-    data_mount = "/data"
-    if os.path.isdir(data_mount):
-        try:
-            return ensure_directory(os.path.join(data_mount, "settings"))
-        except OSError:
-            pass
-
-    from platformdirs import user_config_dir
-
-    if platform.system() != "Windows":
-        legacy_dir = os.path.join(os.path.expanduser("~"), ".config", "abogen")
-        if os.path.exists(legacy_dir):
-            return ensure_directory(legacy_dir)
-
-    config_dir = user_config_dir(
-        "abogen", appauthor=False, roaming=True, ensure_exists=True
-    )
-    return ensure_directory(config_dir)
+    return str(resolve_settings_dir())
 
 
 def get_user_config_path():
@@ -489,9 +569,7 @@ def get_user_cache_path(folder=None):
 
 @lru_cache(maxsize=1)
 def get_user_output_root():
-    override = os.environ.get("ABOGEN_OUTPUT_DIR") or os.environ.get(
-        "ABOGEN_OUTPUT_ROOT"
-    )
+    override = os.environ.get("ABOGEN_OUTPUT_DIR")
     if override:
         return ensure_directory(override)
     return ensure_directory(os.path.join(get_user_cache_root(), "outputs"))
@@ -609,12 +687,78 @@ def create_process(cmd, stdin=None, text=True, capture_output=False):
     return proc
 
 
-def load_config():
+_CONFIG_CACHE_LOCK = threading.RLock()
+_CONFIG_CACHE: Dict[str, Tuple[Tuple[Any, ...], Any]] = {}
+
+
+def _config_file_stamp(path: str) -> Tuple[Any, ...]:
     try:
-        with open(get_user_config_path(), "r", encoding="utf-8") as f:
-            return json.load(f)
+        info = os.stat(path)
+        return (
+            path,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+            info.st_size,
+            info.st_ino,
+        )
+    except OSError:
+        return (path, None)
+
+
+def _clear_config_cache(path: Optional[str] = None) -> None:
+    with _CONFIG_CACHE_LOCK:
+        if path is None:
+            _CONFIG_CACHE.clear()
+        else:
+            _CONFIG_CACHE.pop(path, None)
+
+
+def load_config():
+    """Read ``config.json`` once per file revision.
+
+    Callers run this on every request, subtitle chunk and normalization pass;
+    caching by mtime/ctime/size/inode avoids reparsing the JSON each time while
+    still observing external edits immediately. A deep copy is returned so a
+    caller cannot mutate the cached document.
+    """
+    path = get_user_config_path()
+    stamp = _config_file_stamp(path)
+    with _CONFIG_CACHE_LOCK:
+        cached = _CONFIG_CACHE.get(path)
+        if cached is not None and cached[0] == stamp:
+            return copy.deepcopy(cached[1])
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
     except Exception:
-        return {}
+        data = {}
+    with _CONFIG_CACHE_LOCK:
+        if len(_CONFIG_CACHE) > 16:
+            _CONFIG_CACHE.clear()
+        _CONFIG_CACHE[path] = (stamp, copy.deepcopy(data))
+    return data
+
+
+def _clear_settings_dependent_caches() -> None:
+    _clear_config_cache()
+    try:
+        from abogen.domain.model_paths import clear_model_storage_cache
+
+        clear_model_storage_cache()
+    except Exception:
+        pass
+    try:
+        from abogen.domain.settings_core import clear_settings_cache
+
+        clear_settings_cache()
+    except Exception:
+        pass
+    try:
+        from abogen.domain.normalization.normalization_settings import clear_cached_settings
+
+        clear_cached_settings()
+    except Exception:
+        pass
 
 
 def save_config(config):
@@ -626,28 +770,12 @@ def save_config(config):
     with default (potentially world-readable) permissions.
     """
     try:
-        path = get_user_config_path()
-        directory = os.path.dirname(path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        tmp_path = f"{path}.{os.getpid()}.tmp"
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(config, f, indent=2)
-        except Exception:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
-        os.replace(tmp_path, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        from abogen.infrastructure.json_store import write_json
+
+        write_json(get_user_config_path(), config, indent=2)
     except Exception:
-        pass
+        return
+    _clear_settings_dependent_caches()
 
 
 

@@ -2,22 +2,20 @@ import unittest
 import os
 import sys
 import shutil
+import tempfile
 import fitz  # PyMuPDF
 from ebooklib import epub
 
 # Ensure we can import the module
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from abogen.book_parser import get_book_parser, PdfParser, EpubParser, MarkdownParser
+from abogen.pyqt.book_parser import get_book_parser, PdfParser, EpubParser, MarkdownParser
 
 
 class TestBookParser(unittest.TestCase):
 
     def setUp(self):
-        self.test_dir = "tests/test_data"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-book-parser-")
 
         self.sample_pdf_path = os.path.join(self.test_dir, "test_book.pdf")
         self.sample_epub_path = os.path.join(self.test_dir, "test_book.epub")
@@ -29,7 +27,7 @@ class TestBookParser(unittest.TestCase):
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def _create_sample_pdf(self):
         doc = fitz.open()

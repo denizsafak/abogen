@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 import shutil
 import sys
 from ebooklib import epub
@@ -7,7 +8,7 @@ from ebooklib import epub
 # Ensure import path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from abogen.book_parser import get_book_parser
+from abogen.pyqt.book_parser import get_book_parser
 
 
 class TestEpubHeuristicNav(unittest.TestCase):
@@ -18,15 +19,12 @@ class TestEpubHeuristicNav(unittest.TestCase):
     """
 
     def setUp(self):
-        self.test_dir = "tests/test_data_heuristic"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-")
         self.epub_path = os.path.join(self.test_dir, "heuristic_test.epub")
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_heuristic_nav_discovery(self):
         book = epub.EpubBook()

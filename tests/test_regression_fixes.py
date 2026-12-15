@@ -1,10 +1,10 @@
 import pytest
 from unittest.mock import patch
-from abogen.kokoro_text_normalization import (
+from abogen.domain.normalization.kokoro_text_normalization import (
     normalize_for_pipeline,
     DEFAULT_APOSTROPHE_CONFIG,
 )
-from abogen.normalization_settings import build_apostrophe_config, _SETTINGS_DEFAULTS
+from abogen.domain.normalization.normalization_settings import build_apostrophe_config, _SETTINGS_DEFAULTS
 
 
 def normalize(text, overrides=None):
@@ -144,7 +144,7 @@ def test_footnote_cleanup_disabled_preserves_bracket_markers(mode):
 
 
 def test_manual_override_normalization():
-    from abogen.entity_analysis import normalize_manual_override_token
+    from abogen.domain.entity_analysis import normalize_manual_override_token
 
     assert normalize_manual_override_token("The") == "the"
     assert normalize_manual_override_token("  A  ") == "a"

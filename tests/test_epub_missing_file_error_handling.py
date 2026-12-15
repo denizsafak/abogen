@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 import shutil
 import zipfile
 import sys
@@ -9,7 +10,7 @@ from ebooklib import epub
 # Ensure import path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from abogen.book_parser import get_book_parser
+from abogen.pyqt.book_parser import get_book_parser
 
 
 class TestEpubMissingFileErrorHandling(unittest.TestCase):
@@ -18,10 +19,7 @@ class TestEpubMissingFileErrorHandling(unittest.TestCase):
     """
 
     def setUp(self):
-        self.test_dir = "tests/test_data_errors"
-        if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
-        os.makedirs(self.test_dir)
+        self.test_dir = tempfile.mkdtemp(prefix="abogen-test-")
         self.broken_epub_path = os.path.join(self.test_dir, "missing_file.epub")
 
         # Suppress logging during tests to keep output clean,
@@ -31,7 +29,7 @@ class TestEpubMissingFileErrorHandling(unittest.TestCase):
 
     def tearDown(self):
         if os.path.exists(self.test_dir):
-            shutil.rmtree(self.test_dir)
+            shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def _create_broken_epub(self):
         """

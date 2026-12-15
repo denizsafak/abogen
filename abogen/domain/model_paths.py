@@ -8,12 +8,21 @@ folders are detected without re-downloading.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from abogen.domain.path_utils import (
+    dedupe_paths,
+    is_path_within,
+    is_path_within_any,
+    resolve_settings_dir as _resolve_settings_dir,
+)
 
 
 # Pinned Kokoro weights revision (hexgrad/Kokoro-82M main as of
@@ -32,64 +41,17 @@ def _user_home_dir() -> Path:
 
 
 def _dedupe_paths(paths: Iterable[Path]) -> List[Path]:
-    result: List[Path] = []
-    seen: set[str] = set()
-    for raw in paths:
-        try:
-            resolved = str(Path(raw).expanduser().resolve())
-        except Exception:
-            resolved = str(raw)
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        result.append(Path(raw).expanduser())
-    return result
+    return dedupe_paths(paths)
 
 
 def resolve_settings_dir() -> Path:
     """Return Abogen's settings directory without importing app dependencies.
 
-    Engine workers run in isolated virtual environments that do not install
-    the app's own dependencies. ``abogen.utils`` imports ``python-dotenv`` at
-    module import, so workers silently fell back to ``~/.abogen`` and could
-    not see designed or cloned voices. This resolver depends only on the
-    standard library and ``platformdirs`` when it happens to be installed.
+    The shared resolver in ``abogen.domain.path_utils`` uses only the standard
+    library and ``platformdirs`` when installed, so isolated engine workers
+    and the app agree on the settings directory.
     """
-    override = os.environ.get("ABOGEN_SETTINGS_DIR", "").strip()
-    if override:
-        path = Path(override).expanduser()
-    else:
-        data_root = os.environ.get("ABOGEN_DATA") or os.environ.get("ABOGEN_DATA_DIR")
-        if data_root:
-            path = Path(data_root).expanduser() / "settings"
-        elif os.path.isdir("/data"):
-            path = Path("/data/settings")
-        else:
-            legacy = Path.home() / ".config" / "abogen"
-            if os.name != "nt" and legacy.exists():
-                path = legacy
-            else:
-                try:
-                    from platformdirs import user_config_dir
-
-                    path = Path(
-                        user_config_dir(
-                            "abogen", appauthor=False, roaming=True, ensure_exists=True
-                        )
-                    )
-                except Exception:
-                    if os.name == "nt":
-                        path = Path(
-                            os.environ.get("APPDATA")
-                            or (Path.home() / "AppData" / "Roaming")
-                        ) / "abogen"
-                    else:
-                        path = legacy
-    try:
-        path.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    return path.resolve()
+    return _resolve_settings_dir()
 
 
 def _cache_data_dir() -> Path:
@@ -458,19 +420,59 @@ _TEMP_MOUNT_ROOTS = (
 )
 
 
+_MODEL_STORAGE_CONFIG_LOCK = threading.RLock()
+_MODEL_STORAGE_CONFIG_CACHE: Dict[
+    str, Tuple[Tuple[Any, ...], Dict[str, Any]]
+] = {}
+
+
+def clear_model_storage_cache() -> None:
+    """Drop the mtime-keyed model storage config cache."""
+    with _MODEL_STORAGE_CONFIG_LOCK:
+        _MODEL_STORAGE_CONFIG_CACHE.clear()
+
+
+def _storage_config_stamp(path: Path) -> Tuple[Any, ...]:
+    try:
+        info = path.stat()
+        return (
+            str(path),
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+            info.st_size,
+            info.st_ino,
+        )
+    except OSError:
+        return (str(path), None)
+
+
 def _read_model_storage_config() -> Dict[str, Any]:
     """Read ``config.json`` without importing the app or its dependencies.
 
     Workers and legacy PyQt/CLI entry points call the storage resolvers, so
     this helper must never import ``abogen.utils`` (which imports
-    ``python-dotenv``) and must never raise on a missing or corrupt file.
+    ``python-dotenv``) and must never raise on a missing or corrupt file. The
+    parsed document is cached by file revision so repeated path resolution in
+    previews and sentence loops does not hit disk every time.
     """
+    path = resolve_settings_dir() / "config.json"
+    stamp = _storage_config_stamp(path)
+    key = str(path)
+    with _MODEL_STORAGE_CONFIG_LOCK:
+        cached = _MODEL_STORAGE_CONFIG_CACHE.get(key)
+        if cached is not None and cached[0] == stamp:
+            return copy.deepcopy(cached[1])
     try:
-        path = resolve_settings_dir() / "config.json"
         raw = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return {}
-    return raw if isinstance(raw, dict) else {}
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    with _MODEL_STORAGE_CONFIG_LOCK:
+        if len(_MODEL_STORAGE_CONFIG_CACHE) > 16:
+            _MODEL_STORAGE_CONFIG_CACHE.clear()
+        _MODEL_STORAGE_CONFIG_CACHE[key] = (stamp, copy.deepcopy(raw))
+    return raw
 
 
 def _configured_folder_paths(config: Dict[str, Any]) -> List[Path]:
@@ -608,7 +610,7 @@ def _symlink_escape(raw: str) -> Optional[str]:
                 parent = component.parent.resolve()
             except OSError:
                 return str(component)
-            if target == parent or target.is_relative_to(parent):
+            if is_path_within(target, parent):
                 continue
             return str(component)
     except (OSError, ValueError):
@@ -733,12 +735,12 @@ def validate_model_folder(
     if app_temp:
         temp_roots.add(Path(app_temp).expanduser())
     try:
-        if resolved == repo_root or resolved.is_relative_to(repo_root):
+        if is_path_within(resolved, repo_root):
             warnings.append(
                 "This folder is inside the Abogen program folder. Updates can "
                 "replace it; choose a separate data drive."
             )
-        elif any(resolved == root or resolved.is_relative_to(root) for root in temp_roots):
+        elif is_path_within_any(resolved, temp_roots):
             warnings.append(
                 "This folder is a temporary directory. The operating system can "
                 "delete it, including installed models."
@@ -767,6 +769,7 @@ __all__ = [
     "KOKORO_REPO_ID",
     "KOKORO_REPO_REVISION",
     "MODEL_FOLDERS_KEY",
+    "clear_model_storage_cache",
     "configured_model_folder",
     "find_cached_hf_file",
     "find_cached_supertonic_dir",

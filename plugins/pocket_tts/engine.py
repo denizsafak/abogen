@@ -14,6 +14,12 @@ from abogen.offline_mode import is_offline_mode
 from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+    require_weights_or_offline,
+)
 
 POCKET_VOICES: tuple[VoiceManifest, ...] = (
     VoiceManifest(id="alba", name="Alba", tags=("en", "female")),
@@ -58,7 +64,7 @@ atexit.register(_cleanup_staging_dirs)
 
 def is_available() -> bool:
     """Return True when ``pocket_tts`` and ``torch`` are installed."""
-    return is_package_installed("pocket_tts") and is_package_installed("torch")
+    return packages_installed(is_package_installed, "pocket_tts", "torch")
 
 
 def _first_existing(root: Path, names: tuple[str, ...]) -> Optional[Path]:
@@ -115,15 +121,16 @@ def _default_runtime_factory(
     lsd_decode_steps: Optional[int] = None,
     temp: Optional[float] = None,
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "Pocket TTS runtime is not installed. Install it from Settings > Providers & Models."
-        )
-    if model_path is None and is_offline_mode():
-        raise ModelNotFoundError(
-            "Pocket TTS weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
+    require_runtime_available(
+        is_available(),
+        "Pocket TTS runtime is not installed. Install it from Settings > Providers & Models.",
+    )
+    require_weights_or_offline(
+        model_path,
+        "Pocket TTS weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads.",
+        is_offline=is_offline_mode,
+    )
     # Decode steps and sampling temperature are load-time settings in
     # pocket-tts 4.x; generate_audio() rejects them.
     generation: dict[str, Any] = {}
@@ -142,7 +149,7 @@ def _default_runtime_factory(
     except ModelNotFoundError:
         raise
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load Pocket TTS: {exc}") from exc
+        raise_model_load_error("Pocket TTS", exc)
 
 
 class PocketTTSEngine(OptionalLocalEngine):

@@ -4,7 +4,19 @@ This playbook explains how agents should split, run, review, and integrate work 
 
 ## Core rule
 
+**Orchestration is the default, not an optional optimization.** A request containing multiple independent tasks, spanning multiple repo surfaces, or asking for a broad implementation/refactor/audit-and-improve pass must be split across subagents and isolated worktrees by an orchestrator. Do not implement such requests serially in one checkout, and do not wait for the user to ask for subagents.
+
 Parallelism must be safe before it is fast. Split only work that can be described with explicit ownership and acceptance criteria. The orchestrator owns the final diff, verification, and integration.
+
+### Analysis versus implementation
+
+- A request that only says "analyze" or "scan" is satisfied by read-only children and a report.
+- If the user asks to apply findings, implement fixes, restructure, or improve the project, run read-only discovery only as needed, then turn the findings into write workstreams with isolated worktrees and PR-style handoffs.
+- Never stop at a report when the user's request includes implementation language.
+
+### Default worktree handoff
+
+Each independent write child gets its own branch/worktree and one scoped job. The child may commit only its own files to its job branch when the job contract requires a commit for integration; it never commits in the main checkout and never pushes. The child returns a PR-style handoff: summary, changed files, commands and results, and risks. The orchestrator reviews the actual diff and tests, accepts/revises/rejects, then integrates accepted work into the user's current checkout as uncommitted changes.
 
 ## Roles
 

@@ -3,17 +3,17 @@ from __future__ import annotations
 import pytest
 from unittest.mock import patch
 
-from abogen.kokoro_text_normalization import (
+from abogen.domain.normalization.kokoro_text_normalization import (
     DEFAULT_APOSTROPHE_CONFIG,
     normalize_for_pipeline,
     normalize_roman_numeral_titles,
 )
-from abogen.normalization_settings import (
+from abogen.domain.normalization.normalization_settings import (
     apply_overrides as apply_normalization_overrides,
     build_apostrophe_config,
     get_runtime_settings,
 )
-from abogen.spacy_contraction_resolver import resolve_ambiguous_contractions
+from abogen.domain.normalization.spacy_contraction_resolver import resolve_ambiguous_contractions
 
 
 SPACY_RESOLVER_AVAILABLE = bool(
@@ -403,7 +403,7 @@ def test_currency_magnitude():
 def test_numeric_slash_dates_and_fractions(
     text: str, is_us: bool, expected: tuple[str, ...]
 ) -> None:
-    with patch("abogen.kokoro_text_normalization._is_us_locale", return_value=is_us):
+    with patch("abogen.domain.normalization.kokoro_text_normalization._is_us_locale", return_value=is_us):
         normalized = _normalize_text(
             text,
             normalization_overrides={
@@ -418,8 +418,8 @@ def test_numeric_slash_dates_and_fractions(
 def test_sibilant_possessive_defaults_are_keep() -> None:
     """#197: every place that defines the default must agree on "keep"."""
     from abogen.domain.settings_core import settings_defaults
-    from abogen.kokoro_text_normalization import ApostropheConfig, normalize_apostrophes
-    from abogen.normalization_settings import _SETTINGS_DEFAULTS
+    from abogen.domain.normalization.kokoro_text_normalization import ApostropheConfig, normalize_apostrophes
+    from abogen.domain.normalization.normalization_settings import _SETTINGS_DEFAULTS
 
     assert ApostropheConfig().sibilant_possessive_mode == "keep"
     assert _SETTINGS_DEFAULTS["normalization_apostrophes_sibilant_possessives"] is False
@@ -444,7 +444,7 @@ def test_sibilant_possessives_kept_by_default(text: str, word: str) -> None:
     kokoro already reads the plain possessive as one word ending in /ɪz/;
     the " iz" hint splits the word in the audio and leaks into subtitles.
     """
-    from abogen.normalization_settings import _SETTINGS_DEFAULTS
+    from abogen.domain.normalization.normalization_settings import _SETTINGS_DEFAULTS
 
     settings = dict(_SETTINGS_DEFAULTS)
     config = build_apostrophe_config(settings=settings)

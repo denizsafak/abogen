@@ -6,7 +6,7 @@ Tests import from domain modules (new location).
 from __future__ import annotations
 
 import pytest
-from abogen.text_extractor import ExtractedChapter
+from abogen.domain.text_extractor import ExtractedChapter
 
 
 # ---------------------------------------------------------------------------

@@ -15,8 +15,10 @@ export interface FolderPickerProps {
 
 /**
  * Folder picker that opens the in-app server directory browser.
- * The trigger shares the control height/radius and neutral focus ring
- * with the adjacent button and inputs.
+ * The path display is read-only and the adjacent button is the single
+ * trigger, so the control has one clear accessible action. The trigger
+ * shares the control height/radius and neutral focus ring with the
+ * adjacent button and inputs.
  */
 export function FolderPicker({
   value,
@@ -35,13 +37,11 @@ export function FolderPicker({
 
   return (
     <div className={cn("flex items-center gap-2", className)}>
-      <button
-        type="button"
-        onClick={() => handlePick()}
+      <div
         title={value || placeholder}
-        className="flex h-[var(--control-height)] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13px] transition-colors hover:border-[var(--c-ink-3)] focus-visible:border-[var(--c-focus-border)] focus-visible:outline-none"
+        className="flex h-[var(--control-height)] min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13px] transition-colors"
       >
-        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" />
+        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" aria-hidden="true" />
         <span className={cn("truncate", value ? "font-medium text-[var(--c-ink)]" : "text-[var(--c-ink-3)]")}>
           {value ? folderName : placeholder}
         </span>
@@ -50,9 +50,15 @@ export function FolderPicker({
             {value}
           </span>
         )}
-      </button>
+      </div>
 
-      <Button variant="secondary" onClick={() => handlePick()}>
+      <Button
+        variant="secondary"
+        onClick={handlePick}
+        aria-haspopup="dialog"
+        aria-expanded={browserOpen}
+        className="min-h-11 shrink-0 sm:min-h-0"
+      >
         {buttonLabel}
       </Button>
 
@@ -61,8 +67,9 @@ export function FolderPicker({
           onClick={() => onChange("")}
           aria-label="Clear folder"
           title="Clear folder"
+          className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
         >
-          <X className="h-3.5 w-3.5" />
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
         </IconButton>
       )}
 

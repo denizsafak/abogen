@@ -19,7 +19,7 @@ try:
 except Exception:
     pass
 
-import abogen.hf_tracker as hf_tracker
+import abogen.infrastructure.huggingface as hf_tracker
 import hashlib  # Added for cache path generation
 from PyQt6.QtWidgets import (
     QApplication,
@@ -81,7 +81,7 @@ from abogen.utils import (
     LoadPipelineThread,
 )
 
-from abogen.subtitle_utils import clean_text
+from abogen.domain.subtitle_utils import clean_text
 from abogen.domain.text_utils import calculate_text_length
 
 from abogen.pyqt.conversion import ConversionThread, VoicePreviewThread, PlayAudioThread, ChapterOptionsDialog, TimestampDetectionDialog
@@ -100,7 +100,7 @@ from abogen.constants import (
 from abogen.tts_plugin.utils import get_voices
 import threading
 from abogen.pyqt.voice_formula_gui import VoiceFormulaDialog
-from abogen.voice_profiles import load_profiles, resolve_profile_language
+from abogen.domain.voice_profiles import load_profiles, resolve_profile_language
 from abogen.domain.settings_core import all_settings_defaults
 from plugins.kokoro.engine import language_for_code, language_for_voice_id
 
@@ -1037,7 +1037,7 @@ class abogen(QWidget):
             self.voice_combo.setCurrentIndex(idx)
             # If a profile is selected at startup, load voices and language
             if self.selected_profile_name:
-                from abogen.voice_profiles import load_profiles
+                from abogen.domain.voice_profiles import load_profiles
 
                 with timed_log("voice profile load", logger=_startup_log):
                     entry = load_profiles().get(self.selected_profile_name, {})
@@ -1855,7 +1855,7 @@ class abogen(QWidget):
         if isinstance(data, str) and data.startswith("profile:"):
             pname = data.split(":", 1)[1]
             self.selected_profile_name = pname
-            from abogen.voice_profiles import load_profiles
+            from abogen.domain.voice_profiles import load_profiles
 
             entry = load_profiles().get(pname, {})
             # set mixed voices and language
@@ -1884,7 +1884,7 @@ class abogen(QWidget):
             self.update_subtitle_options_availability()
 
     def update_subtitle_combo_for_profile(self, profile_name):
-        from abogen.voice_profiles import load_profiles
+        from abogen.domain.voice_profiles import load_profiles
 
         entry = load_profiles().get(profile_name, {})
         enable = (
@@ -2264,7 +2264,7 @@ class abogen(QWidget):
             self.current_queue_index = 0  # Reset for next time
 
     def get_voice_formula(self) -> str:
-        from abogen.voice_formulas import pairs_to_formula
+        from abogen.domain.voice_formulas import pairs_to_formula
 
         if self.mixed_voice_state:
             return pairs_to_formula(self.mixed_voice_state) or ""
@@ -2273,7 +2273,7 @@ class abogen(QWidget):
 
     def get_selected_lang(self, voice_formula) -> Language:
         if self.selected_profile_name:
-            from abogen.voice_profiles import load_profiles
+            from abogen.domain.voice_profiles import load_profiles
 
             entry = load_profiles().get(self.selected_profile_name, {})
             selected_lang = resolve_profile_language(entry)
@@ -2789,7 +2789,7 @@ class abogen(QWidget):
             voice_formula = " + ".join(filter(None, components))
             voice_to_cache = voice_formula
             if self.selected_profile_name:
-                from abogen.voice_profiles import load_profiles
+                from abogen.domain.voice_profiles import load_profiles
 
                 entry = load_profiles().get(self.selected_profile_name, {})
                 lang_to_cache = resolve_profile_language(entry)
@@ -2930,7 +2930,7 @@ class abogen(QWidget):
             voice = " + ".join(filter(None, components))
             # determine language: use profile setting, else explicit mixer selection, else fallback to first voice code
             if self.selected_profile_name:
-                from abogen.voice_profiles import load_profiles
+                from abogen.domain.voice_profiles import load_profiles
 
                 entry = load_profiles().get(self.selected_profile_name, {})
                 lang = resolve_profile_language(entry)
@@ -3986,7 +3986,7 @@ Categories=AudioVideo;Audio;Utility;
         save_config(self.config)
 
     def show_voice_formula_dialog(self):
-        from abogen.voice_profiles import load_profiles
+        from abogen.domain.voice_profiles import load_profiles
 
         profiles = load_profiles()
         initial_state = None
@@ -4082,7 +4082,6 @@ Categories=AudioVideo;Audio;Utility;
 
         # GitHub link
         github_btn = QPushButton("Visit GitHub Repository")
-        github_btn.setIcon(QIcon(get_resource_path("abogen.assets", "github.png")))
         github_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)))
         github_btn.setFixedHeight(32)
         layout.addWidget(github_btn)

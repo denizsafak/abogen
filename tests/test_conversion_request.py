@@ -124,7 +124,7 @@ class TestChapterSelection:
 
     def test_auto_select_relevant_chapters(self):
         from abogen.domain.file_type import auto_select_relevant_chapters
-        from abogen.text_extractor import ExtractedChapter
+        from abogen.domain.text_extractor import ExtractedChapter
         chapters = [
             ExtractedChapter(title="Chapter 1", text="A" * 500),
             ExtractedChapter(title="Chapter 2", text="B" * 50),
@@ -137,7 +137,7 @@ class TestChapterSelection:
 
     def test_auto_select_all_long_chapters(self):
         from abogen.domain.file_type import auto_select_relevant_chapters
-        from abogen.text_extractor import ExtractedChapter
+        from abogen.domain.text_extractor import ExtractedChapter
         chapters = [
             ExtractedChapter(title="Chapter 1", text="A" * 500),
             ExtractedChapter(title="Chapter 2", text="B" * 500),

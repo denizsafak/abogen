@@ -30,13 +30,28 @@ from abogen.utils import get_user_settings_dir
 
 
 DEFAULT_WEB_PORT = 8808
+DEFAULT_BIND_HOST = "127.0.0.1"
 
-_LOOPBACK_BIND_HOSTS = {"", "127.0.0.1", "::1", "localhost"}
+_LOOPBACK_BIND_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def normalize_bind_host(host: Optional[str]) -> str:
+    """Normalize an empty/whitespace bind host to loopback, never wildcard."""
+    normalized = str(host or "").strip()
+    return normalized or DEFAULT_BIND_HOST
 
 
 def is_loopback_bind_host(host: str) -> bool:
-    """True when ``host`` binds only this machine (loopback)."""
-    normalized = (host or "").strip().lower()
+    """True when ``host`` binds only this machine (loopback).
+
+    An empty host is deliberately NOT loopback: empty values normalize to
+    ``DEFAULT_BIND_HOST`` in server entry points, and treating blank as
+    loopback previously let an empty ``ABOGEN_HOST``/``--host`` bypass the
+    non-loopback auth check while Uvicorn bound all interfaces.
+    """
+    normalized = str(host or "").strip().lower()
+    if not normalized:
+        return False
     return normalized in _LOOPBACK_BIND_HOSTS or normalized.startswith("127.")
 
 
@@ -68,6 +83,7 @@ def resolve_server_port(
 
     Raises ``RuntimeError`` with an actionable message if the port is already occupied.
     """
+    host = normalize_bind_host(host)
     if requested_port is not None and int(requested_port) > 0:
         port = int(requested_port)
     else:
@@ -148,6 +164,8 @@ def run_http_server(
     bootstrap_process()
     configure_server_logging(verbose=verbose)
 
+    host = normalize_bind_host(host)
+    is_loopback = is_loopback_bind_host(host)
     resolved_port = resolve_server_port(
         host,
         port,
@@ -161,7 +179,6 @@ def run_http_server(
     own_runtime = runtime is None
     resolved_auth_token: Optional[str] = None
     if runtime is None:
-        is_loopback = host in {"127.0.0.1", "::1", "localhost"}
         settings_dir_for_token = Path(
             os.environ.get("ABOGEN_SETTINGS_DIR") or get_user_settings_dir()
         )
@@ -187,7 +204,7 @@ def run_http_server(
         # The bind address is a legitimate Host value only when it names
         # a specific interface; wildcard binds (0.0.0.0/::) must not make
         # "Host: 0.0.0.0" requests pass validation.
-        if (host or "").strip() and host.strip() not in {"0.0.0.0", "::"}:
+        if host not in {"0.0.0.0", "::"}:
             allowed.add(host)
             allowed.add(f"{host}:{resolved_port}")
         extra = os.environ.get("ABOGEN_ALLOWED_HOSTS", "")
@@ -208,7 +225,7 @@ def run_http_server(
     # sign-in token unless the operator explicitly passed --no-auth,
     # and short tokens are rejected outright instead of warned about.
     _effective_token = resolved_auth_token if own_runtime else runtime.auth_token
-    if not is_loopback_bind_host(host):
+    if not is_loopback:
         if _effective_token and len(_effective_token) < 16:
             raise ValueError(
                 f"Auth token is too short ({len(_effective_token)} chars) for a "
@@ -308,6 +325,7 @@ def start_background_server(
 ) -> tuple[uvicorn.Server, threading.Thread]:
     """Start Uvicorn in a background daemon thread (used by the local launcher)."""
     configure_server_logging(verbose=verbose)
+    host = normalize_bind_host(host)
     app = create_api_app(runtime, enforce_host=enforce_host, own_runtime=False)
     config = uvicorn.Config(
         app,
@@ -403,7 +421,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
     try:
         run_http_server(
-            host=args.host,
+            host=normalize_bind_host(args.host),
             port=args.port,
             enforce_host=not args.no_host_check,
             verbose=bool(args.verbose),
@@ -419,11 +437,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
 
 __all__ = [
+    "DEFAULT_BIND_HOST",
     "DEFAULT_WEB_PORT",
     "ScrubTokenAccessFilter",
     "is_loopback_bind_host",
     "is_port_available",
     "main",
+    "normalize_bind_host",
     "resolve_server_port",
     "run_http_server",
     "start_background_server",

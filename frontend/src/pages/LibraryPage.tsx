@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   BookOpen,
   FolderOpen,
   FolderPlus,
@@ -13,22 +14,53 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Trash2,
 } from "lucide-react";
 import { api } from "../api/client";
-import { FolderPicker } from "../components/FolderPicker";
-import {
-  BookCard,
-  formatDurationShort,
-  type BookCardModel,
-} from "../components/books/BookCard";
+import { BookCard, type BookCardModel } from "../components/books/BookCard";
 import { BookCover } from "../components/books/BookCover";
-import { Alert, Button, EmptyState, Modal, PageHeader, SearchInput, SegmentedControl, Select, UnderlineTabs, cn } from "../components/ui";
+import { BookFoldersManager } from "../components/books/BookFoldersManager";
+import {
+  Alert,
+  Button,
+  ButtonLink,
+  Card,
+  EmptyState,
+  Modal,
+  PageHeader,
+  SearchInput,
+  SegmentedControl,
+  Select,
+  SkeletonRows,
+  UnderlineTabs,
+  cn,
+} from "../components/ui";
 import { STRINGS } from "../i18n/strings";
-import { useBookPlayer } from "../lib/bookPlayer";
+import { useBookPlayerCore } from "../lib/bookPlayer";
+import { errorMessage } from "../lib/errors";
+import { formatDuration } from "../lib/format";
+import { invalidateLibrary } from "../lib/queryInvalidation";
+import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useToast } from "../lib/toast";
 
 type StatusFilter = "all" | "active" | "ready" | "source";
+
+const BOOK_CARD_CALLBACK_KEYS = new Set([
+  "onToggleFinished",
+  "onPlay",
+  "onStage",
+  "onRetry",
+]);
+
+function sameBookCardData(a: BookCardModel, b: BookCardModel): boolean {
+  const aRecord = a as unknown as Record<string, unknown>;
+  const bRecord = b as unknown as Record<string, unknown>;
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    if (BOOK_CARD_CALLBACK_KEYS.has(key)) continue;
+    if (!Object.is(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
 
 /**
  * Minimal, folder-backed Library workspace:
@@ -39,25 +71,39 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { activeBook, playing, togglePlay, loadBook, getBookProgress } =
-    useBookPlayer();
+    useBookPlayerCore();
   const { success, error: toastError } = useToast();
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  useScrollMemoryKey(`library:${statusFilter}`);
   const [folderFilter, setFolderFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [foldersModalOpen, setFoldersModalOpen] = useState(false);
-  const [newFolderPath, setNewFolderPath] = useState("");
   const [stagingPath, setStagingPath] = useState<string | null>(null);
   const [finishedBusyPath, setFinishedBusyPath] = useState<string | null>(null);
+  const cardCacheRef = useRef(new Map<string, BookCardModel>());
 
-  const { data: jobsData } = useQuery({
+  const {
+    data: jobsData,
+    isError: jobsError,
+    error: jobsQueryError,
+    isFetching: jobsFetching,
+    refetch: refetchJobs,
+  } = useQuery({
     queryKey: ["jobs"],
     queryFn: () => api.listJobs(),
     refetchOnWindowFocus: true,
   });
 
-  const { data: foldersData } = useQuery({
+  const {
+    data: foldersData,
+    isLoading: foldersLoading,
+    isError: foldersError,
+    error: foldersQueryError,
+    isFetching: foldersFetching,
+    refetch: refetchFolders,
+  } = useQuery({
     queryKey: ["book-folders"],
     queryFn: api.listBookFolders,
     refetchOnMount: "always",
@@ -67,6 +113,8 @@ export function LibraryPage() {
     data: libraryBooksData,
     isLoading: folderBooksLoading,
     isFetching: folderBooksFetching,
+    isError: booksError,
+    error: booksQueryError,
     refetch: refetchBooks,
   } = useQuery({
     queryKey: ["library-books", folderFilter],
@@ -79,13 +127,78 @@ export function LibraryPage() {
     refetchOnWindowFocus: true,
   });
 
-  const folders = foldersData?.folders ?? [];
-  const jobs = jobsData?.jobs ?? [];
-  const folderBooks = libraryBooksData?.books ?? [];
-  const scanWarnings = libraryBooksData?.warnings ?? [];
+  const folders = useMemo(() => foldersData?.folders ?? [], [foldersData]);
+  const jobs = useMemo(() => jobsData?.jobs ?? [], [jobsData]);
+  const folderBooks = useMemo(
+    () => libraryBooksData?.books ?? [],
+    [libraryBooksData],
+  );
+  const scanWarnings = useMemo(() => {
+    const warnings = libraryBooksData?.warnings ?? [];
+    const folderErrors = (libraryBooksData?.folder_statuses ?? [])
+      .filter(
+        (status) =>
+          Boolean(status.error) &&
+          !warnings.some((warning) => warning.includes(String(status.error))),
+      )
+      .map((status) => `${status.name}: ${status.error}`);
+    return [...warnings, ...folderErrors];
+  }, [libraryBooksData]);
+  const scanHasErrors = useMemo(
+    () =>
+      (libraryBooksData?.folder_statuses ?? []).some(
+        (status) => Boolean(status.error) || !status.exists || !status.readable,
+      ),
+    [libraryBooksData],
+  );
+
+  const latestLibraryRef = useRef({
+    activeBook,
+    playing,
+    folderBooks,
+    togglePlay,
+    loadBook,
+    navigate,
+    queryClient,
+    success,
+    toastError,
+    setFinishedBusyPath,
+    setStagingPath,
+  });
+  latestLibraryRef.current = {
+    activeBook,
+    playing,
+    folderBooks,
+    togglePlay,
+    loadBook,
+    navigate,
+    queryClient,
+    success,
+    toastError,
+    setFinishedBusyPath,
+    setStagingPath,
+  };
 
   const bookModels = useMemo<BookCardModel[]>(() => {
     const items: BookCardModel[] = [];
+    const previousCache = cardCacheRef.current;
+    const nextCache = new Map<string, BookCardModel>();
+    const remember = (
+      data: BookCardModel,
+      buildCallbacks: () => Pick<
+        BookCardModel,
+        "onToggleFinished" | "onPlay" | "onStage"
+      > = () => ({}),
+    ): BookCardModel => {
+      const previous = previousCache.get(data.id);
+      if (previous && sameBookCardData(previous, data)) {
+        nextCache.set(data.id, previous);
+        return previous;
+      }
+      const model = { ...data, ...buildCallbacks() };
+      nextCache.set(data.id, model);
+      return model;
+    };
 
     // Only overlay active in-flight jobs (pending, running, paused) as loading items.
     // Completed/failed/cancelled items clear their loading indicator and come from folder scans.
@@ -106,29 +219,31 @@ export function LibraryPage() {
           : null;
         const readable = st === "running" || st === "paused";
 
-        items.push({
-          id: bookId,
-          bookId,
-          source: "job",
-          title,
-          author: meta?.author || "",
-          coverUrl,
-          status: st,
-          progress: job.state.progress,
-          currentChapter: job.state.current_chapter,
-          etrStr: job.state.etr_str,
-          durationSeconds: meta?.duration_seconds,
-          chapterCount: meta?.chapter_count,
-          voiceLabel: meta?.voice_label || String(job.request.voice || ""),
-          folderName,
-          createdAt: job.created_at,
-          error: job.state.error,
-          detailUrl: `/books/${encodeURIComponent(job.id)}`,
-          readerUrl: readable
-            ? `/books/${encodeURIComponent(job.id)}/reader`
-            : undefined,
-          hasAudio: false,
-        });
+        items.push(
+          remember({
+            id: bookId,
+            bookId,
+            source: "job",
+            title,
+            author: meta?.author || "",
+            coverUrl,
+            status: st,
+            progress: job.state.progress,
+            currentChapter: job.state.current_chapter,
+            etrStr: job.state.etr_str,
+            durationSeconds: meta?.duration_seconds,
+            chapterCount: meta?.chapter_count,
+            voiceLabel: meta?.voice_label || String(job.request.voice || ""),
+            folderName,
+            createdAt: job.created_at,
+            error: job.state.error,
+            detailUrl: `/books/${encodeURIComponent(job.id)}`,
+            readerUrl: readable
+              ? `/books/${encodeURIComponent(job.id)}/reader`
+              : undefined,
+            hasAudio: false,
+          }),
+        );
       }
     }
 
@@ -187,7 +302,7 @@ export function LibraryPage() {
           activeBook?.audioPath === fb.path ||
           (Boolean(fb.job_id) && activeBook?.jobId === fb.job_id));
 
-      items.push({
+      const data: BookCardModel = {
         id: `fs:${fb.path}`,
         bookId,
         source: isAudio ? "folder_audiobook" : "folder_source",
@@ -211,73 +326,93 @@ export function LibraryPage() {
         hasAudio: isAudio,
         finished: Boolean(fb.finished),
         finishedBusy: finishedBusyPath === fb.path,
-        onToggleFinished: async () => {
-          const next = !fb.finished;
-          setFinishedBusyPath(fb.path);
-          // Optimistic update across every cached library query.
-          queryClient.setQueriesData(
-            { queryKey: ["library-books"] },
-            (old: unknown) => {
-              const prev = old as { books?: typeof folderBooks } | undefined;
-              if (!prev?.books) return old;
-              return {
-                ...prev,
-                books: prev.books.map((b) =>
-                  b.path === fb.path ? { ...b, finished: next } : b,
-                ),
-              };
-            },
-          );
-          try {
-            await api.setBookFinished(fb.path, next);
-            success(next ? "Marked as finished." : "Marked as not finished.");
-          } catch (err) {
-            toastError(
-              err instanceof Error ? err.message : "Could not update finished state.",
-            );
-            await queryClient.invalidateQueries({ queryKey: ["library-books"] });
-          } finally {
-            setFinishedBusyPath(null);
-          }
-        },
         isStaging: stagingPath === fb.path,
-        onPlay: isAudio
-          ? () => {
-              if (isPlayingThis) {
-                togglePlay();
-              } else {
-                loadBook({
-                  id: bookId,
-                  bookId,
-                  jobId: fb.job_id ?? undefined,
-                  audioPath: fb.path,
-                  readable,
-                  title: fb.title || fb.name,
-                  author: fb.author,
-                  coverUrl: fb.cover_url ?? null,
-                  audioUrl: `/api/library/folders/audio?path=${encodeURIComponent(fb.path)}`,
-                });
-              }
+      };
+      items.push(
+        remember(data, () => ({
+          onToggleFinished: async () => {
+            const latest = latestLibraryRef.current;
+            const next = !fb.finished;
+            latest.setFinishedBusyPath(fb.path);
+            // Optimistic update across every cached library query.
+            latest.queryClient.setQueriesData(
+              { queryKey: ["library-books"] },
+              (old: unknown) => {
+                const prev = old as { books?: typeof folderBooks } | undefined;
+                if (!prev?.books) return old;
+                return {
+                  ...prev,
+                  books: prev.books.map((b) =>
+                    b.path === fb.path ? { ...b, finished: next } : b,
+                  ),
+                };
+              },
+            );
+            try {
+              await api.setBookFinished(fb.path, next);
+              latest.success(next ? "Marked as finished." : "Marked as not finished.");
+            } catch (err) {
+              latest.toastError(
+                err instanceof Error ? err.message : "Could not update finished state.",
+              );
+              await invalidateLibrary(latest.queryClient);
+            } finally {
+              latest.setFinishedBusyPath(null);
             }
-          : undefined,
-        onStage: !isAudio
-          ? async () => {
-              setStagingPath(fb.path);
-              try {
-                const draft = await api.createPathDraft(fb.path);
-                navigate(`/new/${encodeURIComponent(draft.id)}`);
-              } catch (err) {
-                toastError(
-                  err instanceof Error ? err.message : "Could not open book.",
+          },
+          onPlay: isAudio
+            ? () => {
+                const latest = latestLibraryRef.current;
+                const liveBook =
+                  latest.folderBooks.find((b) => b.path === fb.path) ?? fb;
+                const liveBookId = liveBook.book_id || `fs:${liveBook.path}`;
+                const liveReadable = Boolean(
+                  liveBook.subtitle_path || liveBook.has_subtitles,
                 );
-              } finally {
-                setStagingPath(null);
+                const liveIsPlaying =
+                  latest.playing &&
+                  (latest.activeBook?.id === liveBookId ||
+                    latest.activeBook?.audioPath === liveBook.path ||
+                    (Boolean(liveBook.job_id) &&
+                      latest.activeBook?.jobId === liveBook.job_id));
+                if (liveIsPlaying) {
+                  latest.togglePlay();
+                } else {
+                  latest.loadBook({
+                    id: liveBookId,
+                    bookId: liveBookId,
+                    jobId: liveBook.job_id ?? undefined,
+                    audioPath: liveBook.path,
+                    readable: liveReadable,
+                    title: liveBook.title || liveBook.name,
+                    author: liveBook.author,
+                    coverUrl: liveBook.cover_url ?? null,
+                    audioUrl: `/api/library/folders/audio?path=${encodeURIComponent(liveBook.path)}`,
+                  });
+                }
               }
-            }
-          : undefined,
-      });
+            : undefined,
+          onStage: !isAudio
+            ? async () => {
+                const latest = latestLibraryRef.current;
+                latest.setStagingPath(fb.path);
+                try {
+                  const draft = await api.createPathDraft(fb.path);
+                  latest.navigate(`/new/${encodeURIComponent(draft.id)}`);
+                } catch (err) {
+                  latest.toastError(
+                    err instanceof Error ? err.message : "Could not open book.",
+                  );
+                } finally {
+                  latest.setStagingPath(null);
+                }
+              }
+            : undefined,
+        })),
+      );
     }
 
+    cardCacheRef.current = nextCache;
     return items;
   }, [
     jobs,
@@ -290,12 +425,6 @@ export function LibraryPage() {
     playing,
     stagingPath,
     finishedBusyPath,
-    togglePlay,
-    loadBook,
-    navigate,
-    toastError,
-    queryClient,
-    success,
   ]);
 
   const continueListening = useMemo(
@@ -331,28 +460,16 @@ export function LibraryPage() {
     });
   }, [bookModels, search, statusFilter]);
 
-  const handleAddFolder = async (path: string) => {
-    if (!path.trim()) return;
-    try {
-      await api.addBookFolder(path);
-      setNewFolderPath("");
-      await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
-      await queryClient.invalidateQueries({ queryKey: ["library-books"] });
-      success("Book folder added to Library.");
-    } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to add folder");
-    }
-  };
+  const isLoading =
+    (folderBooksLoading && !libraryBooksData) ||
+    (foldersLoading && !foldersData);
+  const anyRefreshing = folderBooksFetching || foldersFetching || jobsFetching;
 
-  const handleRemoveFolder = async (path: string) => {
-    await api.removeBookFolder(path);
-    if (folderFilter === path) setFolderFilter("all");
-    await queryClient.invalidateQueries({ queryKey: ["book-folders"] });
-    await queryClient.invalidateQueries({ queryKey: ["library-books"] });
-    success("Book folder removed from Library.");
+  const refreshLibrary = () => {
+    void refetchBooks();
+    void refetchJobs();
+    void refetchFolders();
   };
-
-  const isLoading = folderBooksLoading && !libraryBooksData;
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 animate-fade-up">
@@ -365,18 +482,25 @@ export function LibraryPage() {
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => void refetchBooks()}
-              title="Refresh folders"
-              aria-label="Refresh folders"
+              onClick={refreshLibrary}
+              title="Refresh library"
+              aria-label="Refresh library"
+              className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
             >
-              <RefreshCw className={cn("h-3.5 w-3.5", folderBooksFetching && "animate-spin")} />
+              <RefreshCw
+                className={cn(
+                  "h-3.5 w-3.5",
+                  anyRefreshing && "animate-spin motion-reduce:animate-none",
+                )}
+                aria-hidden="true"
+              />
             </Button>
             <Button
               size="sm"
               variant="secondary"
               onClick={() => setFoldersModalOpen(true)}
             >
-              <FolderOpen className="h-3.5 w-3.5" />
+              <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
               {STRINGS.library.foldersButton}
               {folders.length > 0 && (
                 <span className="ml-0.5 text-[11px] font-mono tabular-nums text-[var(--c-ink-3)]">
@@ -384,25 +508,133 @@ export function LibraryPage() {
                 </span>
               )}
             </Button>
-            <Link to="/">
-              <Button size="sm" variant="accent">
-                <Plus className="h-3.5 w-3.5" />
-                {STRINGS.nav.newAudiobook}
-              </Button>
-            </Link>
+            <ButtonLink to="/" size="sm" variant="accent">
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {STRINGS.nav.newAudiobook}
+            </ButtonLink>
           </>
         }
       />
 
-      {/* Non-blocking folder notices */}
-      {scanWarnings.length > 0 && (
-        <Alert tone="warning" title="Folder notice">
-          <div className="space-y-0.5">
-            {scanWarnings.slice(0, 3).map((w, i) => (
-              <p key={i}>{w}</p>
-            ))}
-          </div>
-        </Alert>
+      {/* Retryable query errors and non-blocking folder notices */}
+      {(scanWarnings.length > 0 || jobsError || foldersError || booksError) && (
+        <div className="space-y-2">
+          {scanWarnings.length > 0 && (
+            <Alert
+              tone={scanHasErrors ? "danger" : "warning"}
+              title={scanHasErrors ? "Some folders could not be scanned" : "Folder notice"}
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={folderBooksFetching}
+                  onClick={() => void refetchBooks()}
+                >
+                  {folderBooksFetching && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  )}
+                  Scan again
+                </Button>
+              }
+            >
+              <div className="space-y-0.5">
+                {scanWarnings.map((warning, index) => (
+                  <p key={`${index}-${warning}`}>{warning}</p>
+                ))}
+              </div>
+            </Alert>
+          )}
+          {jobsError && (
+            <Alert
+              tone="danger"
+              title="Could not load active conversions"
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={jobsFetching}
+                  onClick={() => void refetchJobs()}
+                >
+                  {jobsFetching && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  )}
+                  Retry
+                </Button>
+              }
+            >
+              <p>
+                {errorMessage(
+                  jobsQueryError,
+                  "Active conversion jobs could not be loaded.",
+                )}
+              </p>
+            </Alert>
+          )}
+          {foldersError && (
+            <Alert
+              tone="danger"
+              title="Could not load book folders"
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={foldersFetching}
+                  onClick={() => void refetchFolders()}
+                >
+                  {foldersFetching && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  )}
+                  Retry
+                </Button>
+              }
+            >
+              <p>
+                {errorMessage(
+                  foldersQueryError,
+                  "Your linked book folders could not be loaded.",
+                )}
+              </p>
+            </Alert>
+          )}
+          {booksError && (
+            <Alert
+              tone="danger"
+              title="Could not load library books"
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={folderBooksFetching}
+                  onClick={() => void refetchBooks()}
+                >
+                  {folderBooksFetching && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  )}
+                  Retry
+                </Button>
+              }
+            >
+              <p>
+                {errorMessage(
+                  booksQueryError,
+                  "Books in your linked folders could not be scanned.",
+                )}
+              </p>
+            </Alert>
+          )}
+        </div>
       )}
 
       {/* Lightweight Continue Listening Row */}
@@ -414,19 +646,27 @@ export function LibraryPage() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {continueListening.map((book) => {
               const pct = Math.round((book.playbackProgress ?? 0) * 100);
-              const leftLabel = formatDurationShort(book.remainingSeconds);
+              const leftLabel =
+                book.remainingSeconds && book.remainingSeconds > 0
+                  ? formatDuration(book.remainingSeconds)
+                  : "";
               return (
                 <div
                   key={`resume-${book.id}`}
                   className="flex items-center gap-3 rounded-md border border-[var(--c-border)]/70 p-3 transition-colors hover:bg-[var(--c-hover)]"
                 >
                   {book.detailUrl ? (
-                    <Link to={book.detailUrl} className="shrink-0">
+                    <Link
+                      to={book.detailUrl}
+                      className="shrink-0 rounded-xs ds-focus"
+                      aria-label={`Open ${book.title}`}
+                    >
                       <BookCover
                         title={book.title}
                         author={book.author}
                         coverUrl={book.coverUrl}
                         size="sm"
+                        decorative
                       />
                     </Link>
                   ) : (
@@ -435,13 +675,14 @@ export function LibraryPage() {
                       author={book.author}
                       coverUrl={book.coverUrl}
                       size="sm"
+                      decorative
                     />
                   )}
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
                       {book.title}
                     </div>
-                    <div className="truncate text-[11.5px] text-[var(--c-ink-3)]">
+                    <div className="truncate text-[11.5px] tabular-nums text-[var(--c-ink-3)]">
                       {book.savedChapterTitle ? `${book.savedChapterTitle} · ` : ""}
                       {pct}%{leftLabel ? ` · ${leftLabel} left` : ""}
                     </div>
@@ -455,28 +696,27 @@ export function LibraryPage() {
                         >
                           {book.isPlayingThis ? (
                             <>
-                              <Pause className="h-3 w-3" />
+                              <Pause className="h-3 w-3" aria-hidden="true" />
                               Pause
                             </>
                           ) : (
                             <>
-                              <Play className="h-3 w-3 fill-current" />
+                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
                               {STRINGS.library.resume}
                             </>
                           )}
                         </Button>
                       )}
                       {book.readerUrl && (
-                        <Link to={book.readerUrl}>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="rounded-md px-2 text-xs"
-                          >
-                            <BookOpen className="h-3 w-3" />
-                            Read
-                          </Button>
-                        </Link>
+                        <ButtonLink
+                          to={book.readerUrl}
+                          size="sm"
+                          variant="ghost"
+                          className="rounded-md px-2 text-xs"
+                        >
+                          <BookOpen className="h-3 w-3" aria-hidden="true" />
+                          Read
+                        </ButtonLink>
                       )}
                     </div>
                   </div>
@@ -541,8 +781,8 @@ export function LibraryPage() {
             value={viewMode}
             onChange={(v) => setViewMode(v as "list" | "grid")}
             options={[
-              { value: "list", icon: <List className="h-3.5 w-3.5" />, ariaLabel: "List view", title: "List view" },
-              { value: "grid", icon: <LayoutGrid className="h-3.5 w-3.5" />, ariaLabel: "Grid view", title: "Grid view" },
+              { value: "list", icon: <List className="h-3.5 w-3.5" aria-hidden="true" />, ariaLabel: "List view", title: "List view" },
+              { value: "grid", icon: <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />, ariaLabel: "Grid view", title: "Grid view" },
             ]}
           />
         </div>
@@ -551,11 +791,20 @@ export function LibraryPage() {
 
       {/* Book List / Grid / Empty State */}
       {isLoading ? (
-        <div className="flex items-center justify-center gap-2 py-16 text-sm text-[var(--c-ink-3)]">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          <span>Scanning book folders...</span>
-        </div>
-      ) : folders.length === 0 && bookModels.length === 0 ? (
+        <Card className="overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[var(--c-border)] px-4 py-3 text-xs text-[var(--c-ink-3)]">
+            <Loader2
+              className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none text-[var(--c-accent)]"
+              aria-hidden="true"
+            />
+            <span>Scanning book folders...</span>
+          </div>
+          <SkeletonRows rows={5} label="Scanning book folders..." />
+        </Card>
+      ) : booksError && !libraryBooksData ? null : foldersError &&
+        !foldersData &&
+        bookModels.length === 0 ? null : folders.length === 0 &&
+        bookModels.length === 0 ? (
         <EmptyState
           icon={<FolderPlus className="h-6 w-6" />}
           title={STRINGS.library.emptyTitle}
@@ -563,16 +812,26 @@ export function LibraryPage() {
           action={
             <div className="flex flex-wrap justify-center gap-2.5">
               <Button variant="accent" onClick={() => setFoldersModalOpen(true)}>
-                <FolderOpen className="h-4 w-4" />
+                <FolderOpen className="h-4 w-4" aria-hidden="true" />
                 {STRINGS.library.linkFolder}
               </Button>
-              <Link to="/">
-                <Button variant="secondary">
-                  <Plus className="h-4 w-4" />
-                  {STRINGS.library.createFirst}
-                </Button>
-              </Link>
+              <ButtonLink to="/" variant="secondary">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {STRINGS.library.createFirst}
+              </ButtonLink>
             </div>
+          }
+        />
+      ) : bookModels.length === 0 && scanWarnings.length > 0 ? (
+        <EmptyState
+          icon={<AlertTriangle className="h-6 w-6" />}
+          title="Library scan incomplete"
+          description="Some linked folders could not be scanned. Review the notices above, check folder access, then scan again."
+          action={
+            <Button variant="secondary" onClick={() => void refetchBooks()}>
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Scan again
+            </Button>
           }
         />
       ) : bookModels.length === 0 ? (
@@ -582,14 +841,12 @@ export function LibraryPage() {
           description="Add EPUB, PDF, text files, or saved audiobooks to your linked folders, or create a new audiobook."
           action={
             <div className="flex flex-wrap justify-center gap-2.5">
-              <Link to="/">
-                <Button variant="accent">
-                  <Plus className="h-4 w-4" />
-                  {STRINGS.library.createFirst}
-                </Button>
-              </Link>
+              <ButtonLink to="/" variant="accent">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {STRINGS.library.createFirst}
+              </ButtonLink>
               <Button variant="secondary" onClick={() => setFoldersModalOpen(true)}>
-                <FolderOpen className="h-4 w-4" />
+                <FolderOpen className="h-4 w-4" aria-hidden="true" />
                 {STRINGS.library.foldersButton}
               </Button>
             </div>
@@ -635,67 +892,19 @@ export function LibraryPage() {
         subtitle="Abogen scans only these folders for your books and audiobooks. Nothing is copied into app storage."
         maxWidth="max-w-xl"
       >
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <label className="text-xs font-medium text-[var(--c-ink-2)]">
-              Add a Book Folder
-            </label>
-            <FolderPicker
-              value={newFolderPath}
-              onChange={(path) => {
-                setNewFolderPath(path);
-                if (path) void handleAddFolder(path);
-              }}
-              placeholder="Choose a folder with books or audiobooks..."
-              buttonLabel={STRINGS.library.addFolder}
-              modalTitle="Choose Book Folder"
-            />
-          </div>
-
-          <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-            {folders.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[var(--c-ink-3)]">
-                No book folders selected yet.
-              </div>
-            ) : (
-              folders.map((folder) => (
-                <div
-                  key={folder.path}
-                  className="flex items-center justify-between gap-3 py-3 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <FolderOpen className="h-4 w-4 shrink-0 text-[var(--c-accent)]" />
-                      <span className="truncate font-medium text-[var(--c-ink)]">
-                        {folder.name}
-                      </span>
-                      {(!folder.exists || folder.readable === false) && (
-                        <span className="text-[11px] text-amber-500">
-                          ({folder.error || "Unavailable"})
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--c-ink-3)]">
-                      {folder.path}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[var(--c-ink-2)]">
-                      {folder.book_count} books · {folder.audiobook_count} audiobooks
-                      {folder.truncated ? " (showing first 1,500 items)" : ""}
-                    </div>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void handleRemoveFolder(folder.path)}
-                    aria-label={`Remove ${folder.name}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        <BookFoldersManager
+          folders={folders}
+          loading={foldersLoading && !foldersData}
+          error={
+            foldersError
+              ? errorMessage(foldersQueryError, "Failed to load book folders.")
+              : null
+          }
+          onRetry={() => void refetchFolders()}
+          onFolderRemoved={(path) => {
+            if (folderFilter === path) setFolderFilter("all");
+          }}
+        />
       </Modal>
     </div>
   );

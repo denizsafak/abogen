@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCircle2,
   ExternalLink,
   Eye,
   EyeOff,
@@ -10,10 +9,20 @@ import {
   PlugZap,
   Plus,
   Trash2,
-  XCircle,
 } from "lucide-react";
 import { api, type ApiProviderPreset, type ProviderDescriptor } from "../../api/client";
-import { Button, Dropdown, Input, Modal, ModalFooter, Switch, cn } from "../ui";
+import { invalidateProviders } from "../../lib/queryInvalidation";
+import { useToast } from "../../lib/toast";
+import {
+  Alert,
+  Button,
+  Dropdown,
+  Input,
+  Modal,
+  ModalFooter,
+  Switch,
+  useDialog,
+} from "../ui";
 
 interface ApiProviderModalProps {
   open: boolean;
@@ -21,10 +30,10 @@ interface ApiProviderModalProps {
   presets: ApiProviderPreset[];
   editingProvider?: ProviderDescriptor | null;
   /**
-   * Preset to prefill when configuring a new provider from its Settings
-   * card. The modal itself never lists presets - cards live in Settings;
-   * this pop-up only configures one provider (a preset, an edit, or a
-   * custom OpenAI-compatible endpoint).
+   * Preset to prefill when configuring a new provider from its Models
+   * card. The modal itself never lists presets - cards live in Models >
+   * API providers; this pop-up only configures one provider (a preset, an
+   * edit, or a custom OpenAI-compatible endpoint).
    */
   configurePreset?: ApiProviderPreset | null;
   onSaved?: (providerId: string, modelId?: string) => void;
@@ -39,6 +48,8 @@ export function ApiProviderModal({
   onSaved,
 }: ApiProviderModalProps) {
   const queryClient = useQueryClient();
+  const { confirm } = useDialog();
+  const { success, error: toastError } = useToast();
 
   const [id, setId] = useState("");
   const [name, setName] = useState("");
@@ -74,6 +85,7 @@ export function ApiProviderModal({
   } | null>(null);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -183,12 +195,37 @@ export function ApiProviderModal({
         }
       }
     } catch (err) {
-      setTestResult({
-        ok: false,
-        message: err instanceof Error ? err.message : "Test failed",
-      });
+      const message = err instanceof Error ? err.message : "Test failed";
+      setTestResult({ ok: false, message });
+      toastError(message);
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleRemove = async () => {
+    if (!editingProvider) return;
+    const ok = await confirm({
+      title: `Remove "${editingProvider.name}"?`,
+      description: "This API provider and its saved settings will be removed.",
+      confirmLabel: "Remove Provider",
+      destructive: true,
+    });
+    if (!ok) return;
+    setRemoving(true);
+    setError(null);
+    try {
+      await api.deleteApiProvider(editingProvider.id);
+      await invalidateProviders(queryClient);
+      success(`Removed ${editingProvider.name}.`);
+      onClose();
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : `Could not remove ${editingProvider.name}.`;
+      setError(message);
+      toastError(message);
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -238,7 +275,7 @@ export function ApiProviderModal({
         max_chars: maxChars,
       });
 
-      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      await invalidateProviders(queryClient);
       onSaved?.(id.trim(), resolvedModel);
       onClose();
     } catch (err) {
@@ -261,7 +298,7 @@ export function ApiProviderModal({
             ? `Configure ${configurePreset.name}`
             : "Add Custom API Provider"
       }
-      subtitle="Configure one speech provider. Presets live as cards in Settings > API Providers; this pop-up is for a custom OpenAI-compatible endpoint unless a preset was chosen there."
+      subtitle="Configure one speech provider. Presets live as cards in Models > API providers; this pop-up is for a custom OpenAI-compatible endpoint unless a preset was chosen there."
       maxWidth="max-w-2xl"
       footer={
         <ModalFooter
@@ -270,15 +307,12 @@ export function ApiProviderModal({
               <Button
                 size="sm"
                 variant="ghost"
-                className="text-red-500 hover:bg-red-500/10 hover:text-red-500"
-                onClick={async () => {
-                  await api.deleteApiProvider(editingProvider.id);
-                  await queryClient.invalidateQueries({ queryKey: ["providers"] });
-                  onClose();
-                }}
+                className="text-[var(--c-danger)] hover:text-[var(--c-danger)]"
+                disabled={saving || removing}
+                onClick={() => void handleRemove()}
               >
-                <Trash2 className="h-3.5 w-3.5" />
-                Remove
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {removing ? "Removing..." : "Remove"}
               </Button>
             ) : undefined
           }
@@ -288,10 +322,10 @@ export function ApiProviderModal({
           </Button>
           <Button
             variant="primary"
-            disabled={saving || !id.trim() || !baseUrl.trim()}
+            disabled={saving || removing || !id.trim() || !baseUrl.trim()}
             onClick={() => void handleSaveVisual()}
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             {saving ? "Saving..." : editingProvider ? "Save Changes" : "Add Provider"}
           </Button>
         </ModalFooter>
@@ -299,11 +333,7 @@ export function ApiProviderModal({
     >
       <div className="space-y-4">
 
-        {error && (
-          <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-500">
-            {error}
-          </div>
-        )}
+        {error && <Alert tone="danger">{error}</Alert>}
 
         <div className="space-y-4">
           {(() => {
@@ -370,6 +400,7 @@ export function ApiProviderModal({
                   disabled={Boolean(editingProvider)}
                   onChange={(e) => setId(e.target.value)}
                   placeholder="e.g. openai, kokoro_local"
+                  aria-label="Provider ID"
                   className="font-mono text-xs"
                 />
               </label>
@@ -380,6 +411,7 @@ export function ApiProviderModal({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. OpenAI"
+                  aria-label="Display Name"
                 />
               </label>
 
@@ -394,6 +426,7 @@ export function ApiProviderModal({
                     setTestResult(null);
                   }}
                   placeholder="https://api.openai.com/v1 or http://localhost:8880/v1"
+                  aria-label="API Base URL"
                   className="font-mono text-xs"
                 />
               </label>
@@ -417,6 +450,7 @@ export function ApiProviderModal({
                           ? `Paste API key, or set ${presetEnvHint} in .env`
                           : "Paste API key (leave empty if no key is needed)"
                     }
+                    aria-label="API Key or Env Reference"
                     className="pr-10 font-mono text-xs"
                     autoComplete="off"
                   />
@@ -425,7 +459,7 @@ export function ApiProviderModal({
                     onClick={() => setShowApiKey((v) => !v)}
                     aria-label={showApiKey ? "Hide API key" : "Show API key"}
                     title={showApiKey ? "Hide API key" : "Show API key"}
-                    className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus"
+                    className="absolute right-1.5 top-1/2 flex h-7 min-h-[44px] w-7 min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0 sm:min-w-0"
                   >
                     {showApiKey ? (
                       <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -467,6 +501,7 @@ export function ApiProviderModal({
                         value={defaultModel}
                         onChange={(e) => setDefaultModel(e.target.value)}
                         placeholder="gpt-4o-mini-tts"
+                        aria-label="Default Model"
                         className="font-mono text-xs"
                       />
                     )}
@@ -479,9 +514,9 @@ export function ApiProviderModal({
                     onClick={() => void handleTest()}
                   >
                     {testing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     ) : (
-                      <PlugZap className="h-3.5 w-3.5 text-[var(--c-api)]" />
+                      <PlugZap className="h-3.5 w-3.5 text-[var(--c-api)]" aria-hidden="true" />
                     )}
                     Test &amp; Fetch
                   </Button>
@@ -496,43 +531,40 @@ export function ApiProviderModal({
             </p>
 
             {testResult && (
-              <div
-                className={cn(
-                  "flex items-start gap-2 rounded-md border p-3 text-xs",
-                  testResult.ok
-                    ? "border-[var(--c-success)]/30 bg-[var(--c-success-soft)] text-[var(--c-success)]"
-                    : "border-red-500/30 bg-red-500/10 text-red-500"
-                )}
+              <Alert
+                tone={testResult.ok ? "success" : "danger"}
+                className={testResult.ok ? "text-[var(--c-success)]" : undefined}
               >
-                {testResult.ok ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                ) : (
-                  <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                )}
-                <span>{testResult.message}</span>
-              </div>
+                {testResult.message}
+              </Alert>
             )}
 
-            <div className="flex items-center justify-between rounded-md border border-[var(--c-border)] px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-3 rounded-md border border-[var(--c-border)] px-3.5 py-2.5">
               <div>
                 <div className="text-xs font-medium text-[var(--c-ink)]">Enable Provider</div>
                 <div className="text-[11px] text-[var(--c-ink-3)]">
                   Show this provider and its voices in the Voice Picker.
                 </div>
               </div>
-              <Switch checked={enabled} onChange={setEnabled} />
+              <Switch
+                checked={enabled}
+                onChange={setEnabled}
+                label="Enable Provider"
+              />
             </div>
 
             <div className="border-t border-[var(--c-border)] pt-3">
               <button
                 type="button"
                 onClick={() => setShowAdvanced((v) => !v)}
-                className="text-xs font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] cursor-pointer"
+                aria-expanded={showAdvanced}
+                aria-controls="api-provider-advanced-options"
+                className="inline-flex min-h-[44px] cursor-pointer items-center rounded-xs text-xs font-medium text-[var(--c-ink-2)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0"
               >
                 {showAdvanced ? "Hide Advanced Options" : "Show Advanced Options (Description & Timeout)"}
               </button>
               {showAdvanced && (
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div id="api-provider-advanced-options" className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="space-y-1 sm:col-span-2">
                     <span className="text-xs font-medium text-[var(--c-ink-2)]">
                       Description (optional)
@@ -541,6 +573,7 @@ export function ApiProviderModal({
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
                       placeholder="Short note shown in provider details"
+                      aria-label="Description (optional)"
                     />
                   </label>
                   <label className="space-y-1">
@@ -553,6 +586,7 @@ export function ApiProviderModal({
                       max={300}
                       value={timeoutSec}
                       onChange={(e) => setTimeoutSec(e.target.value)}
+                      aria-label="Request Timeout (seconds)"
                       className="font-mono text-xs"
                     />
                   </label>
@@ -565,6 +599,7 @@ export function ApiProviderModal({
                         value={manualModelsText}
                         onChange={(e) => setManualModelsText(e.target.value)}
                         placeholder="gpt-4o-mini-tts, tts-1, tts-1-hd"
+                        aria-label="Models (comma-separated)"
                         className="font-mono text-xs"
                       />
                       <span className="block text-[11px] text-[var(--c-ink-3)]">
@@ -582,6 +617,7 @@ export function ApiProviderModal({
                         value={manualVoicesText}
                         onChange={(e) => setManualVoicesText(e.target.value)}
                         placeholder="alloy, nova, onyx, shimmer"
+                        aria-label="Voices (comma-separated)"
                         className="font-mono text-xs"
                       />
                       <span className="block text-[11px] text-[var(--c-ink-3)]">

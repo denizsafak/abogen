@@ -146,6 +146,12 @@ class JobResponse(BaseModel):
     book_meta: Dict[str, Any] = Field(default_factory=dict)
 
 
+class JobSummaryResponse(JobResponse):
+    """Slim list item: request omits full direct_text and chapter/chunk text."""
+
+    request: Dict[str, Any]
+
+
 class ReorderJobRequest(BaseModel):
     direction: str = "up"
 
@@ -163,7 +169,7 @@ class PreviewProcessedChaptersRequest(BaseModel):
 
 
 class JobListResponse(BaseModel):
-    jobs: List[JobResponse]
+    jobs: List[JobSummaryResponse]
 
 
 class JobEventDTO(BaseModel):

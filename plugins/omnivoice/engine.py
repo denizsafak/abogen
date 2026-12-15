@@ -13,7 +13,7 @@ import numpy as np
 
 from abogen.domain.designed_voices import validate_omnivoice_instruct
 from abogen.offline_mode import is_offline_mode
-from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError, ModelNotFoundError
+from abogen.tts_plugin.errors import InvalidInputError, ModelLoadError
 from abogen.tts_plugin.manifest import VoiceManifest
 from abogen.tts_plugin.offload import (
     accelerate_available,
@@ -25,6 +25,12 @@ from abogen.tts_plugin.offload import (
     release_offload_dir,
 )
 from abogen.tts_plugin.optional_engine import OptionalLocalEngine, is_package_installed
+from abogen.tts_plugin.utils import (
+    packages_installed,
+    raise_model_load_error,
+    require_runtime_available,
+    require_weights_or_offline,
+)
 from abogen.tts_plugin.precision import select_runtime_dtype
 from abogen.tts_plugin.seeding import apply_seed
 
@@ -101,7 +107,7 @@ def _resolve_device_map(requested: str) -> str:
 
 def is_available() -> bool:
     """Return True when ``omnivoice`` and ``torch`` are installed."""
-    return is_package_installed("omnivoice") and is_package_installed("torch")
+    return packages_installed(is_package_installed, "omnivoice", "torch")
 
 
 def _load_omnivoice(loader: Any, target: str, kwargs: dict) -> Any:
@@ -127,16 +133,17 @@ def _default_runtime_factory(
     device: str,
     model_path: Optional[Path] = None,
 ) -> Any:
-    if not is_available():
-        raise ModelNotFoundError(
-            "OmniVoice runtime is not installed. Install it from Models in the sidebar "
-            "and accept its Non-Commercial CC-BY-NC-4.0 license."
-        )
-    if model_path is None and is_offline_mode():
-        raise ModelNotFoundError(
-            "OmniVoice weights are not installed. Install them from Models; "
-            "Strict Offline Mode stops model downloads."
-        )
+    require_runtime_available(
+        is_available(),
+        "OmniVoice runtime is not installed. Install it from Models in the sidebar "
+        "and accept its Non-Commercial CC-BY-NC-4.0 license.",
+    )
+    require_weights_or_offline(
+        model_path,
+        "OmniVoice weights are not installed. Install them from Models; "
+        "Strict Offline Mode stops model downloads.",
+        is_offline=is_offline_mode,
+    )
     target = str(model_path or model_id)
     if is_offline_mode():
         # Avoid the kernels-community rotary kernel fetch; the standard
@@ -192,7 +199,7 @@ def _default_runtime_factory(
             attach_offload_dir(runtime, offload_dir)
         return runtime
     except Exception as exc:
-        raise ModelLoadError(f"Failed to load OmniVoice '{target}': {exc}") from exc
+        raise_model_load_error("OmniVoice", exc, target=target)
 
 
 class OmniVoiceEngine(OptionalLocalEngine):
