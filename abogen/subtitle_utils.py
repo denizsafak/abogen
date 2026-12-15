@@ -18,8 +18,10 @@ _CHAPTER_MARKER_SEARCH_PATTERN = re.compile(r"<<CHAPTER_MARKER:(.*?)>>")
 _VOICE_MARKER_PATTERN = re.compile(r"<<VOICE:[^>]*>>")
 _VOICE_MARKER_SEARCH_PATTERN = re.compile(r"<<VOICE:(.*?)>>")
 _WEBVTT_HEADER_PATTERN = re.compile(r"^WEBVTT.*?\n", re.MULTILINE)
-_VTT_STYLE_PATTERN = re.compile(r"STYLE\s*\n.*?(?=\n\n|$)", re.DOTALL)
-_VTT_NOTE_PATTERN = re.compile(r"NOTE\s*\n.*?(?=\n\n|$)", re.DOTALL)
+# Anchored to line start: STYLE/NOTE blocks start a line, and cue text such as
+# "TAKE NOTE" or "LIFESTYLE" must not be mistaken for one.
+_VTT_STYLE_PATTERN = re.compile(r"^STYLE\s*\n.*?(?=\n\n|\Z)", re.DOTALL | re.MULTILINE)
+_VTT_NOTE_PATTERN = re.compile(r"^NOTE\s*\n.*?(?=\n\n|\Z)", re.DOTALL | re.MULTILINE)
 _DOUBLE_NEWLINE_SPLIT_PATTERN = re.compile(r"\n\s*\n")
 _VTT_TIMESTAMP_PATTERN = re.compile(r"([\d:.]+)\s*-->\s*([\d:.]+)")
 _TIMESTAMP_ONLY_PATTERN = re.compile(r"^(\d{1,2}:\d{2}:\d{2}(?:[.,]\d{1,3})?)$")
