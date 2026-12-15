@@ -13,6 +13,7 @@ import {
   extractBackendSetupSteps,
   extractInstallFailure,
   findEngineActivityProgress,
+  findSpacyActivityProgress,
   pickDefaultSetupVariant,
   RUNTIME_ESTIMATE_BYTES,
 } from "../components/models/setupSteps.ts";
@@ -546,6 +547,73 @@ test("permissive MIT Chatterbox needs no acceptance, restrictive models still do
   }
 });
 
+test("spaCy language install progress comes from the activity registry", () => {
+  const live = findSpacyActivityProgress({
+    modelId: "es_core_news_sm",
+    activityItems: [
+      activity({
+        id: "spacy:es_core_news_sm",
+        kind: "model_download",
+        title: "Installing spaCy language model Spanish (es)",
+        subtitle: "Downloading es_core_news_sm",
+        progress: 0.42,
+        metadata: {
+          engine_id: "spacy",
+          model_id: "es_core_news_sm",
+          variant_id: "spacy:es_core_news_sm",
+        },
+      }),
+    ],
+  });
+  assert.equal(live?.percent, 42);
+  assert.equal(live?.progress, 0.42);
+  assert.equal(live?.label, "Downloading es_core_news_sm");
+
+  const otherModel = findSpacyActivityProgress({
+    modelId: "fr_core_news_sm",
+    activityItems: [
+      activity({
+        id: "spacy:es_core_news_sm",
+        kind: "model_download",
+        metadata: {
+          engine_id: "spacy",
+          model_id: "es_core_news_sm",
+          variant_id: "spacy:es_core_news_sm",
+        },
+      }),
+    ],
+  });
+  assert.equal(otherModel, null);
+
+  const finished = findSpacyActivityProgress({
+    modelId: "es_core_news_sm",
+    activityItems: [
+      activity({
+        id: "spacy:es_core_news_sm",
+        kind: "model_download",
+        state: "completed",
+        active: false,
+        metadata: { engine_id: "spacy", model_id: "es_core_news_sm" },
+      }),
+    ],
+  });
+  assert.equal(finished, null);
+});
+
+test("spaCy rows use an Install action, inline activity progress and no Cancel button", () => {
+  const page = readSrc("../pages/ModelsPage.tsx");
+  const start = page.indexOf("title={`spaCy languages");
+  const end = page.indexOf("</ListSection>", start);
+  const section = page.slice(start, end);
+  assert.ok(section.includes("findSpacyActivityProgress"), "spaCy progress reads the activity registry");
+  assert.ok(section.includes("<ProgressBar"), "the loading bar renders inside the section row");
+  assert.ok(section.includes("Installing"), "installing shows a loading indicator");
+  assert.ok(section.includes("Removing ${entry.label}"), "removing shows a loading indicator");
+  assert.ok(section.includes("Install"), "the available action is Install");
+  assert.equal(section.includes("Cancel"), false, "no Cancel button appears in the spaCy section");
+  assert.equal(/>\s*Download\s*</.test(section), false, "the old Download label is gone");
+});
+
 test("estimated time bands stay plain", () => {
   assert.equal(estimatedTimeLabelForBytes(0), "< 1 min");
   assert.equal(estimatedTimeLabelForBytes(200 * MB), "< 1 min");
@@ -861,16 +929,33 @@ test("engine setup keeps one badge, one action per row and no step checklist", (
     "the runtime bar is a quiet hairline strip",
   );
 
-  // Reading order: summary, folder, alert, progress, variant list, utility.
+  // Reading order: summary, folder, alert, model list (progress lives inside
+  // the Available models container rows), then the quiet runtime utility row.
   const folderIndex = dialog.indexOf("{needsStorageChoice &&");
   const alertIndex = dialog.indexOf("{installFailure ?");
-  const progressIndex = dialog.indexOf("{engine.busy &&");
   const listIndex = dialog.indexOf("divide-y divide-[var(--c-border)]");
+  const progressIndex = dialog.indexOf("{engine.busy &&");
+  const variantProgressIndex = dialog.indexOf(
+    "label={`${variant.name} install progress`}",
+  );
   const utilityIndex = dialog.indexOf("border-t border-[var(--c-border)] pt-2.5");
   assert.ok(folderIndex > -1 && folderIndex < alertIndex, "folder bar precedes the alert");
-  assert.ok(alertIndex < progressIndex, "the single alert precedes progress");
-  assert.ok(progressIndex < listIndex, "progress precedes the model list");
+  assert.ok(alertIndex < listIndex, "the single alert precedes the model list");
+  assert.ok(
+    progressIndex > listIndex && variantProgressIndex > listIndex,
+    "loading bars render inside the Available models container, not above it",
+  );
   assert.ok(listIndex < utilityIndex, "the runtime utility row closes the body");
+
+  // Every variant shows its Hugging Face repository as a minimal link.
+  assert.ok(dialog.includes("https://huggingface.co/${variant.repo_id}"));
+  assert.ok(dialog.includes("huggingface.co/{variant.repo_id}"));
+  // All languages are listed without truncation.
+  assert.ok(dialog.includes("languages.join(\", \")"));
+  assert.ok(!dialog.includes('<span className="truncate">{languages}</span>'));
+  // The runtime row icon is plain, with no background or outline box.
+  assert.ok(dialog.includes('<Wrench className="h-3.5 w-3.5 shrink-0"'));
+  assert.ok(!dialog.includes("flex h-7 w-7 shrink-0 items-center justify-center"));
 
   // Removal keeps local state in sync while the caller refreshes the catalog.
   assert.ok(dialog.includes("removingId"), "a removal is tracked locally");

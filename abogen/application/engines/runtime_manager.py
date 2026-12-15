@@ -13,6 +13,7 @@ is used as a fallback when the running interpreter already matches.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
 import re
@@ -86,6 +87,13 @@ RUNTIME_STATE_INSTALLED = "installed"
 RUNTIME_STATE_BROKEN = "broken"
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+_log = logging.getLogger("abogen.runtime")
+
+# Legacy source builds (for example openai-whisper 20231117) import
+# ``pkg_resources`` at build time. Setuptools removed it from recent
+# releases, so pin a build-compatible setuptools in isolated build
+# environments instead of failing after a long dependency install.
+_BUILD_CONSTRAINTS = "setuptools<81\nwheel\n"
 
 
 def _same_runtime_path(first: Path, second: Path) -> bool:
@@ -1208,23 +1216,39 @@ class RuntimeManager:
                     if line:
                         log_handle.write(line + "\n")
                         log_handle.flush()
+                        _log.info("[%s] %s", engine_id, line)
                         index += 1
                         progress(min(0.97, start + span * (1.0 - 0.9 / (index + 2))), line[:180])
                     if cancel_event is not None and cancel_event.is_set():
                         self._terminate(proc)
+                        self._reap(proc)
                         raise RuntimeInstallCancelled("Runtime install cancelled.")
+            if cancel_event is not None and cancel_event.is_set():
+                # The process may have exited from ``RuntimeManager.cancel``
+                # between two output lines. Treat that as a cancellation, not
+                # as a failed package install.
+                self._terminate(proc)
+                self._reap(proc)
+                raise RuntimeInstallCancelled("Runtime install cancelled.")
             try:
-                return int(proc.wait(timeout=1800))
+                rc = int(proc.wait(timeout=1800))
             except subprocess.TimeoutExpired as exc:
                 # A timed-out installer must not survive its deleted temporary
                 # directory, so terminate the whole process group and reap it
                 # before reporting the failure.
                 self._terminate(proc)
                 self._reap(proc)
+                _log.error(
+                    "Runtime install timed out for %s after 30 minutes", engine_id
+                )
                 raise RuntimeError(
                     f"An installation step for {engine_id} timed out after "
                     "30 minutes and was terminated. See the installation log."
                 ) from exc
+            if cancel_event is not None and cancel_event.is_set():
+                _log.warning("Runtime install cancelled for %s", engine_id)
+                raise RuntimeInstallCancelled("Runtime install cancelled.")
+            return rc
         finally:
             with self._lock:
                 self._processes.pop(engine_id, None)
@@ -1365,6 +1389,7 @@ class RuntimeManager:
         cancel_event: Optional[threading.Event],
         start: float,
         span: float,
+        build_constraints: Optional[Path] = None,
     ) -> None:
         if not packages:
             return
@@ -1380,6 +1405,8 @@ class RuntimeManager:
                 args.extend(["--index-url", index_url])
                 if "pytorch.org" in index_url:
                     args.extend(["--extra-index-url", "https://pypi.org/simple"])
+            if build_constraints is not None:
+                args.extend(["--build-constraints", str(build_constraints)])
         else:
             args = [
                 str(python_path),
@@ -1394,6 +1421,8 @@ class RuntimeManager:
                 args.extend(["--index-url", index_url])
                 if "pytorch.org" in index_url:
                     args.extend(["--extra-index-url", "https://pypi.org/simple"])
+            if build_constraints is not None:
+                args.extend(["--build-constraint", str(build_constraints)])
         if constraints is not None:
             args.extend(["-c", str(constraints)])
         # Optional installer flags declared by the manifest (for example
@@ -1769,6 +1798,12 @@ class RuntimeManager:
                     f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} installing "
                     f"{engine.name} {engine.version} ===\n"
                 )
+                _log.info(
+                    "Installing %s %s runtime (Python %s)",
+                    engine.name,
+                    engine.version,
+                    engine.runtime.python,
+                )
                 temp_dir.mkdir(parents=True, exist_ok=False)
                 reporter(0.02, f"Creating isolated Python {engine.runtime.python}")
                 python_path = self._create_venv(
@@ -1782,6 +1817,8 @@ class RuntimeManager:
                     span=0.10,
                 )
 
+                build_constraints = temp_dir / "build-constraints.txt"
+                build_constraints.write_text(_BUILD_CONSTRAINTS, encoding="utf-8")
                 constraints = None
                 if engine.runtime.torch:
                     constraints = temp_dir / "constraints.txt"
@@ -1791,6 +1828,12 @@ class RuntimeManager:
                         encoding="utf-8",
                     )
                     reporter(0.14, f"Installing PyTorch {engine.runtime.torch} ({report.preferred_torch_index})")
+                    _log.info(
+                        "Installing PyTorch %s (%s) for %s",
+                        engine.runtime.torch,
+                        report.preferred_torch_index,
+                        engine.name,
+                    )
                     self._pip_install(
                         engine,
                         python_path,
@@ -1806,6 +1849,7 @@ class RuntimeManager:
                         cancel_event=cancel_event,
                         start=0.14,
                         span=0.28,
+                        build_constraints=build_constraints,
                     )
 
                 source_dir: Optional[Path] = None
@@ -1847,6 +1891,7 @@ class RuntimeManager:
                     packages.append(str(source_dir))
                 if packages:
                     reporter(0.58, f"Installing pinned packages for {engine.name}")
+                    _log.info("Installing pinned packages for %s", engine.name)
                     self._pip_install(
                         engine,
                         python_path,
@@ -1860,6 +1905,7 @@ class RuntimeManager:
                         cancel_event=cancel_event,
                         start=0.58,
                         span=0.28,
+                        build_constraints=build_constraints,
                     )
 
                 if engine.runtime.optional_packages and hardware.cuda_available:
@@ -1884,6 +1930,7 @@ class RuntimeManager:
                                 cancel_event=cancel_event,
                                 start=0.86,
                                 span=0.03,
+                                build_constraints=build_constraints,
                             )
                         except RuntimeInstallCancelled:
                             raise
@@ -1896,7 +1943,15 @@ class RuntimeManager:
                             log_handle.flush()
 
                 reporter(0.90, "Running runtime self-test")
-                self._self_test(engine, python_path, temp_dir, env, log_handle)
+                _log.info("Running runtime self-test for %s", engine.name)
+                self._self_test(
+                    engine,
+                    python_path,
+                    temp_dir,
+                    env,
+                    log_handle,
+                    cancel_event=cancel_event,
+                )
                 if cancel_event is not None and cancel_event.is_set():
                     raise RuntimeInstallCancelled("Runtime install cancelled.")
 
@@ -1933,14 +1988,19 @@ class RuntimeManager:
                     os.replace(backup, final_dir)
                 raise
             shutil.rmtree(backup, ignore_errors=True)
+            _log.info("%s runtime is ready", engine.name)
             reporter(1.0, f"{engine.name} runtime is ready")
             return self.status(engine.id)
         except RuntimeInstallCancelled:
+            _log.warning("Runtime install cancelled for %s", engine.name)
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise
         except Exception as exc:
             shutil.rmtree(temp_dir, ignore_errors=True)
             tail = self._log_tail(log_path)
+            _log.error("Runtime install failed for %s: %s", engine.name, exc)
+            if tail:
+                _log.error("Last log lines for %s: %s", engine.name, tail)
             if tail and tail not in str(exc):
                 raise RuntimeError(f"{exc} Last log lines: {tail}") from exc
             raise
@@ -1966,18 +2026,32 @@ class RuntimeManager:
         started: float,
     ) -> RuntimeStatus:
         """Install a prebuilt native runtime and write its marker file."""
+        last_message = {"value": ""}
+
+        def _native_progress(ratio: float, message: str) -> None:
+            progress(ratio, message)
+            text = str(message or "").strip()
+            if text and text != last_message["value"]:
+                last_message["value"] = text
+                _log.info("Models [%s] %s", engine.id, text)
+
         try:
+            _log.info(
+                "Installing %s %s native runtime",
+                engine.name,
+                engine.version,
+            )
             with open(log_path, "a", encoding="utf-8") as log_handle:
                 log_handle.write(
                     f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} installing "
                     f"{engine.name} {engine.version} native runtime ===\n"
                 )
-                progress(0.02, f"Downloading the {engine.name} native runtime")
+                _native_progress(0.02, f"Downloading the {engine.name} native runtime")
                 try:
                     binary = install_audiocpp_runtime(
                         final_dir,
                         temp_root=temp_root,
-                        progress=progress,
+                        progress=_native_progress,
                         cancel_event=cancel_event,
                         log_handle=log_handle,
                     )
@@ -1989,6 +2063,9 @@ class RuntimeManager:
                 except Exception as exc:
                     log_handle.write(f"Device probe failed: {exc}\n")
                     log_handle.flush()
+                    _log.warning(
+                        "Device probe failed for %s: %s", engine.name, exc
+                    )
                 selection: Dict[str, Any] = {}
                 if devices:
                     backend, index, name = select_audiocpp_device(devices)
@@ -2007,8 +2084,15 @@ class RuntimeManager:
                     },
                 }
                 write_json(final_dir / "abogen-runtime.json", marker, indent=2)
+            _log.info("%s runtime is ready", engine.name)
             progress(1.0, f"{engine.name} runtime is ready")
             return self.status(engine.id)
+        except RuntimeInstallCancelled:
+            _log.warning("Runtime install cancelled for %s", engine.name)
+            raise
+        except Exception as exc:
+            _log.error("Runtime install failed for %s: %s", engine.name, exc)
+            raise
         finally:
             with self._lock:
                 self._installing.discard(engine.id)
@@ -2020,6 +2104,8 @@ class RuntimeManager:
         root: Path,
         env: Dict[str, str],
         log_handle: Any,
+        *,
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
         """Import the pinned modules and run a tiny operation in the runtime."""
         if not _interpreter_usable(Path(python_path)):
@@ -2032,6 +2118,8 @@ class RuntimeManager:
         test_env = dict(env)
         test_env["PYTHONPATH"] = self._python_path(root, test_env)
         args = [str(python_path), "-m", "abogen.tts_plugin.worker", "--self-test", "--engine", engine.id]
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeInstallCancelled("Runtime install cancelled.")
         proc = self._popen(
             args,
             cwd=str(_REPO_ROOT),
@@ -2040,14 +2128,37 @@ class RuntimeManager:
             stderr=subprocess.STDOUT,
             text=True,
         )
+        with self._lock:
+            self._processes[engine.id] = proc
         output = ""
+        deadline = time.monotonic() + 600.0
         try:
-            output, _ = proc.communicate(timeout=600)
-        except subprocess.TimeoutExpired:
-            self._terminate(proc)
-            output = "self-test timed out"
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    self._terminate(proc)
+                    self._reap(proc)
+                    raise RuntimeInstallCancelled("Runtime install cancelled.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._terminate(proc)
+                    self._reap(proc)
+                    output = "self-test timed out"
+                    break
+                try:
+                    output, _ = proc.communicate(timeout=min(0.5, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            with self._lock:
+                if self._processes.get(engine.id) is proc:
+                    self._processes.pop(engine.id, None)
+        output = output or ""
         log_handle.write(output + "\n")
         log_handle.flush()
+        for line in output.splitlines():
+            if line.strip():
+                _log.info("[%s self-test] %s", engine.id, line.strip())
         if proc.returncode != 0:
             tail = "\n".join(output.strip().splitlines()[-8:])
             raise RuntimeError(

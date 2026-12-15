@@ -99,6 +99,10 @@ class AppRuntime:
     ephemeral_progress: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     ephemeral_progress_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
     ephemeral_reader: Optional[EphemeralReaderManager] = None
+    # True once Uvicorn starts shutting down HTTP connections. The ASGI
+    # middleware uses this to turn forced request cancellation into a plain
+    # 503 response instead of an "Exception in ASGI application" traceback.
+    http_shutting_down: bool = False
     # Per-event-loop shutdown events for live SSE streams (see sse.py).
     # Keyed by loop because the desktop host runs the server on its own loop.
     sse_shutdown_events: Dict[Any, asyncio.Event] = field(default_factory=dict, repr=False, compare=False)
@@ -107,6 +111,9 @@ class AppRuntime:
         # Resolve settings and activity through this container on every call so
         # replacing services (tests, desktop re-init) never leaves stale hooks.
         self.engine_service.set_activity(self.activity)
+        set_model_activity = getattr(self.model_manager, "set_activity", None)
+        if callable(set_model_activity):
+            set_model_activity(self.activity)
         self.engine_service.set_settings_hooks(
             provider=lambda: self.settings_service.get_all(),
             updater=lambda patch: self.settings_service.update(patch),
@@ -231,9 +238,9 @@ def create_default_runtime(
         persist=False,
         settings_provider=settings_service.get_all,
     )
-    model_manager = ModelManager(event_bus)
     activity = ActivityRegistry(event_bus=event_bus)
     activity.bind_job_events(event_bus)
+    model_manager = ModelManager(event_bus, activity=activity)
     engine_service = EngineService(activity=activity)
     engine_service.set_settings_hooks(
         provider=settings_service.get_all,

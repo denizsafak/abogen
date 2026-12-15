@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import threading
 import time
 from collections import deque
@@ -56,6 +57,7 @@ from abogen.domain.model_paths import (
 )
 
 LOCK_REASON = "Remove all installed models before changing the models folder."
+_log = logging.getLogger("abogen.runtime")
 
 #: Plain-language labels for the install stages reported in activity metadata.
 SETUP_STEP_LABELS: Dict[str, str] = {
@@ -1165,8 +1167,15 @@ class EngineService:
         metadata: Optional[Dict[str, Any]] = None,
         state: str = "running",
         actions: Optional[List[str]] = None,
+        log_path: str = "",
     ) -> str:
         activity_id = f"{kind}:{variant_id or engine_id}"
+        _log.info(
+            "Models: %s (%s%s)",
+            title,
+            engine_id,
+            f"/{variant_id}" if variant_id else "",
+        )
         if self._activity is None:
             return activity_id
         payload = dict(metadata or {})
@@ -1179,6 +1188,7 @@ class EngineService:
             actions=actions or ["cancel", "open", "details"],
             metadata=payload,
             activity_id=activity_id,
+            log_path=log_path,
             state=state,
         )
         return activity_id
@@ -1192,6 +1202,8 @@ class EngineService:
             pass
 
     def _activity_finish(self, activity_id: str, **patch: Any) -> None:
+        message = str(patch.get("message") or "")
+        _log.info("Models: %s", message or f"{activity_id} completed")
         if self._activity is None:
             return
         try:
@@ -1206,6 +1218,7 @@ class EngineService:
         error: str,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
+        _log.error("Models: %s: %s", message, error)
         if self._activity is None:
             return
         payload = dict(metadata or {})
@@ -1237,6 +1250,8 @@ class EngineService:
     ) -> None:
         """Publish one setup stage change with the whole step list."""
         _set_setup_step(steps, step_id, state, detail)
+        if message:
+            _log.info("Models [%s] %s", activity_id, message)
         patch: Dict[str, Any] = {"metadata": _steps_metadata(steps)}
         if message is not None:
             patch["message"] = message
@@ -1245,6 +1260,7 @@ class EngineService:
         self._activity_update(activity_id, **patch)
 
     def _activity_cancel(self, activity_id: str) -> None:
+        _log.warning("Models: %s cancelled", activity_id)
         if self._activity is None:
             return
         try:
@@ -1350,6 +1366,11 @@ class EngineService:
                     "size_bytes": variant.size_bytes,
                     "target_folder": target_folder,
                 },
+                log_path=(
+                    str(self.runtime.log_path(engine.id))
+                    if needs_runtime
+                    else ""
+                ),
             )
             cancel = threading.Event()
             thread = threading.Thread(
@@ -1399,6 +1420,7 @@ class EngineService:
         target_folder: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Register a selected model behind the engine's current install."""
+        _log.info("Models: queued %s (%s/%s)", title, engine.id, variant_id)
         activity_id = self._activity_start(
             kind=kind,
             title=title,
@@ -1408,6 +1430,11 @@ class EngineService:
             metadata=metadata,
             state="queued",
             actions=["cancel", "dismiss"],
+            log_path=(
+                str(self.runtime.log_path(engine.id))
+                if kind in {"runtime_install", "runtime_repair"}
+                else ""
+            ),
         )
         self._pending.setdefault(engine.id, deque()).append(
             _PendingInstall(
@@ -1517,6 +1544,7 @@ class EngineService:
                 )
                 variant_id = variant.id
                 title = variant.name
+                _log.info("Models: starting queued %s (%s)", title, engine.id)
                 self._activity_update(
                     item.activity_id,
                     state="running",
@@ -1569,6 +1597,14 @@ class EngineService:
         needs_runtime = False
         stage = "preflight"
         steps = _new_setup_steps(runtime_required=self._runtime_required(engine))
+        last_message = {"value": ""}
+
+        def _progress_log(message: str) -> None:
+            text = str(message or "").strip()
+            if text and text != last_message["value"]:
+                last_message["value"] = text
+                _log.info("Models [%s] %s", engine.id, text)
+
         try:
             self._step_update(
                 activity_id,
@@ -1627,33 +1663,55 @@ class EngineService:
             base = 0.45 if needs_runtime else 0.01
             span = 0.54 if needs_runtime else 0.98
             stage = "weights"
-            self._step_update(
-                activity_id,
-                steps,
-                "weights",
-                "running",
-                message=f"Downloading {variant.name}",
-                progress=base,
-            )
-            install_kwargs: Dict[str, Any] = {
-                "progress": lambda ratio, message: self._activity_update(
+            existing_state = self.store.state_for(engine, variant)
+            if (
+                existing_state.installed
+                and existing_state.state == INSTALL_STATE_INSTALLED
+            ):
+                self._step_update(
                     activity_id,
-                    progress=min(0.995, base + max(0.0, min(1.0, ratio)) * span),
-                    message=message,
-                ),
-                "cancel_event": cancel,
-                "token": huggingface_token.read_token() or None,
-            }
-            if target_folder:
-                install_kwargs["target_folder"] = target_folder
-            state = self.store.install(variant.id, **install_kwargs)
-            self._step_update(
-                activity_id,
-                steps,
-                "weights",
-                "done",
-                detail=f"{variant.name} is downloaded.",
-            )
+                    steps,
+                    "weights",
+                    "done",
+                    detail=f"{variant.name} is already downloaded.",
+                    message=f"{variant.name} is already downloaded",
+                    progress=max(base, 0.9),
+                )
+                state = existing_state
+            else:
+                self._step_update(
+                    activity_id,
+                    steps,
+                    "weights",
+                    "running",
+                    message=f"Downloading {variant.name}",
+                    progress=base,
+                )
+                install_kwargs: Dict[str, Any] = {
+                    "progress": lambda ratio, message: (
+                        self._activity_update(
+                            activity_id,
+                            progress=min(
+                                0.995,
+                                base + max(0.0, min(1.0, ratio)) * span,
+                            ),
+                            message=message,
+                        ),
+                        _progress_log(message),
+                    ),
+                    "cancel_event": cancel,
+                    "token": huggingface_token.read_token() or None,
+                }
+                if target_folder:
+                    install_kwargs["target_folder"] = target_folder
+                state = self.store.install(variant.id, **install_kwargs)
+                self._step_update(
+                    activity_id,
+                    steps,
+                    "weights",
+                    "done",
+                    detail=f"{variant.name} is downloaded.",
+                )
             if cancel.is_set():
                 self._activity_cancel(activity_id)
                 return
@@ -1755,6 +1813,7 @@ class EngineService:
                 engine_id=engine.id,
                 variant_id="",
                 metadata={"engine_id": engine.id},
+                log_path=str(self.runtime.log_path(engine.id)),
             )
             thread = threading.Thread(
                 target=self._run_runtime_install,
@@ -1952,6 +2011,7 @@ class EngineService:
                 clear_preview_pipelines()
             except Exception:
                 pass
+            _log.info("Models: removed %s", variant_id)
         response = {
             "removed": removed,
             "deleted": removed,
@@ -1962,6 +2022,7 @@ class EngineService:
         }
         message = str(report.get("message") or "").strip()
         if message:
+            _log.warning("Models: could not remove %s: %s", variant_id, message)
             response["message"] = message
         return response
 
@@ -1976,6 +2037,7 @@ class EngineService:
             with self._lock:
                 self._compat_cache.pop(engine_id, None)
             self._invalidate_catalog()
+            _log.info("Models: removed the %s runtime", engine_id)
         return {"removed": removed, "engine_id": engine_id}
 
     def probe_runtime(self, engine_id: str) -> Dict[str, Any]:

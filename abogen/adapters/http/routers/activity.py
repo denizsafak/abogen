@@ -153,10 +153,27 @@ def retry_activity(activity_id: str, request: Request) -> dict:
     metadata = record.metadata or {}
     engine_id = str(metadata.get("engine_id") or "")
     variant_id = str(metadata.get("variant_id") or "")
+    model_id = str(metadata.get("model_id") or "")
     if record.kind in {"runtime_install", "runtime_repair"} and engine_id:
         result = runtime.engine_service.start_runtime_install(
             engine_id, repair=record.kind == "runtime_repair"
         )
+    elif record.kind in {"model_download", "huggingface"} and (
+        engine_id == "spacy"
+        or variant_id.startswith("spacy:")
+        or record.id.startswith("spacy:")
+    ):
+        spacy_name = model_id
+        if not spacy_name and variant_id.startswith("spacy:"):
+            spacy_name = variant_id.split(":", 1)[1]
+        if not spacy_name and record.id.startswith("spacy:"):
+            spacy_name = record.id.split(":", 1)[1]
+        if not spacy_name:
+            raise HTTPException(
+                status_code=400,
+                detail="This spaCy activity does not record a model name.",
+            )
+        result = runtime.model_manager.start_spacy_model_install(spacy_name)
     elif record.kind in {"model_download", "huggingface"} and variant_id:
         result = runtime.engine_service.start_install(variant_id)
     elif record.kind == "audiobook" and metadata.get("job_id"):

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import threading
@@ -50,6 +51,8 @@ from abogen.domain.model_paths import (
     validate_model_folder,
 )
 from abogen.infrastructure.json_store import write_json
+
+_log = logging.getLogger("abogen.runtime")
 
 INSTALL_STATE_NOT_INSTALLED = "not_installed"
 INSTALL_STATE_DOWNLOADING = "downloading"
@@ -1183,21 +1186,39 @@ class ModelStore:
 
         Hugging Face snapshots are trees of symlinks into ``blobs``. A storage
         folder that may be on a removable drive must be self-contained, so the
-        files are copied (links dereferenced) before the install record is
-        written.
+        files are copied (links dereferenced) into a sibling staging path and
+        only swapped into place after the copy completes. A failed copy never
+        destroys a previously installed copy.
         """
         source = Path(downloaded).expanduser()
         destination = self.weights_dir(folder, engine_id, variant_id)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_file():
+        staging = destination.parent / (
+            f".{destination.name}.tmp-{uuid.uuid4().hex[:8]}"
+        )
+        backup = destination.parent / (
+            f".{destination.name}.old-{uuid.uuid4().hex[:8]}"
+        )
+        shutil.rmtree(staging, ignore_errors=True)
+        try:
+            if source.is_file():
+                staging.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, staging / source.name)
+            else:
+                _copy_tree_dereferenced(source, staging)
             if destination.exists():
-                shutil.rmtree(destination, ignore_errors=True)
-            destination.mkdir(parents=True, exist_ok=True)
-            final = destination / source.name
-            shutil.copy2(source, final)
-            return final
-        _copy_tree_dereferenced(source, destination)
-        return destination
+                os.replace(destination, backup)
+            try:
+                os.replace(staging, destination)
+            except Exception:
+                if backup.exists() and not destination.exists():
+                    os.replace(backup, destination)
+                raise
+            shutil.rmtree(backup, ignore_errors=True)
+            return destination / source.name if source.is_file() else destination
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
 
     def install(
         self,
@@ -1221,6 +1242,7 @@ class ModelStore:
                 variant,
                 progress=progress,
                 cancel_event=cancel_event,
+                token=token,
                 target_folder=target_folder,
             )
         return self._install_hf(
@@ -1270,6 +1292,7 @@ class ModelStore:
             patterns = tuple(pair[1].download_patterns)
         total = max(1, int(size_bytes))
         reporter = progress or (lambda ratio, message: None)
+        _log.info("Models [%s] Preparing %s from %s", engine_id, name, repo_id)
         reporter(0.01, f"Preparing {name}")
 
         folder = (
@@ -1330,9 +1353,11 @@ class ModelStore:
                         )
                     )
         except DownloadCancelled:
+            _log.warning("Models [%s] download cancelled: %s", engine_id, name)
             shutil.rmtree(staging, ignore_errors=True)
             raise
         except Exception as exc:
+            _log.error("Models [%s] Could not download %s: %s", engine_id, name, exc)
             shutil.rmtree(staging, ignore_errors=True)
             raise RuntimeError(f"Could not download {name}: {exc}") from exc
 
@@ -1368,6 +1393,10 @@ class ModelStore:
             progress=reporter,
             cancel_event=cancel_event,
         )
+        if not files:
+            if target_folder is not None:
+                shutil.rmtree(downloaded, ignore_errors=True)
+            raise RuntimeError(f"Download of {name} produced no files.")
         record = InstallRecord(
             engine_id=engine_id,
             variant_id=variant_id,
@@ -1390,6 +1419,7 @@ class ModelStore:
             self._known_roots.add(Path(folder))
             self._write_records()
         self._invalidate_variant_cache(variant_id)
+        _log.info("Models [%s] %s is installed", engine_id, name)
         reporter(1.0, f"{name} is installed")
         self._emit(
             {
@@ -1408,6 +1438,7 @@ class ModelStore:
         *,
         progress: Optional[Callable[[float, str], None]],
         cancel_event: Optional[threading.Event],
+        token: Optional[str] = None,
         target_folder: Optional[Path] = None,
     ) -> VariantState:
         """Install Supertonic weights as a plain Hugging Face snapshot.
@@ -1429,7 +1460,7 @@ class ModelStore:
             manifest_version=engine.version,
             progress=progress,
             cancel_event=cancel_event,
-            token=None,
+            token=token,
             target_folder=target_folder,
         )
 

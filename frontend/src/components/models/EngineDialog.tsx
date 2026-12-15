@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  ExternalLink,
   FolderOpen,
   KeyRound,
   Loader2,
@@ -269,6 +270,16 @@ export function EngineDialog({
     activityItems,
     variantId: engine.busy_variant || undefined,
   });
+  const anyVariantBusy = setupVariants.some(
+    (variant) =>
+      Boolean(
+        findEngineActivityProgress({
+          engine,
+          activityItems,
+          variantId: variant.id,
+        }),
+      ) || (engine.busy && engine.busy_variant === variant.id),
+  );
 
   const scopedVariantId = engine.busy_variant || undefined;
   const installFailure = extractInstallFailure({
@@ -512,42 +523,6 @@ export function EngineDialog({
           </Alert>
         ) : null}
 
-        {engine.busy && (
-          <div className="space-y-2 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-3">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="inline-flex min-w-0 items-center gap-2 text-[var(--c-ink-2)]">
-                <Loader2
-                  className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-                <span className="truncate font-medium text-[var(--c-ink)]">
-                  {engineLive ? engineLive.label : "Setting up this engine..."}
-                </span>
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {engineLive && (
-                  <span className="rounded-full bg-[var(--c-elevated)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
-                    {engineLive.percent}%
-                  </span>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => onCancel(engine)}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </div>
-            <ProgressBar
-              value={engineLive?.progress ?? 0}
-              accent
-              label={`${engine.name} install progress`}
-              className="h-1"
-            />
-          </div>
-        )}
-
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <span className={kickerClass}>
@@ -562,6 +537,41 @@ export function EngineDialog({
             </span>
           </div>
           <div className="divide-y divide-[var(--c-border)] overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]">
+          {engine.busy && !anyVariantBusy && (
+            <div className="space-y-2 px-3.5 py-3 sm:px-4">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex min-w-0 items-center gap-2 text-[var(--c-ink-2)]">
+                  <Loader2
+                    className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate font-medium text-[var(--c-ink)]">
+                    {engineLive ? engineLive.label : "Setting up this engine..."}
+                  </span>
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {engineLive && (
+                    <span className="rounded-full bg-[var(--c-elevated)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
+                      {engineLive.percent}%
+                    </span>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => onCancel(engine)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+              <ProgressBar
+                value={engineLive?.progress ?? 0}
+                accent
+                label={`${engine.name} install progress`}
+                className="h-1"
+              />
+            </div>
+          )}
           {setupVariants.map((variant) => {
             const live = findEngineActivityProgress({
               engine,
@@ -582,7 +592,10 @@ export function EngineDialog({
             const size =
               variant.size_label ||
               (variant.size_bytes ? formatBytes(variant.size_bytes) : "");
-            const languages = (variant.languages ?? []).join(", ");
+            const languages = variant.languages ?? [];
+            const repoUrl = variant.repo_id
+              ? `https://huggingface.co/${variant.repo_id}`
+              : "";
             const repairable =
               variant.installed ||
               variant.state === "broken" ||
@@ -634,7 +647,7 @@ export function EngineDialog({
                         {variant.description}
                       </p>
                     )}
-                    {(size || capabilityPairs.length > 0 || languages) && (
+                    {(size || capabilityPairs.length > 0 || languages.length > 0) && (
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[var(--c-ink-3)]">
                         {size && (
                           <span className="tabular-nums">{size}</span>
@@ -645,12 +658,41 @@ export function EngineDialog({
                             {label}
                           </span>
                         ))}
-                        {languages && (
-                          <span className="inline-flex min-w-0 items-center gap-1">
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate">{languages}</span>
+                      </div>
+                    )}
+                    {languages.length > 0 && (
+                      <p className="break-words text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+                        <span className="text-[var(--c-ink-2)]">Languages:</span>{" "}
+                        {languages.join(", ")}
+                      </p>
+                    )}
+                    {repoUrl && (
+                      <a
+                        href={repoUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="ds-focus inline-flex max-w-full items-center gap-1 rounded-xs text-[11px] text-[var(--c-ink-3)] underline decoration-dotted underline-offset-2 transition-colors hover:text-[var(--c-ink)] motion-reduce:transition-none"
+                        title={`Open ${variant.repo_id} on Hugging Face`}
+                      >
+                        <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="break-all">huggingface.co/{variant.repo_id}</span>
+                      </a>
+                    )}
+                    {variantBusy && (
+                      <div className="max-w-md space-y-1 pt-1">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="min-w-0 truncate text-[var(--c-ink-2)]">
+                            {live
+                              ? `${live.label} - ${live.percent}%`
+                              : "Starting install..."}
                           </span>
-                        )}
+                        </div>
+                        <ProgressBar
+                          value={live?.progress ?? 0}
+                          accent
+                          label={`${variant.name} install progress`}
+                          className="h-1"
+                        />
                       </div>
                     )}
                     {variant.broken_reason && (
@@ -789,9 +831,7 @@ export function EngineDialog({
         {engine.runtime_required && (runtime.installed || runtime.state === "broken") && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5">
             <span className="inline-flex min-w-0 items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-surface)]">
-                <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
+              <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate" title={runtimeStatus}>
                 {runtimeStatus}
               </span>

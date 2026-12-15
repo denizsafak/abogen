@@ -92,6 +92,7 @@ def _is_local_machine(runtime: Any) -> bool:
 
 
 _LANGUAGE_TAG_RE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
+_LANGUAGE_CODE_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Z]{2})?$")
 
 # Major language codes multilingual voices (tagged "na") can speak; used
 # for language filtering so they surface under each of these languages.
@@ -107,33 +108,61 @@ def _language_label(code: str) -> str:
     return LANGUAGE_LABELS.get(code) or LANGUAGE_LABELS.get(code.split("-")[0]) or code
 
 
+def _provider_language_codes(plugin_id: str) -> List[str]:
+    """Return every language code supported by a local engine's variants.
+
+    The engine manifest is the single source of truth, so no engine silently
+    falls back to a short hard-coded subset. Descriptive values such as
+    ``"600+ languages"`` are skipped here; the UI shows them in the model
+    setup dialog, while the Voices language filter keeps concrete codes.
+    """
+    try:
+        from abogen.domain.engine_manifest import get_engine
+
+        engine = get_engine(plugin_id)
+    except Exception:
+        engine = None
+    if engine is None:
+        return []
+    codes: List[str] = []
+    for variant in engine.variants:
+        for raw in (*variant.languages, *engine.languages):
+            code = str(raw or "").strip()
+            if not code or not _LANGUAGE_CODE_RE.match(code):
+                continue
+            if code not in codes:
+                codes.append(code)
+    return codes
+
+
 def _provider_supported_languages(
     plugin_id: str,
     kokoro_catalog: List[Dict[str, str]],
 ) -> List[Dict[str, str]]:
-    if plugin_id == "supertonic":
-        try:
-            from plugins.supertonic.engine import supported_languages as supertonic_supported_languages
-
-            return [
-                {"code": lang.value, "label": lang.display_name}
-                for lang in supertonic_supported_languages()
-            ]
-        except Exception:
-            return [{"code": "en-US", "label": "American English"}]
-    if plugin_id == "kokoro":
-        seen: Dict[str, str] = {}
-        for item in kokoro_catalog:
-            code = str(item.get("language") or "").strip()
-            if code and code not in seen:
-                seen[code] = str(item.get("language_label") or code)
-        return [{"code": code, "label": label} for code, label in seen.items()]
-    if plugin_id == "qwen3_tts":
-        return [{"code": c, "label": _language_label(c)} for c in ("en-US", "zh", "ja", "ko", "de", "fr", "ru", "pt-BR", "es", "it")]
-    if plugin_id in {"voxcpm", "breeze_tts_2"}:
-        return [{"code": "en-US", "label": "English"}, {"code": "zh", "label": "Chinese"}]
-    if plugin_id in {"chatterbox", "audio8_tts", "dots_tts", "index_tts", "omnivoice"}:
-        return [{"code": c, "label": _language_label(c)} for c in ("en-US", "es", "fr", "de", "it", "pt-BR", "ja", "zh", "ko", "ar")]
+    codes = _provider_language_codes(plugin_id)
+    if codes:
+        kokoro_labels = (
+            {
+                str(item.get("language") or "").strip(): str(
+                    item.get("language_label") or ""
+                )
+                for item in kokoro_catalog
+            }
+            if plugin_id == "kokoro"
+            else {}
+        )
+        return [
+            {
+                "code": code,
+                "label": kokoro_labels.get(code) or _language_label(code),
+            }
+            for code in codes
+        ]
+    if plugin_id == "omnivoice":
+        return [
+            {"code": code, "label": _language_label(code)}
+            for code in _MULTILINGUAL_LANGUAGES
+        ]
     return [{"code": "en-US", "label": "American English"}]
 
 
@@ -293,25 +322,23 @@ def _serialize_provider_voices(
         ]
 
     if plugin_id == "supertonic":
-        try:
-            from plugins.supertonic.engine import supported_languages as supertonic_supported_languages
-
-            lang_codes = [lang.value for lang in supertonic_supported_languages()]
-        except Exception:
-            lang_codes = ["en-US", "na"]
+        lang_codes = _provider_language_codes("supertonic") or ["en-US"]
         raw_voices = getattr(manifest, "voices", None) or ()
         return [
             {
                 "id": v.id,
                 "display_name": v.name or v.id,
                 "language": "na",
-                "language_label": "Multilingual (31 languages)",
+                "language_label": f"Multilingual ({len(lang_codes)} languages)",
                 "languages": lang_codes,
                 "gender": "Female" if "female" in v.tags else ("Male" if "male" in v.tags else "Neutral"),
                 "tags": list(v.tags),
             }
             for v in raw_voices
         ]
+
+    engine_language_codes = _provider_language_codes(plugin_id)
+    multilingual_codes = engine_language_codes or list(_MULTILINGUAL_LANGUAGES)
 
     raw_voices = getattr(manifest, "voices", None)
     if raw_voices is not None:
@@ -339,8 +366,8 @@ def _serialize_provider_voices(
                 "gender": "Female" if "female" in voice.tags else ("Male" if "male" in voice.tags else ""),
                 "tags": list(voice.tags),
             }
-            if lang == "na":
-                entry["languages"] = list(_MULTILINGUAL_LANGUAGES)
+            if lang == "na" or "multilingual" in (voice.tags or ()):
+                entry["languages"] = list(multilingual_codes)
             return entry
 
         out_voices = (
@@ -366,7 +393,7 @@ def _serialize_provider_voices(
                         "display_name": rec.name,
                         "language": "na",
                         "language_label": f"Cloned ({rec.duration_seconds:.1f}s)",
-                        "languages": list(_MULTILINGUAL_LANGUAGES),
+                        "languages": list(multilingual_codes),
                         "gender": "",
                         "tags": ["cloned", "local"],
                         "instruct": rec.instruct,
@@ -387,7 +414,7 @@ def _serialize_provider_voices(
                         "display_name": rec.name,
                         "language": "na",
                         "language_label": "Designed voice",
-                        "languages": list(_MULTILINGUAL_LANGUAGES),
+                        "languages": list(multilingual_codes),
                         "gender": str((rec.attributes or {}).get("gender", "")).title(),
                         "tags": ["designed", "local"],
                     }

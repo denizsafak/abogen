@@ -144,6 +144,13 @@ def print_cli_error(title: str, message: str, hint: Optional[str] = None) -> Non
 def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
     """Subscribe to core ``EventBus`` and stream job/model events to terminal logging."""
     last_milestone: Dict[str, int] = {}
+    activity_states: Dict[str, str] = {}
+    logged_activity_kinds = {
+        "model_download",
+        "runtime_install",
+        "runtime_repair",
+        "huggingface",
+    }
 
     def _on_event(env: EventEnvelope) -> None:
         ev_type = env.type
@@ -217,6 +224,34 @@ def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
                 _runtime_log.info("Models [%s:%s]%s %s", category, status, pct, message)
             else:
                 _runtime_log.debug("Models [%s:%s]%s %s", category, status, pct, message)
+            return
+
+        if ev_type == "activity.changed":
+            activity_id = str(data.get("activity_id") or "")
+            kind = str(data.get("kind") or "")
+            state = str(data.get("state") or "")
+            title = str(data.get("title") or kind or "task")
+            if kind not in logged_activity_kinds or not activity_id:
+                return
+            previous = activity_states.get(activity_id)
+            if state == previous:
+                return
+            activity_states[activity_id] = state
+            if state == "failed":
+                _runtime_log.error("Models [%s] failed: %s", kind, title)
+            elif state == "needs_attention":
+                _runtime_log.warning("Models [%s] needs attention: %s", kind, title)
+            elif state == "cancelled":
+                _runtime_log.warning("Models [%s] cancelled: %s", kind, title)
+            elif state == "paused":
+                _runtime_log.info("Models [%s] paused: %s", kind, title)
+            elif state == "completed":
+                _runtime_log.info("Models [%s] completed: %s", kind, title)
+            elif state == "queued":
+                _runtime_log.info("Models [%s] queued: %s", kind, title)
+            elif state == "running":
+                _runtime_log.info("Models [%s] started: %s", kind, title)
+            return
 
     return event_bus.subscribe(_on_event)
 

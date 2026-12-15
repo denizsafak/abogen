@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib.util
+import logging
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,20 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 import httpx
 
 from abogen.application.events import EventBus, ModelDownloadEvent
+from abogen.domain.engine_manifest import (
+    AUDIO8_LANGUAGES,
+    BREEZE_LANGUAGES,
+    CHATTERBOX_MULTILINGUAL_LANGUAGES,
+    COSYVOICE_LANGUAGES,
+    DOTS_LANGUAGES,
+    INDEX_TTS_LANGUAGES,
+    KOKORO_LANGUAGES,
+    MOSS_TTS_NANO_LANGUAGES,
+    OMNIVOICE_LANGUAGES,
+    QWEN_LANGUAGES,
+    SUPERTONIC_LANGUAGES,
+    VOXCPM_LANGUAGES,
+)
 from abogen.domain.path_utils import is_path_within
 from abogen.domain.model_paths import (
     KOKORO_REPO_ID,
@@ -38,6 +53,8 @@ from abogen.domain.model_paths import (
 )
 from abogen.domain.normalization.spacy_utils import SPACY_MODELS
 from abogen.tts_plugin.utils import get_voices
+
+_log = logging.getLogger("abogen.runtime")
 
 KOKORO_MODEL_FILES = ("kokoro-v1_0.pth", "config.json")
 
@@ -274,7 +291,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         repo_id=KOKORO_REPO_ID,
         revision=KOKORO_REPO_REVISION,
         size_bytes=420_000_000,
-        languages=("en-US", "en-GB", "es", "fr", "hi", "it", "ja", "pt-BR", "zh"),
+        languages=KOKORO_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://huggingface.co/hexgrad/Kokoro-82M",
         requires_license_acceptance=False,
@@ -289,7 +306,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="Supertonic 3 ONNX",
         repo_id="supertone-oss-archive/supertonic-3",
         size_bytes=410 * 1024 * 1024,
-        languages=("31 languages (auto)",),
+        languages=SUPERTONIC_LANGUAGES,
         license_name="BigScience OpenRAIL-M / MIT (SDK)",
         license_url="https://huggingface.co/supertone-oss-archive/supertonic-3/raw/main/LICENSE",
         requires_license_acceptance=True,
@@ -389,7 +406,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="Chatterbox Multilingual (23 Languages)",
         repo_id="ResembleAI/chatterbox",
         size_bytes=5_500_000_000,
-        languages=("23 languages",),
+        languages=CHATTERBOX_MULTILINGUAL_LANGUAGES,
         license_name="MIT (PerTh watermarked)",
         license_url="https://github.com/resemble-ai/chatterbox",
         requires_license_acceptance=False,
@@ -425,7 +442,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="Qwen3-TTS Preset Voices (1.7B)",
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
         size_bytes=4_600_000_000,
-        languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"),
+        languages=QWEN_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/QwenLM/Qwen3-TTS",
         requires_license_acceptance=False,
@@ -442,7 +459,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="Qwen3-TTS Voice Design (1.7B)",
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
         size_bytes=4_600_000_000,
-        languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"),
+        languages=QWEN_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/QwenLM/Qwen3-TTS",
         requires_license_acceptance=False,
@@ -460,7 +477,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="Qwen3-TTS Voice Cloning (1.7B)",
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-Base",
         size_bytes=4_600_000_000,
-        languages=("zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"),
+        languages=QWEN_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/QwenLM/Qwen3-TTS",
         requires_license_acceptance=False,
@@ -479,38 +496,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         repo_id="NANI-Nithin/VoxCPM2-GGUF",
         revision="1f197fa3a609b133b214c58acc9b68bc3e01df08",
         size_bytes=2_955_002_464,
-        languages=(
-            "ar",
-            "my",
-            "zh",
-            "da",
-            "nl",
-            "en",
-            "fi",
-            "fr",
-            "de",
-            "el",
-            "he",
-            "hi",
-            "id",
-            "it",
-            "ja",
-            "km",
-            "ko",
-            "lo",
-            "ms",
-            "no",
-            "pl",
-            "pt",
-            "ru",
-            "es",
-            "sw",
-            "sv",
-            "tl",
-            "th",
-            "tr",
-            "vi",
-        ),
+        languages=VOXCPM_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/OpenBMB/VoxCPM",
         requires_license_acceptance=False,
@@ -526,38 +512,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         repo_id="NANI-Nithin/VoxCPM2-GGUF",
         revision="1f197fa3a609b133b214c58acc9b68bc3e01df08",
         size_bytes=1_885_604_448,
-        languages=(
-            "ar",
-            "my",
-            "zh",
-            "da",
-            "nl",
-            "en",
-            "fi",
-            "fr",
-            "de",
-            "el",
-            "he",
-            "hi",
-            "id",
-            "it",
-            "ja",
-            "km",
-            "ko",
-            "lo",
-            "ms",
-            "no",
-            "pl",
-            "pt",
-            "ru",
-            "es",
-            "sw",
-            "sv",
-            "tl",
-            "th",
-            "tr",
-            "vi",
-        ),
+        languages=VOXCPM_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/OpenBMB/VoxCPM",
         requires_license_acceptance=False,
@@ -574,38 +529,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         repo_id="NANI-Nithin/VoxCPM2-GGUF",
         revision="1f197fa3a609b133b214c58acc9b68bc3e01df08",
         size_bytes=4_772_290_272,
-        languages=(
-            "ar",
-            "my",
-            "zh",
-            "da",
-            "nl",
-            "en",
-            "fi",
-            "fr",
-            "de",
-            "el",
-            "he",
-            "hi",
-            "id",
-            "it",
-            "ja",
-            "km",
-            "ko",
-            "lo",
-            "ms",
-            "no",
-            "pl",
-            "pt",
-            "ru",
-            "es",
-            "sw",
-            "sv",
-            "tl",
-            "th",
-            "tr",
-            "vi",
-        ),
+        languages=VOXCPM_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/OpenBMB/VoxCPM",
         requires_license_acceptance=False,
@@ -621,7 +545,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="Audio8 TTS 0.6B",
         repo_id="Edge0/Audio8-TTS-Preview-0.6b",
         size_bytes=2_600_000_000,
-        languages=("en", "zh", "ja", "ko", "fr", "de", "es", "it", "nl", "pl"),
+        languages=AUDIO8_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/Edge0-AI/Audio8_TTS",
         requires_license_acceptance=False,
@@ -642,7 +566,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="Dot.TTS Soar (48 kHz)",
         repo_id="dots-studio/dots.tts-soar",
         size_bytes=5_200_000_000,
-        languages=("multilingual",),
+        languages=DOTS_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/studio-dots-ai/dots.tts",
         requires_license_acceptance=False,
@@ -659,7 +583,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="IndexTTS 2.5",
         repo_id="IndexTeam/IndexTTS-2.5",
         size_bytes=5_500_000_000,
-        languages=("en", "zh", "ja", "es", "ar"),
+        languages=INDEX_TTS_LANGUAGES,
         license_name="Bilibili Model Use License Agreement",
         license_url="https://github.com/index-tts/index-tts/blob/main/LICENSE",
         requires_license_acceptance=True,
@@ -680,7 +604,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         repo_id="audio-cpp/audio.cpp-gguf",
         revision="dc6fecccc2b0c6bdda0a8b2f38fa61394fee0b9c",
         size_bytes=5_079_668_352,
-        languages=("en", "zh"),
+        languages=BREEZE_LANGUAGES,
         license_name="BreezeBlue Research & Non-Commercial License v1.1",
         license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
         requires_license_acceptance=True,
@@ -696,7 +620,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         repo_id="Raxdiam/Breeze-TTS-2-GGUF",
         revision=None,
         size_bytes=4_313_648_736,
-        languages=("en", "zh"),
+        languages=BREEZE_LANGUAGES,
         license_name="BreezeBlue Research & Non-Commercial License v1.1",
         license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
         requires_license_acceptance=True,
@@ -713,7 +637,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         repo_id="audio-cpp/audio.cpp-gguf",
         revision="dc6fecccc2b0c6bdda0a8b2f38fa61394fee0b9c",
         size_bytes=7_342_916_800,
-        languages=("en", "zh"),
+        languages=BREEZE_LANGUAGES,
         license_name="BreezeBlue Research & Non-Commercial License v1.1",
         license_url="https://huggingface.co/BreezeBlue/breeze-tts-2",
         requires_license_acceptance=True,
@@ -729,7 +653,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="OmniVoice 0.6B (CC-BY-NC)",
         repo_id="k2-fsa/OmniVoice",
         size_bytes=3_510_000_000,
-        languages=("600+ languages",),
+        languages=OMNIVOICE_LANGUAGES,
         license_name="Apache-2.0 (code) / CC-BY-NC-4.0 (weights)",
         license_url="https://huggingface.co/k2-fsa/OmniVoice",
         requires_license_acceptance=True,
@@ -746,7 +670,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="CosyVoice 3 0.5B",
         repo_id="FunAudioLLM/Fun-CosyVoice3-0.5B-2512",
         size_bytes=5_500_000_000,
-        languages=("en", "zh", "ja", "ko", "de", "es", "fr", "it", "ru"),
+        languages=COSYVOICE_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/FunAudioLLM/CosyVoice",
         requires_license_acceptance=False,
@@ -762,7 +686,7 @@ MODEL_CATALOG_SPECS: tuple[ModelCatalogSpec, ...] = (
         name="MOSS-TTS-Nano 100M",
         repo_id="OpenMOSS-Team/MOSS-TTS-Nano-100M",
         size_bytes=420_000_000,
-        languages=("en", "zh", "ja", "ko", "de", "es", "fr", "it", "pt", "ru"),
+        languages=MOSS_TTS_NANO_LANGUAGES,
         license_name="Apache-2.0",
         license_url="https://github.com/OpenMOSS/MOSS-TTS-Nano",
         requires_license_acceptance=False,
@@ -991,6 +915,7 @@ class ModelManager:
         spacy_download: Optional[Callable[[str], Any]] = None,
         voices_provider: Optional[Callable[[], List[str]]] = None,
         package_installed_check: Optional[Callable[[str], bool]] = None,
+        activity: Any = None,
         cache_ttl: float = 5.0,
     ) -> None:
         self._bus = event_bus
@@ -1000,6 +925,7 @@ class ModelManager:
         self._spacy_download = spacy_download
         self._voices_provider = voices_provider or (lambda: list(get_voices("kokoro")))
         self._package_installed_check = package_installed_check or is_package_installed
+        self._activity = activity
         self._lock = threading.RLock()
         self._downloading = False
         self._installing = False
@@ -1013,6 +939,10 @@ class ModelManager:
         self._cache_lock = threading.RLock()
         self._status_cache: Optional[tuple] = None
         self._catalog_cache: Optional[tuple] = None
+
+    def set_activity(self, activity: Any) -> None:
+        """Attach the shared activity registry used by model operations."""
+        self._activity = activity
 
     def _invalidate_model_cache(self) -> None:
         with self._cache_lock:
@@ -1354,14 +1284,44 @@ class ModelManager:
                 )
             cmd = [sys.executable, "-m", "spacy", "download", model_name]
             category = f"spacy:{model_name}"
+            log_path = self._spacy_log_path(model_name)
             self._cancel_event.clear()
             self._invalidate_model_cache()
             self._installing = True
             self._active_model_id = category
             self._installing_engine_id = category
+            if self._activity is not None:
+                label = str(
+                    SPACY_MODEL_META.get(model_name, {}).get("label") or model_name
+                )
+                size_bytes = int(
+                    SPACY_MODEL_META.get(model_name, {}).get("size_bytes") or 0
+                )
+                try:
+                    self._activity.start(
+                        kind="model_download",
+                        title=f"Installing spaCy language model {label}",
+                        subtitle=f"Downloading {model_name}",
+                        route="/models",
+                        actions=["cancel", "open", "details"],
+                        metadata={
+                            "engine_id": "spacy",
+                            "model_id": model_name,
+                            "variant_id": category,
+                            "size_bytes": size_bytes,
+                        },
+                        activity_id=category,
+                        log_path=str(log_path) if log_path is not None else "",
+                    )
+                    self._activity.register_cancel(
+                        category, lambda: self._cancel_spacy_install()
+                    )
+                except Exception:
+                    pass
+            _log.info("spaCy [%s] starting download", model_name)
             self._install_thread = threading.Thread(
                 target=self._run_spacy_download_proc,
-                args=(model_name, category, cmd),
+                args=(model_name, category, cmd, log_path),
                 name=f"abogen-spacy-{model_name}",
                 daemon=True,
             )
@@ -1371,8 +1331,40 @@ class ModelManager:
                 "started": True,
                 "model_id": model_name,
                 "active_model_id": category,
+                "activity_id": category,
                 "message": f"Downloading spaCy language model {model_name}...",
             }
+
+    @staticmethod
+    def _spacy_log_path(model_name: str) -> Optional[Path]:
+        try:
+            log_dir = Path(resolve_active_model_folder()).expanduser() / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            return log_dir / f"spacy-{model_name}.log"
+        except Exception:
+            return None
+
+    def _cancel_spacy_install(self) -> bool:
+        return self.cancel()
+
+    @staticmethod
+    def _stop_process(proc: Any, *, timeout: float = 5.0) -> int:
+        """Wait for a cancelled/killed installer, escalating to kill if needed."""
+        try:
+            result = proc.wait(timeout=timeout)
+            return -1 if result is None else int(result)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                result = proc.wait(timeout=timeout)
+                return -9 if result is None else int(result)
+            except Exception:
+                return -9
+        except Exception:
+            return -1
 
     def delete_spacy_model(self, model_name: str) -> bool:
         """Uninstall an allowlisted spaCy language model package."""
@@ -1389,9 +1381,27 @@ class ModelManager:
             if not uv_bin:
                 raise RuntimeError("Neither pip nor uv is available to uninstall spaCy model.")
             cmd = [uv_bin, "pip", "uninstall", "--python", sys.executable, pkg_name]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+        _log.info("spaCy [%s] removing package %s", model_name, pkg_name)
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=120, check=False
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"Timed out removing spaCy model {model_name}."
+            ) from exc
+        output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        if output:
+            for line in output.splitlines():
+                if line.strip():
+                    _log.info("spaCy [%s] %s", model_name, line.strip())
         if proc.returncode == 0:
             self._invalidate_model_cache()
+            _log.info("spaCy [%s] removed", model_name)
+        else:
+            _log.warning(
+                "spaCy [%s] removal failed with exit code %s", model_name, proc.returncode
+            )
         return proc.returncode == 0
 
     def start_model_download(self, model_id: str) -> bool:
@@ -1497,6 +1507,7 @@ class ModelManager:
         last_line = ""
         try:
             self._emit(engine_id, "downloading", f"Installing runtime for {engine_id}...", 0.08)
+            _log.info("Models [%s] installing runtime...", engine_id)
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -1514,27 +1525,38 @@ class ModelManager:
                         last_line = line
                         step += 1
                         progress = min(0.92, 0.1 + step * 0.04)
+                        _log.info("Models [%s] %s", engine_id, line)
                         self._emit(engine_id, "downloading", line[:180], progress)
                     if self._cancel_event.is_set():
-                        proc.terminate()
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
                         break
 
-            rc = proc.wait(timeout=30)
+            rc = self._stop_process(
+                proc,
+                timeout=5.0 if self._cancel_event.is_set() else 30.0,
+            )
             if self._cancel_event.is_set():
                 msg = f"Cancelled runtime installation for {engine_id}."
+                _log.warning("Models [%s] %s", engine_id, msg)
                 self._emit(engine_id, "cancelled", msg)
                 return {"ok": False, "cancelled": True, "engine_id": engine_id, "message": msg}
             if rc != 0:
                 tail = last_line or f"Installer exited with status {rc}"
                 msg = f"Runtime install failed for {engine_id}: {tail}"
+                _log.error("Models [%s] %s", engine_id, msg)
                 self._emit(engine_id, "warning", msg)
                 return {"ok": False, "engine_id": engine_id, "message": msg}
 
             msg = f"Installed {engine_id} runtime."
+            _log.info("Models [%s] %s", engine_id, msg)
             self._emit(engine_id, "completed", msg, 1.0)
             return {"ok": True, "engine_id": engine_id, "message": msg}
         except Exception as exc:
             msg = f"Could not run package installer for {engine_id}: {exc}"
+            _log.error("Models [%s] %s", engine_id, msg)
             self._emit(engine_id, "warning", msg)
             return {"ok": False, "engine_id": engine_id, "message": msg}
         finally:
@@ -1625,13 +1647,142 @@ class ModelManager:
             )
         )
 
-    def _run_spacy_download_proc(self, model_name: str, category: str, cmd: List[str]) -> None:
-        last_line = ""
+    def _activity_update(self, activity_id: str, **patch: Any) -> None:
+        if self._activity is None:
+            return
         try:
-            self._emit(category, "downloading", f"Downloading spaCy model {model_name}...", 0.1)
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self._activity.update(activity_id, **patch)
+        except Exception:
+            pass
+
+    def _activity_finish(self, activity_id: str, **patch: Any) -> None:
+        if self._activity is None:
+            return
+        try:
+            self._activity.complete(activity_id, **patch)
+        except Exception:
+            pass
+
+    def _activity_fail(
+        self,
+        activity_id: str,
+        *,
+        message: str,
+        error: str,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if self._activity is None:
+            return
+        payload = dict(metadata or {})
+        try:
+            from abogen.application.engines.service import classify_install_error
+
+            classification = classify_install_error(error)
+            payload.update(classification)
+        except Exception:
+            pass
+        try:
+            self._activity.fail(
+                activity_id,
+                message=message,
+                error=error,
+                actions=["retry", "details", "dismiss"],
+                metadata=payload or None,
+            )
+        except Exception:
+            pass
+
+    def _activity_cancel(self, activity_id: str, message: str = "Cancelled") -> None:
+        if self._activity is None:
+            return
+        try:
+            self._activity.update(
+                activity_id,
+                state="cancelled",
+                message=message,
+                error="",
+                actions=["dismiss", "open"],
+            )
+        except Exception:
+            pass
+
+    def _run_spacy_download_proc(
+        self,
+        model_name: str,
+        category: str,
+        cmd: List[str],
+        log_path: Optional[Path] = None,
+    ) -> None:
+        last_line = ""
+        log_handle: Any = None
+        try:
+            if log_path is not None:
+                try:
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    log_handle = open(log_path, "a", encoding="utf-8")
+                    log_handle.write(
+                        f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} installing "
+                        f"spaCy language model {model_name} ===\n"
+                    )
+                    log_handle.flush()
+                except OSError:
+                    log_handle = None
+
+            def _log_line(text: str) -> None:
+                if not text:
+                    return
+                _log.info("spaCy [%s] %s", model_name, text)
+                if log_handle is not None:
+                    try:
+                        log_handle.write(text + "\n")
+                        log_handle.flush()
+                    except OSError:
+                        pass
+
+            def _report(status: str, message: str, progress: Optional[float] = None) -> None:
+                self._emit(category, status, message, progress)
+                if status == "installed":
+                    status = "completed"
+                if status == "warning":
+                    status = "failed"
+                if status not in {"downloading", "completed", "failed", "cancelled"}:
+                    return
+                if status in {"completed", "failed", "cancelled"}:
+                    if status == "completed":
+                        self._activity_finish(
+                            category,
+                            message=message,
+                            result_summary="spaCy language model installed.",
+                            actions=["open", "dismiss"],
+                        )
+                    elif status == "cancelled":
+                        self._activity_cancel(category, message)
+                    else:
+                        self._activity_fail(
+                            category,
+                            message=f"Could not install {model_name}",
+                            error=message,
+                        )
+                    return
+                patch: Dict[str, Any] = {"message": message, "progress": progress}
+                self._activity_update(category, **patch)
+
+            if self._cancel_event.is_set():
+                _report("cancelled", f"Cancelled {model_name} download.")
+                return
+            _report("downloading", f"Downloading spaCy model {model_name}...", 0.1)
+            _log_line(f"Downloading spaCy model {model_name}...")
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            )
             with self._lock:
                 self._install_proc = proc
+                cancelled_early = self._cancel_event.is_set()
+            if cancelled_early:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
             step = 0
             if proc.stdout is not None:
                 for raw_line in proc.stdout:
@@ -1639,21 +1790,54 @@ class ModelManager:
                     if line:
                         last_line = line
                         step += 1
-                        self._emit(category, "downloading", line[:180], min(0.92, 0.15 + step * 0.06))
+                        _log_line(line)
+                        _report(
+                            "downloading",
+                            line[:180],
+                            min(0.92, 0.15 + step * 0.06),
+                        )
                     if self._cancel_event.is_set():
-                        proc.terminate()
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
                         break
-            rc = proc.wait(timeout=30)
+            rc = self._stop_process(
+                proc,
+                timeout=5.0 if self._cancel_event.is_set() else 30.0,
+            )
             if self._cancel_event.is_set():
-                self._emit(category, "cancelled", f"Cancelled {model_name} download.")
+                _log_line(f"Cancelled {model_name} download.")
+                _report("cancelled", f"Cancelled {model_name} download.")
                 return
             if rc != 0:
-                self._emit(category, "warning", f"Failed to download {model_name}: {last_line or rc}")
+                error = (
+                    f"Failed to download {model_name}: {last_line or f'exit code {rc}'}"
+                )
+                _log_line(error)
+                _report("warning", error)
                 return
-            self._emit(category, "completed", f"Installed spaCy model {model_name}.", 1.0)
+            message = f"Installed spaCy model {model_name}."
+            _log_line(message)
+            _report("completed", message, 1.0)
         except Exception as exc:
-            self._emit(category, "warning", f"Could not download {model_name}: {exc}")
+            error = f"Could not download {model_name}: {exc}"
+            _report("warning", error)
+            try:
+                _log_line(error)
+            except Exception:
+                _log.warning("spaCy [%s] %s", model_name, error)
         finally:
+            if log_handle is not None:
+                try:
+                    log_handle.close()
+                except Exception:
+                    pass
+            if self._activity is not None:
+                try:
+                    self._activity.unregister_cancel(category)
+                except Exception:
+                    pass
             with self._lock:
                 self._install_proc = None
                 self._installing = False
@@ -1665,6 +1849,7 @@ class ModelManager:
         try:
             if install_cmd is not None:
                 self._emit(spec.id, "downloading", f"Installing runtime for {spec.name}...", 0.05)
+                _log.info("Models [%s] installing runtime...", spec.id)
                 proc = subprocess.Popen(
                     install_cmd,
                     stdout=subprocess.PIPE,
@@ -1681,24 +1866,30 @@ class ModelManager:
                         if line:
                             last_line = line
                             step += 1
+                            _log.info("Models [%s] %s", spec.id, line)
                             self._emit(spec.id, "downloading", line[:180], min(0.38, 0.06 + step * 0.015))
                         if self._cancel_event.is_set():
-                            proc.terminate()
+                            try:
+                                proc.terminate()
+                            except Exception:
+                                pass
                             break
-                rc = proc.wait(timeout=30)
+                rc = self._stop_process(
+                    proc,
+                    timeout=5.0 if self._cancel_event.is_set() else 30.0,
+                )
                 with self._lock:
                     self._install_proc = None
                     self._installing = False
                     self._installing_engine_id = None
                 if self._cancel_event.is_set():
+                    _log.warning("Models [%s] cancelled installation", spec.id)
                     self._emit(spec.id, "cancelled", f"Cancelled {spec.name} installation.")
                     return
                 if rc != 0:
-                    self._emit(
-                        spec.id,
-                        "warning",
-                        f"Runtime install failed for {spec.name}: {last_line or f'exit {rc}'}",
-                    )
+                    msg = f"Runtime install failed for {spec.name}: {last_line or f'exit {rc}'}"
+                    _log.error("Models [%s] %s", spec.id, msg)
+                    self._emit(spec.id, "warning", msg)
                     return
 
             self._emit(
@@ -1745,8 +1936,10 @@ class ModelManager:
                         cache_dir=hub_cache,
                     )
 
+            _log.info("Models [%s] %s is installed and ready.", spec.id, spec.name)
             self._emit(spec.id, "completed", f"{spec.name} is installed and ready.", 1.0)
         except Exception as exc:
+            _log.error("Models [%s] Could not install %s: %s", spec.id, spec.name, exc)
             self._emit(spec.id, "warning", f"Could not install {spec.name}: {exc}")
         finally:
             with self._lock:
@@ -1789,8 +1982,10 @@ class ModelManager:
                         revision=spec.revision,
                         cache_dir=hub_cache,
                     )
+            _log.info("Models [%s] %s downloaded.", spec.id, spec.name)
             self._emit(spec.id, "completed", f"{spec.name} downloaded", 1.0)
         except Exception as exc:
+            _log.error("Models [%s] Could not download %s: %s", spec.id, spec.name, exc)
             self._emit(spec.id, "warning", f"Could not download {spec.name}: {exc}")
         finally:
             with self._lock:

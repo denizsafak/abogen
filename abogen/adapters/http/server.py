@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import os
 import socket
@@ -130,12 +131,37 @@ class _AbogenServer(uvicorn.Server):
     """
 
     async def shutdown(self, sockets=None) -> None:
+        runtime = None
         try:
             runtime = getattr(getattr(self.config.app, "state", None), "runtime", None)
             if runtime is not None:
+                runtime.http_shutting_down = True
                 signal_sse_shutdown(runtime)
         except Exception:
             pass
+        # Let SSE streams observe the shutdown flag and finish their response
+        # normally before cancelling leftover requests. The poll interval in
+        # the SSE generator is 0.25s; a short grace also lets quick requests
+        # complete on their own.
+        try:
+            await asyncio.sleep(0.35)
+        except asyncio.CancelledError:
+            pass
+        # Slow sync endpoints cannot be interrupted in their worker thread,
+        # but cancelling their ASGI tasks lets the shutdown middleware return
+        # a clean 503 instead of Uvicorn logging a timeout traceback.
+        pending = [
+            task
+            for task in list(self.server_state.tasks)
+            if not task.done()
+        ]
+        for task in pending:
+            task.cancel("Server shutting down")
+        if pending:
+            try:
+                await asyncio.wait(pending, timeout=0.75)
+            except Exception:
+                pass
         await super().shutdown(sockets)
 
 

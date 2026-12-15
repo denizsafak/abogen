@@ -181,9 +181,9 @@ def get_voice_catalog() -> dict:
     kokoro = build_voice_catalog()
     supertonic = []
     try:
-        from plugins.supertonic.engine import supported_languages as supertonic_supported_languages
+        from abogen.domain.engine_manifest import SUPERTONIC_LANGUAGES
 
-        lang_codes = [lang.value for lang in supertonic_supported_languages()]
+        lang_codes = list(SUPERTONIC_LANGUAGES)
     except Exception:
         lang_codes = ["en-US", "na"]
     try:
@@ -193,7 +193,7 @@ def get_voice_catalog() -> dict:
                 "display_name": f"Male {v[1:]}" if v.startswith("M") else (f"Female {v[1:]}" if v.startswith("F") else v),
                 "provider": "supertonic",
                 "language": "na",
-                "language_label": "Multilingual (31 languages)",
+                "language_label": f"Multilingual ({len(lang_codes)} languages)",
                 "languages": lang_codes,
                 "gender": "Female" if v.startswith("F") else ("Male" if v.startswith("M") else "Neutral"),
             }

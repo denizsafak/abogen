@@ -127,17 +127,31 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
   const runInstallBatch = async (variantIds: string[]) => {
     if (variantIds.length === 0) return;
     try {
+      let startedCount = 0;
+      let alreadyInstalledCount = 0;
+      let alreadyMessage = "";
       for (const variantId of variantIds) {
         const res = await api.installVariant(variantId);
-        if (!res.started && !res.already_installed) {
-          toastError(res.message || `Could not install ${variantId}.`);
+        if (res.already_installed) {
+          alreadyInstalledCount += 1;
+          alreadyMessage = res.message || alreadyMessage;
+          continue;
         }
+        if (!res.started) {
+          toastError(res.message || `Could not install ${variantId}.`);
+          continue;
+        }
+        startedCount += 1;
       }
-      success(
-        variantIds.length === 1
-          ? "Install started."
-          : `${variantIds.length} installs started.`,
-      );
+      if (startedCount > 0) {
+        success(
+          startedCount === 1
+            ? "Install started."
+            : `${startedCount} installs started.`,
+        );
+      } else if (alreadyInstalledCount > 0) {
+        success(alreadyMessage || "Model is already installed.");
+      }
       await refreshModels();
     } catch (err) {
       toastError(

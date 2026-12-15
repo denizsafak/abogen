@@ -25,6 +25,7 @@ import {
   type ApiProviderPreset,
   type EngineCatalogEntry,
   type EngineVariantEntry,
+  type ModelsCatalogResponse,
   type ProviderDescriptor,
   type SpacyModelCatalogEntry,
 } from "../api/client";
@@ -40,7 +41,10 @@ import { formatHardwareLabel, formatHardwareTitle } from "../components/models/h
 import { EngineAboutModal } from "../components/models/EngineAboutModal";
 import { EngineDialog } from "../components/models/EngineDialog";
 import { ModelFoldersControl } from "../components/models/ModelFoldersControl";
-import { findEngineActivityProgress } from "../components/models/setupSteps";
+import {
+  findEngineActivityProgress,
+  findSpacyActivityProgress,
+} from "../components/models/setupSteps";
 import {
   Alert,
   Badge,
@@ -146,6 +150,23 @@ const kickerClass =
 const inlineActionClass =
   "inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-xs px-1 text-[10.5px] font-medium text-[var(--c-ink-3)] transition-colors hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none sm:min-h-0";
 
+/** Optimistically flip one spaCy model's installed state in the catalog cache. */
+function patchSpacyInstalled(
+  queryClient: ReturnType<typeof useQueryClient>,
+  modelId: string,
+  installed: boolean,
+): void {
+  queryClient.setQueryData<ModelsCatalogResponse>(["models-catalog"], (previous) => {
+    if (!previous?.spacy_models) return previous;
+    return {
+      ...previous,
+      spacy_models: previous.spacy_models.map((entry) =>
+        entry.id === modelId ? { ...entry, installed } : entry,
+      ),
+    };
+  });
+}
+
 /**
  * Unified top-level Models workspace (moved from Settings > Providers & Models).
  * One clean list per category with zero duplicate engine blocks:
@@ -244,7 +265,11 @@ export function ModelsPage({
     // SSE invalidation already refreshes this, and a short poll keeps the
     // inline progress smooth while an install is running.
     refetchInterval:
-      catalogData?.downloading || catalogData?.installing ? 2_000 : false,
+      catalogData?.downloading ||
+      catalogData?.installing ||
+      (catalogData?.engines ?? []).some((engine) => engine.busy)
+        ? 2_000
+        : false,
   });
   const activityItems = activityData?.items ?? [];
 
@@ -354,17 +379,31 @@ export function ModelsPage({
   const runInstallBatch = async (variantIds: string[]) => {
     if (variantIds.length === 0) return;
     try {
+      let startedCount = 0;
+      let alreadyInstalledCount = 0;
+      let alreadyMessage = "";
       for (const variantId of variantIds) {
         const res = await api.installVariant(variantId);
-        if (!res.started && !res.already_installed) {
-          toastError(res.message || `Could not install ${variantId}.`);
+        if (res.already_installed) {
+          alreadyInstalledCount += 1;
+          alreadyMessage = res.message || alreadyMessage;
+          continue;
         }
+        if (!res.started) {
+          toastError(res.message || `Could not install ${variantId}.`);
+          continue;
+        }
+        startedCount += 1;
       }
-      success(
-        variantIds.length === 1
-          ? "Install started."
-          : `${variantIds.length} installs started.`,
-      );
+      if (startedCount > 0) {
+        success(
+          startedCount === 1
+            ? "Install started."
+            : `${startedCount} installs started.`,
+        );
+      } else if (alreadyInstalledCount > 0) {
+        success(alreadyMessage || "Model is already installed.");
+      }
       await refreshModels();
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Could not start the install.");
@@ -561,15 +600,20 @@ export function ModelsPage({
   };
 
   const handleInstallSpacy = async (entry: SpacyModelCatalogEntry) => {
-    setBusyId(`spacy:${entry.id}`);
     try {
       const res = await api.installSpacyModel(entry.id);
-      success(res.message || `Downloading ${entry.id}...`);
-      await invalidateModels(queryClient);
+      if (!res.started) {
+        toastError(res.message || `Could not install ${entry.id}.`);
+        return;
+      }
+      patchSpacyInstalled(queryClient, entry.id, false);
+      success(res.message || `Installing ${entry.id}...`);
+      void Promise.allSettled([
+        invalidateModels(queryClient),
+        invalidateActivity(queryClient),
+      ]);
     } catch (err) {
-      toastError(err instanceof Error ? err.message : `Failed to download ${entry.id}`);
-    } finally {
-      setBusyId(null);
+      toastError(err instanceof Error ? err.message : `Failed to install ${entry.id}`);
     }
   };
 
@@ -581,15 +625,31 @@ export function ModelsPage({
       destructive: true,
     });
     if (!ok) return;
-    setBusyId(`spacy:${entry.id}`);
+    const taskId = `spacy:${entry.id}`;
+    setBusyId(taskId);
     try {
-      await api.deleteSpacyModel(entry.id);
+      const res = await api.deleteSpacyModel(entry.id);
+      if (res?.deleted === false) {
+        toastError(`Could not remove ${entry.id}.`);
+        void Promise.allSettled([
+          invalidateModels(queryClient),
+          invalidateActivity(queryClient),
+        ]);
+        return;
+      }
+      // Update the row immediately so the loading indicator is replaced by
+      // Install and the notification appears without waiting for background
+      // catalog/storage refreshes.
+      patchSpacyInstalled(queryClient, entry.id, false);
       success(`Removed ${entry.id}.`);
-      await invalidateModels(queryClient);
+      void Promise.allSettled([
+        invalidateModels(queryClient),
+        invalidateActivity(queryClient),
+      ]);
     } catch (err) {
       toastError(err instanceof Error ? err.message : `Failed to remove ${entry.id}`);
     } finally {
-      setBusyId(null);
+      setBusyId((current) => (current === taskId ? null : current));
     }
   };
 
@@ -1118,7 +1178,7 @@ export function ModelsPage({
         }
       />
 
-      {modelNotice && (catalogData?.downloading || catalogData?.installing || modelNotice.status !== "installed") && (
+      {modelNotice && !modelNotice.category.startsWith("spacy") && (catalogData?.downloading || catalogData?.installing || modelNotice.status !== "installed") && (
         <div
           role="status"
           className="space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-3"
@@ -1603,11 +1663,16 @@ export function ModelsPage({
             )}
             {!catalogLoading && !catalogError && filteredSpacy.map((entry) => {
               const taskId = `spacy:${entry.id}`;
-              const isRowActive = activeModelId === taskId || busyId === taskId;
+              const live = findSpacyActivityProgress({
+                modelId: entry.id,
+                activityItems,
+              });
+              const isRowActive = Boolean(live) || activeModelId === taskId;
+              const isRemoving = busyId === taskId;
               return (
                 <ListSectionRow key={entry.id}>
                   <Languages className="mt-0.5 h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
-                  <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="text-sm font-medium text-[var(--c-ink)]">
                         {entry.label}
@@ -1633,19 +1698,49 @@ export function ModelsPage({
                         )}
                       </span>
                     </div>
+                    {isRowActive && (
+                      <div className="max-w-md space-y-1 pt-0.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="min-w-0 truncate text-[var(--c-ink-2)]">
+                            {live
+                              ? `${live.label} - ${live.percent}%`
+                              : "Installing spaCy language model..."}
+                          </span>
+                        </div>
+                        <ProgressBar
+                          value={live?.progress ?? 0}
+                          accent
+                          label={`${entry.id} install progress`}
+                          className="h-1"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
-                    {isRowActive ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={noticeBusy}
-                        onClick={() => void handleCancelModelDownload()}
+                    {isRemoving ? (
+                      <span
+                        role="status"
+                        aria-label={`Removing ${entry.label}`}
+                        className="inline-flex h-8 w-8 items-center justify-center text-[var(--c-ink-3)]"
                       >
-                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                        Cancel
-                      </Button>
+                        <Loader2
+                          className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    ) : isRowActive ? (
+                      <span
+                        role="status"
+                        aria-label={`Installing ${entry.label}`}
+                        className="inline-flex items-center gap-1.5 text-[11px] text-[var(--c-accent)]"
+                      >
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                        Installing
+                      </span>
                     ) : entry.installed ? (
                       <IconButton
                         title={`Remove ${entry.label}`}
@@ -1664,7 +1759,7 @@ export function ModelsPage({
                         onClick={() => void handleInstallSpacy(entry)}
                       >
                         <Download className="h-3.5 w-3.5" />
-                        Download
+                        Install
                       </Button>
                     )}
                   </div>

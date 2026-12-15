@@ -314,7 +314,11 @@ export function useAbogenEvents(queryClient: QueryClient) {
           message: String(env.data.message ?? ""),
           progress: typeof env.data.progress === "number" ? env.data.progress : null,
         };
-        setModelNotice(notice);
+        // spaCy language models show progress inline in their own list section
+        // through the shared activity registry; skip the legacy page-top banner.
+        if (!notice.category.startsWith("spacy")) {
+          setModelNotice(notice);
+        }
         if (
           notice.status === "completed" ||
           notice.status === "cancelled" ||

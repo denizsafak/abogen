@@ -59,6 +59,7 @@ LANGUAGE_LABELS: dict[str, str] = {
     "it": "Italian",
     "ja": "Japanese",
     "zh": "Chinese",
+    "pt": "Portuguese",
     "pt-BR": "Brazilian Portuguese",
     "hi": "Hindi",
     "ko": "Korean",
@@ -78,6 +79,7 @@ LANGUAGE_LABELS: dict[str, str] = {
     "el": "Greek",
     "hu": "Hungarian",
     "nb": "Norwegian Bokmal",
+    "no": "Norwegian",
     "ro": "Romanian",
     "sk": "Slovak",
     "bg": "Bulgarian",
@@ -92,6 +94,13 @@ LANGUAGE_LABELS: dict[str, str] = {
     "ur": "Urdu",
     "fa": "Persian",
     "he": "Hebrew",
+    "et": "Estonian",
+    "my": "Burmese",
+    "km": "Khmer",
+    "lo": "Lao",
+    "tl": "Tagalog",
+    "sw": "Swahili",
+    "yue": "Cantonese",
 }
 
 # Supported sound formats

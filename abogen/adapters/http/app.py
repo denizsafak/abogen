@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -193,6 +194,77 @@ def create_api_app(
             loopback_auto_login=getattr(runtime, "loopback_auto_login", True),
         ),
     )
+
+    class _ShutdownCancellationMiddleware:
+        """Finish requests cleanly when Uvicorn cancels them on shutdown.
+
+        Sync endpoints run in anyio worker threads. During Ctrl+C a slow
+        request can outlive the graceful-shutdown window, and Uvicorn then
+        cancels its ASGI task. Without this guard the CancelledError escapes
+        to Uvicorn's generic handler and logs a full "Exception in ASGI
+        application" traceback even though shutdown is proceeding normally.
+        """
+
+        def __init__(self, asgi_app) -> None:
+            self._app = asgi_app
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope["type"] != "http":
+                await self._app(scope, receive, send)
+                return
+
+            started = False
+            completed = False
+
+            async def tracked_send(message) -> None:
+                nonlocal started, completed
+                if message["type"] == "http.response.start":
+                    started = True
+                elif message["type"] == "http.response.body" and not message.get(
+                    "more_body", False
+                ):
+                    completed = True
+                await send(message)
+
+            try:
+                await self._app(scope, receive, tracked_send)
+            except asyncio.CancelledError:
+                if not getattr(runtime, "http_shutting_down", False):
+                    raise
+                try:
+                    if not started:
+                        body = b'{"detail":"Server is shutting down"}'
+                        await send(
+                            {
+                                "type": "http.response.start",
+                                "status": 503,
+                                "headers": [
+                                    (b"content-type", b"application/json"),
+                                    (b"content-length", str(len(body)).encode("ascii")),
+                                    (b"connection", b"close"),
+                                ],
+                            }
+                        )
+                        await send(
+                            {
+                                "type": "http.response.body",
+                                "body": body,
+                                "more_body": False,
+                            }
+                        )
+                    elif not completed:
+                        await send(
+                            {
+                                "type": "http.response.body",
+                                "body": b"",
+                                "more_body": False,
+                            }
+                        )
+                except BaseException:
+                    # The client may already be gone; shutdown still proceeds.
+                    pass
+
+    app.add_middleware(_ShutdownCancellationMiddleware)
 
     app.include_router(system.router)
     app.include_router(activity.router)

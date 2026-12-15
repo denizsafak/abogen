@@ -150,6 +150,46 @@ export function findEngineActivityProgress(params: {
   };
 }
 
+/**
+ * Live spaCy language-model install activity for one model id.
+ *
+ * spaCy downloads report through the shared activity registry with
+ * ``engine_id: "spacy"`` and either ``model_id`` or the ``spacy:<name>``
+ * variant/activity id.
+ */
+export function findSpacyActivityProgress(params: {
+  modelId: string;
+  activityItems?: ActivityItem[];
+}): EngineActivityProgress | null {
+  const { modelId, activityItems } = params;
+  const targetId = `spacy:${modelId}`;
+  const matches = (activityItems ?? []).filter((item) => {
+    if (!MODEL_ACTIVITY_KINDS.includes(item.kind)) return false;
+    const meta = (item.metadata ?? {}) as Record<string, unknown>;
+    const model = String(meta.model_id ?? "");
+    const variant = String(meta.variant_id ?? "");
+    const engine = String(meta.engine_id ?? "");
+    return (
+      (engine === "spacy" && (model === modelId || variant === targetId || !model)) ||
+      variant === targetId ||
+      item.id === targetId
+    );
+  });
+  const live = [...matches].sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return b.updated_at - a.updated_at;
+  })[0];
+  if (!live || !live.active) return null;
+  const progress = Math.max(0, Math.min(1, live.progress ?? 0));
+  const label = (live.subtitle || live.title || "Installing").trim();
+  return {
+    activity: live,
+    progress,
+    percent: Math.round(progress * 100),
+    label,
+  };
+}
+
 function formatActivityProgress(activity: ActivityItem | null): string {
   if (!activity || activity.progress === null || activity.progress === undefined) {
     return "";
