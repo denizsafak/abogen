@@ -208,6 +208,9 @@ def ffmpeg_time_stretch(
 
     Returns:
         Time-stretched audio buffer.
+
+    Raises:
+        RuntimeError: If FFmpeg fails to stretch the audio.
     """
     import math
     import subprocess
@@ -235,5 +238,11 @@ def ffmpeg_time_stretch(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    out, _ = proc.communicate(input=audio.tobytes())
+    out, stderr = proc.communicate(input=audio.tobytes())
+    if proc.returncode != 0:
+        # The subtitle mixer would pad empty or partial output with silence.
+        tail = "\n".join(stderr.decode("utf-8", errors="replace").splitlines()[-25:])
+        raise RuntimeError(
+            f"FFmpeg time-stretch failed (exit {proc.returncode}): {tail}"
+        )
     return np.frombuffer(out, dtype="float32")

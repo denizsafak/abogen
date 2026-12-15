@@ -1,10 +1,15 @@
 """Tests for domain/audio_buffer.py — fit_audio_to_duration, ffmpeg_time_stretch."""
 
+from unittest.mock import MagicMock, patch
+
 import numpy as np
 import pytest
-from unittest.mock import patch
 
-from abogen.domain.audio_buffer import fit_audio_to_duration, ffmpeg_time_stretch, SAMPLE_RATE
+from abogen.domain.audio_buffer import (
+    SAMPLE_RATE,
+    ffmpeg_time_stretch,
+    fit_audio_to_duration,
+)
 
 
 class TestFitAudioToDuration:
@@ -52,8 +57,10 @@ class TestFfmpegTimeStretch:
     result = ffmpeg_time_stretch(np.array([], dtype="float32"), 2.0, SAMPLE_RATE)
     assert len(result) == 0
 
+
+@patch("static_ffmpeg.add_paths", return_value=False)
 @patch("subprocess.Popen")
-def test_stretch_reduces_duration(mock_popen):
+def test_stretch_reduces_duration(mock_popen: MagicMock, _paths: MagicMock) -> None:
   # Mock subprocess response
   mock_proc = mock_popen.return_value
   mock_proc.returncode = 0
@@ -74,3 +81,15 @@ def test_stretch_reduces_duration(mock_popen):
   assert len(result) < len(audio)
   assert len(result) > 0
   assert result.dtype == np.float32
+
+
+@pytest.mark.parametrize("output", [b"", bytes(400)])
+def test_failed_stretch_rejects_incomplete_audio(output: bytes) -> None:
+    audio = np.ones(SAMPLE_RATE, dtype="float32")
+    with patch("static_ffmpeg.add_paths"), patch("subprocess.Popen") as popen:
+        proc = popen.return_value
+        proc.returncode = 1
+        proc.communicate.return_value = (output, b"Error initializing filter 'atempo'")
+
+        with pytest.raises(RuntimeError, match="exit 1.*atempo"):
+            ffmpeg_time_stretch(audio, 2.0)
