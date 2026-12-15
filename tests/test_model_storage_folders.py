@@ -857,6 +857,84 @@ def test_storage_endpoint_reports_availability(
         reset_runtime_manager()
 
 
+def test_storage_usage_includes_runtimes_and_caches_without_double_counting(
+    tmp_path: Path, isolated_storage: Path
+) -> None:
+    active = tmp_path / "external-drive"
+    _write_active_folder(isolated_storage, active)
+
+    model_file = active / "weights" / "pocket_tts" / "demo" / "model.bin"
+    model_file.parent.mkdir(parents=True)
+    model_file.write_bytes(b"m" * 1000)
+
+    runtime_file = active / "runtimes" / "pocket_tts" / "env.bin"
+    runtime_file.parent.mkdir(parents=True)
+    runtime_file.write_bytes(b"r" * 2000)
+
+    blob = (
+        active
+        / "huggingface"
+        / "hub"
+        / "models--demo--weights"
+        / "blobs"
+        / "abc"
+    )
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"w" * 3000)
+    snapshot = (
+        active
+        / "huggingface"
+        / "hub"
+        / "models--demo--weights"
+        / "snapshots"
+        / "rev1"
+    )
+    snapshot.mkdir(parents=True)
+    os.symlink(blob, snapshot / "model.bin")
+
+    cache_file = active / "cache" / "uv" / "wheel.bin"
+    cache_file.parent.mkdir(parents=True)
+    cache_file.write_bytes(b"c" * 500)
+
+    store = ModelStore()
+    runtime = RuntimeManager(
+        runtimes_dir=active / "runtimes",
+        models_dir=store.models_dir,
+        hardware=_hardware(tmp_path),
+    )
+    values: Dict[str, Any] = {
+        "model_folders": [str(active)],
+        "active_model_folder": str(active),
+        "model_storage_configured": True,
+    }
+    service = EngineService(
+        model_store=store,
+        runtime_manager=runtime,
+        settings_provider=lambda: dict(values),
+        settings_updater=lambda patch: values.update(patch),
+    )
+
+    listed = service.list_storage_folders()
+    folder = listed["folder"]
+    assert folder["models_bytes"] == 4000
+    assert folder["runtimes_bytes"] == 2000
+    assert folder["related_bytes"] == 500
+    assert folder["used_bytes"] == 6500
+    assert folder["used_label"] == format_size_bytes(6500)
+    assert listed["used_bytes"] == 6500
+    assert listed["total_used_bytes"] == 6500
+    assert {item["key"]: item["bytes"] for item in folder["breakdown"]} == {
+        "models": 4000,
+        "runtimes": 2000,
+        "related": 500,
+    }
+    assert {item["key"]: item["bytes"] for item in listed["breakdown"]} == {
+        "models": 4000,
+        "runtimes": 2000,
+        "related": 500,
+    }
+
+
 def test_healthy_and_missing_folder_payloads(
     tmp_path: Path, isolated_storage: Path
 ) -> None:

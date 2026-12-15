@@ -25,6 +25,10 @@ import {
   useDialog,
 } from "../components/ui";
 import { ListSection, ListSectionRow } from "../components/ui/primitives";
+import {
+  GlobalNarratorSettingsButton,
+  GlobalNarratorSettingsModal,
+} from "../components/voices/GlobalNarratorSettingsModal";
 import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
 import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ModelVoiceClonerModal } from "../components/voices/ModelVoiceClonerModal";
@@ -81,6 +85,7 @@ export function VoicesPage() {
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
+  const [narratorSettingsOpen, setNarratorSettingsOpen] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [clonerProvider, setClonerProvider] = useState<ProviderDescriptor | null>(null);
@@ -433,14 +438,20 @@ export function VoicesPage() {
         title={STRINGS.voices.title}
         subtitle={STRINGS.voices.subtitle}
         actions={
-          <Button
-            size="sm"
-            variant="accent"
-            onClick={() => navigate("/models")}
-          >
-            <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-            Manage providers
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => navigate("/models")}
+            >
+              <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+              Manage providers
+            </Button>
+            {/* Global narrator settings */}
+            <GlobalNarratorSettingsButton
+              onClick={() => setNarratorSettingsOpen(true)}
+            />
+          </>
         }
       />
 
@@ -837,6 +848,11 @@ export function VoicesPage() {
           )}
         </ListSection>
       )}
+
+      <GlobalNarratorSettingsModal
+        open={narratorSettingsOpen}
+        onClose={() => setNarratorSettingsOpen(false)}
+      />
 
       <KokoroVoiceMixerModal
         open={mixerOpen}

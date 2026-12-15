@@ -1379,9 +1379,9 @@ export function ModelVoiceDesignerModal({
         </ModalFooter>
       }
     >
-      <div className="h-full min-h-0 overflow-y-auto p-5">
+      <div className="h-full min-h-0 overflow-y-auto">
         {noInstalledDesignModel ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 py-8 text-center">
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-5 py-8 text-center">
             <h4 className="text-sm font-semibold text-[var(--c-ink)]">
               Install a voice design model
             </h4>
@@ -1398,18 +1398,24 @@ export function ModelVoiceDesignerModal({
             </Button>
           </div>
         ) : !schemaData ? (
-          <LoadingState label="Loading voice design..." />
+          <div className="p-5">
+            <LoadingState label="Loading voice design..." />
+          </div>
         ) : !engineSpec ? (
-          <Alert tone="warning" title="Voice design is not available">
-            This model does not publish a voice design schema. Choose a design-capable
-            model instead.
-          </Alert>
+          <div className="p-5">
+            <Alert tone="warning" title="Voice design is not available">
+              This model does not publish a voice design schema. Choose a design-capable
+              model instead.
+            </Alert>
+          </div>
         ) : (
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:h-full md:min-h-0">
-            <div className="min-w-0 border-b border-[var(--c-border)] pb-5 md:h-full md:min-h-0 md:border-b-0 md:border-r md:border-[var(--c-border)] md:pb-0 md:pr-5">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:h-full md:min-h-0 md:gap-0">
+            <div className="min-w-0 border-b border-[var(--c-border)] px-5 pt-5 pb-5 md:h-full md:min-h-0 md:border-b-0 md:border-r md:border-[var(--c-border)] md:py-5 md:pl-5 md:pr-5">
               {leftColumn}
             </div>
-            <div className="min-w-0 md:h-full md:min-h-0">{rightColumn}</div>
+            <div className="min-w-0 px-5 pb-5 md:h-full md:min-h-0 md:py-5 md:pl-5 md:pr-5">
+              {rightColumn}
+            </div>
           </div>
         )}
       </div>

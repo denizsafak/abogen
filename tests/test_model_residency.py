@@ -607,6 +607,54 @@ def test_real_preview_timeout_waits_the_cold_load_budget() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Single-model residency: idle models are unloaded before a new load
+# ---------------------------------------------------------------------------
+
+
+def test_new_cpu_model_evicts_an_idle_model_even_when_ram_fits() -> None:
+    manager, factory, _clock = _manager(ram_total=64 * _GIB, ram_free=64 * _GIB)
+
+    with _cpu_lease(manager, "pocket_tts", "pocket-tts-b6369a24"):
+        pass
+    with _cpu_lease(manager, "dots_tts", _DOTS) as engine:
+        assert engine is not None
+
+    assert "pocket-tts-b6369a24" in factory.disposed
+    loaded = [entry["variant_id"] for entry in manager.status()["loaded_models"]]
+    assert loaded == [_DOTS]
+
+
+def test_cpu_model_evicts_an_idle_gpu_model_when_ram_fits() -> None:
+    manager, factory, _clock = _manager(ram_total=64 * _GIB, ram_free=64 * _GIB)
+
+    with _lease(manager, _CUSTOM_17):
+        pass
+    with _cpu_lease(manager, "dots_tts", _DOTS) as engine:
+        assert engine is not None
+
+    assert _CUSTOM_17 in factory.disposed
+    loaded = [entry["variant_id"] for entry in manager.status()["loaded_models"]]
+    assert loaded == [_DOTS]
+
+
+def test_explicit_multi_model_limit_keeps_idle_models_warm() -> None:
+    manager, factory, _clock = _manager(
+        settings={"max_loaded_models": 2}, total_gpu=32 * _GIB
+    )
+
+    with _lease(manager, _CUSTOM_17):
+        pass
+    with _lease(manager, _BASE_17) as second:
+        assert second is not None
+
+    assert _CUSTOM_17 not in factory.disposed
+    loaded = {
+        entry["variant_id"] for entry in manager.status()["loaded_models"]
+    }
+    assert loaded == {_CUSTOM_17, _BASE_17}
+
+
+# ---------------------------------------------------------------------------
 # CPU arbitration stays independent from the GPU
 # ---------------------------------------------------------------------------
 

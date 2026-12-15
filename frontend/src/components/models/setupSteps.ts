@@ -37,7 +37,7 @@ export interface SetupPlan {
   downloadBytes: number;
   diskNeededBytes: number;
   estimatedTimeLabel: string;
-  primaryAction: "install" | "continue" | "retry" | "use" | "running" | "none";
+  primaryAction: "install" | "continue" | "retry" | "running" | "none";
   primaryLabel: string;
   primaryDisabled: boolean;
   isResume: boolean;
@@ -668,14 +668,9 @@ export function computeSetupPlan(params: {
     primaryAction = "retry";
     primaryLabel = "Retry setup";
   } else if (selectedVariant.ready) {
-    if (selectedVariant.active) {
-      primaryAction = "none";
-      primaryLabel = "Ready and in use";
-      primaryDisabled = true;
-    } else {
-      primaryAction = "use";
-      primaryLabel = "Use this model";
-    }
+    primaryAction = "none";
+    primaryLabel = "Installed";
+    primaryDisabled = true;
   } else if (workDone) {
     isResume = true;
     primaryAction = "continue";

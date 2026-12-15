@@ -70,7 +70,7 @@ export function ProviderSettingsModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, provider]);
 
-  if (!provider || provider.id === "kokoro") return null;
+  if (!provider) return null;
 
   const isSupertonic = provider.id === "supertonic";
   const displayName = formatProviderName(provider);
@@ -162,7 +162,7 @@ export function ProviderSettingsModal({
           </SettingsGroup>
         )}
 
-        {!isBuiltIn && (
+        {!isBuiltIn && providerParams.length > 0 && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--c-ink-3)] tabular-nums">
               <span>
@@ -174,112 +174,113 @@ export function ProviderSettingsModal({
               <span>{provider.voices.length} voices</span>
             </div>
 
-            {providerParams.length > 0 ? (
-              <div className="space-y-4 border-t border-[var(--c-border)] pt-4">
-                {providerParams.map((param) => {
-                  const pKey = String(param.id || param.name || "");
-                  if (!pKey) return null;
-                  const pLabel = String(param.name || param.id);
-                  const pHelp = param.description || "";
-                  const pType = String(param.type || typeof param.default || "string").toLowerCase();
-                  const isBool = pType === "boolean" || pType === "bool";
-                  const isNumeric = pType === "int" || pType === "float";
-                  const val = extraParams[pKey] ?? param.default ?? "";
-                  const hasRange = isNumeric && param.min !== null && param.min !== undefined && param.max !== null && param.max !== undefined;
-                  const options =
-                    Array.isArray(param.options) && param.options.length > 0
-                      ? param.options
-                      : null;
+            <div className="space-y-4 border-t border-[var(--c-border)] pt-4">
+              {providerParams.map((param) => {
+                const pKey = String(param.id || param.name || "");
+                if (!pKey) return null;
+                const pLabel = String(param.name || param.id);
+                const pHelp = param.description || "";
+                const pType = String(param.type || typeof param.default || "string").toLowerCase();
+                const isBool = pType === "boolean" || pType === "bool";
+                const isNumeric = pType === "int" || pType === "float";
+                const val = extraParams[pKey] ?? param.default ?? "";
+                const hasRange = isNumeric && param.min !== null && param.min !== undefined && param.max !== null && param.max !== undefined;
+                const options =
+                  Array.isArray(param.options) && param.options.length > 0
+                    ? param.options
+                    : null;
 
-                  return (
-                    <div key={pKey} className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[13px] font-medium text-[var(--c-ink)]">{pLabel}</span>
-                        {isBool && (
-                          <Switch
-                            checked={Boolean(val)}
-                            onChange={(checked) =>
-                              setExtraParams((prev) => ({ ...prev, [pKey]: checked }))
-                            }
-                            label={pLabel}
-                          />
-                        )}
-                        {hasRange && (
-                          <span className="font-mono text-xs tabular-nums text-[var(--c-ink-2)]">
-                            {pType === "int" ? Math.round(Number(val)) : Number(val).toFixed(2)}
-                          </span>
-                        )}
-                      </div>
-                      {pHelp && <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">{pHelp}</p>}
-
-                      {!isBool && options && (
-                        <Dropdown
-                          value={String(val)}
-                          onValueChange={(nextVal) =>
-                            setExtraParams((prev) => ({ ...prev, [pKey]: nextVal }))
+                return (
+                  <div key={pKey} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[13px] font-medium text-[var(--c-ink)]">{pLabel}</span>
+                      {isBool && (
+                        <Switch
+                          checked={Boolean(val)}
+                          onChange={(checked) =>
+                            setExtraParams((prev) => ({ ...prev, [pKey]: checked }))
                           }
-                          ariaLabel={pLabel}
-                          options={options.map((opt) => ({
-                            value: String(opt.value),
-                            label: String(opt.label || opt.value),
-                          }))}
-                        />
-                      )}
-
-                      {!isBool && !options && hasRange && (
-                        <Slider
-                          min={Number(param.min)}
-                          max={Number(param.max)}
-                          step={param.step ?? (pType === "int" ? 1 : 0.05)}
-                          value={Number(val)}
                           label={pLabel}
-                          onChange={(e) => {
-                            const num = Number(e.target.value);
-                            setExtraParams((prev) => ({
-                              ...prev,
-                              [pKey]: pType === "int" ? Math.round(num) : num,
-                            }));
-                          }}
                         />
                       )}
-
-                      {!isBool && !options && !hasRange && (
-                        <Input
-                          type={isNumeric ? "number" : "text"}
-                          min={param.min ?? undefined}
-                          max={param.max ?? undefined}
-                          step={param.step ?? (pType === "float" ? "0.05" : undefined)}
-                          value={String(val)}
-                          aria-label={pLabel}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            const parsed =
-                              pType === "int"
-                                ? parseInt(raw || "0", 10)
-                                : pType === "float"
-                                  ? Number(raw || 0)
-                                  : raw;
-                            setExtraParams((prev) => ({ ...prev, [pKey]: parsed }));
-                          }}
-                        />
+                      {hasRange && (
+                        <span className="font-mono text-xs tabular-nums text-[var(--c-ink-2)]">
+                          {pType === "int" ? Math.round(Number(val)) : Number(val).toFixed(2)}
+                        </span>
                       )}
                     </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-xs text-[var(--c-ink-3)] border-t border-[var(--c-border)] pt-3">
-                This engine uses the global Speech Speed, Language, and Hardware Acceleration settings.
-              </p>
-            )}
-            {hasPerVoiceDirections && (
-              <p className="border-t border-[var(--c-border)] pt-3 text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-                Voice direction is set per voice. Edit a cloned or designed
-                voice in its studio, or use the voice row menu in Voices to set
-                a preset voice's direction.
-              </p>
-            )}
+                    {pHelp && <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">{pHelp}</p>}
+
+                    {!isBool && options && (
+                      <Dropdown
+                        value={String(val)}
+                        onValueChange={(nextVal) =>
+                          setExtraParams((prev) => ({ ...prev, [pKey]: nextVal }))
+                        }
+                        ariaLabel={pLabel}
+                        options={options.map((opt) => ({
+                          value: String(opt.value),
+                          label: String(opt.label || opt.value),
+                        }))}
+                      />
+                    )}
+
+                    {!isBool && !options && hasRange && (
+                      <Slider
+                        min={Number(param.min)}
+                        max={Number(param.max)}
+                        step={param.step ?? (pType === "int" ? 1 : 0.05)}
+                        value={Number(val)}
+                        label={pLabel}
+                        onChange={(e) => {
+                          const num = Number(e.target.value);
+                          setExtraParams((prev) => ({
+                            ...prev,
+                            [pKey]: pType === "int" ? Math.round(num) : num,
+                          }));
+                        }}
+                      />
+                    )}
+
+                    {!isBool && !options && !hasRange && (
+                      <Input
+                        type={isNumeric ? "number" : "text"}
+                        min={param.min ?? undefined}
+                        max={param.max ?? undefined}
+                        step={param.step ?? (pType === "float" ? "0.05" : undefined)}
+                        value={String(val)}
+                        aria-label={pLabel}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const parsed =
+                            pType === "int"
+                              ? parseInt(raw || "0", 10)
+                              : pType === "float"
+                                ? Number(raw || 0)
+                                : raw;
+                          setExtraParams((prev) => ({ ...prev, [pKey]: parsed }));
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
+        )}
+
+        {!isBuiltIn && providerParams.length === 0 && (
+          <p className="text-xs leading-relaxed text-[var(--c-ink-3)]">
+            This engine uses the global Speech Speed, Language, and Hardware Acceleration settings.
+          </p>
+        )}
+
+        {!isBuiltIn && hasPerVoiceDirections && (
+          <p className="border-t border-[var(--c-border)] pt-3 text-[11px] leading-relaxed text-[var(--c-ink-3)]">
+            Voice direction is set per voice. Edit a cloned or designed
+            voice in its studio, or use the voice row menu in Voices to set
+            a preset voice's direction.
+          </p>
         )}
       </div>
     </Modal>

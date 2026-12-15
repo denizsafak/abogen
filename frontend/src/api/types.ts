@@ -788,6 +788,14 @@ export interface SpacyModelCatalogEntry {
   license_name: string;
 }
 
+/** One row in the storage popover breakdown. */
+export interface ModelStorageBreakdownItem {
+  key: "models" | "runtimes" | "related" | string;
+  label: string;
+  bytes: number;
+  size_label: string;
+}
+
 /**
  * The single folder that holds model weights and engine runtimes.
  */
@@ -798,8 +806,18 @@ export interface ModelStorageFolder {
   writable: boolean;
   free_bytes: number;
   free_label: string;
+  /** Total disk used by models, runtimes and related caches in this folder. */
   used_bytes: number;
   used_label: string;
+  models_bytes?: number;
+  models_label?: string;
+  runtimes_bytes?: number;
+  runtimes_label?: string;
+  related_bytes?: number;
+  related_label?: string;
+  total_used_bytes?: number;
+  total_used_label?: string;
+  breakdown?: ModelStorageBreakdownItem[];
   /** Installed models stored in this folder. */
   model_count: number;
   warning?: string;
@@ -819,6 +837,18 @@ export interface ModelStorageResponse {
   runtimes_dir: string;
   disk_free_bytes?: number;
   disk_free_label?: string;
+  /** Total disk used by models, runtimes and related storage everywhere. */
+  used_bytes?: number;
+  used_label?: string;
+  models_bytes?: number;
+  models_label?: string;
+  runtimes_bytes?: number;
+  runtimes_label?: string;
+  related_bytes?: number;
+  related_label?: string;
+  total_used_bytes?: number;
+  total_used_label?: string;
+  breakdown?: ModelStorageBreakdownItem[];
 }
 
 /** Response of PUT /api/models/storage/active. */

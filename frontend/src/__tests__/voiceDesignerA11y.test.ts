@@ -356,6 +356,11 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
     source.includes("md:h-full md:min-h-0 md:border-b-0 md:border-r"),
     "the left column border spans its full height",
   );
+  assert.equal(
+    source.includes("overflow-y-auto p-5"),
+    false,
+    "the designer body no longer pads the centered divider",
+  );
   assert.ok(source.includes('variant="accent"'), "the primary CTA uses the accent button");
   assert.ok(source.includes('"Save"'), "the footer offers Save");
   assert.equal(source.includes("Save & use"), false, "Save & use is consolidated into Save");

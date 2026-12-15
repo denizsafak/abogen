@@ -315,10 +315,15 @@ static manifest guess:
   caps `gpu_used_by_abogen_bytes` at the live GPU usage delta, so the sidebar
   and Models popover can never display more memory used than the card holds.
 
-At most one heavy variant stays loaded by default (`max_loaded_models`,
-configurable). The Models page shows expected VRAM/RAM before install and while
-a variant is loaded. The residency manager described below owns that policy; it
-is the only component that loads, reuses or evicts a heavy model.
+Only the model needed by the current job stays warm by default: before loading
+a different model, the residency manager unloads every idle model (on any
+device) while leaving active leases untouched. `max_loaded_models` above one
+opts back into keeping several warm variants. CPU and GPU arbitration stays
+independent for waiting and busy errors, and a zero-memory CPU-only loader does
+not disturb an idle GPU model. The Models page shows expected VRAM/RAM before
+install and while a variant is loaded. The residency manager described below
+owns that policy; it is the only component that loads, reuses or evicts a heavy
+model.
 
 ## Runtime audit: variant resolution, residency and shutdown
 

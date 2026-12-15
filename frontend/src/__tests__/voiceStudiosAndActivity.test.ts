@@ -328,6 +328,11 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
     "the storage popover is labelled for assistive tech",
   );
   assert.ok(source.includes("ModelFoldersControl"), "the storage popover renders the shared ModelFoldersControl");
+  assert.ok(source.includes("storageUsedLabel"), "the storage popover shows total space used");
+  assert.ok(source.includes("storageBreakdown"), "the storage popover shows the model/runtime/cache breakdown");
+  assert.ok(source.includes("Models"), "the storage breakdown names Models");
+  assert.ok(source.includes("Runtimes"), "the storage breakdown names Runtimes");
+  assert.ok(source.includes("Caches and temp files"), "the storage breakdown names related caches");
   assert.ok(source.includes("GPU memory"), "GPU memory is reported");
   assert.ok(source.includes("gpu_used_by_abogen_bytes"), "used GPU memory is shown");
   assert.ok(source.includes("gpu_holders"), "active GPU holders are displayed");

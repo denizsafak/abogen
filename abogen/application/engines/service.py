@@ -48,6 +48,9 @@ from abogen.domain.engine_manifest import (
 )
 from abogen.domain.model_paths import (
     format_size_bytes,
+    iter_hf_hub_cache_dirs,
+    iter_supertonic_cache_dirs,
+    storage_usage_by_category,
     sync_hf_env_for_active_folder,
     validate_model_folder,
 )
@@ -656,17 +659,12 @@ class EngineService:
         info = validate_model_folder(folder, create=False)
         return int(info.get("free_bytes") or 0)
 
-    def _folder_usage(self, folder: str) -> Tuple[int, int]:
-        """Return ``(used_bytes, model_count)`` for installs inside ``folder``."""
-        used = 0
+    def _model_count_in_folder(self, base: Path) -> int:
         count = 0
-        if not folder:
-            return used, count
-        base = Path(folder).expanduser()
         try:
             records = self.store.list_records()
         except Exception:
-            return used, count
+            return count
         for record in records:
             raw = str(record.installed_path or "").strip()
             if not raw or not _path_within(Path(raw), base):
@@ -675,16 +673,145 @@ class EngineService:
                 state = self.store.state_for_record(record)
             except Exception:
                 continue
-            if not state.installed:
+            if state.installed:
+                count += 1
+        return count
+
+    def _storage_usage_roots(self, folder: str = "") -> Dict[str, List[Path]]:
+        """Return categorized roots for every model/runtime/related artifact."""
+        folders, active, _configured = self._storage_settings()
+        bases: List[Path] = []
+        if folder:
+            bases.append(Path(folder).expanduser())
+        for raw in (active, *folders):
+            if raw:
+                bases.append(Path(raw).expanduser())
+        bases.append(Path(self.store.models_dir).expanduser())
+        deduped_bases: List[Path] = []
+        seen_bases: set[str] = set()
+        for base in bases:
+            try:
+                key = str(base.resolve())
+            except OSError:
+                key = str(base)
+            if key in seen_bases:
                 continue
-            used += max(0, int(state.size_on_disk or 0))
-            count += 1
-        return used, count
+            seen_bases.add(key)
+            deduped_bases.append(base)
+
+        model_roots: List[Path] = []
+        related_roots: List[Path] = []
+        runtime_roots: List[Path] = list(self.runtime.runtimes_dirs())
+        for base in deduped_bases:
+            model_roots.extend(
+                [
+                    base / "weights",
+                    base / "abogen" / "models",
+                    base / "huggingface",
+                ]
+            )
+            related_roots.extend([base / "cache", base / "tmp"])
+        try:
+            for record in self.store.list_records():
+                raw = str(record.installed_path or "").strip()
+                if raw:
+                    model_roots.append(Path(raw))
+                for extra in record.extra_repos:
+                    extra_path = str(extra.get("path") or "").strip()
+                    if extra_path:
+                        model_roots.append(Path(extra_path))
+        except Exception:
+            pass
+        try:
+            model_roots.extend(iter_hf_hub_cache_dirs())
+        except Exception:
+            pass
+        try:
+            model_roots.extend(iter_supertonic_cache_dirs())
+        except Exception:
+            pass
+
+        categories: Dict[str, List[Path]] = {
+            "models": model_roots,
+            "runtimes": runtime_roots,
+            "related": related_roots,
+        }
+        if not folder:
+            return categories
+        base = Path(folder).expanduser()
+        filtered: Dict[str, List[Path]] = {}
+        for category, roots in categories.items():
+            kept: List[Path] = []
+            for root in roots:
+                try:
+                    if _path_within(root, base):
+                        kept.append(root)
+                except Exception:
+                    continue
+            filtered[category] = kept
+        return filtered
+
+    def _storage_usage(self, folder: str = "") -> Dict[str, int]:
+        totals = storage_usage_by_category(self._storage_usage_roots(folder))
+        models = max(0, int(totals.get("models", 0)))
+        runtimes = max(0, int(totals.get("runtimes", 0)))
+        related = max(0, int(totals.get("related", 0)))
+        return {
+            "models": models,
+            "runtimes": runtimes,
+            "related": related,
+            "total": models + runtimes + related,
+        }
+
+    @staticmethod
+    def _usage_payload(usage: Dict[str, int]) -> Dict[str, Any]:
+        total = max(0, int(usage.get("total", 0)))
+        models = max(0, int(usage.get("models", 0)))
+        runtimes = max(0, int(usage.get("runtimes", 0)))
+        related = max(0, int(usage.get("related", 0)))
+        breakdown = [
+            {
+                "key": "models",
+                "label": "Models",
+                "bytes": models,
+                "size_label": format_size_bytes(models),
+            },
+            {
+                "key": "runtimes",
+                "label": "Runtimes",
+                "bytes": runtimes,
+                "size_label": format_size_bytes(runtimes),
+            },
+            {
+                "key": "related",
+                "label": "Caches and temp files",
+                "bytes": related,
+                "size_label": format_size_bytes(related),
+            },
+        ]
+        return {
+            "used_bytes": total,
+            "used_label": format_size_bytes(total),
+            "models_bytes": models,
+            "models_label": format_size_bytes(models),
+            "runtimes_bytes": runtimes,
+            "runtimes_label": format_size_bytes(runtimes),
+            "related_bytes": related,
+            "related_label": format_size_bytes(related),
+            "total_used_bytes": total,
+            "total_used_label": format_size_bytes(total),
+            "breakdown": breakdown,
+        }
 
     def _folder_payload(self, folder: str) -> Dict[str, Any]:
         info = validate_model_folder(folder, create=False)
-        used_bytes, model_count = self._folder_usage(folder)
-        return {
+        usage = self._storage_usage(folder)
+        model_count = (
+            self._model_count_in_folder(Path(folder).expanduser())
+            if folder
+            else 0
+        )
+        payload = {
             "path": info["path"] or folder,
             "configured_path": folder,
             "available": bool(info.get("ok")),
@@ -692,16 +819,16 @@ class EngineService:
             "writable": bool(info["writable"]),
             "free_bytes": int(info["free_bytes"]),
             "free_label": format_size_bytes(int(info["free_bytes"])),
-            "used_bytes": used_bytes,
-            "used_label": format_size_bytes(used_bytes),
             "model_count": model_count,
             "warning": info["warning"],
             "error": info["error"],
             "active": True,
         }
+        payload.update(self._usage_payload(usage))
+        return payload
 
     def list_storage_folders(self) -> Dict[str, Any]:
-        """Return the single active storage folder without changing anything."""
+        """Return the single active storage folder and total storage usage."""
         folders, active, configured = self._storage_settings()
         folder = active or (folders[0] if folders else "")
         items = [self._folder_payload(folder)] if folder else []
@@ -711,7 +838,8 @@ class EngineService:
             else self._disk_free_bytes(str(self.store.models_dir))
         )
         locked, installed_count = self.has_installed_models()
-        return {
+        usage = self._storage_usage()
+        payload = {
             "folder": items[0] if items else None,
             "folders": items,
             "active_model_folder": folder,
@@ -724,6 +852,8 @@ class EngineService:
             "disk_free_bytes": disk_free,
             "disk_free_label": format_size_bytes(disk_free),
         }
+        payload.update(self._usage_payload(usage))
+        return payload
 
     def set_active_storage_folder(self, path: str) -> Dict[str, Any]:
         """Choose the single folder for model and runtime installs."""

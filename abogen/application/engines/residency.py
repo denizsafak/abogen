@@ -1,11 +1,13 @@
-"""Model residency management: one warm engine per weights + device.
+"""Model residency management: one warm engine by default.
 
 The residency manager is the single owner of loaded voice engines. Jobs,
 the Listen-Only reader, previews and warm-ups all ask it for a lease instead
 of creating and disposing an engine each time. It measures free memory before
-loading, evicts idle models in least-recently-used order (never a model that
-still has an active lease), and reuses a loaded model across requests so a
-second preview never pays the load cost again.
+loading, releases unrelated idle models before a new load (and evicts idle
+models in least-recently-used order under memory pressure), never touches a
+model with an active lease, and reuses a loaded model across requests so a
+second preview never pays the load cost again. An explicit
+``max_loaded_models`` above one opts back into keeping several warm models.
 
 The module is deliberately engine agnostic. The default engine factory builds
 a :class:`~abogen.tts_plugin.worker_client.WorkerEngine`, but tests (and any
@@ -641,8 +643,9 @@ class ModelResidencyManager:
                 value = 0
             if value > 0:
                 return value
-        # Heavy GPU models default to one at a time; light models may share
-        # the device while memory fits.
+        # Heavy GPU models keep an explicit one-model admission limit; other
+        # loads still release unrelated idle models in
+        # _evict_idle_before_load_locked unless max_loaded_models opts in.
         if _is_gpu_device(device) and estimated_bytes >= 1024**3:
             return 1
         return None
@@ -835,6 +838,43 @@ class ModelResidencyManager:
                 self._dispose_entry_locked(entry)
                 return True
         return False
+
+    def _model_limit_blocked_locked(self, device: str, needed: int) -> bool:
+        max_loaded = self._max_loaded_models(device, needed)
+        return (
+            max_loaded is not None
+            and len(self._device_entries_locked(device)) >= max_loaded
+        )
+
+    def _evict_idle_before_load_locked(
+        self,
+        *,
+        device: str,
+        needed: int,
+        keep_key: Optional[Tuple[str, str, str]],
+    ) -> int:
+        """Unload idle models that are not the one being loaded.
+
+        Residency is single-model by default: a new job or preview first
+        releases every model that is only warm (no active lease), even when
+        the new model would still fit beside it. Idle workers can hold
+        gigabytes of VRAM or RAM that the next model needs, and keeping a
+        second idle model offers no reuse benefit for sequential work. Active
+        leases are never touched. An explicit ``max_loaded_models`` above one
+        opts back into sharing several warm models, and a zero-memory
+        CPU-only loader leaves idle models alone.
+        """
+        if needed <= 0:
+            return 0
+        max_loaded = self._max_loaded_models(device, needed)
+        if max_loaded is not None and max_loaded > 1:
+            return 0
+        keep = keep_key or ("", "", "")
+        removed = self._evict_all_idle_except_locked(keep)
+        if removed:
+            self._condition.notify_all()
+        return removed
+
     def _device_entries_locked(self, device: str) -> List[LoadedModelEntry]:
         family = _device_family(device)
         return [
@@ -1122,20 +1162,29 @@ class ModelResidencyManager:
         timeout: float,
         cancel_event: Any = None,
         variant_name: str = "",
+        keep_key: Optional[Tuple[str, str, str]] = None,
     ) -> bool:
         """Try to make space; returns False when warm-up should skip.
 
         CPU and GPU devices have separate arbitration. A CPU load never waits on
         a GPU lease and never raises :class:`GpuBusyError`: it either fits after
-        evicting idle CPU models or reports a plain RAM shortage. A GPU load
-        only reports busy when something really holds the device; otherwise a
+        evicting idle models or reports a plain RAM shortage. A GPU load only
+        reports busy when something really holds the device; otherwise a
         shortfall is a plain out-of-memory error.
+
+        Before either device is checked, unrelated idle models are released so
+        only the model needed by this job stays warm.
         """
         rank = PRIORITY_RANKS.get(priority, PRIORITY_RANKS["preview"])
         # These are wall-clock waits, so they must use time.monotonic() rather
         # than self._clock(): the configured clock may be a deterministic test
         # clock that only moves when it is advanced explicitly.
         deadline = time.monotonic() + max(0.0, float(timeout))
+        self._evict_idle_before_load_locked(
+            device=device,
+            needed=needed,
+            keep_key=keep_key,
+        )
         if not _is_gpu_device(device):
             return self._make_room_cpu_locked(
                 engine_id=engine_id,
@@ -1151,12 +1200,11 @@ class ModelResidencyManager:
                 return False
             # Dead workers and stuck loads must not block a new model.
             self._prune_stale_entries_locked()
-            # A model limit applies even when memory would fit: heavy models
-            # are kept to one at a time by default so the GPU does not get
+            # A model limit applies even when memory would fit: heavy GPU
+            # models stay limited to one at a time so the card does not get
             # fragmented by several partially free weight sets.
             limit_blocked = False
-            max_loaded = self._max_loaded_models(device, needed)
-            if max_loaded is not None and len(self._device_entries_locked(device)) >= max_loaded:
+            if self._model_limit_blocked_locked(device, needed):
                 if self._evict_idle_locked(device):
                     continue
                 limit_blocked = True
@@ -1192,11 +1240,7 @@ class ModelResidencyManager:
                         break
                     self._condition.wait(timeout=max(0.01, busy_deadline - now))
                     self._prune_stale_entries_locked()
-                    max_loaded = self._max_loaded_models(device, needed)
-                    limit_blocked = (
-                        max_loaded is not None
-                        and len(self._device_entries_locked(device)) >= max_loaded
-                    )
+                    limit_blocked = self._model_limit_blocked_locked(device, needed)
                     if limit_blocked:
                         if self._evict_idle_locked(device):
                             busy = self._busy_entries_locked(device)
@@ -1316,8 +1360,7 @@ class ModelResidencyManager:
                 return False
             self._prune_stale_entries_locked()
             limit_blocked = False
-            max_loaded = self._max_loaded_models(device, needed)
-            if max_loaded is not None and len(self._device_entries_locked(device)) >= max_loaded:
+            if self._model_limit_blocked_locked(device, needed):
                 if self._evict_idle_locked(device):
                     continue
                 limit_blocked = True
@@ -1745,6 +1788,7 @@ class ModelResidencyManager:
                         priority=priority,
                         timeout=timeout,
                         cancel_event=cancel_event,
+                        keep_key=key,
                     )
                     if not ready:
                         # Warm-up on a tight device: never wait, never raise.

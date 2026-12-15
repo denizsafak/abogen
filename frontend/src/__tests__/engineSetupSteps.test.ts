@@ -293,7 +293,7 @@ test("failed setup: broken runtime alone -> Retry setup", () => {
   assert.equal(plan.primaryAction, "retry");
 });
 
-test("done setup: ready and inactive -> Use this model, all steps done", () => {
+test("done setup: a ready variant is installed without a forced Use action", () => {
   const plan = computeSetupPlan({
     engine: engine({
       runtime: RUNTIME_READY,
@@ -311,15 +311,15 @@ test("done setup: ready and inactive -> Use this model, all steps done", () => {
   });
 
   for (const step of plan.steps) assert.equal(step.status, "done");
-  assert.equal(plan.primaryAction, "use");
-  assert.equal(plan.primaryLabel, "Use this model");
-  assert.equal(plan.primaryDisabled, false);
+  assert.equal(plan.primaryAction, "none");
+  assert.equal(plan.primaryLabel, "Installed");
+  assert.equal(plan.primaryDisabled, true);
   assert.equal(plan.downloadBytes, 0);
   assert.equal(plan.diskNeededBytes, 0);
   assert.equal(plan.estimatedTimeLabel, "< 1 min");
 });
 
-test("done setup: ready and active -> Ready and in use, disabled", () => {
+test("done setup: legacy active flag does not gate a ready variant", () => {
   const plan = computeSetupPlan({
     engine: engine({
       runtime: RUNTIME_READY,
@@ -338,7 +338,7 @@ test("done setup: ready and active -> Ready and in use, disabled", () => {
   });
 
   assert.equal(plan.primaryAction, "none");
-  assert.equal(plan.primaryLabel, "Ready and in use");
+  assert.equal(plan.primaryLabel, "Installed");
   assert.equal(plan.primaryDisabled, true);
   assert.ok(plan.steps.every((step) => step.status === "done"));
 });
@@ -580,9 +580,19 @@ test("engine dialog lists variants directly and closes right after Install", () 
   );
   assert.equal(dialog.includes("Not installed"), false, "no redundant Not installed badge");
   assert.equal(dialog.includes("Installs with first model"), false, "no Installs with first model row");
-  for (const label of ["Installed", "Installing", "Broken", "Active"]) {
+  for (const label of ["Installed", "Installing", "Broken"]) {
     assert.ok(dialog.includes(label), `${label} status label exists`);
   }
+  assert.equal(dialog.includes("onUse"), false, "installed variants never require a Use action");
+  assert.equal(dialog.includes("In use"), false, "rows do not gate features on an active variant");
+  assert.ok(
+    dialog.includes("sharedCapabilities"),
+    "capability preferences remain only for capabilities shared by several ready variants",
+  );
+  assert.ok(
+    dialog.includes("Installed models unlock their features automatically"),
+    "the dialog explains that installing variants unlocks features",
+  );
 });
 
 test("Models page rows show inline install progress and a cancel action", () => {

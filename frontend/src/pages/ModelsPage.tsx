@@ -79,7 +79,7 @@ import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
-type ModelsTab = "local" | "cloud" | "spacy";
+type ModelsTab = "local" | "cloud";
 type InstallFilter = "all" | "installed" | "available";
 
 const INSTALL_FILTERS: { value: InstallFilter; label: string }[] = [
@@ -518,17 +518,6 @@ export function ModelsPage({
     }
   };
 
-  const handleSelectEngineVariant = async (engineId: string, modelId: string) => {
-    try {
-      await api.setActiveEngineModel(engineId, modelId);
-      await refreshModels();
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      success("Active weights updated.");
-    } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to switch active weights");
-    }
-  };
-
   const handleSetCapabilityPreference = async (
     engine: EngineCatalogEntry,
     capability: string,
@@ -761,19 +750,13 @@ export function ModelsPage({
     }
     return readyEngines.size;
   }, [catalogData?.models]);
-  const spacyInstalledCount = (catalogData?.spacy_models ?? []).filter((s) => s.installed).length;
+  const spacyModels = catalogData?.spacy_models ?? [];
+  const spacyInstalledCount = spacyModels.filter((s) => s.installed).length;
+  const spacyTotalCount = spacyModels.length;
 
   const memory = memoryData ?? catalogData?.memory ?? null;
   const loadedModels = memory?.loaded_models ?? [];
   const gpuHolders = memory?.gpu_holders ?? [];
-
-  const installedEngines = useMemo(
-    () =>
-      (catalogData?.engines ?? [])
-        .filter((engine) => engine.installed_size_bytes > 0)
-        .sort((a, b) => b.installed_size_bytes - a.installed_size_bytes),
-    [catalogData?.engines],
-  );
 
   const hfConfigured = Boolean(catalogData?.hf_token?.configured);
   const hfStatusLabel = hfConfigured
@@ -786,6 +769,63 @@ export function ModelsPage({
     storageData?.disk_free_label ||
     catalogData?.disk_free_label ||
     "";
+
+  // Total disk used by models, runtimes and related caches. The backend
+  // de-duplicates overlapping cache paths and symlinked snapshots.
+  const storageUsedBytes =
+    storageData?.total_used_bytes ??
+    storageData?.used_bytes ??
+    storageData?.folder?.total_used_bytes ??
+    storageData?.folder?.used_bytes ??
+    0;
+  const storageUsedLabel =
+    storageData?.total_used_label ||
+    storageData?.used_label ||
+    storageData?.folder?.total_used_label ||
+    storageData?.folder?.used_label ||
+    formatBytes(storageUsedBytes);
+  const storageBreakdown = storageData?.breakdown ??
+    storageData?.folder?.breakdown ?? [
+      {
+        key: "models",
+        label: "Models",
+        bytes: storageData?.models_bytes ?? storageData?.folder?.models_bytes ?? 0,
+        size_label:
+          storageData?.models_label ||
+          storageData?.folder?.models_label ||
+          formatBytes(storageData?.models_bytes ?? storageData?.folder?.models_bytes ?? 0),
+      },
+      {
+        key: "runtimes",
+        label: "Runtimes",
+        bytes:
+          storageData?.runtimes_bytes ??
+          storageData?.folder?.runtimes_bytes ??
+          0,
+        size_label:
+          storageData?.runtimes_label ||
+          storageData?.folder?.runtimes_label ||
+          formatBytes(
+            storageData?.runtimes_bytes ??
+              storageData?.folder?.runtimes_bytes ??
+              0,
+          ),
+      },
+      {
+        key: "related",
+        label: "Caches and temp files",
+        bytes:
+          storageData?.related_bytes ?? storageData?.folder?.related_bytes ?? 0,
+        size_label:
+          storageData?.related_label ||
+          storageData?.folder?.related_label ||
+          formatBytes(
+            storageData?.related_bytes ??
+              storageData?.folder?.related_bytes ??
+              0,
+          ),
+      },
+    ];
 
   const hardware = catalogData?.hardware;
   const hardwareLabel = useMemo(
@@ -829,37 +869,49 @@ export function ModelsPage({
                 </button>
               )}
             >
-              {catalogData ? (
+              {catalogData || storageData ? (
                 <>
-                  <div className="space-y-1.5">
-                    <div className={kickerClass}>Model storage</div>
-                    <ModelFoldersControl mode="compact" />
-                  </div>
-
-                  {installedEngines.length > 0 && (
-                    <div className="space-y-1 border-t border-[var(--c-border)] pt-2.5">
-                      <div className={kickerClass}>Used by engine</div>
-                      {installedEngines.map((engine) => (
-                        <div
-                          key={engine.id}
-                          className="flex items-center justify-between gap-3 text-[11.5px]"
-                        >
-                          <span className="min-w-0 truncate text-[var(--c-ink-2)]">
-                            {engine.name}
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className={kickerClass}>Storage</div>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-lg font-semibold tabular-nums text-[var(--c-ink)]">
+                            {storageUsedLabel}
                           </span>
-                          <span className="shrink-0 tabular-nums text-[var(--c-ink-3)]">
-                            {formatBytes(engine.installed_size_bytes)}
+                          <span className="text-[11px] text-[var(--c-ink-3)]">
+                            used
                           </span>
                         </div>
-                      ))}
+                      </div>
+                      {diskFreeLabel && (
+                        <span className="shrink-0 whitespace-nowrap pt-4 text-[11px] tabular-nums text-[var(--c-ink-3)]">
+                          {diskFreeLabel} free
+                        </span>
+                      )}
                     </div>
-                  )}
+                    {storageBreakdown.some((item) => item.bytes > 0) && (
+                      <div className="space-y-1">
+                        {storageBreakdown.map((item) => (
+                          <div
+                            key={item.key}
+                            className="flex items-center justify-between gap-3 text-[11px]"
+                          >
+                            <span className="text-[var(--c-ink-2)]">
+                              {item.label}
+                            </span>
+                            <span className="shrink-0 tabular-nums text-[var(--c-ink-3)]">
+                              {item.size_label || formatBytes(item.bytes)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
-                  <div className="flex items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5 text-[11.5px]">
-                    <span className="text-[var(--c-ink-2)]">Models disk</span>
-                    <span className="shrink-0 tabular-nums text-[var(--c-ink-3)]">
-                      {diskFreeLabel} free
-                    </span>
+                  <div className="space-y-1.5 border-t border-[var(--c-border)] pt-2.5">
+                    <div className={kickerClass}>Model folder</div>
+                    <ModelFoldersControl mode="compact" />
                   </div>
 
                   <div className="space-y-2 border-t border-[var(--c-border)] pt-2.5">
@@ -1179,17 +1231,6 @@ export function ModelsPage({
                   </>
                 ),
               },
-              {
-                value: "spacy",
-                label: (
-                  <>
-                    spaCy languages
-                    <span className="font-normal tabular-nums text-[var(--c-ink-3)]">
-                      {spacyInstalledCount}/{catalogData?.spacy_models?.length ?? 0}
-                    </span>
-                  </>
-                ),
-              },
             ]}
           />
 
@@ -1373,7 +1414,10 @@ export function ModelsPage({
             </div>
           )}
 
-          <ListSection>
+          <ListSection
+            title={`Local models (${localInstalledCount}/${totalEngineCount})`}
+            description="Privacy notice: Local models run on this computer and never send your book's text to a cloud service. Weights download once from their official repositories and stay on this device."
+          >
             {catalogLoading && (
               <SkeletonRows
                 rows={5}
@@ -1395,12 +1439,10 @@ export function ModelsPage({
             const isManaged =
               rowBusy || engine.ready_count > 0 || engine.installed_count > 0;
             const setupLabel = isManaged ? "Manage" : "Set up";
-            const hasParameters =
-              engine.id !== "kokoro" &&
-              provider !== undefined &&
-              (engine.id === "supertonic" ||
-                (provider.parameters ?? []).filter((p) => p.id !== "speed").length >
-                  0);
+            // Every local engine has a Settings entry point. Engines without
+            // engine-specific parameters explain the shared global settings
+            // instead of hiding the button.
+            const hasParameters = provider !== undefined;
 
             return (
               <ListSectionRow key={engine.id}>
@@ -1542,6 +1584,115 @@ export function ModelsPage({
                         </Button>
                       )}
                     </div>
+                  ) : undefined
+                }
+              />
+            )}
+          </ListSection>
+
+          <ListSection
+            title={`spaCy languages (${spacyInstalledCount}/${spacyTotalCount})`}
+            description="Built into Abogen to find natural sentence boundaries for subtitles and non-English speech. Language models run locally on this device; download only the languages you read."
+          >
+            {catalogLoading && (
+              <SkeletonRows
+                rows={4}
+                label="Loading spaCy languages..."
+                className="px-4 py-2 sm:px-5"
+              />
+            )}
+            {!catalogLoading && !catalogError && filteredSpacy.map((entry) => {
+              const taskId = `spacy:${entry.id}`;
+              const isRowActive = activeModelId === taskId || busyId === taskId;
+              return (
+                <ListSectionRow key={entry.id}>
+                  <Languages className="mt-0.5 h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="text-sm font-medium text-[var(--c-ink)]">
+                        {entry.label}
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[var(--c-ink-3)]">
+                        {entry.id}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 text-[11px] text-[var(--c-ink-3)]">
+                      <span className="tabular-nums">{entry.size_label}</span>
+                      <span>{entry.license_name}</span>
+                      <span className="inline-flex items-center gap-1">
+                        {entry.installed ? (
+                          <>
+                            <CheckCircle2 className="h-3 w-3 text-[var(--c-success)]" />
+                            Installed
+                          </>
+                        ) : (
+                          <>
+                            <CircleDashed className="h-3 w-3" />
+                            Not downloaded
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isRowActive ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={noticeBusy}
+                        onClick={() => void handleCancelModelDownload()}
+                      >
+                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                        Cancel
+                      </Button>
+                    ) : entry.installed ? (
+                      <IconButton
+                        title={`Remove ${entry.label}`}
+                        aria-label={`Remove ${entry.label}`}
+                        className="hover:text-[var(--c-danger)]"
+                        disabled={anyTaskRunning}
+                        onClick={() => void handleDeleteSpacy(entry)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </IconButton>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={anyTaskRunning}
+                        onClick={() => void handleInstallSpacy(entry)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download
+                      </Button>
+                    )}
+                  </div>
+                </ListSectionRow>
+              );
+            })}
+            {!catalogLoading && filteredSpacy.length === 0 && !catalogError && (
+              <EmptyState
+                icon={<Languages className="h-5 w-5" aria-hidden="true" />}
+                title={
+                  q
+                    ? "No spaCy languages match your search"
+                    : "No spaCy languages available"
+                }
+                description={
+                  q
+                    ? "Try a different search or clear it to see every spaCy language."
+                    : "No spaCy language models are listed in the catalog yet."
+                }
+                action={
+                  q ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setSearch("")}
+                    >
+                      Clear search
+                    </Button>
                   ) : undefined
                 }
               />
@@ -1690,123 +1841,6 @@ export function ModelsPage({
         </ListSection>
       )}
 
-      {/* Tab 3: spaCy Sentence Segmentation Engine + Manual Language Models */}
-      {tab === "spacy" && (
-        <div className="space-y-4">
-          <Alert tone="info" title="spaCy Text Segmentation (Runtime Built-in)">
-            The spaCy engine is included with Abogen to detect natural sentence
-            boundaries for subtitles and non-English speech. Download only the
-            language models you read.
-          </Alert>
-
-          <ListSection>
-            {catalogLoading && (
-              <SkeletonRows
-                rows={4}
-                label="Loading spaCy languages..."
-                className="px-4 py-2 sm:px-5"
-              />
-            )}
-            {!catalogLoading && !catalogError && filteredSpacy.map((entry) => {
-              const taskId = `spacy:${entry.id}`;
-              const isRowActive = activeModelId === taskId || busyId === taskId;
-              return (
-                <ListSectionRow key={entry.id}>
-                  <Languages className="mt-0.5 h-4 w-4 shrink-0 text-[var(--c-ink-3)]" />
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="text-sm font-medium text-[var(--c-ink)]">
-                        {entry.label}
-                      </span>
-                      <span className="font-mono text-[10.5px] text-[var(--c-ink-3)]">
-                        {entry.id}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-3 text-[11px] text-[var(--c-ink-3)]">
-                      <span className="tabular-nums">{entry.size_label}</span>
-                      <span>{entry.license_name}</span>
-                      <span className="inline-flex items-center gap-1">
-                        {entry.installed ? (
-                          <>
-                            <CheckCircle2 className="h-3 w-3 text-[var(--c-success)]" />
-                            Installed
-                          </>
-                        ) : (
-                          <>
-                            <CircleDashed className="h-3 w-3" />
-                            Not downloaded
-                          </>
-                        )}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    {isRowActive ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={noticeBusy}
-                        onClick={() => void handleCancelModelDownload()}
-                      >
-                        <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                        Cancel
-                      </Button>
-                    ) : entry.installed ? (
-                      <IconButton
-                        title={`Remove ${entry.label}`}
-                        aria-label={`Remove ${entry.label}`}
-                        className="hover:text-[var(--c-danger)]"
-                        disabled={anyTaskRunning}
-                        onClick={() => void handleDeleteSpacy(entry)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </IconButton>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={anyTaskRunning}
-                        onClick={() => void handleInstallSpacy(entry)}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Download
-                      </Button>
-                    )}
-                  </div>
-                </ListSectionRow>
-              );
-            })}
-            {!catalogLoading && filteredSpacy.length === 0 && !catalogError && (
-              <EmptyState
-                icon={<Languages className="h-5 w-5" aria-hidden="true" />}
-                title={
-                  q
-                    ? "No spaCy languages match your search"
-                    : "No spaCy languages available"
-                }
-                description={
-                  q
-                    ? "Try a different search or clear it to see every spaCy language."
-                    : "No spaCy language models are listed in the catalog yet."
-                }
-                action={
-                  q ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => setSearch("")}
-                    >
-                      Clear search
-                    </Button>
-                  ) : undefined
-                }
-              />
-            )}
-          </ListSection>
-        </div>
-      )}
-
       <EngineDialog
         open={engineDialogId !== null}
         engine={dialogEngine}
@@ -1836,12 +1870,6 @@ export function ModelsPage({
             };
           setPendingInstallBatch({ ids: [variant.id] });
           setReviewLicense(info);
-        }}
-        onUse={(variant) => {
-          setEngineDialogId(null);
-          if (dialogEngine) {
-            void handleSelectEngineVariant(dialogEngine.id, variant.id);
-          }
         }}
         onRemove={handleRemoveVariant}
         onCancel={(engine) => void handleCancelEngine(engine)}

@@ -119,9 +119,29 @@ test("one shared SelectionPill powers chapters and the voice mixer", () => {
   assert.ok(mixer.includes("<DragCountPill"), "mixer uses the shared drag count pill");
   assert.ok(mixer.includes('singular="mix"'), "mixer count pill labels mixes");
   const providerModal = readSrc("../components/voices/ProviderSettingsModal.tsx");
-  assert.ok(!providerModal.includes("isKokoro"), "kokoro has no settings pop-up branch");
+  assert.ok(!providerModal.includes("isKokoro"), "kokoro uses the shared zero-parameter settings path");
+  assert.equal(
+    providerModal.includes('if (!provider || provider.id === "kokoro") return null;'),
+    false,
+    "kokoro is no longer excluded from the settings popup",
+  );
+  assert.ok(
+    providerModal.includes(
+      "This engine uses the global Speech Speed, Language, and Hardware Acceleration settings.",
+    ),
+    "zero-parameter engines show the shared global-settings note",
+  );
   const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
-  assert.ok(catalog.includes('group.provider.id !== "kokoro"'), "no settings gear for kokoro");
+  assert.equal(
+    catalog.includes('group.provider.id !== "kokoro"'),
+    false,
+    "kokoro now shows its Settings button in the catalog",
+  );
+  const modelsPage = readSrc("../pages/ModelsPage.tsx");
+  assert.ok(
+    modelsPage.includes("const hasParameters = provider !== undefined;"),
+    "every local engine exposes its Settings button in Models, including Kokoro",
+  );
   assert.ok(!mixer.includes("Move selected mixes up"), "no move arrows in the mixes pill (drag instead)");
   assert.ok(!mixer.includes("handleMixPillGripPointerDown"), "pill grip is internal to the shared pill");
   assert.ok(mixer.includes("persistMixOrder"), "mix order persists to the profiles file");

@@ -12,10 +12,11 @@ import copy
 import json
 import os
 import shutil
+import stat
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from abogen.domain.path_utils import (
     dedupe_paths,
@@ -764,6 +765,77 @@ def format_size_bytes(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
+def storage_usage_by_category(
+    categories: Mapping[str, Iterable[Path]],
+) -> Dict[str, int]:
+    """Measure storage folders once per real file, grouped by category.
+
+    Model weights, runtimes and caches live in overlapping locations (an
+    installed snapshot is inside the Hugging Face cache, a record path can
+    point into the active folder) and may be reached through symlinks or
+    hardlinks. Walking every root while de-duplicating directories and files
+    by device/inode counts each byte exactly once and avoids symlink loops or
+    double counting shared snapshots.
+    """
+    totals: Dict[str, int] = {key: 0 for key in categories}
+    seen_files: set[Tuple[int, int]] = set()
+    visited_dirs: set[Tuple[int, int]] = set()
+
+    def _visit_path(path: Path, category: str, stack: List[Path]) -> None:
+        try:
+            info = path.stat()
+        except OSError:
+            return
+        mode = info.st_mode
+        if stat.S_ISREG(mode):
+            key = (int(info.st_dev), int(info.st_ino))
+            if key not in seen_files:
+                seen_files.add(key)
+                totals[category] += int(info.st_size)
+            return
+        if stat.S_ISDIR(mode):
+            dir_key = (int(info.st_dev), int(info.st_ino))
+            if dir_key not in visited_dirs:
+                stack.append(path)
+
+    for category, roots in categories.items():
+        stack: List[Path] = []
+        for raw in roots:
+            if raw is None or not str(raw).strip():
+                continue
+            _visit_path(Path(raw).expanduser(), category, stack)
+        while stack:
+            directory = stack.pop()
+            try:
+                dir_info = directory.stat()
+            except OSError:
+                continue
+            dir_key = (int(dir_info.st_dev), int(dir_info.st_ino))
+            if dir_key in visited_dirs:
+                continue
+            visited_dirs.add(dir_key)
+            try:
+                with os.scandir(directory) as iterator:
+                    entries = list(iterator)
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    info = entry.stat(follow_symlinks=True)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    child_key = (int(info.st_dev), int(info.st_ino))
+                    if child_key not in visited_dirs:
+                        stack.append(Path(entry.path))
+                elif stat.S_ISREG(info.st_mode):
+                    file_key = (int(info.st_dev), int(info.st_ino))
+                    if file_key not in seen_files:
+                        seen_files.add(file_key)
+                        totals[category] += int(info.st_size)
+    return totals
+
+
 __all__ = [
     "ACTIVE_MODEL_FOLDER_KEY",
     "KOKORO_REPO_ID",
@@ -786,6 +858,7 @@ __all__ = [
     "resolve_runtimes_dir",
     "resolve_supertonic_cache_dir",
     "standard_hf_hub_cache_dirs",
+    "storage_usage_by_category",
     "sync_hf_env_for_active_folder",
     "validate_model_folder",
 ]

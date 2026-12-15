@@ -212,19 +212,6 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const handleSelectEngineVariant = async (engineId: string, modelId: string) => {
-    try {
-      await api.setActiveEngineModel(engineId, modelId);
-      await refreshModels();
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      success("Active weights updated.");
-    } catch (err) {
-      toastError(
-        err instanceof Error ? err.message : "Failed to switch active weights",
-      );
-    }
-  };
-
   const handleSetCapabilityPreference = async (
     engine: EngineCatalogEntry,
     capability: string,
@@ -368,12 +355,6 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
               };
             setPendingInstallBatch({ ids: [variant.id] });
             setReviewLicense(info);
-          }}
-          onUse={(variant) => {
-            if (!dialogEngine) return;
-            const engine = dialogEngine;
-            setTarget(null);
-            void handleSelectEngineVariant(engine.id, variant.id);
           }}
           onRemove={handleRemoveVariant}
           onCancel={(engine) => void handleCancelEngine(engine)}

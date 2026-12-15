@@ -12,6 +12,10 @@ import { invalidateProviders, invalidateVoices } from "../../lib/queryInvalidati
 import { useSettings } from "../../lib/settings";
 import { ApiProviderModal } from "../models/ApiProviderModal";
 import { Modal } from "../ui";
+import {
+  GlobalNarratorSettingsButton,
+  GlobalNarratorSettingsModal,
+} from "./GlobalNarratorSettingsModal";
 import { KokoroVoiceMixerModal } from "./KokoroVoiceMixerModal";
 import { ProviderSettingsModal } from "./ProviderSettingsModal";
 import { EngineLicenseAcceptanceModal } from "./EngineLicenseAcceptanceModal";
@@ -67,6 +71,7 @@ export function VoicePickerModal({
   const [designerProvider, setDesignerProvider] = useState<ProviderDescriptor | null>(null);
   const [designerInitial, setDesignerInitial] = useState<DesignedVoiceRecord | null>(null);
   const [settingsProvider, setSettingsProvider] = useState<ProviderDescriptor | null>(null);
+  const [narratorSettingsOpen, setNarratorSettingsOpen] = useState(false);
   const [apiModalProvider, setApiModalProvider] = useState<ProviderDescriptor | null>(null);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [pendingLicense, setPendingLicense] = useState<EngineLicenseInfo | null>(null);
@@ -117,6 +122,7 @@ export function VoicePickerModal({
     setDesignerProvider(null);
     setDesignerInitial(null);
     setSettingsProvider(null);
+    setNarratorSettingsOpen(false);
     setApiModalOpen(false);
     setApiModalProvider(null);
     setPendingLicense(null);
@@ -186,7 +192,21 @@ export function VoicePickerModal({
 
   return (
     <>
-      <Modal open={open} onClose={onClose} title={title} subtitle={subtitle} maxWidth="max-w-3xl">
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={title}
+        subtitle={subtitle}
+        maxWidth="max-w-3xl"
+        headerActions={
+          <>
+            {/* Global narrator settings */}
+            <GlobalNarratorSettingsButton
+              onClick={() => setNarratorSettingsOpen(true)}
+            />
+          </>
+        }
+      >
         <VoiceCatalog
           providers={providers}
           loading={providersLoading}
@@ -265,6 +285,11 @@ export function VoicePickerModal({
         open={open && settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}
+      />
+
+      <GlobalNarratorSettingsModal
+        open={open && narratorSettingsOpen}
+        onClose={() => setNarratorSettingsOpen(false)}
       />
 
       <ModelVoiceClonerModal

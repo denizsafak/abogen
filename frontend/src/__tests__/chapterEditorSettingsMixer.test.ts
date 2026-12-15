@@ -238,7 +238,28 @@ test("api providers render in ModelsPage; the modal configures one provider", ()
   assert.ok(modelsPage.includes("configurePreset={configurePreset}"), "row Configure opens the shared modal prefilled");
   assert.ok(modelsPage.includes("isRowActive"), "Cancel button only renders on the active downloading/installing row");
   assert.ok(modelsPage.includes("engineGroups"), "ModelsPage groups curated & custom variants under one row per engine");
-  assert.ok(modelsPage.includes("setActiveEngineModel"), "ModelsPage switches active weights per engine");
+  assert.equal(
+    modelsPage.includes("setActiveEngineModel"),
+    false,
+    "ModelsPage no longer requires selecting weights with Use",
+  );
+  assert.ok(
+    modelsPage.includes("handleSetCapabilityPreference"),
+    "ModelsPage keeps capability preferences for variants sharing a capability",
+  );
+  assert.ok(
+    modelsPage.includes("Local models ("),
+    "the local list carries a count header like API Providers",
+  );
+  assert.ok(
+    modelsPage.includes("spaCy languages (${spacyInstalledCount}/${spacyTotalCount})"),
+    "the spaCy list carries its own count header under Local",
+  );
+  assert.equal(
+    modelsPage.includes('value: "spacy"'),
+    false,
+    "spaCy is no longer a separate Models tab",
+  );
   assert.equal(
     modelsPage.includes("CustomWeightsModal"),
     false,
@@ -392,10 +413,45 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
   assert.ok(!mixer.includes("mixLangLabel"), "mix rows do not show mix language label");
   assert.ok(!mixer.includes("KOKORO_LANGUAGES"), "mixer removes mix language selector");
   assert.ok(!mixer.includes("LanguageSelect"), "mixer header removes language picker");
-  assert.ok(mixer.includes('aria-label="Mixer settings"'), "mixer has Settings icon button next to close X");
-  assert.ok(mixer.includes('title="Mixer Settings"'), "mixer settings opens shared modal");
-  assert.ok(mixer.includes('schemaByKey.get("language")'), "mixer settings renders shared Language field");
-  assert.ok(mixer.includes('schemaByKey.get("speed")'), "mixer settings renders shared Speech Speed field");
+  const globalNarrator = readSrc("../components/voices/GlobalNarratorSettingsModal.tsx");
+  assert.ok(
+    mixer.includes("GlobalNarratorSettingsButton"),
+    "mixer uses the shared Global narrator settings trigger next to close X",
+  );
+  assert.ok(
+    mixer.includes("GlobalNarratorSettingsModal"),
+    "mixer opens the shared Global narrator settings modal",
+  );
+  assert.equal(mixer.includes("Mixer settings"), false, "the old Mixer settings label is gone");
+  assert.equal(mixer.includes("Mixer Settings"), false, "the old Mixer Settings title is gone");
+  assert.ok(
+    globalNarrator.includes('aria-label="Global narrator settings"'),
+    "the shared trigger is labelled Global narrator settings",
+  );
+  assert.ok(
+    globalNarrator.includes('title="Global narrator settings"'),
+    "the shared modal is titled Global narrator settings",
+  );
+  assert.ok(
+    globalNarrator.includes('schemaByKey.get("language")'),
+    "Global narrator settings renders the shared Language field",
+  );
+  assert.ok(
+    globalNarrator.includes('schemaByKey.get("speed")'),
+    "Global narrator settings renders the shared Speech Speed field",
+  );
+  const voicesSurface = readSrc("../pages/VoicesPage.tsx");
+  const picker = readSrc("../components/voices/VoicePickerModal.tsx");
+  assert.ok(
+    voicesSurface.includes("GlobalNarratorSettingsButton") &&
+      voicesSurface.includes("GlobalNarratorSettingsModal"),
+    "the Voices page exposes the shared Global narrator settings button and modal",
+  );
+  assert.ok(
+    picker.includes("GlobalNarratorSettingsButton") &&
+      picker.includes("GlobalNarratorSettingsModal"),
+    "the voice picker popup exposes the shared Global narrator settings button and modal",
+  );
   assert.ok(mixer.includes("language: appLanguage"), "mixer preview uses current app language");
   assert.ok(mixer.includes("speed: appSpeed"), "mixer preview uses current app speed");
   const voiceUtilsSrc = readSrc("../components/voices/voiceUtils.ts");

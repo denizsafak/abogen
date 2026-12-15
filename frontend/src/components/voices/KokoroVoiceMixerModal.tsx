@@ -13,7 +13,6 @@ import {
   Play,
   Plus,
   Search,
-  Settings,
   Square,
   Trash2,
   Upload,
@@ -40,7 +39,6 @@ import {
   Alert,
   Button,
   Checkbox,
-  IconButton,
   Input,
   ListRow,
   Modal,
@@ -53,7 +51,10 @@ import {
   type ActionMenuItem,
 } from "../ui";
 import { useModelSetup } from "../models/ModelSetupProvider";
-import { SettingsField } from "../settings/SettingsField";
+import {
+  GlobalNarratorSettingsButton,
+  GlobalNarratorSettingsModal,
+} from "./GlobalNarratorSettingsModal";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { GenderIcon, LanguageFlagIcon } from "./VoiceIcons";
 import { buildKokoroFormula, type KokoroProfileEntry } from "./voiceUtils";
@@ -165,7 +166,7 @@ export function KokoroVoiceMixerModal({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { openEngineSetup } = useModelSetup();
-  const { values: settingValues, schemaByKey } = useSettings();
+  const { values: settingValues } = useSettings();
   const appLanguage = String(settingValues.language || "en-US");
   const appSpeed = typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
   const { success, error: toastError, toasts } = useToast();
@@ -182,7 +183,7 @@ export function KokoroVoiceMixerModal({
     retryWithCpuFallback,
   } = useVoicePreview();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [mixerSettingsOpen, setMixerSettingsOpen] = useState(false);
+  const [narratorSettingsOpen, setNarratorSettingsOpen] = useState(false);
 
   const kokoroProfiles = useMemo(() => {
     const entries: Record<string, KokoroProfileEntry> = {};
@@ -321,7 +322,7 @@ export function KokoroVoiceMixerModal({
   useEffect(() => {
     if (!open) {
       setImportError(null);
-      setMixerSettingsOpen(false);
+      setNarratorSettingsOpen(false);
       return;
     }
     setDrafts({});
@@ -1473,9 +1474,9 @@ export function KokoroVoiceMixerModal({
   );
 
   // Preview sits in the modal header actions (it wraps below the title on
-  // narrow panels). The import/export menu and Mixer Settings button are
-  // close actions: pinned immediately left of the X on the title row at
-  // every width, including mobile.
+  // narrow panels). The import/export menu and Global narrator settings
+  // button are close actions: pinned immediately left of the X on the title
+  // row at every width, including mobile.
   const headerActions = (
     <Button
       size="sm"
@@ -1546,14 +1547,11 @@ export function KokoroVoiceMixerModal({
           },
         ]}
       />
-      <IconButton
-        onClick={() => setMixerSettingsOpen(true)}
-        title="Mixer settings"
-        aria-label="Mixer settings"
-        className="min-h-11 min-w-11 rounded-sm sm:min-h-0 sm:min-w-0"
-      >
-        <Settings className="h-4 w-4" aria-hidden="true" />
-      </IconButton>
+      {/* Global narrator settings */}
+      <GlobalNarratorSettingsButton
+        compact
+        onClick={() => setNarratorSettingsOpen(true)}
+      />
     </>
   );
 
@@ -2034,33 +2032,10 @@ export function KokoroVoiceMixerModal({
       )}
     </Modal>
 
-    <Modal
-      open={open && mixerSettingsOpen}
-      onClose={() => setMixerSettingsOpen(false)}
-      title="Mixer Settings"
-      subtitle="Shared language and speech speed used across Abogen and mixer previews."
-      maxWidth="max-w-lg"
-      footer={
-        <ModalFooter>
-          <Button
-            variant="secondary"
-            className="min-h-11 sm:min-h-0"
-            onClick={() => setMixerSettingsOpen(false)}
-          >
-            Close
-          </Button>
-        </ModalFooter>
-      }
-    >
-      <div>
-        {schemaByKey.get("language") && (
-          <SettingsField item={schemaByKey.get("language")!} />
-        )}
-        {schemaByKey.get("speed") && (
-          <SettingsField item={schemaByKey.get("speed")!} />
-        )}
-      </div>
-    </Modal>
+    <GlobalNarratorSettingsModal
+      open={open && narratorSettingsOpen}
+      onClose={() => setNarratorSettingsOpen(false)}
+    />
     </>
   );
 }

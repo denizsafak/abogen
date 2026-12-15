@@ -59,7 +59,6 @@ export interface EngineDialogProps {
   /** Optional direct hook that opens the shared About pop-up. */
   onOpenAbout?: (engine: EngineCatalogEntry) => void;
   onInstall: (variantIds: string[]) => void;
-  onUse: (variant: EngineVariantEntry) => void;
   onRemove: (variant: EngineVariantEntry) => void;
   onCancel: (engine: EngineCatalogEntry) => void;
   onRuntimeAction: (
@@ -114,7 +113,6 @@ function variantBadge(
 ): VariantBadge | null {
   if (busy) return { label: "Installing", tone: "accent" };
   if (variant.state === "broken") return { label: "Broken", tone: "danger" };
-  if (variant.ready && variant.active) return { label: "Active", tone: "accent" };
   if (variant.ready) return { label: "Installed", tone: "success" };
   if (needsLicense) return { label: "License required", tone: "warning" };
   if (variant.state === "update_available") {
@@ -148,7 +146,6 @@ export function EngineDialog({
   onClose,
   onOpenAbout,
   onInstall,
-  onUse,
   onRemove,
   onCancel,
   onRuntimeAction,
@@ -283,11 +280,22 @@ export function EngineDialog({
   const engineCapabilities = Array.from(
     new Set(setupVariants.flatMap((variant) => variant.capabilities ?? [])),
   );
-  const readyVariantCount = setupVariants.filter((variant) => variant.ready).length;
+  const readyVariants = setupVariants.filter((variant) => variant.ready);
+  const readyVariantCount = readyVariants.length;
+  // Capability preferences only matter when more than one ready variant can
+  // serve the same capability. When variants implement different features
+  // (presets, cloning, design), installing them unlocks every feature without
+  // any active-model switch.
+  const sharedCapabilities = new Set(
+    engineCapabilities.filter(
+      (capability) =>
+        readyVariants.filter((variant) =>
+          (variant.capabilities ?? []).includes(capability),
+        ).length > 1,
+    ),
+  );
   const showRoleSelector =
-    readyVariantCount >= 2 &&
-    engineCapabilities.length > 1 &&
-    Boolean(onSetCapabilityPreference);
+    sharedCapabilities.size > 0 && Boolean(onSetCapabilityPreference);
 
   const failureVariant =
     (installFailure?.variantId
@@ -547,8 +555,10 @@ export function EngineDialog({
             </span>
             <span className="text-[10.5px] text-[var(--c-ink-3)]">
               {allReady
-                ? "Use switches which weights this engine runs"
-                : "Pick one model to install"}
+                ? "Installed models unlock their features automatically"
+                : readyVariantCount > 0
+                  ? "Install more models to unlock their features"
+                  : "Pick one model to install"}
             </span>
           </div>
           <div className="divide-y divide-[var(--c-border)] overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]">
@@ -584,13 +594,14 @@ export function EngineDialog({
             const removing = removingId === variant.id;
             const removable = variant.installed && !variantBusy && !removing;
 
+            const rolePairs = capabilityPairs.filter(([capability]) =>
+              sharedCapabilities.has(capability),
+            );
+
             return (
               <div
                 key={variant.id}
-                className={cn(
-                  "flex flex-wrap items-start justify-between gap-3 px-3.5 py-3.5 transition-colors sm:px-4",
-                  variant.active && "bg-[var(--c-elevated)]/45",
-                )}
+                className="flex flex-wrap items-start justify-between gap-3 px-3.5 py-3.5 transition-colors sm:px-4"
               >
                 <div className="flex min-w-0 flex-1 items-start gap-3">
                   <span
@@ -652,10 +663,10 @@ export function EngineDialog({
                         {variant.incompatible_reason}
                       </p>
                     )}
-                    {showRoleSelector && variant.ready && capabilityPairs.length > 0 && (
+                    {showRoleSelector && variant.ready && rolePairs.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1 pt-1 text-[11px] text-[var(--c-ink-3)]">
                         <span>Use for:</span>
-                        {capabilityPairs.map(([capability, label]) => {
+                        {rolePairs.map(([capability, label]) => {
                           const visual = capabilityVisual(capability, label);
                           const assigned =
                             engine.capability_preferences?.[capability] ===
@@ -709,21 +720,6 @@ export function EngineDialog({
                     </Button>
                   ) : (
                     <>
-                      {variant.active && (
-                        <span className="inline-flex h-[var(--control-height)] items-center gap-1.5 rounded-md border border-[var(--c-border)] px-3 text-xs font-medium text-[var(--c-ink-2)]">
-                          <Check className="h-3.5 w-3.5 text-[var(--c-success)]" aria-hidden="true" />
-                          In use
-                        </span>
-                      )}
-                      {variant.ready && !variant.active && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => onUse(variant)}
-                        >
-                          Use
-                        </Button>
-                      )}
                       {!variant.ready && repairable && (
                         <Button
                           size="sm"

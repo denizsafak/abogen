@@ -913,7 +913,7 @@ export function VoiceCatalog({
                       />
                     )}
 
-                    {onConfigureProvider && group.provider.id !== "kokoro" && (
+                    {onConfigureProvider && (
                       <Button
                         size="sm"
                         variant="ghost"
