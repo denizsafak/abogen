@@ -146,7 +146,7 @@ _FRACTION_RE = re.compile(
 )
 
 _CURRENCY_RE = re.compile(
-    r"(?P<symbol>[$£€¥])\s*(?P<amount>\d{1,3}(?:,\d{3})*(?:\.\d+)?)(?:\s+(?P<magnitude>hundred|thousand|million|billion|trillion|quadrillion)|(?P<suffix>bn|tn|[kmbt])(?!\w))?(?!\d)",
+    r"(?P<symbol>[$£€¥])\s*(?P<amount>(?:\d{1,3}(?:,\d{3})*|\d+(?=(?:\.\d+)?(?:bn|tn|[kmbt])(?!\w)))(?:\.\d+)?)(?:\s+(?P<magnitude>hundred|thousand|million|billion|trillion|quadrillion)|(?P<suffix>bn|tn|[kmbt])(?!\w))?(?!\d)",
     re.IGNORECASE,
 )
 
