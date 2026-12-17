@@ -20,7 +20,7 @@ Load the `swarm-orchestration` skill automatically when orchestration mode is ch
 ## Typical "Task 1, Task 2, ..." request
 
 1. Read instructions and only the routed docs that apply to all tasks once. Do not re-read the same docs per task.
-2. Map affected files with CodeGraph and targeted reads; note shared files and dependencies.
+2. Map affected files with targeted reads; note shared files and dependencies.
 3. Implement the tasks directly in the current checkout, in order or by batching cohesive edits. Reuse context across tasks.
 4. Run targeted checks for each affected area. Run the full suite only for broad changes; do not repeat checks that cannot have changed.
 5. Report per task: what changed, files touched, commands/results, open risks.
@@ -54,7 +54,7 @@ A child does not share the parent conversation. Keep every child prompt short an
 ### Orchestration loop
 
 1. **Plan:** read routed docs once, restate goals, inspect the active branch and working tree, and pick verification commands.
-2. **Map:** use CodeGraph and targeted reads; spawn a read-only explorer only when the search space is genuinely large or unknown.
+2. **Map:** use targeted reads; spawn a read-only explorer only when the search space is genuinely large or unknown.
 3. **Split minimally:** independent units only. Shared files belong to the orchestrator or one writer.
 4. **Launch:** run only independent units in parallel and keep the swarm small (usually 1-2 children; up to 3-5 only for clearly large work).
 5. **Keep moving:** while children run, handle shared files or integration prep; do not duplicate a child's work.
@@ -66,7 +66,7 @@ A child does not share the parent conversation. Keep every child prompt short an
 
 - Same checkout is the default for read-only children and for implementers with disjoint owned files when parallelism is worth it. Never let two writers edit the same file in one checkout.
 - Use a separate worktree per write workstream only when writes would overlap, work is long-running/conflict-prone, or the user asks for isolation.
-- Worktree setup details live in the `swarm-orchestration` skill: create the worktree, move the child session there, verify `pwd` before edits, symlink/reuse `.venv`, `frontend/node_modules`, `.codegraph` when safe, and check imports resolve to the worktree with `.venv/bin/python -c "import abogen.bootstrap; print(abogen.bootstrap.__file__)"`. Prefer `.venv/bin/python -m pytest ...` from the worktree root and run `npm run build` inside the worktree after `frontend/` edits.
+- Worktree setup details live in the `swarm-orchestration` skill: create the worktree, move the child session there, verify `pwd` before edits, symlink/reuse `.venv`, `frontend/node_modules` when safe, and check imports resolve to the worktree with `.venv/bin/python -c "import abogen.bootstrap; print(abogen.bootstrap.__file__)"`. Prefer `.venv/bin/python -m pytest ...` from the worktree root and run `npm run build` inside the worktree after `frontend/` edits.
 - **Base branch:** use the branch the user names, otherwise the branch checked out in the main/canonical checkout (`git worktree list` identifies it; run `git branch --show-current` there), not a task worktree.
 - **No shared background services:** test servers use free ports, are never left running, and never kill a server another agent or the user started.
 - **Cleanup:** remove temporary files, stop your test servers, and remove finished worktrees/branches after integration or rejection.
@@ -94,7 +94,7 @@ A child does not share the parent conversation. Keep every child prompt short an
 ## Anti-patterns that raise cost and time
 
 - One subagent per numbered task for small or medium lists.
-- Spawning explorer children when CodeGraph or targeted reads locate files immediately.
+- Spawning explorer children when targeted reads locate files immediately.
 - Spawning a reviewer child on every change; the main agent can inspect the diff and run targeted checks itself.
 - Creating a worktree per task and symlinking dependencies or running builds in each when edits are small or sequential.
 - Loading heavy orchestration instructions when working directly.

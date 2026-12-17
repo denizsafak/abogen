@@ -41,9 +41,6 @@ dev_notes/
 .claude/
 .coverage
 
-# CodeGraph index (local, machine-specific)
-.codegraph/
-
 # Frontend build & dependencies (built static bundle is packaged into wheels by hatchling)
 !frontend/tsconfig.json
 *.tsbuildinfo

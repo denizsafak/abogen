@@ -17,7 +17,6 @@ abogen/adapters/http/static
 *.db-wal
 *.db-shm
 .uv_cache
-.codegraph
 python_embedded
 .env
 config
