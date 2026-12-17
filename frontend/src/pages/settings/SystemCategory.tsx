@@ -1,31 +1,19 @@
 import { useState } from "react";
 import { FolderPlus, Trash2 } from "lucide-react";
 import { api } from "../../api/client";
-import { Alert, Badge, Button, Input, useDialog } from "../../components/ui";
-import {
-  API_PROVIDER_TERMS,
-  ENGINE_LICENSES,
-  type EngineLicenseInfo,
-} from "../../lib/engineLicenses";
+import { Alert, Button, Input, useDialog } from "../../components/ui";
 import { useToast } from "../../lib/toast";
 
-const LICENSING_DOCS_URL =
-  "https://github.com/denizsafak/abogen/blob/main/docs/licensing-and-terms.md";
-
 /**
- * System & Maintenance category: custom plugin scaffolding, local maintenance
- * actions, and the one reviewable license list.
+ * System & Maintenance category: custom plugin scaffolding and local
+ * maintenance actions.
  */
 export function SystemCategory({
   userPluginsDir,
   localMachine,
-  acceptedLicenses,
-  onReviewLicense,
 }: {
   userPluginsDir: string;
   localMachine: boolean;
-  acceptedLicenses: string[];
-  onReviewLicense: (info: EngineLicenseInfo) => void;
 }) {
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
@@ -176,99 +164,6 @@ export function SystemCategory({
         </div>
       )}
 
-      <div className="space-y-3 border-t border-[var(--c-border)] pt-4">
-        <div>
-          <h3 className="text-sm font-semibold text-[var(--c-ink)]">
-            Licenses &amp; terms
-          </h3>
-          <p className="mt-0.5 text-xs leading-relaxed text-[var(--c-ink-3)]">
-            License terms for the voice engines and providers Abogen works with.
-            Full details and re-check dates are in the{" "}
-            <a
-              href={LICENSING_DOCS_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-[var(--c-accent)] underline-offset-2 hover:underline ds-focus"
-            >
-              licensing notes
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-            .
-          </p>
-        </div>
-        <div className="divide-y divide-[var(--c-border)]">
-          {ENGINE_LICENSES.map((info) => {
-            const accepted = acceptedLicenses.includes(info.acceptanceKey);
-            return (
-              <div
-                key={info.engineId}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[var(--c-ink)]">
-                    <span>{info.engineName}</span>
-                    {info.requiresAcceptance && (
-                      <Badge tone={accepted ? "success" : "neutral"}>
-                        {accepted ? "Terms accepted" : "Acceptance on first use"}
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-[var(--c-ink-3)]">
-                    {info.licenseName}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  {info.licenseUrl && (
-                    <a
-                      href={info.licenseUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`Open ${info.engineName} license terms (opens in a new tab)`}
-                      className="inline-flex min-h-11 items-center rounded-md px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0"
-                    >
-                      License
-                    </a>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="min-h-11 sm:min-h-0"
-                    aria-label={`Review license terms for ${info.engineName}`}
-                    onClick={() => onReviewLicense(info)}
-                  >
-                    Review terms
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-          {API_PROVIDER_TERMS.map((term) => (
-            <div
-              key={term.name}
-              className="flex flex-wrap items-center justify-between gap-2 py-2.5"
-            >
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium text-[var(--c-ink)]">
-                  {term.name}
-                </div>
-                <div className="text-[11px] text-[var(--c-ink-3)]">
-                  {term.terms} - contracted directly with the provider using your
-                  own key
-                </div>
-              </div>
-              <a
-                href={term.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`${term.name} official terms (opens in a new tab)`}
-                className="inline-flex min-h-11 items-center rounded-md px-2.5 text-xs font-medium text-[var(--c-accent)] underline-offset-2 hover:underline ds-focus sm:min-h-0"
-              >
-                Official terms
-              </a>
-            </div>
-          ))}
-        </div>
-      </div>
     </div>
   );
 }

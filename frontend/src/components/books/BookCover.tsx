@@ -91,7 +91,7 @@ export function BookCover({
     return (
       <div
         className={cn(
-          "relative shrink-0 overflow-hidden border border-[var(--c-border-strong)] bg-[var(--c-elevated)]",
+          "relative shrink-0 overflow-hidden border border-[var(--c-border-strong)] bg-[var(--c-surface)]",
           SIZE_RADIUS_CLASSES[size],
           SIZE_CLASSES[size],
           className

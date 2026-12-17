@@ -44,6 +44,11 @@ import { LanguageSelect } from "./LanguageSelect";
 import { AudioWaveform, MicrophoneLevelMeter, clipLengthAdvice } from "./ReferenceAudio";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { formatProviderName, readCloneVariantMeta } from "./voiceUtils";
+import {
+  normalizeLanguageCode,
+  providerLanguageOptions,
+  resolveProviderLanguage,
+} from "../../lib/languageSystem";
 
 const DEFAULT_SAMPLE_TEXT =
   "Chapter One. A gentle breeze moved across the harbor as dawn broke.";
@@ -282,28 +287,42 @@ export function ModelVoiceClonerModal({
     return CLONE_DIRECTION_ENGINES.has(engineId);
   }, [variants, engineId]);
 
-  const languageOptions = useMemo(() => {
-    const labels = new Map(
-      (provider?.supported_languages ?? []).map((item) => [item.code, item.label]),
-    );
-    const codes = catalogEntry?.languages?.length
-      ? catalogEntry.languages
-      : (provider?.supported_languages ?? []).map((item) => item.code);
-    const seen = new Set<string>();
-    const options: Array<{ code: string; label: string }> = [];
-    for (const code of codes) {
-      const clean = (code || "").trim();
-      if (!clean || seen.has(clean)) continue;
-      seen.add(clean);
-      options.push({ code: clean, label: labels.get(clean) || clean });
-    }
-    return options;
-  }, [catalogEntry, provider]);
+  const languageSource = useMemo<ProviderDescriptor | null>(() => {
+    const entryLanguages = catalogEntry?.languages;
+    if (!provider && !entryLanguages?.length) return null;
+    const supported = entryLanguages?.length
+      ? entryLanguages
+          .map((code) => {
+            const normalized = normalizeLanguageCode(code);
+            const label =
+              provider?.supported_languages?.find(
+                (item) => normalizeLanguageCode(item.code) === normalized,
+              )?.label ?? "";
+            return { code: normalized, label };
+          })
+          .filter((item) => Boolean(item.code))
+      : provider?.supported_languages ?? [];
+    if (provider) return { ...provider, supported_languages: supported };
+    return {
+      id: catalogEntry?.id ?? "",
+      name: catalogEntry?.name ?? "",
+      version: "",
+      description: "",
+      author: "",
+      source: "builtin",
+      capabilities: [],
+      parameters: [],
+      voices: [],
+      default_voice: "",
+      supported_languages: supported,
+    } as ProviderDescriptor;
+  }, [catalogEntry?.id, catalogEntry?.name, catalogEntry?.languages, provider]);
+  const languageOptions = useMemo(
+    () => providerLanguageOptions(languageSource, appLanguage),
+    [languageSource, appLanguage],
+  );
   const showLanguageSelect = languageOptions.length > 1;
-  const defaultLanguage =
-    languageOptions.find((option) => option.code === appLanguage)?.code ??
-    languageOptions[0]?.code ??
-    "";
+  const defaultLanguage = resolveProviderLanguage(languageSource, appLanguage);
 
   const { data: clonesData } = useQuery({
     queryKey: ["cloned-voices"],
@@ -934,7 +953,7 @@ export function ModelVoiceClonerModal({
         "relative flex flex-col items-center justify-center rounded-lg border border-dashed px-4 text-center transition-colors motion-reduce:transition-none",
         audioFile && !recording
           ? "gap-3 border-[var(--c-local)]/55 bg-[var(--c-local-soft)]/35 py-7"
-          : "gap-3 border-[var(--c-border)] bg-[var(--c-elevated)]/30 py-8",
+          : "gap-3 border-[var(--c-border)] bg-[var(--c-surface)] py-8",
       )}
     >
       <input
@@ -1179,7 +1198,7 @@ export function ModelVoiceClonerModal({
         {audioFile && (
           <Button
             size="sm"
-            variant={playingSelection ? "primary" : "secondary"}
+            variant={playingSelection ? "accent" : "secondary"}
             className={TOUCH_TARGET}
             onClick={toggleSelectionPreview}
           >
@@ -1313,9 +1332,17 @@ export function ModelVoiceClonerModal({
         </p>
         <Button
           size="sm"
-          variant="secondary"
-          className={TOUCH_TARGET}
+          variant={
+            loadingKey === previewKey || playingKey === previewKey
+              ? "accent"
+              : "secondary"
+          }
+          className={cn(
+            TOUCH_TARGET,
+            loadingKey === previewKey && "cursor-wait opacity-60",
+          )}
           disabled={!canPreview}
+          aria-busy={loadingKey === previewKey || undefined}
           onClick={handlePreview}
         >
           {loadingKey === previewKey ? (
@@ -1335,7 +1362,7 @@ export function ModelVoiceClonerModal({
     <div className="space-y-3">
       <label
         htmlFor="model-cloner-consent"
-        className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/30 px-3.5 py-2.5 transition-colors motion-reduce:transition-none hover:border-[var(--c-border-strong)] has-[:checked]:border-[var(--c-accent)]/60 has-[:checked]:bg-[var(--c-accent-soft)]/35"
+        className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-2.5 transition-colors motion-reduce:transition-none hover:border-[var(--c-border-strong)] has-[:checked]:border-[var(--c-accent)]"
       >
         <input
           id="model-cloner-consent"

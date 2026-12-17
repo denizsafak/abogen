@@ -140,8 +140,7 @@ export function EngineLicenseAcceptanceModal({
         </p>
         {accepted && (
           <p className="text-xs text-[var(--c-ink-3)]">
-            You accepted these terms on first use. They stay recorded in
-            Settings &gt; System &amp; Performance &gt; Licenses.
+            You previously accepted these terms on this device.
           </p>
         )}
       </div>

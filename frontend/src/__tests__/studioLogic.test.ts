@@ -102,8 +102,14 @@ test("voiceUtils groups voices under providers and filters by search, language, 
   const defaultGroups = groupAndFilterVoices(SAMPLE_PROVIDERS, {}, favs, profiles);
   assert.equal(defaultGroups.length, 2);
   assert.deepEqual(
+    defaultGroups.map((group) => group.displayName),
+    ["Kokoro", "OpenAI"],
+    "model/provider groups are alphabetically ordered",
+  );
+  assert.deepEqual(
     defaultGroups[0].voices.map((v) => v.id),
-    ["profile:Warm Duo", "af_heart", "bm_daniel", "ff_siwis"]
+    ["profile:Warm Duo", "af_heart", "bm_daniel", "ff_siwis"],
+    "custom mixes stay first and voices keep language + gender categories with alphabetical order inside each category",
   );
   assert.equal(defaultGroups[0].voices[0].isProfile, true);
 
@@ -122,9 +128,13 @@ test("voiceUtils groups voices under providers and filters by search, language, 
     ["profile:Warm Duo", "ff_siwis"]
   );
 
-  const langs = extractAvailableLanguages(SAMPLE_PROVIDERS);
-  assert.ok(langs.some((l) => l.code.startsWith("en")));
+  const langs = extractAvailableLanguages(SAMPLE_PROVIDERS, {
+    en: "English",
+    fr: "French",
+  });
+  assert.ok(langs.some((l) => l.code === "en" && l.label === "English"));
   assert.ok(langs.some((l) => l.code === "fr"));
+  assert.equal(langs.filter((l) => l.code.startsWith("en")).length, 1, "equivalent English codes collapse to one filter option");
 });
 
 test("voiceUtils lists only the chosen model's voices for multi-model API providers", () => {
@@ -152,7 +162,7 @@ test("voiceUtils lists only the chosen model's voices for multi-model API provid
   };
 
   const english = groupAndFilterVoices([groq], {}, new Set());
-  assert.deepEqual(english[0].voices.map((v) => v.id), ["troy", "shared"]);
+  assert.deepEqual(english[0].voices.map((v) => v.id), ["shared", "troy"]);
   assert.equal(english[0].voices[0].modelId, "canopylabs/orpheus-v1-english");
 
   const arabic = groupAndFilterVoices(
@@ -162,6 +172,49 @@ test("voiceUtils lists only the chosen model's voices for multi-model API provid
   );
   assert.deepEqual(arabic[0].voices.map((v) => v.id), ["fahad", "shared"]);
   assert.equal(arabic[0].voices[0].modelId, "canopylabs/orpheus-arabic-saudi");
+});
+
+test("voiceUtils sorts provider groups alphabetically and voices alphabetically inside each language category", () => {
+  const reversed = [...SAMPLE_PROVIDERS].reverse();
+  const groups = groupAndFilterVoices(reversed, {}, new Set());
+  assert.deepEqual(
+    groups.map((group) => group.displayName),
+    ["Kokoro", "OpenAI"],
+  );
+  assert.deepEqual(
+    groups[0].voices.map((voice) => voice.id),
+    ["af_heart", "bm_daniel", "ff_siwis"],
+    "each language + gender category keeps its place",
+  );
+});
+
+test("voiceUtils keeps language + gender category order and sorts voices alphabetically inside each category", () => {
+  const provider: ProviderDescriptor = {
+    id: "multi",
+    name: "Multi",
+    version: "1.0",
+    description: "Multi language voices",
+    author: "Test",
+    source: "builtin",
+    kind: "local",
+    capabilities: ["voice_list"],
+    parameters: [],
+    default_model: "multi",
+    default_voice: "zoe",
+    voices: [
+      { id: "zoe", display_name: "Zoe", language: "en-US", language_label: "American English", gender: "Female" },
+      { id: "anna", display_name: "Anna", language: "en-US", language_label: "American English", gender: "Female" },
+      { id: "luc", display_name: "Luc", language: "fr", language_label: "French", gender: "Male" },
+      { id: "amy", display_name: "Amy", language: "en-GB", language_label: "British English", gender: "Female" },
+      { id: "bea", display_name: "Bea", language: "fr", language_label: "French", gender: "Female" },
+    ],
+  };
+  const groups = groupAndFilterVoices([provider], {}, new Set());
+  assert.deepEqual(
+    groups[0].voices.map((voice) => voice.id),
+    ["anna", "zoe", "luc", "amy", "bea"],
+    "language + gender categories keep first-seen order and voices sort alphabetically inside each category",
+  );
 });
 
 test("chapterUtils handles word count, duration estimation, reordering, bulk toggling, and custom diffing", () => {

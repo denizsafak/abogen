@@ -706,7 +706,12 @@ test("Voices and Models pages show loading skeletons instead of empty states", (
   );
 
   const voices = readSrc("pages/VoicesPage.tsx");
-  assert.ok(voices.includes("isLoading: providersLoading"), "VoicesPage tracks provider loading");
+  const hook = readSrc("components/voices/useVoiceCatalogData.ts");
+  assert.ok(
+    hook.includes("providersLoading = providersQuery.isLoading"),
+    "the shared catalog hook tracks provider loading",
+  );
+  assert.ok(voices.includes("useVoiceCatalogData"), "VoicesPage uses the shared catalog hook");
   assert.ok(voices.includes("loading={providersLoading}"), "VoicesPage passes loading to the catalog");
   assert.ok(voices.includes("SkeletonRows"), "VoicesPage renders skeleton rows for secondary tabs");
 

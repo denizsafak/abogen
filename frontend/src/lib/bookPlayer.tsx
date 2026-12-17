@@ -77,6 +77,7 @@ interface BookPlayerCoreValue {
     tts_provider: string;
     tts_model: string;
     voice: string;
+    language?: string;
   }) => Promise<EphemeralSessionManifest | null>;
   play: () => Promise<void>;
   pause: () => void;
@@ -796,7 +797,12 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   );
 
   const updateListenOnlyVoice = useCallback(
-    async (cfg: { tts_provider: string; tts_model: string; voice: string }) => {
+    async (cfg: {
+      tts_provider: string;
+      tts_model: string;
+      voice: string;
+      language?: string;
+    }) => {
       const sess = listenSessionRef.current;
       if (!sess) return null;
       cleanupListenAudio();

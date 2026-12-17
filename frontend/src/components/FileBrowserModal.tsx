@@ -277,7 +277,7 @@ export function FileBrowserModal({
                   className={cn(
                     "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer ds-focus",
                     active
-                      ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
+                      ? "bg-[var(--c-surface)] font-medium text-[var(--c-accent)]"
                       : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
                   )}
                 >
@@ -301,7 +301,7 @@ export function FileBrowserModal({
 
         <div className="min-w-0 flex-1 space-y-3">
           {/* Breadcrumb / direct path bar */}
-          <div className="corner-outer-md corner-gap-15 flex items-center gap-1.5 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-1.5 py-1.5">
+          <div className="corner-outer-md corner-gap-15 flex items-center gap-1.5 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-1.5 py-1.5">
             {listing?.parent && (
               <IconButton
                 onClick={() => navigateTo(listing.parent ?? undefined)}
@@ -427,7 +427,7 @@ export function FileBrowserModal({
 
           {creatingFolder && (
             <form
-              className="flex items-center gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/40 p-2"
+              className="flex items-center gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] p-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 void handleCreateFolder();
@@ -536,7 +536,7 @@ export function FileBrowserModal({
                       className={cn(
                         "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2.5 text-left text-[13px] transition-colors ds-focus",
                         selected
-                          ? "bg-[var(--c-accent-soft)] font-medium text-[var(--c-accent)]"
+                          ? "bg-[var(--c-surface)] font-medium text-[var(--c-accent)]"
                           : focused
                             ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
                             : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
@@ -548,7 +548,7 @@ export function FileBrowserModal({
                             "flex h-7 w-7 shrink-0 items-center justify-center rounded-sm",
                             entry.is_dir
                               ? "bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-                              : "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",
+                              : "bg-[var(--c-surface)] text-[var(--c-ink-3)]",
                           )}
                         >
                           {entry.is_dir ? (

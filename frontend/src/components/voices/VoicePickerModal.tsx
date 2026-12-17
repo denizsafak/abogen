@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ClonedVoiceRecord, type DesignedVoiceRecord } from "../../api/client";
-import type { ApiProviderPreset, ProviderDescriptor } from "../../api/types";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ClonedVoiceRecord, type DesignedVoiceRecord } from "../../api/client";
+import type { ProviderDescriptor } from "../../api/types";
 import { STRINGS } from "../../i18n/strings";
 import {
   acceptedLicenseKeys,
@@ -22,20 +22,14 @@ import { EngineLicenseAcceptanceModal } from "./EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "./VoiceCatalog";
 import { ModelVoiceClonerModal } from "./ModelVoiceClonerModal";
 import { ModelVoiceDesignerModal } from "./ModelVoiceDesignerModal";
-import {
-  buildVoicePayload,
-  type EnrichedVoiceItem,
-  type KokoroProfileEntry,
-} from "./voiceUtils";
+import { useVoiceCatalogData } from "./useVoiceCatalogData";
+import { buildVoicePayload, type EnrichedVoiceItem } from "./voiceUtils";
 
 export interface VoicePickerModalProps {
   open: boolean;
   onClose: () => void;
-  providers: ProviderDescriptor[];
   selectedProviderId?: string;
   selectedVoiceId?: string;
-  favoriteVoices?: string[];
-  disabledVoices?: string[];
   title?: string;
   subtitle?: string;
   onSelect: (selection: {
@@ -44,24 +38,21 @@ export interface VoicePickerModalProps {
     voiceId: string;
     displayName: string;
   }) => void;
-  onToggleFavorite?: (voiceKey: string) => void;
 }
 
 /**
- * Modal voice & provider selector powered by the shared VoiceCatalog component.
- * Selecting a voice binds both provider and voice atomically.
+ * Modal voice & provider selector powered by the shared VoiceCatalog component
+ * and the same shared catalog data hook as the Voices page. Selecting a voice
+ * binds both provider and voice atomically.
  */
 export function VoicePickerModal({
   open,
   onClose,
-  providers,
   selectedProviderId,
   selectedVoiceId,
-  favoriteVoices = [],
   title = STRINGS.voices.selectVoiceTitle,
   subtitle = STRINGS.voices.selectVoiceSubtitle,
   onSelect,
-  onToggleFavorite,
 }: VoicePickerModalProps) {
   const queryClient = useQueryClient();
   const [mixerOpen, setMixerOpen] = useState(false);
@@ -82,36 +73,20 @@ export function VoicePickerModal({
     displayName: string;
   } | null>(null);
 
-  const {
-    data: profilesData,
-    isLoading: profilesLoading,
-    isError: profilesError,
-    error: profilesErrorValue,
-    refetch: refetchProfiles,
-  } = useQuery({
-    queryKey: ["voice-profiles"],
-    // Profile order is object key order; structural sharing would reuse
-    // the old object for reorder-only changes and hide the new order.
-    structuralSharing: false,
-    queryFn: api.getVoiceProfiles,
-    enabled: open,
-    staleTime: 30_000,
-  });
-
   const { values: settingValues, setValue: setSetting } = useSettings();
-
   const {
-    data: providersData,
-    isLoading: providersLoading,
-    isError: providersError,
-    error: providersErrorValue,
-    refetch: refetchProviders,
-  } = useQuery({
-    queryKey: ["providers"],
-    queryFn: api.getProviders,
-    enabled: open,
-    staleTime: 60_000,
-  });
+    providers,
+    profiles,
+    favoriteVoices,
+    presets,
+    kokoroVoices,
+    providersLoading,
+    providersError,
+    profilesLoading,
+    profilesError,
+    refetchAll,
+    toggleFavorite,
+  } = useVoiceCatalogData({ enabled: open });
 
   useEffect(() => {
     if (open) return;
@@ -128,20 +103,6 @@ export function VoicePickerModal({
     setPendingLicense(null);
     setPendingSelection(null);
   }, [open]);
-
-  const profiles = (profilesData?.profiles ?? {}) as Record<string, KokoroProfileEntry>;
-  const kokoroVoices = providers.find((p) => p.id === "kokoro")?.voices ?? [];
-  const presets: ApiProviderPreset[] = providersData?.presets ?? [];
-  const providersErrorText = providersError
-    ? providersErrorValue instanceof Error && providersErrorValue.message
-      ? providersErrorValue.message
-      : "Could not load voice providers."
-    : null;
-  const profilesErrorText = profilesError
-    ? profilesErrorValue instanceof Error && profilesErrorValue.message
-      ? profilesErrorValue.message
-      : "Could not load custom voice mixes."
-    : null;
 
   const supertonicSteps =
     typeof settingValues.supertonic_total_steps === "number"
@@ -210,15 +171,12 @@ export function VoicePickerModal({
         <VoiceCatalog
           providers={providers}
           loading={providersLoading}
-          error={providersErrorText}
-          onRetry={() => {
-            void refetchProviders();
-            void refetchProfiles();
-          }}
+          error={providersError}
+          onRetry={() => refetchAll()}
           profiles={profiles}
           profilesLoading={profilesLoading}
-          profilesError={profilesErrorText}
-          onRetryProfiles={() => void refetchProfiles()}
+          profilesError={profilesError}
+          onRetryProfiles={() => refetchAll()}
           selectedProviderId={selectedProviderId}
           selectedVoiceId={selectedVoiceId}
           favoriteVoices={favoriteVoices}
@@ -226,7 +184,9 @@ export function VoicePickerModal({
           speechSpeed={speechSpeed}
           mode="picker"
           onSelectVoice={handleSelect}
-          onToggleFavorite={onToggleFavorite}
+          onToggleFavorite={(key) => {
+            void toggleFavorite(key);
+          }}
           onOpenVoiceMixer={(name) => {
             setMixerProfileName(name ?? null);
             setMixerOpen(true);

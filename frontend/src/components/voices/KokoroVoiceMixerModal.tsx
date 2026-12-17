@@ -1477,11 +1477,14 @@ export function KokoroVoiceMixerModal({
   // narrow panels). The import/export menu and Global narrator settings
   // button are close actions: pinned immediately left of the X on the title
   // row at every width, including mobile.
+  const mixerPreviewLoading = loadingKey === "kokoro-mixer-preview";
+  const mixerPreviewPlaying = playingKey === "kokoro-mixer-preview";
   const headerActions = (
     <Button
       size="sm"
-      variant="secondary"
+      variant={mixerPreviewLoading || mixerPreviewPlaying ? "accent" : "secondary"}
       disabled={!formula}
+      aria-busy={mixerPreviewLoading || undefined}
       onClick={() =>
         currentDraft &&
         void togglePreview("kokoro-mixer-preview", {
@@ -1492,25 +1495,28 @@ export function KokoroVoiceMixerModal({
           tts_provider: "kokoro",
         })
       }
-      className="h-9 text-xs"
+      className={cn(
+        "h-9 text-xs",
+        mixerPreviewLoading && "cursor-wait opacity-60",
+      )}
     >
-      {loadingKey === "kokoro-mixer-preview" ? (
+      {mixerPreviewLoading ? (
         <Loader2
           className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
           aria-hidden="true"
         />
-      ) : playingKey === "kokoro-mixer-preview" ? (
+      ) : mixerPreviewPlaying ? (
         <Square
-          className="h-3 w-3 fill-current text-[var(--c-accent)]"
+          className="h-3 w-3 fill-current"
           aria-hidden="true"
         />
       ) : (
         <Play
-          className="h-3.5 w-3.5 fill-current text-[var(--c-accent)]"
+          className="h-3.5 w-3.5 fill-current"
           aria-hidden="true"
         />
       )}
-      {playingKey === "kokoro-mixer-preview" ? "Stop" : "Preview Mix"}
+      {mixerPreviewPlaying ? "Stop" : "Preview Mix"}
     </Button>
   );
 

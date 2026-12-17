@@ -28,6 +28,7 @@ import { LanguageSelect } from "./LanguageSelect";
 import { TagPromptInput } from "./TagPromptInput";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { invalidateVoices } from "../../lib/queryInvalidation";
+import { providerLanguageOptions, resolveProviderLanguage } from "../../lib/languageSystem";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
 
@@ -251,24 +252,24 @@ export function ModelVoiceDesignerModal({
   const engineSpec: EngineDesignSpec | null =
     provider && schemaData?.engines ? schemaData.engines[provider.id] ?? null : null;
 
-  const languageOptions = useMemo(() => {
-    const supported = (provider?.supported_languages ?? [])
-      .filter((item) => Boolean(item.code))
-      .map((item) => ({ value: item.code, label: item.label || item.code }));
+  const languageSelectOptions = useMemo(() => {
+    const supported = providerLanguageOptions(provider, appLanguage);
     return supported.length > 0
       ? supported
-      : [{ value: "en-US", label: "English (US)" }];
-  }, [provider]);
+      : [{ code: "en-US", label: "English (US)" }];
+  }, [provider, appLanguage]);
 
-  const languageSelectOptions = useMemo(
-    () => languageOptions.map((option) => ({ code: option.value, label: option.label })),
-    [languageOptions],
+  const languageOptions = useMemo(
+    () => languageSelectOptions.map((option) => ({ value: option.code, label: option.label })),
+    [languageSelectOptions],
   );
 
-  const defaultLanguage =
-    languageOptions.find((option) => option.value === appLanguage)?.value ??
-    languageOptions[0]?.value ??
-    appLanguage;
+  const resolvedDefaultLanguage = resolveProviderLanguage(provider, appLanguage);
+  const defaultLanguage = languageOptions.some(
+    (option) => option.value === resolvedDefaultLanguage,
+  )
+    ? resolvedDefaultLanguage
+    : languageOptions[0]?.value ?? resolvedDefaultLanguage;
 
   useEffect(() => {
     setLanguage((prev) =>
@@ -1189,8 +1190,8 @@ export function ModelVoiceDesignerModal({
                   className={cn(
                     "rounded-md border px-2.5 py-2",
                     isSelected
-                      ? "border-[var(--c-focus-border)] bg-[var(--c-elevated)]/40"
-                      : "border-[var(--c-border)] bg-[var(--c-elevated)]/20",
+                      ? "border-[var(--c-focus-border)] bg-[var(--c-surface)]"
+                      : "border-[var(--c-border)] bg-[var(--c-surface)]",
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1217,7 +1218,7 @@ export function ModelVoiceDesignerModal({
                       </p>
                       {isGeneratingItem && (
                         <div
-                          className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--c-elevated)]"
+                          className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--c-hover)]"
                           role="progressbar"
                           aria-label="Preview generation in progress"
                         >
@@ -1267,7 +1268,12 @@ export function ModelVoiceDesignerModal({
                         title={isPlaying ? "Pause preview" : "Play preview"}
                         aria-label={isPlaying ? "Pause preview" : "Play preview"}
                         onClick={() => toggleTakeAudio(take)}
-                        className="min-h-[44px] min-w-[44px] shrink-0 rounded-full border border-[var(--c-border)] ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
+                        className={cn(
+                          "min-h-[44px] min-w-[44px] shrink-0 rounded-full border ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
+                          isPlaying
+                            ? "border-transparent bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] hover:text-white"
+                            : "border-[var(--c-border)]",
+                        )}
                       >
                         {isPlaying ? (
                           <Pause className="h-3 w-3 fill-current" aria-hidden="true" />

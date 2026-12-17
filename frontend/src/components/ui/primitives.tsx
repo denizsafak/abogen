@@ -29,8 +29,9 @@ import {
  *   buttons and segmented options keep a soft neutral ring.
  * - Sliders use `<Slider>`: no outline, shared styling, mouse-wheel support.
  * - Toggles use the slightly enlarged `<Switch>` with a hover state.
- * - Choice groups use `<SegmentedControl>` (the Appearance Theme design),
- *   tab rows use `<UnderlineTabs>`, and tag rows use `<ToggleChip>` -
+ * - Choice groups use `<SegmentedControl>` (or tile `<RadioCardGroup>`
+ *   for compact visual choices), tab rows use `<UnderlineTabs>`, and tag rows
+ *   use `<ToggleChip>` -
  *   never hand-roll segmented, tab or chip button groups in pages.
  *
  * To style a new element, compose these primitives or add a documented
@@ -72,9 +73,9 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   accent:
     "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] active:opacity-90 border border-transparent",
   secondary:
-    "bg-transparent text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)]",
+    "bg-[var(--c-surface)] text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] active:opacity-75",
   ghost:
-    "bg-transparent text-[var(--c-ink-2)] hover:text-[var(--c-ink)] hover:bg-[var(--c-hover)] active:bg-[var(--c-active)] border border-transparent",
+    "bg-transparent text-[var(--c-ink-2)] hover:text-[var(--c-ink)] hover:bg-[var(--c-hover)] active:opacity-75 border border-transparent",
   danger:
     "bg-[var(--c-danger)] text-white hover:opacity-90 active:opacity-85 border border-transparent",
 };
@@ -168,7 +169,7 @@ export function IconButton({
     <button
       type={type}
       className={cn(
-        "inline-flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] active:bg-[var(--c-active)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
+        "inline-flex h-[var(--control-height-icon)] w-[var(--control-height-icon)] shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] active:opacity-75 hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45",
         className
       )}
       {...props}
@@ -240,7 +241,7 @@ export function Badge({
 }) {
   const tones = {
     neutral:
-      "bg-[var(--c-elevated)] text-[var(--c-ink-2)] border-[var(--c-border)]",
+      "bg-[var(--c-surface)] text-[var(--c-ink-2)] border-[var(--c-border)]",
     accent:
       "bg-[var(--c-accent-soft)] text-[var(--c-accent)] border-transparent",
     success:
@@ -274,7 +275,7 @@ export function Input({
     <input
       aria-label={ariaLabel ?? label}
       className={cn(
-        "h-[var(--control-height)] w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-ink-3)] focus:border-[var(--c-focus-border)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55",
+        "h-[var(--control-height)] w-full rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-field-border-active)] focus:border-[var(--c-field-border-active)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55",
         className
       )}
       {...props}
@@ -289,7 +290,7 @@ export function Textarea({
   return (
     <textarea
       className={cn(
-        "w-full rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-ink-3)] focus:border-[var(--c-focus-border)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55",
+        "w-full rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] p-3 text-[13.5px] text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-field-border-active)] focus:border-[var(--c-field-border-active)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-55",
         className
       )}
       {...props}
@@ -459,7 +460,7 @@ export function Switch({
         "relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-[var(--duration-normal)] ease-[var(--ease-out)] ds-focus disabled:cursor-not-allowed disabled:opacity-50",
         checked
           ? "border-transparent bg-[var(--c-accent)] hover:bg-[var(--c-accent-hover)]"
-          : "border-[var(--c-border-strong)] bg-[var(--c-elevated)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-active)]",
+          : "border-[var(--c-border-strong)] bg-[var(--c-surface)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-hover)]",
         className,
       )}
     >
@@ -490,8 +491,8 @@ const SEGMENTED_GRID_COLS: Record<number, string> = {
 };
 
 /**
- * The one segmented control (the Appearance Theme design, generalized):
- * a bordered canvas track with a raised, ringed active segment.
+ * The one segmented control: a bordered canvas track with a surface-filled
+ * active segment.
  * Use it for every mutually exclusive choice group - theme pickers,
  * reader appearance groups, filter groups, view toggles and presets -
  * instead of hand-rolling button rows. Supports arrow-key navigation
@@ -596,8 +597,8 @@ export function SegmentedControl({
               size === "sm" ? "py-1 text-[11px]" : "py-1.5 text-xs",
               !layout || layout === "row" ? "flex-1" : undefined,
               active
-                ? "bg-[var(--c-elevated)] text-[var(--c-ink)] border-[var(--c-border-strong)]"
-                : "text-[var(--c-ink-3)] hover:text-[var(--c-ink)]",
+                ? "bg-[var(--c-surface)] text-[var(--c-ink)] border-[var(--c-border-strong)]"
+                : "text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
               buttonClassName,
             )}
           >
@@ -621,6 +622,8 @@ export interface RadioCardProps {
   badge?: React.ReactNode;
   disabled?: boolean;
   size?: "sm" | "md";
+  /** "tile" centers the icon and label for compact visual choices. */
+  layout?: "row" | "tile";
   className?: string;
   id?: string;
   tabIndex?: number;
@@ -632,7 +635,7 @@ export interface RadioCardProps {
 /**
  * One flat selectable card for a single-choice group: `rounded-md`,
  * hairline `--c-border`, `--c-surface` fill, and a radio indicator dot.
- * The selected card uses the accent border and a soft accent fill.
+ * The selected card keeps the shared `--c-surface` fill with an accent border.
  *
  * Use it directly for a one-off card, or inside {@link RadioCardGroup} to
  * get the radio-group keyboard pattern (arrow keys move and select).
@@ -646,6 +649,7 @@ export function RadioCard({
   badge,
   disabled = false,
   size = "md",
+  layout = "row",
   className,
   id,
   tabIndex,
@@ -653,6 +657,52 @@ export function RadioCard({
   "aria-label": ariaLabel,
   "data-radio-index": radioIndex,
 }: RadioCardProps) {
+  if (layout === "tile") {
+    return (
+      <button
+        type="button"
+        role="radio"
+        aria-checked={checked}
+        aria-label={ariaLabel}
+        aria-disabled={disabled || undefined}
+        disabled={disabled}
+        id={id}
+        tabIndex={tabIndex}
+        onClick={onSelect}
+        onKeyDown={onKeyDown}
+        data-radio-index={radioIndex}
+        className={cn(
+          "ds-focus flex w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-md border px-3 py-3 text-center transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+          checked
+            ? "border-[var(--c-accent)] bg-[var(--c-surface)] text-[var(--c-ink)]"
+            : "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+          className,
+        )}
+      >
+        {icon && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              "shrink-0",
+              checked ? "text-[var(--c-accent)]" : "text-[var(--c-ink-3)]",
+            )}
+          >
+            {icon}
+          </span>
+        )}
+        <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium">
+          {title}
+          {badge && <span className="shrink-0">{badge}</span>}
+        </span>
+        {description && (
+          <span className="block text-[11.5px] leading-relaxed text-[var(--c-ink-3)]">
+            {description}
+          </span>
+        )}
+      </button>
+    );
+  }
+
   return (
     <button
       type="button"
@@ -670,7 +720,7 @@ export function RadioCard({
         "ds-focus flex w-full cursor-pointer items-start gap-3 rounded-md border text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
         size === "sm" ? "p-2.5" : "p-3",
         checked
-          ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/50"
+          ? "border-[var(--c-accent)] bg-[var(--c-surface)]"
           : "border-[var(--c-border)] bg-[var(--c-surface)] hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)]",
         className,
       )}
@@ -729,6 +779,7 @@ export function RadioCardGroup({
   ariaLabel,
   columns = 1,
   size = "md",
+  layout = "row",
   className,
   cardClassName,
 }: {
@@ -738,6 +789,7 @@ export function RadioCardGroup({
   ariaLabel?: string;
   columns?: 1 | 2 | 3;
   size?: "sm" | "md";
+  layout?: "row" | "tile";
   className?: string;
   cardClassName?: string;
 }) {
@@ -801,6 +853,7 @@ export function RadioCardGroup({
           badge={opt.badge}
           disabled={opt.disabled}
           size={size}
+          layout={layout}
           tabIndex={index === focusableIndex ? 0 : -1}
           onKeyDown={onKeyDown}
           data-radio-index={index}
@@ -936,9 +989,9 @@ export function ToggleChip({
         "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-45",
         active
           ? tone === "amber"
-            ? "border-[var(--c-warning)] bg-[var(--c-warning-soft)] text-[var(--c-warning)]"
-            : "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-          : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
+            ? "border-[var(--c-warning)] bg-[var(--c-surface)] text-[var(--c-warning)]"
+            : "border-[var(--c-accent)] bg-[var(--c-surface)] text-[var(--c-accent)]"
+          : "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
         className,
       )}
     >
@@ -959,12 +1012,20 @@ function measurePopover(
   panel: HTMLElement,
   align: "start" | "end",
 ): AnchoredLayout {
+  // The panel uses border-box sizing. `scrollHeight` covers the padding box,
+  // so include the vertical borders (plus 1px rounding slack) in the max
+  // height: without them a popover that fits naturally is clamped short and
+  // gets a tiny scrollbar with its last row clipped.
+  const computed = window.getComputedStyle(panel);
+  const borderHeight =
+    (Number.parseFloat(computed.borderTopWidth) || 0) +
+    (Number.parseFloat(computed.borderBottomWidth) || 0);
   return placeAnchoredPanel({
     triggerRect: trigger.getBoundingClientRect(),
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
     width: panel.offsetWidth,
-    contentHeight: panel.scrollHeight,
+    contentHeight: panel.scrollHeight + borderHeight + 1,
     align,
   });
 }
@@ -1260,9 +1321,11 @@ export function ListRow({
     <div
       onClick={onClick}
       className={cn(
-        "flex items-center gap-3 rounded-md px-2.5 py-2 transition-colors",
+        "flex items-center gap-3 rounded-md border border-transparent px-2.5 py-2 transition-colors",
         onClick && "cursor-pointer",
-        active ? "bg-[var(--c-active)]" : onClick && "hover:bg-[var(--c-hover)]",
+        active
+          ? "border-[var(--c-border)] bg-[var(--c-hover)]"
+          : onClick && "hover:bg-[var(--c-hover)]",
         dirty && "bg-[var(--c-warning-soft)] hover:bg-[var(--c-warning-soft)]",
         !dirty && invalid && "bg-[var(--c-danger-soft)] hover:bg-[var(--c-danger-soft)]",
         className,
@@ -1378,7 +1441,7 @@ export function ProgressBar({
       aria-valuenow={now}
       aria-valuetext={valueText}
       className={cn(
-        "h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-elevated)]",
+        "h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-hover)]",
         className
       )}
     >
@@ -1460,7 +1523,7 @@ export function Alert({
   className?: string;
 }) {
   const toneStyles = {
-    info: "border-[var(--c-border)] bg-[var(--c-elevated)]/60 text-[var(--c-ink-2)]",
+    info: "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)]",
     success: "border-[var(--c-border)] bg-[var(--c-success-soft)] text-[var(--c-ink)]",
     warning: "border-[var(--c-border)] bg-[var(--c-warning-soft)] text-[var(--c-ink)]",
     danger: "border-[var(--c-border)] bg-[var(--c-danger-soft)] text-[var(--c-danger)]",
@@ -1496,7 +1559,7 @@ export function Skeleton({ className }: { className?: string }) {
     <div
       aria-hidden="true"
       className={cn(
-        "animate-pulse rounded-md bg-[var(--c-elevated)] motion-reduce:animate-none",
+        "animate-pulse rounded-md bg-[var(--c-hover)] motion-reduce:animate-none",
         className,
       )}
     />

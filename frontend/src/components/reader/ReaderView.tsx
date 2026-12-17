@@ -1742,7 +1742,7 @@ export function ReaderView({
                               onClick={() => onOpenChapterVoicePicker(ch.index)}
                               title="Change chapter voice"
                               aria-label="Change chapter voice"
-                              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
                             >
                               <Mic2 className="h-3 w-3" />
                             </button>
@@ -1751,7 +1751,7 @@ export function ReaderView({
                               onClick={() => onRegenerateChapter(ch.index)}
                               title="Regenerate chapter"
                               aria-label="Regenerate chapter"
-                              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-elevated)] hover:text-[var(--c-ink)] ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
                             >
                               <RefreshCw className="h-3 w-3" />
                             </button>
@@ -1942,7 +1942,14 @@ export function ReaderView({
             aria-label={playing ? READER_COPY.pause : READER_COPY.play}
             title={playing ? READER_COPY.pause : READER_COPY.play}
             aria-busy={waitingForChunk}
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--c-primary)] text-[var(--c-primary-ink)] transition-colors hover:bg-[var(--c-primary-hover)] ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
+            className={cn(
+              "flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
+              waitingForChunk
+                ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                : playing
+                  ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
+                  : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",
+            )}
           >
             {waitingForChunk ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />

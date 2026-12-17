@@ -195,6 +195,7 @@ class OptionalLocalSession(EngineSession):
         clone_transcript: str = ""
         clone_instruct: str = ""
         design_instruct: str = ""
+        design_seed: Optional[int] = None
         if explicit_clone:
             candidate = Path(explicit_clone).expanduser()
             if not candidate.is_file():
@@ -220,12 +221,26 @@ class OptionalLocalSession(EngineSession):
                 or (explicit_design if explicit_design != "1" else "")
             )
         elif raw_voice.lower().startswith("design:"):
-            from abogen.domain.designed_voices import get_designed_voice
+            from abogen.domain.designed_voices import (
+                resolve_designed_voice_generation,
+            )
 
-            designed = get_designed_voice(raw_voice)
-            if designed is None:
+            generation = resolve_designed_voice_generation(raw_voice)
+            if generation is None:
                 raise ModelNotFoundError(f"Designed voice not found: {raw_voice}")
-            design_instruct = designed.instruct
+            design_seed = generation.get("seed")
+            anchor_path = str(generation.get("anchor_audio_path") or "").strip()
+            if anchor_path:
+                candidate = Path(anchor_path).expanduser()
+                if candidate.is_file():
+                    # A locked design voice is reproduced by cloning its saved
+                    # anchor clip, so long books keep the exact same voice.
+                    clone_wav = candidate
+                    clone_transcript = str(
+                        generation.get("anchor_transcript") or ""
+                    )
+            if clone_wav is None:
+                design_instruct = str(generation.get("instruct") or "").strip()
 
         # An explicit reference clip or draft design prompt selects the right
         # capability weights even when the voice key itself is neutral.
@@ -301,6 +316,11 @@ class OptionalLocalSession(EngineSession):
             merged_params["emo_text"] = str(merged_params["instruct"]).strip()
         if design_instruct and not merged_params.get("instruct"):
             merged_params["instruct"] = design_instruct
+        # A designed voice's saved seed is its identity. An explicit request
+        # seed (for example a one-off designer take) still wins; otherwise
+        # every preview, chapter and replay uses the saved seed.
+        if design_seed is not None and req_params.get("seed") is None:
+            merged_params["seed"] = design_seed
 
         requested_speed = float(merged_params.get("speed", 1.0) or 1.0)
         native_speed, residual_tempo = split_speed(requested_speed, self._engine.speed_range)

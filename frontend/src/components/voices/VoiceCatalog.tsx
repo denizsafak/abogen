@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -30,8 +31,13 @@ import {
   type ProviderDescriptor,
 } from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
+import { compareAlphabetical } from "../../lib/alphabetic";
 import { invalidateProviders, invalidateVoices } from "../../lib/queryInvalidation";
 import { useSettings } from "../../lib/settings";
+import {
+  loadVoicesCatalogViewState,
+  saveVoicesCatalogViewState,
+} from "../../lib/voicesCatalogState";
 import { useToast } from "../../lib/toast";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { presentVoicePreviewFailure } from "../../lib/voicePreviewErrors";
@@ -169,7 +175,7 @@ export function VoiceCatalog({
   const { openEngineSetup } = useModelSetup();
   const { confirm, prompt } = useDialog();
   const { success, error: toastError } = useToast();
-  const { values: settingValues, setValue: setSetting } = useSettings();
+  const { values: settingValues, setValue: setSetting, schemaByKey } = useSettings();
   const appLanguage = String(settingValues.language || "en-US");
   const {
     playingKey,
@@ -229,9 +235,28 @@ export function VoiceCatalog({
   // Selected voice is shown by an inset accent outline on its row (see
   // the row classes below); the outline color transitions handle the
   // handover between rows, so no pill exit machinery is needed.
-  // All provider groups start collapsed by default; users expand the ones they want,
-  // or filter/search to reveal matching voices automatically.
-  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  // Picker opens start fresh and expand the selected model; the Voices page
+  // remembers the user's expanded/collapsed models across inner tabs and
+  // route switches in session-scoped view state.
+  const isPicker = mode === "picker";
+  const [initialPageState] = useState(() =>
+    isPicker
+      ? { initialized: false, expanded: {} as Record<string, boolean> }
+      : loadVoicesCatalogViewState(),
+  );
+  const pageInitializedRef = useRef(
+    isPicker ? false : initialPageState.initialized,
+  );
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>(() =>
+    isPicker
+      ? selectedProviderId
+        ? { [selectedProviderId]: true }
+        : {}
+      : { ...initialPageState.expanded },
+  );
+  const pendingScrollRef = useRef(false);
+  const pickerRevealKeyRef = useRef<string | null>(null);
+  const catalogRootRef = useRef<HTMLDivElement | null>(null);
   // Per-provider chosen model for multi-model API providers (the Models
   // dropdown in each group header, using the shared Dropdown component).
   const [modelChoices, setModelChoices] = useState<Record<string, string>>({});
@@ -279,7 +304,14 @@ export function VoiceCatalog({
 
   const favoriteSet = useMemo(() => new Set(favoriteVoices), [favoriteVoices]);
 
-  const languages = useMemo(() => extractAvailableLanguages(providers), [providers]);
+  const languages = useMemo(
+    () =>
+      extractAvailableLanguages(
+        providers,
+        schemaByKey.get("language")?.option_labels ?? {},
+      ),
+    [providers, schemaByKey],
+  );
 
   // Resolved model per provider: explicit user choice wins, then a model
   // compatible with the currently selected voice, then the provider default.
@@ -328,15 +360,15 @@ export function VoiceCatalog({
     [providers, search, languageFilter, genderFilter, favoritesOnly, favoriteSet, profiles, resolvedModelByProvider]
   );
 
-  // Local engines first, then API providers, so each kind keeps a stable
-  // position in the one flat list.
+  // Every provider group is ordered alphabetically by display name, in
+  // one flat list shared by the Voices page and the picker popup.
   const orderedGroups = useMemo(
     () =>
-      [...groups].sort((a, b) => {
-        const aApi = a.kind === "openai-compatible" ? 1 : 0;
-        const bApi = b.kind === "openai-compatible" ? 1 : 0;
-        return aApi - bApi;
-      }),
+      [...groups].sort(
+        (a, b) =>
+          compareAlphabetical(a.displayName, b.displayName) ||
+          compareAlphabetical(a.provider.id, b.provider.id),
+      ),
     [groups],
   );
 
@@ -356,6 +388,94 @@ export function VoiceCatalog({
     }
     return voice.language || appLanguage;
   };
+
+  // Reveal the selected voice once per picker open, and once on the first
+  // Voices page visit. Later visits restore the user's saved expand state
+  // instead of forcing the selected model open again.
+  const selectedGroupId = useMemo(() => {
+    if (!effectiveProviderId && !effectiveVoiceId) return null;
+    const wantedProvider = effectiveProviderId?.trim().toLowerCase() ?? "";
+    const direct = wantedProvider
+      ? orderedGroups.find(
+          (group) => group.provider.id.toLowerCase() === wantedProvider,
+        )
+      : undefined;
+    if (direct) return direct.provider.id;
+    const byVoice = orderedGroups.find((group) =>
+      group.voices.some((voice) =>
+        isVoiceSelected(voice, effectiveProviderId, effectiveVoiceId),
+      ),
+    );
+    return byVoice?.provider.id ?? null;
+  }, [orderedGroups, effectiveProviderId, effectiveVoiceId]);
+
+  useEffect(() => {
+    if (isPicker) {
+      if (!selectedGroupId) return;
+      const revealKey = `${selectedGroupId}:${effectiveVoiceId ?? ""}`;
+      if (pickerRevealKeyRef.current === revealKey) return;
+      pickerRevealKeyRef.current = revealKey;
+      pendingScrollRef.current = true;
+      setExpandedMap((prev) =>
+        prev[selectedGroupId] === true
+          ? prev
+          : { ...prev, [selectedGroupId]: true },
+      );
+      return;
+    }
+
+    if (pageInitializedRef.current || loading) return;
+    pageInitializedRef.current = true;
+    if (!selectedGroupId) {
+      saveVoicesCatalogViewState({
+        initialized: true,
+        expanded: expandedMap,
+      });
+      return;
+    }
+    pendingScrollRef.current = true;
+    setExpandedMap((prev) =>
+      prev[selectedGroupId] === true
+        ? prev
+        : { ...prev, [selectedGroupId]: true },
+    );
+  }, [
+    isPicker,
+    loading,
+    selectedGroupId,
+    effectiveVoiceId,
+    expandedMap,
+  ]);
+
+  // Persist every expand/collapse change made on the Voices page.
+  useEffect(() => {
+    if (isPicker || !pageInitializedRef.current) return;
+    saveVoicesCatalogViewState({
+      initialized: true,
+      expanded: expandedMap,
+    });
+  }, [isPicker, expandedMap]);
+
+  // Scroll the revealed selected row into view once it is rendered and its
+  // model group is expanded. Works inside both the modal body and <main>.
+  useEffect(() => {
+    if (!pendingScrollRef.current) return;
+    const root = catalogRootRef.current;
+    if (!root) return;
+    const selectedRow = root.querySelector<HTMLElement>(
+      '[data-voice-selected="true"]',
+    );
+    if (!selectedRow) {
+      const revealedWithoutRow =
+        selectedGroupId != null
+          ? Boolean(expandedMap[selectedGroupId]) || isFiltering
+          : !loading;
+      if (revealedWithoutRow && !loading) pendingScrollRef.current = false;
+      return;
+    }
+    pendingScrollRef.current = false;
+    selectedRow.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [expandedMap, orderedGroups, isFiltering, loading, selectedGroupId]);
 
   // Engines stay unloaded until a preview, design, clone or job actually
   // runs. Expanding a group or browsing its voices only shows metadata.
@@ -581,7 +701,7 @@ export function VoiceCatalog({
   };
 
   return (
-    <div className={cn("space-y-4", className)}>
+    <div ref={catalogRootRef} className={cn("space-y-4", className)}>
       {/* Minimal Inline Filter Bar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[200px] flex-1">
@@ -900,16 +1020,22 @@ export function VoiceCatalog({
                         ariaLabel={`${group.displayName} model`}
                         className="min-w-0 flex-1 sm:w-auto sm:min-w-52 sm:flex-none"
                         triggerClassName="h-7 rounded-sm border-transparent bg-transparent px-2.5 text-xs text-[var(--c-ink-2)] hover:border-transparent hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
-                        options={(group.provider.models ?? []).map((model) => ({
-                          value: model.id,
-                          label: model.name || model.id,
-                          icon: (
-                            <Layers
-                              className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]"
-                              aria-hidden="true"
-                            />
-                          ),
-                        }))}
+                        options={[...(group.provider.models ?? [])]
+                          .sort(
+                            (a, b) =>
+                              compareAlphabetical(a.name || a.id, b.name || b.id) ||
+                              compareAlphabetical(a.id, b.id),
+                          )
+                          .map((model) => ({
+                            value: model.id,
+                            label: model.name || model.id,
+                            icon: (
+                              <Layers
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]"
+                                aria-hidden="true"
+                              />
+                            ),
+                          }))}
                       />
                     )}
 
@@ -1014,6 +1140,7 @@ export function VoiceCatalog({
                         <ListRow
                           key={voiceKey}
                           active={isSelected}
+                          data-voice-selected={isSelected ? "true" : undefined}
                           onClick={() => {
                             if (mode === "page") {
                               handleSetNarrator(v);
@@ -1036,30 +1163,56 @@ export function VoiceCatalog({
                                 : `Preview ${v.display_name}`
                             }
                             aria-pressed={isPlaying}
+                            aria-busy={isLoading || undefined}
                             title={isPlaying ? "Stop preview" : "Preview voice"}
                             className={cn(
-                              "flex h-7 w-7 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
-                              isPlaying
-                                ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                                : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]"
+                              "group/play flex h-7 w-7 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full cursor-pointer ds-focus transition-[background-color,color,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
+                              isLoading
+                                ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                                : isPlaying
+                                  ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
+                                  : isSelected
+                                    ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"
+                                    : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]"
                             )}
                           >
-                            {isLoading ? (
+                            <span
+                              className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                              aria-hidden="true"
+                            >
                               <Loader2
-                                className="h-3 w-3 animate-spin motion-reduce:animate-none"
-                                aria-hidden="true"
+                                className={cn(
+                                  "absolute h-3 w-3 animate-spin transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:animate-none motion-reduce:transition-none",
+                                  isLoading ? "scale-100 opacity-100" : "scale-75 opacity-0",
+                                )}
                               />
-                            ) : isPlaying ? (
                               <Square
-                                className="h-2.5 w-2.5 fill-current"
-                                aria-hidden="true"
+                                className={cn(
+                                  "absolute h-2.5 w-2.5 fill-current transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                                  isPlaying && !isLoading
+                                    ? "scale-100 opacity-100"
+                                    : "scale-75 opacity-0",
+                                )}
                               />
-                            ) : (
+                              <Check
+                                className={cn(
+                                  "absolute h-3.5 w-3.5 stroke-[2.5] transition-[opacity,transform] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                                  isSelected && !isPlaying && !isLoading
+                                    ? "scale-100 rotate-0 opacity-100 group-hover/play:-rotate-45 group-hover/play:scale-50 group-hover/play:opacity-0"
+                                    : "scale-50 opacity-0",
+                                )}
+                              />
                               <Play
-                                className="h-3 w-3 ml-0.5 fill-current"
-                                aria-hidden="true"
+                                className={cn(
+                                  "absolute ml-0.5 h-3 w-3 fill-current transition-[opacity,transform] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                                  !isLoading && !isPlaying
+                                    ? isSelected
+                                      ? "-rotate-45 scale-50 opacity-0 group-hover/play:rotate-0 group-hover/play:scale-100 group-hover/play:opacity-100"
+                                      : "scale-100 opacity-100"
+                                    : "scale-50 opacity-0",
+                                )}
                               />
-                            )}
+                            </span>
                           </button>
 
                           {/* Voice info (click bubbles to the row handler:

@@ -44,8 +44,8 @@ import { prefersReducedMotion } from "../lib/motion";
 import {
   invalidateActivity,
   invalidateLibrary,
-  invalidateProviders,
 } from "../lib/queryInvalidation";
+import { resolveProviderLanguage } from "../lib/languageSystem";
 import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useSettings } from "../lib/settings";
 import { clearStudioDraft, getStudioSession, updateStudioSession } from "../lib/studioSession";
@@ -483,7 +483,6 @@ export function NewAudiobookPage() {
   );
   const showFirstRunEngineNotice =
     providersData !== undefined && localProviders.length > 0 && !hasReadyLocalEngine;
-  const favoriteVoices = providersData?.favorite_voices ?? [];
 
   const activeProviderMeta = providers.find((p) => p.id === options.tts_provider);
   const activeVoiceMeta = activeProviderMeta?.voices.find((v) => v.id === options.voice);
@@ -680,15 +679,6 @@ export function NewAudiobookPage() {
     clearStudioDraft();
     setStagedDraft(null);
     if (draftId) navigate("/", { replace: true });
-  };
-
-  const handleToggleFavorite = async (voiceKey: string) => {
-    const next = favoriteVoices.includes(voiceKey)
-      ? favoriteVoices.filter((k) => k !== voiceKey)
-      : [...favoriteVoices, voiceKey];
-    // Silent store write: the star toggle itself is the feedback.
-    await setSetting("favorite_voices", next, { notify: false });
-    await invalidateProviders(queryClient);
   };
 
   const detectSpeakers = async () => {
@@ -1207,25 +1197,34 @@ export function NewAudiobookPage() {
       <VoicePickerModal
         open={voicePickerOpen}
         onClose={() => setVoicePickerOpen(false)}
-        providers={providers}
         selectedProviderId={options.tts_provider}
         selectedVoiceId={options.voice}
-        favoriteVoices={favoriteVoices}
         onSelect={({ providerId, modelId, voiceId }) => {
+          const nextProvider = providers.find((provider) => provider.id === providerId);
+          const nextLanguage = resolveProviderLanguage(
+            nextProvider,
+            options.language,
+            schemaByKey.get("language")?.option_labels ?? {},
+          );
           setOptions((prev) => ({
             ...prev,
             tts_provider: providerId,
             tts_model: modelId,
             voice: voiceId,
+            language: nextLanguage,
           }));
           // The narrator selection is one stored value, shared with the
           // Voices page, Settings, the Reader and the backend.
           void setSettings(
-            { tts_provider: providerId, tts_model: modelId, voice: voiceId },
+            {
+              tts_provider: providerId,
+              tts_model: modelId,
+              voice: voiceId,
+              language: nextLanguage,
+            },
             { notifyTitle: "Narrator Voice updated" },
           );
         }}
-        onToggleFavorite={(k) => void handleToggleFavorite(k)}
       />
 
       <FileBrowserModal

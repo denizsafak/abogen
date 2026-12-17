@@ -326,6 +326,14 @@ _ANCHOR_AUDIO_ATTRS = (
 
 def _anchor_audio_available(record: Any) -> bool:
     """True when the locked anchor sample referenced by a record exists."""
+    record_id = str(getattr(record, "id", "") or "").strip()
+    if record_id:
+        try:
+            from abogen.domain.designed_voices import get_designed_voice_anchor_path
+
+            return get_designed_voice_anchor_path(record_id) is not None
+        except Exception:
+            return False
     for attr in _ANCHOR_AUDIO_ATTRS:
         raw = getattr(record, attr, "")
         if isinstance(raw, str) and raw.strip():
@@ -333,9 +341,7 @@ def _anchor_audio_available(record: Any) -> bool:
                 return Path(raw).expanduser().exists()
             except OSError:
                 return False
-    # Older records may only carry the anchor voice id; treat that as usable
-    # instead of blocking a voice that clearly has an anchor variant.
-    return True
+    return False
 
 
 def resolve_variant_for_voice(

@@ -295,7 +295,7 @@ function ToastItem({
                   item.action?.onClick();
                   onDismiss(item.id);
                 }}
-                className="mt-1.5 inline-flex items-center rounded-full bg-[var(--c-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--c-ink)] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-active)] cursor-pointer ds-focus"
+                className="mt-1.5 inline-flex items-center rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--c-ink)] transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-hover)] cursor-pointer ds-focus"
               >
                 {item.action.label}
               </button>

@@ -119,7 +119,7 @@ export function LlmSetupGuide({
         </p>
       </div>
 
-      <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 px-3.5 py-2.5 text-xs" role="status">
+      <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-2.5 text-xs" role="status">
         <span className="font-medium text-[var(--c-ink)]">
           {status?.label ?? "Checking..."}
         </span>
@@ -189,7 +189,7 @@ export function LlmSetupGuide({
           <div
             role="status"
             aria-label="Cleaned AI output"
-            className="whitespace-pre-wrap rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs text-[var(--c-ink)]"
+            className="whitespace-pre-wrap rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] p-3 font-mono text-xs text-[var(--c-ink)]"
           >
             {output}
           </div>

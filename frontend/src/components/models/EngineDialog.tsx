@@ -239,8 +239,8 @@ export function EngineDialog({
     const needsLicense =
       variant.requires_license_acceptance &&
       !accepted.includes(variant.acceptance_key);
-    if (needsLicense && onLicenseRequired) {
-      onLicenseRequired(variant);
+    if (needsLicense) {
+      onLicenseRequired?.(variant);
       return;
     }
     if (onInstallOne) onInstallOne(variant.id);
@@ -438,7 +438,7 @@ export function EngineDialog({
         {needsStorageChoice && (
           <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] p-3.5">
             <div className="flex min-w-0 flex-1 items-start gap-3">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)] text-[var(--c-ink-2)]">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)]">
                 <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
               <div className="min-w-0 space-y-0.5">
@@ -551,7 +551,7 @@ export function EngineDialog({
                 </span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {engineLive && (
-                    <span className="rounded-full bg-[var(--c-elevated)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
+                    <span className="rounded-full bg-[var(--c-surface)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
                       {engineLive.percent}%
                     </span>
                   )}
@@ -734,7 +734,7 @@ export function EngineDialog({
                               className={cn(
                                 "ds-focus inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-full border border-transparent px-1.5 py-0.5 text-[10.5px] font-medium transition-colors motion-reduce:transition-none sm:min-h-0",
                                 assigned
-                                  ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                                  ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
                                   : "text-[var(--c-ink-3)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
                               )}
                             >

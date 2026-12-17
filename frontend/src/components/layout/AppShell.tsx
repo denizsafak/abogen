@@ -371,8 +371,13 @@ export function AppShell({
   }, [navigate]);
 
   const sectionTitle = getHeaderTitle(location.pathname);
+  // Only the actual reader routes fill the viewport without scrolling.
+  // Settings sections such as /settings/reader must keep the normal
+  // scrollable main area.
   const isReaderRoute =
-    location.pathname.includes("/reader") || location.pathname.startsWith("/listen/");
+    location.pathname === "/library/reader" ||
+    location.pathname.startsWith("/listen/") ||
+    /^\/books\/[^/]+\/reader\/?$/.test(location.pathname);
   const connectionLabel = sseConnected ? "Live updates connected" : "Reconnecting...";
   const hardwareLabel = caps?.gpu_available ? STRINGS.nav.gpuReady : STRINGS.nav.cpuMode;
   const themeToggleLabel =
@@ -463,7 +468,7 @@ export function AppShell({
               className={cn(
                 "relative flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors ds-focus",
                 isActive
-                  ? "bg-[var(--c-active)] text-[var(--c-ink)]"
+                  ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
                   : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
                 collapsed && "justify-center px-0"
               )}
@@ -497,7 +502,7 @@ export function AppShell({
           className="mx-2 mb-2 overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]"
         >
           <div className="flex items-start gap-2.5 px-3 pt-3">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)] text-[var(--c-ink-2)]">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)]">
               <MemoryStick className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <div className="min-w-0 flex-1 space-y-1.5">
@@ -554,9 +559,9 @@ export function AppShell({
               return (
                 <li
                   key={key}
-                  className="flex items-center gap-2 rounded-md px-1.5 py-1.5 transition-colors hover:bg-[var(--c-hover)]"
+                  className="flex items-center gap-2 rounded-md px-1.5 py-1.5"
                 >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-[var(--c-elevated)] text-[var(--c-ink-3)]">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-[var(--c-surface)] text-[var(--c-ink-3)]">
                     {isCpu ? (
                       <Cpu className="h-3 w-3" aria-hidden="true" />
                     ) : (
@@ -589,7 +594,7 @@ export function AppShell({
                     }
                     aria-label={`Unload ${label}`}
                     title={`Unload ${label}`}
-                    className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-[10px] font-medium text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-active)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
+                    className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-[10px] font-medium text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     Unload
                   </button>
@@ -694,7 +699,7 @@ export function AppShell({
       {/* Desktop Sidebar (Task D3: resizable by dragging its edge) */}
       <aside
         className={cn(
-          "relative hidden shrink-0 flex-col border-r border-[var(--c-border)] bg-[var(--c-sidebar)] md:flex",
+          "relative hidden shrink-0 flex-col border-r border-[var(--c-border)] bg-[var(--c-surface)] md:flex",
           !resizing && "transition-[width] duration-[var(--duration-normal)] ease-[var(--ease-out)]"
         )}
         style={{ width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth }}
@@ -745,7 +750,7 @@ export function AppShell({
             aria-label="Navigation menu"
             tabIndex={-1}
             className={cn(
-              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-sidebar)] outline-none focus:outline-none",
+              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-surface)] outline-none focus:outline-none",
               mobileDrawerClosing ? "animate-drawer-left-out" : "animate-drawer-left-in"
             )}
             onClick={(e) => e.stopPropagation()}
@@ -800,7 +805,7 @@ export function AppShell({
 
         {/* Mobile Bottom Nav */}
         <nav
-          className="grid grid-flow-col auto-cols-fr md:hidden shrink-0 items-stretch border-t border-[var(--c-border)] bg-[var(--c-sidebar)] px-1 py-1.5"
+          className="grid grid-flow-col auto-cols-fr md:hidden shrink-0 items-stretch border-t border-[var(--c-border)] bg-[var(--c-surface)] px-1 py-1.5"
           aria-label="Mobile navigation"
         >
           {NAV_ITEMS.map((item) => {

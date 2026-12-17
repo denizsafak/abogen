@@ -34,7 +34,6 @@ interface NumericSliderSpec {
 }
 
 const SEGMENTED_KEYS = new Set([
-  "theme",
   "chunk_level",
   "subtitle_speed_method",
   "normalization_apostrophe_mode",
@@ -315,25 +314,28 @@ export function SettingsField({
       );
     }
 
-    // 4.5. Icon segmented control for Appearance / Theme. Writes through
-    // the shared store like any other setting; the theme provider reacts
-    // to the same cache entry.
+    // 4.5. Appearance theme: compact icon segments (System / Light / Dark)
+    // rendered in the normal control column next to the setting title.
+    // Writes through the shared store like any other setting; the theme
+    // provider reacts to the same cache entry.
     if (item.key === "theme") {
       return (
         <SegmentedControl
           ariaLabel="Appearance theme"
           value={String(value ?? item.default ?? "system")}
-          onChange={commit}
+          onChange={(next) => commit(next)}
           options={getSettingOptions(item).map((opt) => ({
             value: opt.value,
             label: opt.label,
+            ariaLabel: opt.label,
+            title: opt.label,
             icon:
               opt.value === "system" ? (
-                <Monitor className="h-3.5 w-3.5" />
+                <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
               ) : opt.value === "dark" ? (
-                <Moon className="h-3.5 w-3.5" />
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
-                <Sun className="h-3.5 w-3.5" />
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
               ),
           }))}
         />
@@ -536,12 +538,11 @@ export function SettingsField({
 
   // Shared parent/child visibility: a child setting (one with a
   // `visible_when` rule in the registry) animates open/closed with its
-  // parent and sits indented under it. The field stays mounted either
-  // way so its saved value is never lost; while collapsed it is inert
-  // and hidden from assistive tech.
+  // parent and renders exactly like every other row (no special indent).
+  // The field stays mounted either way so its saved value is never lost;
+  // while collapsed it is inert and hidden from assistive tech.
   const dependencyValues = controlled ? (valuesByKey ?? {}) : values;
   const dependencyVisible = forceVisible || isSettingVisible(item, dependencyValues);
-  const isChildSetting = Boolean(item.visible_when);
 
   return (
     <div
@@ -566,12 +567,11 @@ export function SettingsField({
       className={cn(
         "flex gap-3 border-b border-[var(--c-border)] py-4",
         // Toggles stay on the title row at every width (switch right-aligned);
-        // other controls stack below the label on mobile for full width.
+        // other controls sit in the right column on desktop and stack below
+        // the label on mobile for full width.
         isToggle
           ? "flex-row items-center justify-between"
           : "flex-col sm:flex-row sm:items-start sm:justify-between",
-        // Child settings indent under their parent with a hairline rail.
-        isChildSetting && "ml-4 border-l border-[var(--c-border-strong)] pl-4 sm:ml-6 sm:pl-5",
       )}
     >
       <div className="min-w-0 flex-1 sm:pr-6">
@@ -595,7 +595,13 @@ export function SettingsField({
         )}
       </div>
 
-      <div className={isToggle ? "shrink-0" : "w-full shrink-0 sm:w-72 sm:pt-0.5"}>
+      <div
+        className={
+          isToggle
+            ? "shrink-0"
+            : "w-full shrink-0 sm:w-72 sm:pt-0.5"
+        }
+      >
         {renderControl()}
       </div>
     </div>
@@ -621,7 +627,7 @@ function VoiceSettingControl({
   controlled: boolean;
   onValueChange?: (next: unknown) => void;
 }) {
-  const { values, setValues, setValue } = useSettings();
+  const { values, setValues } = useSettings();
   const [pickerOpen, setPickerOpen] = useState(false);
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -631,7 +637,6 @@ function VoiceSettingControl({
   const providers = providersData?.providers ?? [];
   const providerId = String(values.tts_provider || "kokoro");
   const voiceId = String(values.voice || "");
-  const favoriteVoices = (providersData?.favorite_voices ?? []) as string[];
   const provider = providers.find((pr) => pr.id === providerId);
   const voice = provider?.voices.find((v) => v.id === voiceId);
   const label = voice
@@ -675,17 +680,9 @@ function VoiceSettingControl({
           <VoicePickerModal
             open={pickerOpen}
             onClose={() => setPickerOpen(false)}
-            providers={providers}
             selectedProviderId={providerId}
             selectedVoiceId={voiceId}
-            favoriteVoices={favoriteVoices}
             onSelect={(sel) => void handleSelect(sel)}
-            onToggleFavorite={(key) => {
-              const next = favoriteVoices.includes(key)
-                ? favoriteVoices.filter((k) => k !== key)
-                : [...favoriteVoices, key];
-              void setValue("favorite_voices", next, { notify: false });
-            }}
           />
         </Suspense>
       )}

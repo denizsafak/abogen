@@ -1,4 +1,13 @@
 import type { ProviderDescriptor, VoiceCatalogItem } from "../../api/types";
+import { compareAlphabetical } from "../../lib/alphabetic.ts";
+import {
+  formatLanguageOption,
+  languageBaseKey,
+  normalizeLanguageCode,
+  providerLanguageOptions,
+} from "../../lib/languageSystem.ts";
+
+export { formatLanguageOption, providerLanguageOptions };
 
 export interface KokoroProfileEntry {
   provider?: string;
@@ -164,6 +173,25 @@ export function providerSupportsVoiceDirection(
 }
 
 /**
+ * The one provider-visibility rule for the Voices catalog: local engines
+ * appear once at least one variant is installed, while API providers and
+ * engines without catalog variants stay visible. Both the Voices page and
+ * every "Choose a Voice" popup use this shared list.
+ */
+export function selectCatalogProviders(
+  providers: ProviderDescriptor[],
+): ProviderDescriptor[] {
+  return providers.filter((provider) => {
+    if (provider.source === "api" || provider.kind === "openai-compatible") {
+      return true;
+    }
+    const variants = provider.variants ?? [];
+    if (variants.length === 0) return true;
+    return variants.some((variant) => variant.installed);
+  });
+}
+
+/**
  * Normalize provider display labels into calm human-readable names.
  */
 export function formatProviderName(provider: ProviderDescriptor): string {
@@ -237,8 +265,10 @@ export function buildKokoroFormula(entries: [string, number][]): string {
  * Check whether a voice matches a selected language filter (exact ISO or base prefix).
  */
 export function voiceMatchesLanguage(voice: VoiceCatalogItem, langFilter: string): boolean {
-  const target = langFilter.trim().toLowerCase();
-  if (!target || target === "all") return true;
+  const rawTarget = langFilter.trim();
+  if (!rawTarget || rawTarget.toLowerCase() === "all") return true;
+  const target = normalizeLanguageCode(rawTarget).toLowerCase();
+  const targetBase = languageBaseKey(rawTarget).toLowerCase();
 
   const candidates =
     Array.isArray(voice.languages) && voice.languages.length > 0
@@ -246,14 +276,13 @@ export function voiceMatchesLanguage(voice: VoiceCatalogItem, langFilter: string
       : [voice.language || "en-US"];
 
   return candidates.some((c) => {
-    const norm = c.trim().toLowerCase();
+    const norm = normalizeLanguageCode(c).toLowerCase();
+    if (!norm) return false;
     if (norm === target) return true;
-    const normBase = norm.split("-")[0];
-    const targetBase = target.split("-")[0];
     if (target.includes("-")) {
-      return norm === target || norm === targetBase;
+      return norm === targetBase;
     }
-    return normBase === targetBase;
+    return norm.split("-")[0] === targetBase;
   });
 }
 
@@ -533,56 +562,125 @@ export function groupAndFilterVoices(
       }
     }
 
+    // Voices keep the existing language-category order and are further split
+    // by gender (for example American English female, American English male,
+    // British English female, British English male), sorting alphabetically
+    // inside each language + gender category. Custom mixes keep their stored
+    // order above the model voices.
+    const profileVoices = matched.filter((voice) => voice.isProfile);
+    const modelVoices = matched.filter((voice) => !voice.isProfile);
+    const voiceLanguageCategory = (voice: EnrichedVoiceItem) => {
+      const rawLabel = (voice.language_label || "").trim();
+      const labelLower = rawLabel.toLowerCase();
+      if (labelLower.startsWith("cloned")) return "cloned voice";
+      if (labelLower.includes("designed voice")) return "designed voice";
+      if (rawLabel && labelLower !== "api" && labelLower !== "built-in") {
+        return labelLower;
+      }
+      const rawLanguage =
+        voice.language ||
+        (Array.isArray(voice.languages) && voice.languages.length > 0
+          ? voice.languages[0]
+          : "") ||
+        "";
+      return (
+        normalizeLanguageCode(rawLanguage) ||
+        normalizeLanguageCode(rawLabel) ||
+        "__other__"
+      );
+    };
+    const voiceGenderCategory = (voice: EnrichedVoiceItem) =>
+      String(voice.gender || "Neutral").trim().toLowerCase() || "neutral";
+    const voiceCategoryKey = (voice: EnrichedVoiceItem) =>
+      `${voiceLanguageCategory(voice)}::${voiceGenderCategory(voice)}`;
+    const categoryOrder = new Map<string, number>();
+    for (const voice of modelVoices) {
+      const category = voiceCategoryKey(voice);
+      if (!categoryOrder.has(category)) {
+        categoryOrder.set(category, categoryOrder.size);
+      }
+    }
+    modelVoices.sort(
+      (a, b) =>
+        (categoryOrder.get(voiceCategoryKey(a)) ?? 0) -
+          (categoryOrder.get(voiceCategoryKey(b)) ?? 0) ||
+        compareAlphabetical(a.display_name || a.id, b.display_name || b.id) ||
+        compareAlphabetical(a.id, b.id),
+    );
+    const orderedVoices = [...profileVoices, ...modelVoices];
+
     if (
-      matched.length > 0 ||
+      orderedVoices.length > 0 ||
       (!q && !favoritesOnly && langFilter === "all" && genderFilter === "all")
     ) {
       groups.push({
         provider,
         displayName,
         kind: isApi ? "openai-compatible" : "local",
-        voices: matched,
+        voices: orderedVoices,
         totalVoices: combinedItems.length,
       });
     }
   }
 
+  groups.sort(
+    (a, b) =>
+      compareAlphabetical(a.displayName, b.displayName) ||
+      compareAlphabetical(a.provider.id, b.provider.id),
+  );
   return groups;
 }
 
 /**
- * Collect distinct language options across all available providers and voices.
+ * Collect one language option per canonical base language across all available
+ * providers. Regional variants (en-US/en-GB) and short codes (en) collapse to
+ * the same filter choice so equivalent languages never appear twice.
  */
 export function extractAvailableLanguages(
-  providers: ProviderDescriptor[]
+  providers: ProviderDescriptor[],
+  fallbackLabels: Record<string, string> = {},
 ): { code: string; label: string }[] {
-  const seen = new Map<string, string>();
-  for (const p of providers) {
-    if (p.enabled === false) continue;
-    for (const lang of p.supported_languages ?? []) {
-      const code = lang.code.trim();
-      if (code && !seen.has(code)) {
-        seen.set(code, lang.label || code);
+  const entries = new Map<string, { label: string; generic: boolean }>();
+  for (const provider of providers) {
+    if (provider.enabled === false) continue;
+    for (const option of providerLanguageOptions(
+      provider,
+      "",
+      fallbackLabels,
+    )) {
+      const normalized = normalizeLanguageCode(option.code);
+      const base = languageBaseKey(option.code);
+      if (!normalized || !base || base === "na") continue;
+      const generic = !normalized.includes("-");
+      const canonicalLabel =
+        fallbackLabels[base] || fallbackLabels[normalized] || "";
+      const label = canonicalLabel || option.label || formatLanguageOption(base);
+      const existing = entries.get(base);
+      if (!existing) {
+        entries.set(base, { label, generic });
+      } else if (!fallbackLabels[base] && !existing.generic && generic) {
+        entries.set(base, { label, generic });
       }
     }
-    for (const v of p.voices ?? []) {
-      if (Array.isArray(v.languages) && v.languages.length > 0) {
-        for (const c of v.languages) {
-          const code = c.trim();
-          if (code && !seen.has(code)) {
-            seen.set(code, code);
-          }
-        }
-      } else {
-        const code = (v.language || "").trim();
-        if (code && !seen.has(code)) {
-          seen.set(code, v.language_label || code);
-        }
-      }
+    const voiceSupportsMultilingual = (provider.voices ?? []).some((voice) => {
+      if (normalizeLanguageCode(voice.language) === "na") return true;
+      return (
+        Array.isArray(voice.languages) &&
+        voice.languages.some((code) => normalizeLanguageCode(code) === "na")
+      );
+    });
+    const declaredMultilingual = (provider.supported_languages ?? []).some(
+      (item) => normalizeLanguageCode(item.code) === "na",
+    );
+    if ((voiceSupportsMultilingual || declaredMultilingual) && !entries.has("na")) {
+      entries.set("na", {
+        label: fallbackLabels.na || "Multilingual",
+        generic: true,
+      });
     }
   }
-  return Array.from(seen.entries())
-    .map(([code, label]) => ({ code, label }))
+  return Array.from(entries.entries())
+    .map(([code, entry]) => ({ code, label: entry.label }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 

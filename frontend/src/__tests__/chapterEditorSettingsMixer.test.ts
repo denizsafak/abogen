@@ -559,7 +559,7 @@ test("voice mixer uses the shared list row and dialogs, with removed sections go
     mixer.split('orientation="horizontal"').length - 1 >= 2,
     "both the header import/export menu and the custom-mix row menus use horizontal dots"
   );
-  assert.ok(mixer.includes('className="h-9 text-xs"'), "Preview Mix uses compact header button sizing");
+  assert.ok(mixer.includes('"h-9 text-xs"'), "Preview Mix uses compact header button sizing");
   assert.ok(dropdown.includes('role="menu"'), "the action menu exposes menu semantics");
   assert.ok(dropdown.includes("destructive"), "destructive menu items (Delete/Discard) carry the danger tone");
 
@@ -609,11 +609,16 @@ test("external API privacy notice lives only in Models > API Providers", () => {
   assert.ok(!studio.includes("PrivacyNotice"), "studio intake carries no notice");
 });
 
-test("VoiceCatalog defaults all providers collapsed and wires Cloner & Designer studios", () => {
+test("VoiceCatalog reveals the selected model, remembers expansion, and wires Cloner & Designer studios", () => {
   const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
   assert.ok(
-    catalog.includes("const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({})"),
-    "providers start collapsed by default",
+    catalog.includes("loadVoicesCatalogViewState") &&
+      catalog.includes("saveVoicesCatalogViewState"),
+    "the Voices page restores and persists the user's expanded models",
+  );
+  assert.ok(
+    !catalog.includes("const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({})"),
+    "providers no longer reset to all collapsed on every mount",
   );
   assert.ok(
     catalog.includes("const isExpanded = isFiltering ? true : Boolean(expandedMap[pid]);"),

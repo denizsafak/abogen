@@ -1,7 +1,10 @@
+import { useMemo } from "react";
 import { Settings } from "lucide-react";
 import { useSettings } from "../../lib/settings";
 import { SettingsField } from "../settings/SettingsField";
 import { Button, IconButton, Modal, ModalFooter } from "../ui";
+import { useVoiceCatalogData } from "./useVoiceCatalogData";
+import { providerLanguageOptions } from "./voiceUtils";
 
 export function GlobalNarratorSettingsButton({
   onClick,
@@ -53,7 +56,18 @@ export function GlobalNarratorSettingsModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { schemaByKey } = useSettings();
+  const { schemaByKey, values } = useSettings();
+  const { allProviders } = useVoiceCatalogData({ enabled: open });
+  const providerId = String(values.tts_provider || "kokoro");
+  const currentLanguage = String(values.language || "en-US");
+  const languageOptions = useMemo(() => {
+    const provider = allProviders.find((item) => item.id === providerId);
+    return providerLanguageOptions(
+      provider,
+      currentLanguage,
+      schemaByKey.get("language")?.option_labels ?? {},
+    );
+  }, [allProviders, providerId, currentLanguage, schemaByKey]);
   return (
     <Modal
       open={open}
@@ -75,7 +89,10 @@ export function GlobalNarratorSettingsModal({
     >
       <div>
         {schemaByKey.get("language") && (
-          <SettingsField item={schemaByKey.get("language")!} />
+          <SettingsField
+            item={schemaByKey.get("language")!}
+            languageOptions={languageOptions}
+          />
         )}
         {schemaByKey.get("speed") && (
           <SettingsField item={schemaByKey.get("speed")!} />

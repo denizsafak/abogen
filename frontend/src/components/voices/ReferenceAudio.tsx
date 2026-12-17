@@ -244,7 +244,7 @@ export function AudioWaveform({
       >
         <div
           ref={trackRef}
-          className="relative flex h-20 items-center gap-[2px] overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-elevated)]/45 px-2.5"
+          className="relative flex h-20 items-center gap-[2px] overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] px-2.5"
         >
           {bars.map((peak, index) => {
             const barTime = duration > 0 ? ((index + 0.5) / bars.length) * duration : 0;
@@ -449,7 +449,7 @@ export function MicrophoneLevelMeter({
       aria-valuenow={percent}
       aria-valuetext={`${percent}%`}
       className={cn(
-        "h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-elevated)]",
+        "h-1.5 w-full overflow-hidden rounded-full bg-[var(--c-hover)]",
         className,
       )}
     >

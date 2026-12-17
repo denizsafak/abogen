@@ -60,7 +60,7 @@ export function PresetButtons({
             onClick={preset.onClick}
             className={cn(
               "h-7 text-[11px]",
-              preset.active && "bg-[var(--c-active)] text-[var(--c-ink)]",
+              preset.active && "bg-[var(--c-hover)] text-[var(--c-ink)]",
             )}
           >
             {visible}

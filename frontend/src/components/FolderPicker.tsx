@@ -39,7 +39,7 @@ export function FolderPicker({
     <div className={cn("flex items-center gap-2", className)}>
       <div
         title={value || placeholder}
-        className="flex h-[var(--control-height)] min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13px] transition-colors"
+        className="flex h-[var(--control-height)] min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-3 text-left text-[13px] transition-colors"
       >
         <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" aria-hidden="true" />
         <span className={cn("truncate", value ? "font-medium text-[var(--c-ink)]" : "text-[var(--c-ink-3)]")}>

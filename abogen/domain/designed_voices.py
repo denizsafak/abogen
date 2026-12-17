@@ -648,6 +648,50 @@ def get_designed_voice(
     return None
 
 
+def resolve_designed_voice_generation(
+    voice_spec: str,
+    *,
+    base_dir: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolve one saved designed voice into stable synthesis parameters.
+
+    A designed voice's identity is its saved seed (or, when locked, its anchor
+    reference clip). Preview, take generation and conversion all read this one
+    helper so a saved designed voice sounds the same everywhere it is played.
+    Draft placeholders (``design:__draft__`` / ``design:__preload__``) carry
+    no saved record and return ``None``.
+    """
+    raw = str(voice_spec or "").strip().lower()
+    if not raw.startswith("design:"):
+        return None
+    if raw in {"design:__draft__", "design:__preload__"}:
+        return None
+    record = get_designed_voice(raw, base_dir=base_dir)
+    if record is None:
+        return None
+
+    anchor_path: Optional[Path] = None
+    if (record.consistency_method or "").strip().lower() == "anchor":
+        anchor_path = get_designed_voice_anchor_path(record.id, base_dir=base_dir)
+
+    seed = record.seed
+    if seed is not None:
+        try:
+            seed = int(seed) & 0xFFFFFFFF
+        except (TypeError, ValueError):
+            seed = None
+
+    return {
+        "record": record,
+        "instruct": (record.instruct or "").strip(),
+        "seed": seed,
+        "anchor_audio_path": str(anchor_path) if anchor_path is not None else "",
+        "anchor_transcript": (
+            str(record.anchor_transcript or "") if anchor_path is not None else ""
+        ),
+    }
+
+
 def save_designed_voice(
     *,
     provider_id: str,
@@ -969,6 +1013,7 @@ __all__ = [
     "get_designed_voice_anchor_path",
     "list_designed_voices",
     "repair_designed_voice",
+    "resolve_designed_voice_generation",
     "resolve_designed_voices_dir",
     "resolve_designed_voices_path",
     "save_designed_voice",

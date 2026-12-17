@@ -88,15 +88,15 @@ or SVG.
 | `Button` | All buttons. Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. Sizes only change padding - the height is always `--control-height`. `buttonClassName` exposes the shared recipe for custom triggers. |
 | `ButtonLink` | Router link styled through the same button recipe. Use it instead of wrapping a `<Button>` inside a `<Link>`, so links keep link semantics without nested interactive controls. |
 | `IconButton` | Square icon-only buttons at the control height. |
-| `Input` / `Textarea` | Text fields with the shared height, radius and thin neutral focus border. |
+| `Input` / `Textarea` | Text fields with the shared height, radius, container-matched resting border and thin neutral focus border. |
 | `Dropdown` | The one dropdown. Options array API, portal menu, keyboard navigation and typeahead, outside-click/Escape close, viewport-safe placement. Anchored-panel internals are shared through `anchoredPanel.ts`. |
 | `Popover` | Anchored pop-up panel (`rounded-lg`, `--c-border-strong`, `--c-surface`, no shadow or blur) opened from a trigger render prop. Rendered in a portal with outside-click and Escape close, viewport-safe start/end placement and the shared popover motion, so it never clips inside scroll areas or modals and never closes the hosting modal. Use it for rich anchored content that is not a select list or action menu. Shares anchored placement, re-measure, outside-click and presence helpers with `Dropdown` and `ActionMenu` via `anchoredPanel.ts`. |
 | `ActionMenu` | Three-dot trigger (`orientation`: vertical for list rows, horizontal for header/toolbar overflow) opening a portal menu of imperative actions (Export/Rename/Delete, Import/Export All), sharing `Dropdown`'s placement, keyboard and motion behaviour through `anchoredPanel.ts`. Items support icons, `disabled`, and a `destructive` danger tone; open state is internal unless controlled; no item is pre-highlighted on open. Use it instead of hand-rolled popovers or rows of icon buttons. |
 | `Select` | Compatibility wrapper with the classic `<select>`/`<option>` API, rendered through `Dropdown`. Prefer `Dropdown` for new code. |
 | `Slider` | Range inputs. No outline, shared track/thumb, mouse-wheel support that respects min/max/step and does not scroll the page. |
 | `Switch` | Toggles (44x24px) with hover and neutral focus states. |
-| `SegmentedControl` | Mutually exclusive choice groups (the Appearance Theme design): bordered track, raised bordered active segment, radio-group keyboard support. Sizes `md`/`sm`, optional grid layout. Use for theme/enum pickers, reader appearance groups, filter groups, view toggles and presets - never hand-roll button rows. |
-| `RadioCard` / `RadioCardGroup` | Flat single-choice cards for options that need a title plus description, icon or badge: `rounded-md`, `--c-border` and `--c-surface`, selected with the accent border, a soft accent fill and a radio indicator dot. The group adds arrow/Home/End navigation and roving tab focus, and stays neutral under `.ds-focus`. |
+| `SegmentedControl` | Mutually exclusive choice groups: bordered canvas track with a surface-filled active segment, radio-group keyboard support. Sizes `md`/`sm`, optional grid layout. Use for enum pickers, reader appearance groups, filter groups, view toggles and presets - never hand-roll button rows. |
+| `RadioCard` / `RadioCardGroup` | Flat single-choice cards for options that need a title plus description, icon or badge: `rounded-md`, `--c-border` and `--c-surface`, selected with the accent border and a radio indicator dot. The `tile` layout centers the icon above a short label for compact visual choices. The group adds arrow/Home/End navigation and roving tab focus, and stays neutral under `.ds-focus`. |
 | `UnderlineTabs` | Page/filter/view tab rows with an accent underline on the active tab. |
 | `ToggleChip` | Pill toggle for tag/multi-select rows (language chips, quick templates, shortcuts), with `accent` (default) and `amber` (favorite) tones. |
 | `Checkbox` | Shared checkbox. |
@@ -199,10 +199,10 @@ for example "Create a merged version at the end" under "Save each
 chapter separately") declare a `visible_when` rule in the registry
 (`{"key": ..., "equals": ...}` or `{"key": ..., "not_equals": ...}`).
 `SettingsField` evaluates it everywhere - store mode and per-book
-override mode alike - animating the child open/closed, indented under
-its parent, while keeping its saved value. Never hand-roll
-parent/child conditionals in page code, and backend consumers ignore a
-child value while its rule is unmet.
+override mode alike - animating the child open/closed while keeping its
+saved value; the child row renders exactly like every other setting with no
+special indentation. Never hand-roll parent/child conditionals in page code,
+and backend consumers ignore a child value while its rule is unmet.
 
 Adding a setting:
 

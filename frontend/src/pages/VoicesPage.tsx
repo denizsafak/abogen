@@ -37,12 +37,12 @@ import { NoPresetVoicesNotice } from "../components/voices/NoPresetVoicesNotice"
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "../components/voices/VoiceCatalog";
+import { useVoiceCatalogData } from "../components/voices/useVoiceCatalogData";
 import {
   buildVoicePayload,
   providerDeclaresCapability,
   providerSupportsCapability,
   type EnrichedVoiceItem,
-  type KokoroProfileEntry,
 } from "../components/voices/voiceUtils";
 import { STRINGS } from "../i18n/strings";
 import {
@@ -103,18 +103,6 @@ export function VoicesPage() {
   const [deletingCast, setDeletingCast] = useState<string | null>(null);
 
   const {
-    data: providersData,
-    isLoading: providersLoading,
-    isError: providersError,
-    error: providersErrorValue,
-    refetch: refetchProviders,
-  } = useQuery({
-    queryKey: ["providers"],
-    queryFn: api.getProviders,
-    staleTime: 60_000,
-  });
-
-  const {
     values: settingValues,
     setValue: setSetting,
     setValues: setSettings,
@@ -122,18 +110,21 @@ export function VoicesPage() {
   } = useSettings();
 
   const {
-    data: profilesData,
-    isLoading: profilesLoading,
-    isError: profilesError,
-    error: profilesErrorValue,
-    refetch: refetchProfiles,
-  } = useQuery({
-    queryKey: ["voice-profiles"],
-    // Profile order is object key order; structural sharing would reuse
-    // the old object for reorder-only changes and hide the new order.
-    structuralSharing: false,
-    queryFn: api.getVoiceProfiles,
-  });
+    allProviders,
+    providers: visibleProviders,
+    profiles,
+    favoriteVoices,
+    presets,
+    kokoroVoices,
+    loaded: providersLoaded,
+    providersLoading,
+    providersError,
+    profilesLoading,
+    profilesError,
+    refetchProviders,
+    refetchProfiles,
+    toggleFavorite,
+  } = useVoiceCatalogData();
 
   const {
     data: speakerConfigsData,
@@ -157,28 +148,16 @@ export function VoicesPage() {
     queryFn: api.getClonedVoices,
   });
 
-  const providers = providersData?.providers ?? [];
+  // Engine-management surfaces (cloning/clone names) read the raw provider
+  // list; the voice catalog itself uses the shared visible subset.
+  const providers = allProviders;
 
-  // Local engines appear in Voices once at least one variant is installed.
-  // API providers and engines without catalog variants stay visible here.
-  const visibleProviders = providers.filter((provider) => {
-    if (provider.source === "api" || provider.kind === "openai-compatible") {
-      return true;
-    }
-    const variants = provider.variants ?? [];
-    if (variants.length === 0) return true;
-    return variants.some((variant) => variant.installed);
-  });
   // The selected narrator lives in exactly one place: the settings store.
   const defaultProviderId = String(settingValues.tts_provider || "kokoro");
   const defaultVoiceId = String(settingValues.voice || "af_heart");
   const castLanguageOptions = Object.entries(
     schemaByKey.get("language")?.option_labels ?? {},
   ).map(([code, label]) => ({ code, label }));
-  const favoriteVoices = providersData?.favorite_voices ?? [];
-  const presets = providersData?.presets ?? [];
-  const profiles = (profilesData?.profiles ?? {}) as Record<string, KokoroProfileEntry>;
-  const kokoroVoices = providers.find((p) => p.id === "kokoro")?.voices ?? [];
 
   const supertonicSteps =
     typeof settingValues.supertonic_total_steps === "number"
@@ -226,15 +205,6 @@ export function VoicesPage() {
     } else {
       toastError("Failed to update narrator voice");
     }
-  };
-
-  const handleToggleFavorite = async (voiceKey: string) => {
-    const next = favoriteVoices.includes(voiceKey)
-      ? favoriteVoices.filter((k) => k !== voiceKey)
-      : [...favoriteVoices, voiceKey];
-    // Silent store write: the star toggle itself is the feedback.
-    await setSetting("favorite_voices", next, { notify: false });
-    await invalidateProviders(queryClient);
   };
 
   const handleDeleteProfile = async (profileName: string) => {
@@ -516,52 +486,26 @@ export function VoicesPage() {
 
       {tab === "catalog" && (
         <div className="space-y-4">
-          {profilesLoading && (
-            <div className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]">
-              <SkeletonRows
-                rows={1}
-                label="Loading custom voice mixes..."
-                className="px-4 py-2 sm:px-5"
-              />
-            </div>
-          )}
-          {profilesError && (
-            <Alert
-              tone="danger"
-              title="Could not load custom voice mixes"
-              action={
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="min-h-11 sm:min-h-0"
-                  onClick={() => void refetchProfiles()}
-                >
-                  Retry
-                </Button>
-              }
-            >
-              {errorMessage(profilesErrorValue, "Custom voice mixes could not be loaded.")}
-            </Alert>
-          )}
           <VoiceCatalog
             providers={visibleProviders}
             loading={providersLoading}
-            error={
-              providersError
-                ? errorMessage(providersErrorValue, "Could not load voice providers.")
-                : null
-            }
+            error={providersError}
             onRetry={() => void refetchProviders()}
             profiles={profiles}
-            selectedProviderId={providersData ? defaultProviderId : undefined}
-            selectedVoiceId={providersData ? defaultVoiceId : undefined}
+            profilesLoading={profilesLoading}
+            profilesError={profilesError}
+            onRetryProfiles={() => void refetchProfiles()}
+            selectedProviderId={providersLoaded ? defaultProviderId : undefined}
+            selectedVoiceId={providersLoaded ? defaultVoiceId : undefined}
             favoriteVoices={favoriteVoices}
             sampleText={sampleText}
             supertonicSteps={supertonicSteps}
             speechSpeed={speechSpeed}
             mode="page"
             onSelectVoice={(v) => void handleUseAsCurrent(v)}
-            onToggleFavorite={(k) => void handleToggleFavorite(k)}
+            onToggleFavorite={(k) => {
+              void toggleFavorite(k);
+            }}
             onOpenVoiceMixer={(name) => {
               setMixerProfileName(name ?? null);
               setMixerOpen(true);

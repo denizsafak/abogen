@@ -15,6 +15,10 @@ from abogen.adapters.http.deps import get_runtime
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.domain.cloned_voices import list_cloned_voices
 from abogen.domain.designed_voices import list_designed_voices
+from abogen.domain.languages import (
+    normalize_language_code,
+    resolve_supported_language,
+)
 from abogen.domain.voice_catalog import build_voice_catalog
 from abogen.tts_plugin.api_providers import (
     API_PROVIDER_PRESETS,
@@ -92,7 +96,6 @@ def _is_local_machine(runtime: Any) -> bool:
 
 
 _LANGUAGE_TAG_RE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
-_LANGUAGE_CODE_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Z]{2})?$")
 
 # Major language codes multilingual voices (tagged "na") can speak; used
 # for language filtering so they surface under each of these languages.
@@ -127,8 +130,8 @@ def _provider_language_codes(plugin_id: str) -> List[str]:
     codes: List[str] = []
     for variant in engine.variants:
         for raw in (*variant.languages, *engine.languages):
-            code = str(raw or "").strip()
-            if not code or not _LANGUAGE_CODE_RE.match(code):
+            code = normalize_language_code(raw)
+            if not code or code == "na":
                 continue
             if code not in codes:
                 codes.append(code)
@@ -143,7 +146,7 @@ def _provider_supported_languages(
     if codes:
         kokoro_labels = (
             {
-                str(item.get("language") or "").strip(): str(
+                normalize_language_code(item.get("language")): str(
                     item.get("language_label") or ""
                 )
                 for item in kokoro_catalog
@@ -550,6 +553,35 @@ _BUILTIN_MODELS: Dict[str, List[Dict[str, Any]]] = {
 }
 
 
+def _api_supported_languages(voices: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Derive one normalized language list for an API provider's voices.
+
+    Multilingual voices expose their concrete ``languages`` list instead of
+    the ``"na"`` voice tag, so language selectors can offer the real choices.
+    """
+    seen: Dict[str, str] = {}
+    for voice in voices:
+        raw_codes: List[str] = []
+        languages = voice.get("languages")
+        if isinstance(languages, list) and languages:
+            raw_codes.extend(str(code) for code in languages if code)
+        else:
+            voice_language = str(voice.get("language") or "").strip()
+            if voice_language:
+                raw_codes.append(voice_language)
+        for raw in raw_codes:
+            code = normalize_language_code(raw)
+            if not code or code == "na" or code in seen:
+                continue
+            label = ""
+            if code == str(voice.get("language") or "").strip():
+                candidate = str(voice.get("language_label") or "").strip()
+                if candidate and candidate.lower() not in {"api", "multilingual", code.lower()}:
+                    label = candidate
+            seen[code] = label or _language_label(code)
+    return [{"code": code, "label": label} for code, label in seen.items()]
+
+
 def _serialize_disabled_api_voices(
     api_cfg: ApiProviderConfig, voices: List[str]
 ) -> List[Dict[str, Any]]:
@@ -846,16 +878,11 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             for voice in voices:
                 voice["models"] = voice_models_for(api_cfg, str(voice.get("id") or ""))
             # Supported languages follow the voices actually offered,
-            # so the Voices language filter works per provider.
-            seen_langs: Dict[str, str] = {}
-            for voice in voices:
-                code = str(voice.get("language") or "").strip()
-                if code and code not in seen_langs:
-                    seen_langs[code] = str(voice.get("language_label") or _language_label(code))
-            if seen_langs:
-                entry["supported_languages"] = [
-                    {"code": code, "label": label} for code, label in seen_langs.items()
-                ]
+            # including concrete languages for multilingual voices, so
+            # every language selector sees the provider's real options.
+            supported_languages = _api_supported_languages(voices)
+            if supported_languages:
+                entry["supported_languages"] = supported_languages
             pub = api_cfg.to_public_dict()
             entry.update(
                 {
@@ -877,6 +904,7 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
         if pid in seen_ids:
             continue
         pub = api_cfg.to_public_dict()
+        disabled_voices = _serialize_disabled_api_voices(api_cfg, pub["voices"])
         disabled_entry: Dict[str, Any] = {
             "id": api_cfg.id,
             "name": api_cfg.name,
@@ -898,7 +926,8 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                 for m in pub["models"]
             ],
             "default_model": pub["default_model"],
-            "voices": _serialize_disabled_api_voices(api_cfg, pub["voices"]),
+            "voices": disabled_voices,
+            "supported_languages": _api_supported_languages(disabled_voices),
             "default_voice": pub["default_voice"],
             "base_url": pub["base_url"],
             "has_api_key": pub["has_api_key"],
@@ -982,6 +1011,21 @@ def set_default_provider(payload: SetDefaultProviderRequest, request: Request) -
         patch["voice"] = payload.default_voice.strip()
     if payload.default_model is not None:
         patch["tts_model"] = payload.default_model.strip()
+    try:
+        from abogen.domain.engine_manifest import get_engine
+
+        if get_engine(provider_id) is not None:
+            kokoro_catalog = build_voice_catalog() if provider_id == "kokoro" else []
+            supported = _provider_supported_languages(provider_id, kokoro_catalog)
+            current_language = runtime.settings_service.get_all().get("language") or "en-US"
+            resolved = resolve_supported_language(
+                current_language,
+                [item["code"] for item in supported if item.get("code")],
+            )
+            if resolved:
+                patch["language"] = resolved
+    except Exception:
+        pass
     runtime.settings_service.update(patch)
     return build_providers_payload(runtime)
 

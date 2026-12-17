@@ -166,7 +166,7 @@ export function BookPlayerBar() {
 
   return (
     <div
-      className="relative z-30 shrink-0 border-t border-[var(--c-border)] bg-[var(--c-sidebar)]/95 px-3 py-2.5 backdrop-blur-md md:px-5"
+      className="relative z-30 shrink-0 border-t border-[var(--c-border)] bg-[var(--c-surface)]/95 px-3 py-2.5 backdrop-blur-md md:px-5"
       role="region"
       aria-label="Audiobook Player"
     >
@@ -265,7 +265,14 @@ export function BookPlayerBar() {
               title={playing ? "Pause (Space)" : "Play (Space)"}
               aria-label={playing ? "Pause" : "Play"}
               aria-busy={waitingForChunk}
-              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[var(--c-primary)] text-[var(--c-primary-ink)] transition-colors hover:bg-[var(--c-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40 ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 motion-reduce:transition-none"
+              className={cn(
+                "flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
+                waitingForChunk
+                  ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                  : playing
+                    ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
+                    : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",
+              )}
             >
               {waitingForChunk ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -447,7 +454,7 @@ export function BookPlayerBar() {
                   className={cn(
                     "flex w-full cursor-pointer items-center justify-between rounded-concentric px-2.5 py-1.5 text-left text-xs transition-colors ds-focus min-h-11 sm:min-h-0",
                     opt.active
-                      ? "bg-[var(--c-active)] font-medium text-[var(--c-ink)]"
+                      ? "bg-[var(--c-hover)] font-medium text-[var(--c-ink)]"
                       : "text-[var(--c-ink)] hover:bg-[var(--c-hover)]",
                   )}
                 >
@@ -483,7 +490,7 @@ export function BookPlayerBar() {
                   left: `calc(8px + (100% - 16px) * ${muted ? 0 : volume})`,
                 }}
                 className={cn(
-                  "pointer-events-none absolute -top-6 -translate-x-1/2 rounded-full border border-[var(--c-border)] bg-[var(--c-elevated)] px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-[var(--c-ink)] transition-all duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                  "pointer-events-none absolute -top-6 -translate-x-1/2 rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-[var(--c-ink)] transition-all duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
                   showVolumePct
                     ? "translate-y-0 opacity-100"
                     : "translate-y-1 opacity-0",

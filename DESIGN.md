@@ -10,7 +10,7 @@ For implementation mechanics (concentric corner utilities, shared `SETTINGS_REGI
 
 - **Editorial minimalism:** Surfaces evoke clean paper in light mode and calm slate ink-on-stone in dark mode. Content (book covers, chapter prose, voice catalogs, and controls) takes center stage with generous negative space and zero marketing chrome.
 - **Strictly flat craft:** No `box-shadow`, no drop shadows, no blur halos, and no glow rings. Depth and grouping are communicated exclusively through subtle surface-step contrast, 1px hairline borders (`--border-width`), and spatial rhythm.
-- **Brighter left navigation rail:** Unlike many dark interfaces where sidebars recede darker, Abogen keeps the left navigation panel (`--c-sidebar`) noticeably brighter/lighter than the main workspace canvas (`--c-canvas`) in both light and dark modes (`#ffffff` over `#f5f5f3` light; `#1f2229` over `#14161a` dark).
+- **One unified background surface:** Every raised or inset item - cards, panels, modals, the left navigation rail, inputs, dropdowns, menus, alerts, badges, pills and selected options - shares the single `--c-surface` color over the `--c-canvas` page background. `--c-hover` is the only translucent interactive tint. There are no separate near-duplicate neutral background tokens.
 - **Sparing accent use:** Warm terracotta (`--c-accent`) appears only where user attention matters most: primary creation CTAs, active reading highlights, active audio progress bars, and `RestoreDefaultButton`. Structural focus remains neutral.
 
 ---
@@ -23,21 +23,18 @@ All colors live once in `:root` (light) and `html.dark` (dark) inside `frontend/
 
 | Token | Light Mode | Dark Mode | Functional Role |
 |---|---|---|---|
-| `--c-canvas` | `#f5f5f3` | `#14161a` | Main workspace background behind cards and pages |
-| `--c-sidebar` | `#ffffff` | `#1f2229` | Persistent left navigation panel (deliberately brighter than canvas) |
-| `--c-surface` | `#ffffff` | `#1b1e24` | Primary cards, panels, modals, dropdown panels |
-| `--c-elevated` | `#efefec` | `#252932` | Inset tracks, input wells, segmented bases, secondary headers |
-| `--c-hover` | `rgba(15, 15, 15, 0.045)` | `rgba(255, 255, 255, 0.06)` | Subtle row/button hover overlay |
-| `--c-surface-hover` | `#ffffff` | `#252932` | Opaque hover surface that brightens rather than darkens |
-| `--c-active` | `#e7e7e3` | `#2e333f` | Selected list rows, active navigation items, pressed secondary surfaces |
+| `--c-canvas` | `#f5f5f3` | `#14161a` | Main workspace background behind cards and pages, and inset segmented tracks |
+| `--c-surface` | `#ffffff` | `#1b1e24` | The one item background: sidebar, cards, panels, modals, inputs, dropdowns, menus, alerts, badges, pills, and selected options |
+| `--c-hover` | `rgba(15, 15, 15, 0.045)` | `rgba(255, 255, 255, 0.06)` | Single subtle interactive hover/active overlay and muted inset fill (tracks, skeletons) |
 
 ### Borders & Neutral Focus
 
 | Token | Light Mode | Dark Mode | Functional Role |
 |---|---|---|---|
 | `--c-border` | `rgba(15, 15, 15, 0.085)` | `rgba(255, 255, 255, 0.09)` | Hairline dividers, card borders, list separators |
-| `--c-border-strong` | `rgba(15, 15, 15, 0.16)` | `rgba(255, 255, 255, 0.17)` | Input/control borders and secondary button outlines |
-| `--c-focus-border` | `#8a8a8a` | `#9aa3b2` | Neutral keyboard focus border/outline (`--outline-width` + `--outline-offset`), never accent orange |
+| `--c-border-strong` | `rgba(15, 15, 15, 0.16)` | `rgba(255, 255, 255, 0.17)` | Secondary button outlines, dropdown/select triggers, and pop-up/modal borders |
+| `--c-focus-border` | `#8a8a8a` | `#9aa3b2` | Neutral keyboard focus outline for `.ds-focus` controls (`--outline-width` + `--outline-offset`), never accent orange |
+| `--c-field-border-active` | `rgba(15, 15, 15, 0.24)` | `rgba(255, 255, 255, 0.28)` | Shared subdued hover and active/focus outline for text boxes, textareas and select triggers |
 
 ### Text & Primary Actions
 
@@ -95,13 +92,15 @@ All fonts are bundled locally for offline-first desktop and web reliability:
 
 Every control imports from `frontend/src/components/ui/` (`primitives.tsx`, `Dropdown.tsx`, `Modal.tsx`, `Dialog.tsx`, `StatusBadge.tsx`, `ToastContainer.tsx`, `SelectionPill.tsx`). Never build raw HTML `<select>` or `<input type="range">` in feature pages.
 
-- **Buttons (`Button`, `ButtonLink`, `IconButton`):** Fixed shared height `--control-height` (`36px`; square icon `--control-height-icon` `36px`) and `rounded-md` (`--radius-md`). Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. `ButtonLink` and `buttonClassName` reuse the same recipe for router links and custom triggers so interactive controls are never nested inside one another. All interactive states use clean color transitions + flat active press tint (`--c-active`), plus `.ds-focus` for keyboard navigation.
-- **Inputs & Textareas (`Input`, `Textarea`, `SearchInput`):** Control height `--control-height`, `--c-border-strong` resting border, `--c-ink-3` on hover, and thin neutral `--c-focus-border` outline-free focus. Disabled controls drop to 55% opacity with `cursor-not-allowed`.
-- **Dropdowns, Popovers & Sliders (`Select`, `Dropdown`, `ActionMenu`, `Popover`, `Slider`):** Custom accessible popovers (`--c-surface`), anchored panels with viewport-safe placement, and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome. `Dropdown`, `ActionMenu`, and `Popover` share placement, re-measure, outside-click and presence internals through `anchoredPanel.ts`.
+- **Buttons (`Button`, `ButtonLink`, `IconButton`):** Fixed shared height `--control-height` (`36px`; square icon `--control-height-icon` `36px`) and `rounded-md` (`--radius-md`). Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. `ButtonLink` and `buttonClassName` reuse the same recipe for router links and custom triggers so interactive controls are never nested inside one another. All interactive states use clean color transitions + flat active press opacity, plus `.ds-focus` for keyboard navigation.
+- **Inputs & Textareas (`Input`, `Textarea`, `SearchInput`):** Control height `--control-height`, `--c-surface` background and `--c-border` resting border matching the surrounding container, with the same subdued `--c-field-border-active` outline for both hover and active/focus and no browser outline. Disabled controls drop to 55% opacity with `cursor-not-allowed`.
+- **Language selection:** One shared language system normalizes codes across models, keeps provider lists scoped to supported languages only, maps equivalent base languages (`en-US`/`en-GB`/`en`, `pt-BR`/`pt`) when the narrator model changes, and falls back to a supported language instead of keeping a stale unsupported value.
+- **Playback & Voice Preview Controls:** Voice preview buttons and reader/player play buttons keep the monochrome primary fill (`--c-primary`) while idle. The selected voice preview button uses the accent orange background with a white checkmark while idle; on hover it returns to the default primary surface and the checkmark rotates, scales and fades into the Play icon while the button color transitions with the shared duration/easing tokens and respects reduced motion. While playing, buttons switch to the accent orange fill (`--c-accent`, hover `--c-accent-hover`, white glyph); while loading or buffering they dim the orange fill to 60% opacity with a wait cursor.
+- **Dropdowns, Popovers & Sliders (`Select`, `Dropdown`, `ActionMenu`, `Popover`, `Slider`):** Custom accessible popovers (`--c-surface` triggers and menus, selected options stay on `--c-surface` with an accent check), anchored panels with viewport-safe placement, and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome. `Dropdown`, `ActionMenu`, and `Popover` share placement, re-measure, outside-click and presence internals through `anchoredPanel.ts`.
 - **Badges & Status (`Badge`, `StatusBadge`, `StatusDot`, `Alert`, `ProgressBar`):** Compact pill badges (`--radius-full`), flat inline `Alert` banners (`--radius-md`) powered strictly by semantic `--c-success`, `--c-warning`, `--c-danger`, and `--c-accent` tokens, and `ProgressBar` with progressbar ARIA values (min, max, now, value text).
 - **Overlays & Escape layering (`overlayStack`):** Modals, dialogs, Popovers, Dropdowns, ActionMenus, the mobile drawer and `SelectionPill` register on one shared overlay stack. Escape closes only the topmost layer, so a nested menu or popover closes before its hosting modal, and Tab stays trapped inside the topmost modal.
-- **Lists & Selection (`ListRow`, `SelectionPill`):** Shared row padding, active selection fill (`--c-active`), Shift/Ctrl range support, and consistent dirty/invalid row states across Chapters and the Kokoro Voice Mixer.
-- **Choice cards (`RadioCard`, `RadioCardGroup`):** Flat bordered cards (`rounded-md`, `--c-border`, `--c-surface`) for richer single-choice options with a title, description, icon or badge. The selected card uses `--c-accent` border with a soft accent fill plus a radio indicator; arrow keys move and select within the group, and `.ds-focus` keeps focus neutral.
+- **Lists & Selection (`ListRow`, `SelectionPill`):** Shared row padding, active selection fill (`--c-hover`) with a subtle reserved `--c-border` border, Shift/Ctrl range support, consistent dirty/invalid row states across Chapters and the Kokoro Voice Mixer, and alphabetical ordering for Models lists and model groups using the shared case-insensitive comparator, while each model's voices keep their existing language-category order, split categories by language variant and gender (for example American English female/male, British English female/male), and sort alphabetically inside each category.
+- **Choice cards (`RadioCard`, `RadioCardGroup`):** Flat bordered cards (`rounded-md`, `--c-border`, `--c-surface`) for richer single-choice options with a title, description, icon or badge. The selected card keeps the shared `--c-surface` background with an `--c-accent` border and radio indicator (the `tile` layout centers the icon above a short label for compact visual choices); arrow keys move and select within the group, and `.ds-focus` keeps focus neutral.
 - **Dialogs & Modals (`Modal`, `ModalFooter`, `useDialog`):** Smooth keyframe presence transitions (`--duration-fast` / `--duration-normal` / `--duration-slow` with `--ease-out` / `--ease-in-out`) using `--radius-xl` containers with zero backdrop-blur distortion.
 - **Toasts (`ToastContainer`):** Minimal neutral cards anchored bottom-right above the persistent player bar and mobile navigation using their measured height, a `--space-4` gap and safe-area inset, so notifications stay visible without covering playback or navigation controls.
 
@@ -133,7 +132,7 @@ Every control imports from `frontend/src/components/ui/` (`primitives.tsx`, `Dro
 Abogen intentionally uses **0dp flat elevation**:
 1. Canvas (`--c-canvas`) sits at the bottom.
 2. Workspace cards and modals (`--c-surface`) step subtly in value and carry a 1px `--c-border` hairline.
-3. Inset wells and active pills (`--c-elevated`, `--c-active`) separate nested controls without drop shadows.
+3. Nested controls separate with hairline borders and the single `--c-hover` tint without drop shadows or extra neutral background shades.
 4. No element anywhere in CSS or TSX may declare `shadow-*`, `box-shadow`, or `drop-shadow`.
 
 ---
@@ -152,7 +151,7 @@ Abogen intentionally uses **0dp flat elevation**:
 
 ## 8. Responsive Behavior
 
-- **Desktop (`>= 768px`):** Persistent collapsible/resizable left sidebar (`--c-sidebar`), sticky bottom player bar when audio is active, multi-column grids where content density benefits (e.g. Library book grid, Voice Catalog groups). Toasts clear the player bar instead of overlapping it.
+- **Desktop (`>= 768px`):** Persistent collapsible/resizable left sidebar (`--c-surface`), sticky bottom player bar when audio is active, multi-column grids where content density benefits (e.g. Library book grid, Voice Catalog groups). Toasts clear the player bar instead of overlapping it.
 - **Mobile (`< 768px`):** Sidebar collapses cleanly into an off-canvas slide-over drawer triggered by a top navigation menu button; header action bars wrap cleanly via `flex-wrap`; stacked single-column forms preserve full `--control-height` (`36px+`) tap targets and prevent horizontal overflow (`overflow-x-hidden`). Toasts sit above the combined player bar and bottom navigation with safe-area padding.
 
 ---

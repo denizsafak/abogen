@@ -775,6 +775,42 @@ def generate_preview_wav(
         if res_steps is not None:
             supertonic_total_steps = res_steps
 
+    # Designed voices carry their identity in the saved record: its seed and
+    # prompt (or its locked anchor clip). Resolve the saved seed before the
+    # cache key and synthesis so a saved design voice sounds the same every
+    # time it is previewed, unless the caller explicitly requested a seed.
+    design_signature = ""
+    try:
+        from abogen.domain.designed_voices import resolve_designed_voice_generation
+
+        design_generation = resolve_designed_voice_generation(str(voice_spec or ""))
+    except Exception:
+        design_generation = None
+    if design_generation is not None:
+        saved_seed = design_generation.get("seed")
+        if seed is None and saved_seed is not None:
+            seed = int(saved_seed)
+        record = design_generation.get("record")
+        anchor_path = str(design_generation.get("anchor_audio_path") or "")
+        anchor_stamp = ""
+        if anchor_path:
+            try:
+                from pathlib import Path
+
+                stat = Path(anchor_path).stat()
+                anchor_stamp = f"{stat.st_mtime_ns}:{stat.st_size}"
+            except OSError:
+                anchor_stamp = anchor_path
+        design_signature = "|".join(
+            [
+                str(getattr(record, "instruct", "") or ""),
+                str(getattr(record, "seed", "") or ""),
+                str(getattr(record, "consistency_method", "") or ""),
+                str(getattr(record, "anchor_audio_filename", "") or ""),
+                anchor_stamp,
+            ]
+        )
+
     extra_params = dict(provider_params or {})
     extra_params["language"] = language_value
     if instruct and instruct.strip():
@@ -812,6 +848,7 @@ def generate_preview_wav(
         language_value,
         seed,
         int(supertonic_total_steps),
+        design_signature,
         _synth_params_cache_key(extra_params),
     )
     # Replaying the same preview is the common path: return the cached WAV

@@ -451,7 +451,7 @@ export function Dropdown({
         onClick={() => (open ? closeMenu() : openMenu())}
         onKeyDown={onTriggerKeyDown}
         className={cn(
-          "flex h-[var(--control-height)] w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/60 px-3 text-left text-[13.5px] text-[var(--c-ink)] transition-colors hover:border-[var(--c-ink-3)] focus-visible:border-[var(--c-focus-border)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45",
+          "flex h-[var(--control-height)] w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 text-left text-[13.5px] text-[var(--c-ink)] transition-colors hover:border-[var(--c-field-border-active)] focus-visible:border-[var(--c-field-border-active)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45",
           triggerClassName,
         )}
       >
@@ -528,17 +528,21 @@ export function Dropdown({
                         ? "cursor-not-allowed text-[var(--c-ink-3)] opacity-50"
                         : "cursor-pointer",
                       isSelected
-                        ? "bg-[var(--c-active)] font-medium text-[var(--c-ink)]"
+                        ? "bg-[var(--c-surface)] font-medium text-[var(--c-ink)]"
                         : "text-[var(--c-ink)]",
-                      isHighlighted && !opt.disabled && !isSelected && "bg-[var(--c-hover)]",
-                      isHighlighted && isSelected && "bg-[var(--c-active)]",
+                      isHighlighted && !opt.disabled && "bg-[var(--c-hover)]",
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       {opt.icon}
                       <span className="truncate">{opt.label}</span>
                     </span>
-                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--c-ink-2)]" aria-hidden="true" />}
+                    {isSelected && (
+                      <Check
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]"
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 );
               })

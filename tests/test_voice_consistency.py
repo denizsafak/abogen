@@ -617,3 +617,222 @@ def test_real_engine_repeats_a_locked_voice_across_processes(tmp_path: Path) -> 
         assert similarity > 0.9
     finally:
         delete_designed_voice(record.id)
+
+
+# ---------------------------------------------------------------------------
+# saved designed voice generation (seed + anchor) across preview/worker paths
+# ---------------------------------------------------------------------------
+
+
+class _RecordingDesignEngine:
+    """Minimal optional-engine double recording synthesize_with_runtime calls."""
+
+    plugin_id = "qwen3_tts"
+    default_voice = "Vivian"
+    default_language = "en-US"
+    speed_range = None
+    device = "cpu"
+    _disposed = False
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def ensure_runtime_for_voice(self, voice_key: str):
+        return object()
+
+    def synthesize_with_runtime(
+        self,
+        runtime,
+        *,
+        text,
+        voice_key,
+        language,
+        speed,
+        clone_wav,
+        clone_transcript,
+        parameters,
+    ):
+        self.calls.append(
+            {
+                "text": text,
+                "voice_key": voice_key,
+                "clone_wav": clone_wav,
+                "clone_transcript": clone_transcript,
+                "parameters": dict(parameters),
+            }
+        )
+        return np.zeros(240, dtype=np.float32), 24000
+
+
+def test_optional_session_uses_saved_design_seed_and_anchor() -> None:
+    from abogen.tts_plugin.optional_engine import OptionalLocalSession
+    from abogen.tts_plugin.types import (
+        AudioFormat,
+        ParameterValues,
+        SynthesisRequest,
+        VoiceSelection,
+    )
+    from abogen.domain.designed_voices import (
+        ANCHOR_AUDIO_FILENAME,
+        save_designed_voice_anchor,
+    )
+
+    voice_id = "seed_route_test"
+    delete_designed_voice(voice_id)
+    try:
+        save_designed_voice(
+            provider_id="qwen3_tts",
+            name="Seed Route Test",
+            instruct="Warm, steady audiobook narrator.",
+            voice_id=voice_id,
+            variant_id=_QWEN_DESIGN,
+            seed=4242,
+            locked=True,
+            consistency_method="seed",
+        )
+        engine = _RecordingDesignEngine()
+        session = OptionalLocalSession(engine)  # type: ignore[arg-type]
+
+        def _request() -> SynthesisRequest:
+            return SynthesisRequest(
+                text="A short line.",
+                voice=VoiceSelection(source="builtin", key=f"design:{voice_id}"),
+                parameters=ParameterValues(values={}),
+                format=AudioFormat(mime="audio/wav", extension="wav"),
+            )
+
+        session.synthesize(_request())
+        call = engine.calls[-1]
+        assert call["parameters"]["seed"] == 4242
+        assert call["parameters"]["instruct"] == "Warm, steady audiobook narrator."
+        assert call["clone_wav"] is None
+
+        save_designed_voice_anchor(
+            voice_id,
+            _tone_wav(6.0),
+            "Anchor passage.",
+            _QWEN_BASE,
+            6.0,
+        )
+        save_designed_voice(
+            provider_id="qwen3_tts",
+            name="Seed Route Test",
+            instruct="Warm, steady audiobook narrator.",
+            voice_id=voice_id,
+            variant_id=_QWEN_DESIGN,
+            seed=4242,
+            locked=True,
+            consistency_method="anchor",
+            anchor_audio_filename=ANCHOR_AUDIO_FILENAME,
+            anchor_transcript="Anchor passage.",
+            anchor_variant_id=_QWEN_BASE,
+        )
+        session.synthesize(_request())
+        call = engine.calls[-1]
+        assert call["clone_wav"] == get_designed_voice_anchor_path(voice_id)
+        assert call["clone_transcript"] == "Anchor passage."
+        assert call["voice_key"].startswith("clone:")
+        assert call["parameters"]["seed"] == 4242
+    finally:
+        delete_designed_voice(voice_id)
+
+
+def test_worker_session_forwards_saved_design_seed_and_anchor(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from abogen.application.engines import selection as selection_module
+    from abogen.domain.designed_voices import (
+        ANCHOR_AUDIO_FILENAME,
+        save_designed_voice_anchor,
+    )
+    from abogen.tts_plugin.types import (
+        AudioFormat,
+        ParameterValues,
+        SynthesisRequest,
+        VoiceSelection,
+    )
+    from abogen.tts_plugin.worker_client import WorkerEngineSession
+
+    monkeypatch.setattr(
+        selection_module,
+        "resolve_variant_for_voice",
+        lambda *args, **kwargs: SimpleNamespace(
+            variant=SimpleNamespace(id=_QWEN_DESIGN),
+            path=Path("."),
+            capability="voice_design",
+        ),
+    )
+
+    payloads: list[dict] = []
+
+    class _Request:
+        def request(self, payload, timeout=None):
+            payloads.append(payload)
+            return {"duration": 0.0, "segments": [], "result_skipped": True}
+
+    engine = SimpleNamespace(
+        engine_id="qwen3_tts",
+        device="cpu",
+        default_language="en-US",
+        worker_tag="qwen3",
+        ensure_loaded=lambda *args, **kwargs: None,
+        worker=_Request(),
+    )
+    session = WorkerEngineSession(engine)  # type: ignore[arg-type]
+    voice_id = "worker_route_test"
+    delete_designed_voice(voice_id)
+    try:
+        save_designed_voice(
+            provider_id="qwen3_tts",
+            name="Worker Route Test",
+            instruct="Bright, clear narrator.",
+            voice_id=voice_id,
+            variant_id=_QWEN_DESIGN,
+            seed=9876,
+            locked=True,
+            consistency_method="seed",
+        )
+
+        def _request() -> SynthesisRequest:
+            return SynthesisRequest(
+                text="Worker line.",
+                voice=VoiceSelection(source="builtin", key=f"design:{voice_id}"),
+                parameters=ParameterValues(values={}),
+                format=AudioFormat(mime="audio/wav", extension="wav"),
+            )
+
+        session.synthesize(_request())
+        seed_payload = payloads[-1]
+        assert seed_payload["voice"] == f"design:{voice_id}"
+        assert seed_payload["parameters"]["seed"] == 9876
+        assert seed_payload["instruct"] == "Bright, clear narrator."
+
+        save_designed_voice_anchor(
+            voice_id,
+            _tone_wav(6.0),
+            "Worker anchor.",
+            _QWEN_BASE,
+            6.0,
+        )
+        save_designed_voice(
+            provider_id="qwen3_tts",
+            name="Worker Route Test",
+            instruct="Bright, clear narrator.",
+            voice_id=voice_id,
+            variant_id=_QWEN_DESIGN,
+            seed=9876,
+            locked=True,
+            consistency_method="anchor",
+            anchor_audio_filename=ANCHOR_AUDIO_FILENAME,
+            anchor_transcript="Worker anchor.",
+            anchor_variant_id=_QWEN_BASE,
+        )
+        session.synthesize(_request())
+        anchor_payload = payloads[-1]
+        assert anchor_payload["voice"] == "clone:__anchor__"
+        assert anchor_payload["clone_audio"] == str(get_designed_voice_anchor_path(voice_id))
+        assert anchor_payload["clone_transcript"] == "Worker anchor."
+        assert anchor_payload["instruct"] == ""
+        assert anchor_payload["parameters"]["seed"] == 9876
+    finally:
+        delete_designed_voice(voice_id)

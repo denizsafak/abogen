@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api, type SettingSchemaItem } from "../api/client";
 import { SettingsField, SettingsGroupHeading } from "../components/settings/SettingsField";
+import { providerLanguageOptions } from "../components/voices/voiceUtils";
 
 const GeneralCategory = lazy(() =>
   import("./settings/GeneralCategory").then((m) => ({ default: m.GeneralCategory })),
@@ -50,12 +51,7 @@ import {
   cn,
   useDialog,
 } from "../components/ui";
-import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { STRINGS } from "../i18n/strings";
-import {
-  acceptedLicenseKeys,
-  type EngineLicenseInfo,
-} from "../lib/engineLicenses";
 import {
   invalidateLibrary,
   invalidateProviders,
@@ -153,7 +149,6 @@ export function SettingsPage() {
   // There is deliberately no page-local draft copy and no Save button.
   const {
     values: settingValues,
-    setValue: setSetting,
     resetAll,
     sections,
     categories,
@@ -190,7 +185,6 @@ export function SettingsPage() {
     setActiveSection(routeSection);
   }, [routeSection]);
 
-  const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
   const [llmModels, setLlmModels] = useState<{ id: string; label?: string }[]>([]);
   const [llmFetching, setLlmFetching] = useState(false);
   const [llmTesting, setLlmTesting] = useState(false);
@@ -354,6 +348,18 @@ export function SettingsPage() {
 
   const speakerPresetNames = (speakerConfigsData?.configs ?? []).map((c) => c.name);
 
+  const languageOptions = useMemo(() => {
+    const providerId = String(settingValues.tts_provider || "kokoro");
+    const provider = (providersData?.providers ?? []).find(
+      (item) => item.id === providerId,
+    );
+    return providerLanguageOptions(
+      provider,
+      String(settingValues.language || "en-US"),
+      schemaByKey.get("language")?.option_labels ?? {},
+    );
+  }, [providersData, settingValues.tts_provider, settingValues.language, schemaByKey]);
+
   // --- Shared tool handlers (used by the sections and the LLM streaming
   // status) ---
   const llmBaseUrl = String(settingValues.llm_base_url ?? "").trim();
@@ -500,6 +506,7 @@ export function SettingsPage() {
             llmModelChoices={llmModels}
             optionDisabled={llmOptionDisabled}
             optionTitle={llmOptionTitle}
+            languageOptions={languageOptions}
             forceVisible
             highlight={searchQuery.trim()}
           />
@@ -510,6 +517,7 @@ export function SettingsPage() {
           llmModelChoices={llmModels}
           optionDisabled={llmOptionDisabled}
           optionTitle={llmOptionTitle}
+          languageOptions={languageOptions}
           forceVisible
           highlight={searchQuery.trim()}
         />
@@ -715,7 +723,7 @@ export function SettingsPage() {
                 </Button>
               </div>
 
-              <Card className="p-5 space-y-6">
+              <div className="space-y-6">
                 {totalSearchHits === 0 ? (
                   <EmptyState
                     icon={<Search className="h-5 w-5" />}
@@ -791,42 +799,45 @@ export function SettingsPage() {
                     )}
                   </div>
                 )}
-              </Card>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
-              {/* Left Settings Navigation Rail */}
-              <nav className="md:col-span-3 space-y-1" aria-label="Settings categories">
-                {sections.map((sec) => {
-                  const Icon = SECTION_ICONS[sec.id] ?? SettingsIcon;
-                  const active = activeSection === sec.id;
-                  return (
-                    <Link
-                      key={sec.id}
-                      to={`/settings/${encodeURIComponent(sec.id)}`}
-                      onClick={() => setActiveSection(sec.id)}
-                      aria-current={active ? "page" : undefined}
-                      className={cn(
-                        "flex min-h-11 w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer ds-focus",
-                        active
-                          ? "bg-[var(--c-active)] text-[var(--c-ink)]"
-                          : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
-                      )}
-                    >
-                      <Icon
+              {/* Left Settings Navigation Rail: the one surface container on
+                  the page, wrapping the categories instead of the body. */}
+              <Card className="h-fit p-2 md:col-span-3">
+                <nav className="space-y-1" aria-label="Settings categories">
+                  {sections.map((sec) => {
+                    const Icon = SECTION_ICONS[sec.id] ?? SettingsIcon;
+                    const active = activeSection === sec.id;
+                    return (
+                      <Link
+                        key={sec.id}
+                        to={`/settings/${encodeURIComponent(sec.id)}`}
+                        onClick={() => setActiveSection(sec.id)}
+                        aria-current={active ? "page" : undefined}
                         className={cn(
-                          "h-4 w-4 shrink-0",
-                          active ? "text-[var(--c-accent)]" : "text-[var(--c-ink-3)]"
+                          "flex min-h-11 w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer ds-focus",
+                          active
+                            ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
+                            : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
                         )}
-                      />
-                      <span>{sec.label}</span>
-                    </Link>
-                  );
-                })}
-              </nav>
+                      >
+                        <Icon
+                          className={cn(
+                            "h-4 w-4 shrink-0",
+                            active ? "text-[var(--c-accent)]" : "text-[var(--c-ink-3)]"
+                          )}
+                        />
+                        <span>{sec.label}</span>
+                      </Link>
+                    );
+                  })}
+                </nav>
+              </Card>
 
-              {/* Active Section Body (Category header outside container) */}
-              <div className="md:col-span-9 space-y-4">
+              {/* Active Section Body: flat on the canvas, no extra card. */}
+              <div className="min-w-0 md:col-span-9 space-y-4">
                 <div className="px-0.5">
                   <h2 className="text-base font-semibold text-[var(--c-ink)]">
                     {activeGroup.label}
@@ -835,7 +846,7 @@ export function SettingsPage() {
                     {activeGroup.description}
                   </p>
                 </div>
-                <Card className="p-5 space-y-5">
+                <div className="space-y-5">
                   {/* All schema fields for this section, flat and grouped by
                       category - nothing hides behind a disclosure. */}
                   {groupedSectionItems.map((group) => (
@@ -854,6 +865,7 @@ export function SettingsPage() {
                             llmModelChoices={llmModels}
                             optionDisabled={llmOptionDisabled}
                             optionTitle={llmOptionTitle}
+                            languageOptions={languageOptions}
                           />
                         ))}
                       </div>
@@ -926,44 +938,16 @@ export function SettingsPage() {
                           providersData?.user_plugins_dir ?? "~/.abogen/plugins"
                         }
                         localMachine={Boolean(caps?.local_machine)}
-                        acceptedLicenses={acceptedLicenseKeys(
-                          settingValues.accepted_engine_licenses,
-                        )}
-                        onReviewLicense={setReviewLicense}
                       />
                     </Suspense>
                   )}
-                </Card>
+                </div>
               </div>
             </div>
           )}
         </>
       )}
 
-      <EngineLicenseAcceptanceModal
-        info={reviewLicense}
-        open={reviewLicense !== null}
-        accepted={
-          reviewLicense !== null &&
-          acceptedLicenseKeys(settingValues.accepted_engine_licenses).includes(
-            reviewLicense.acceptanceKey,
-          )
-        }
-        onClose={() => {
-          setReviewLicense(null);
-        }}
-        onAccept={() => {
-          if (!reviewLicense) return;
-          const next = Array.from(
-            new Set([
-              ...acceptedLicenseKeys(settingValues.accepted_engine_licenses),
-              reviewLicense.acceptanceKey,
-            ]),
-          );
-          void setSetting("accepted_engine_licenses", next, { notify: false });
-          setReviewLicense(null);
-        }}
-      />
     </div>
   );
 }

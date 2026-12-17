@@ -315,7 +315,7 @@ test("ModelVoiceDesignerModal and TagPromptInput meet the touch, focus, motion, 
     assert.ok(text.includes("ds-focus"), `${name} uses the shared neutral focus treatment`);
   }
 
-  assert.ok(tag.includes("--c-focus-border"), "the tag input uses the neutral focus border");
+  assert.ok(tag.includes("--c-field-border-active"), "the tag input uses the shared muted hover/focus border");
   assert.ok(
     source.includes("min-w-0 flex-1"),
     "the preview details share the row without overflowing",

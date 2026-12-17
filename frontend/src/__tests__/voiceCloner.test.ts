@@ -258,16 +258,37 @@ test("ModelVoiceClonerModal supports file-loaded cancel card, live waveform, opt
   assert.ok(waveform.includes("barTime <= playTime"), "waveform bars fill as audio plays");
 });
 
-test("VoicesPage uses one uniform installed-variant filter for all local models", () => {
+test("VoicesPage and VoicePickerModal share one installed-variant filter", () => {
   const voicesPage = readSrc("pages/VoicesPage.tsx");
+  const picker = readSrc("components/voices/VoicePickerModal.tsx");
+  const utils = readSrc("components/voices/voiceUtils.ts");
+  const hook = readSrc("components/voices/useVoiceCatalogData.ts");
+
   assert.equal(
     voicesPage.includes("every((voice) => isPlaceholderVoice(voice))"),
     false,
     "no placeholder-only exception shows uninstalled models in Voices tab",
   );
   assert.ok(
-    voicesPage.includes("return variants.some((variant) => variant.installed);"),
+    utils.includes("export function selectCatalogProviders"),
+    "the provider-visibility rule lives in one shared helper",
+  );
+  assert.ok(
+    utils.includes("return variants.some((variant) => variant.installed);"),
     "all models with variants follow the same installed check",
+  );
+  assert.ok(
+    hook.includes("selectCatalogProviders"),
+    "the shared catalog hook filters providers through the one helper",
+  );
+  assert.ok(
+    voicesPage.includes("useVoiceCatalogData") && picker.includes("useVoiceCatalogData"),
+    "both the Voices page and the picker use the shared catalog data hook",
+  );
+  assert.ok(
+    !picker.includes("providers: ProviderDescriptor[]") &&
+      !picker.includes("favoriteVoices?: string[]"),
+    "the picker no longer accepts its own provider or favorite list from callers",
   );
 });
 

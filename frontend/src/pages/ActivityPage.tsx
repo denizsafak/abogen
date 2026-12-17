@@ -140,7 +140,7 @@ const CHIP_TONES = {
   warning: "bg-[var(--c-warning-soft)] text-[var(--c-warning)]",
   success: "bg-[var(--c-success-soft)] text-[var(--c-success)]",
   danger: "bg-[var(--c-danger-soft)] text-[var(--c-danger)]",
-  neutral: "bg-[var(--c-elevated)] text-[var(--c-ink-3)]",
+  neutral: "bg-[var(--c-surface)] text-[var(--c-ink-3)]",
 } as const;
 
 /**
@@ -1106,7 +1106,7 @@ export function ActivityPage() {
                     className="justify-start py-2.5 text-[11px]"
                   />
                 ) : logData?.log ? (
-                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--c-elevated)]/60 p-3 font-mono text-[10.5px] leading-relaxed text-[var(--c-ink-2)]">
+                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--c-surface)] p-3 font-mono text-[10.5px] leading-relaxed text-[var(--c-ink-2)]">
                     {logData.log}
                   </pre>
                 ) : (

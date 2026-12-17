@@ -1,7 +1,8 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { SettingSchemaItem, SettingsSectionDef } from "../api/types";
+import type { ProviderDescriptor, SettingSchemaItem, SettingsSectionDef } from "../api/types";
+import { resolveProviderLanguage } from "./languageSystem";
 import { useToast } from "./toast";
 import {
   formatSettingValue,
@@ -90,6 +91,46 @@ function readSettings(queryClient: QueryClient): Record<string, unknown> {
   return queryClient.getQueryData<SettingsResponse>(["settings"])?.settings ?? {};
 }
 
+interface ProvidersResponseCache {
+  providers?: ProviderDescriptor[];
+}
+
+function readProviders(queryClient: QueryClient): ProviderDescriptor[] {
+  return queryClient.getQueryData<ProvidersResponseCache>(["providers"])?.providers ?? [];
+}
+
+/**
+ * Keep the stored language compatible with the active narrator provider in
+ * the same settings write. The one shared language system maps equivalent
+ * codes (en-US <-> en, pt-BR <-> pt) and falls back to a supported language
+ * instead of leaving an unsupported value selected.
+ */
+function withResolvedProviderLanguage(
+  patch: Record<string, unknown>,
+  current: Record<string, unknown>,
+  providers: ProviderDescriptor[],
+  schemaByKey: Map<string, SettingSchemaItem>,
+): Record<string, unknown> {
+  const touchesProvider = Object.prototype.hasOwnProperty.call(patch, "tts_provider");
+  const touchesLanguage = Object.prototype.hasOwnProperty.call(patch, "language");
+  if (!touchesProvider && !touchesLanguage) return patch;
+  const providerId = String(
+    (touchesProvider ? patch.tts_provider : current.tts_provider) ?? "",
+  ).trim();
+  if (!providerId) return patch;
+  const provider = providers.find((item) => item.id === providerId);
+  if (!provider) return patch;
+  const requestedLanguage = touchesLanguage ? patch.language : current.language;
+  const labels = schemaByKey.get("language")?.option_labels ?? {};
+  const resolved = resolveProviderLanguage(
+    provider,
+    String(requestedLanguage ?? "en-US"),
+    labels,
+  );
+  if (!resolved) return patch;
+  return { ...patch, language: resolved };
+}
+
 /**
  * The one shared settings store: every page reads from and writes to the
  * same React Query cache entry, so a change on any page updates every
@@ -122,6 +163,12 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     staleTime: 300_000,
   });
 
+  const { data: providersQueryData } = useQuery({
+    queryKey: ["providers"],
+    queryFn: api.getProviders,
+    staleTime: 60_000,
+  });
+
   const values = useMemo<Record<string, unknown>>(
     () => settingsData?.settings ?? {},
     [settingsData],
@@ -134,6 +181,27 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     for (const item of schema) map.set(item.key, item);
     return map;
   }, [schema]);
+  const providers = useMemo(
+    () => providersQueryData?.providers ?? [],
+    [providersQueryData],
+  );
+  const languageLabels = useMemo(
+    () => schemaByKey.get("language")?.option_labels ?? {},
+    [schemaByKey],
+  );
+  const activeLanguageProvider = useMemo(() => {
+    const providerId = String(values.tts_provider || "kokoro");
+    return providers.find((item) => item.id === providerId) ?? null;
+  }, [providers, values.tts_provider]);
+  const resolvedProviderLanguage = useMemo(() => {
+    if (!activeLanguageProvider) return "";
+    return resolveProviderLanguage(
+      activeLanguageProvider,
+      String(values.language ?? "en-US"),
+      languageLabels,
+    );
+  }, [activeLanguageProvider, values.language, languageLabels]);
+  const lastLanguageSyncRef = useRef("");
 
   const notifyUpdated = useCallback(
     (key: string, value: unknown, options?: SetSettingOptions) => {
@@ -157,8 +225,15 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       options?: SetSettingOptions,
       notifyKeys?: string[],
     ): Promise<boolean> => {
+      const current = readSettings(queryClient);
+      const nextPatch = withResolvedProviderLanguage(
+        patch,
+        current,
+        readProviders(queryClient),
+        schemaByKey,
+      );
       // Validate everything up front; an invalid value never persists.
-      for (const [key, value] of Object.entries(patch)) {
+      for (const [key, value] of Object.entries(nextPatch)) {
         const item = schemaByKey.get(key);
         if (!item) continue; // Unknown here: the server stays the authority.
         const problem = validateSettingValue(item, value);
@@ -170,9 +245,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const current = readSettings(queryClient);
       const effectivePatch: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(patch)) {
+      for (const [key, value] of Object.entries(nextPatch)) {
         if (!settingValuesEqual(current[key], value)) effectivePatch[key] = value;
       }
       if (Object.keys(effectivePatch).length === 0) return true;
@@ -200,7 +274,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
           for (const key of keys) {
             notifyUpdated(
               key,
-              key in effectivePatch ? effectivePatch[key] : valueForNotifyKey(key, patch),
+              key in effectivePatch ? effectivePatch[key] : valueForNotifyKey(key, nextPatch),
               options,
             );
           }
@@ -232,6 +306,33 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     },
     [],
   );
+
+  // If settings were loaded with a stale language for the active provider
+  // (an older release or a provider change outside this tab), normalize it
+  // once through the shared language resolver.
+  useEffect(() => {
+    if (!settingsData || !providersQueryData) return;
+    if (!activeLanguageProvider || !resolvedProviderLanguage) return;
+    const currentLanguage = String(values.language ?? "");
+    if (currentLanguage === resolvedProviderLanguage) {
+      lastLanguageSyncRef.current = "";
+      return;
+    }
+    const syncKey = `${activeLanguageProvider.id}:${currentLanguage}:${resolvedProviderLanguage}`;
+    if (lastLanguageSyncRef.current === syncKey) return;
+    lastLanguageSyncRef.current = syncKey;
+    void enqueueWrite(() =>
+      applyPatch({ language: resolvedProviderLanguage }, { notify: false }),
+    );
+  }, [
+    settingsData,
+    providersQueryData,
+    activeLanguageProvider,
+    resolvedProviderLanguage,
+    values.language,
+    applyPatch,
+    enqueueWrite,
+  ]);
 
   const setValue = useCallback(
     (key: string, value: unknown, options?: SetSettingOptions) =>

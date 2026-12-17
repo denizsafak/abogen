@@ -10,6 +10,7 @@ import {
   Input,
   LoadingState,
   Textarea,
+  cn,
 } from "../../components/ui";
 import { LanguageSelect } from "../../components/voices/LanguageSelect";
 import { useSettings } from "../../lib/settings";
@@ -25,7 +26,7 @@ export function PronunciationsCategory() {
   const queryClient = useQueryClient();
   const { values, schemaByKey } = useSettings();
   const { success, error: toastError } = useToast();
-  const { playingKey, togglePreview } = useVoicePreview();
+  const { playingKey, loadingKey, togglePreview } = useVoicePreview();
 
   const [language, setLanguage] = useState("en");
   const [token, setToken] = useState("");
@@ -359,7 +360,16 @@ export function PronunciationsCategory() {
           {cleaned && (
             <Button
               size="sm"
-              className="min-h-11 sm:min-h-0"
+              variant={
+                loadingKey === "settings:norm" || playingKey === "settings:norm"
+                  ? "accent"
+                  : "secondary"
+              }
+              aria-busy={loadingKey === "settings:norm" || undefined}
+              className={cn(
+                "min-h-11 sm:min-h-0",
+                loadingKey === "settings:norm" && "cursor-wait opacity-60",
+              )}
               onClick={() =>
                 void togglePreview("settings:norm", {
                   text: cleaned,
@@ -368,8 +378,16 @@ export function PronunciationsCategory() {
                 })
               }
             >
-              <Volume2 className="h-3.5 w-3.5" />
-              {playingKey === "settings:norm" ? "Stop" : "Listen"}
+              {loadingKey === "settings:norm" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+              {loadingKey === "settings:norm"
+                ? "Loading..."
+                : playingKey === "settings:norm"
+                  ? "Stop"
+                  : "Listen"}
             </Button>
           )}
         </div>
@@ -393,7 +411,7 @@ export function PronunciationsCategory() {
             <div
               role="status"
               aria-label="Cleaned text output"
-              className="whitespace-pre-wrap rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/60 p-3 font-mono text-xs text-[var(--c-ink)]"
+              className="whitespace-pre-wrap rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] p-3 font-mono text-xs text-[var(--c-ink)]"
             >
               {cleaned}
             </div>

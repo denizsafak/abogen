@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Loader2, Play, Square } from "lucide-react";
+import { Check, ChevronRight, Loader2, Play, Square } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import type { ProviderDescriptor } from "../../api/types";
@@ -10,7 +10,7 @@ import { presentVoicePreviewFailure } from "../../lib/voicePreviewErrors";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { useModelSetup } from "../models/ModelSetupProvider";
 import { SettingsField, SettingsGroupHeading } from "../settings/SettingsField";
-import { RestoreDefaultButton, Select, cn, useDialog } from "../ui";
+import { RestoreDefaultButton, cn, useDialog } from "../ui";
 import {
   ApiVoiceBadge,
   CustomMixLabel,
@@ -21,8 +21,10 @@ import {
 import { confirmCpuFallback, extractGpuFallback } from "../voices/gpuFallback";
 import {
   buildKokoroFormula,
+  formatLanguageOption,
   formatProviderName,
   isApiProvider,
+  providerLanguageOptions,
   type KokoroProfileEntry,
 } from "../voices/voiceUtils";
 import { isOptionCustomized } from "./chapterUtils";
@@ -47,19 +49,6 @@ export interface StudioOptionsState {
   word_substitutions_enabled: boolean;
   save_mode: string;
   output_folder: string;
-}
-
-function formatLanguageOption(code: string): string {
-  try {
-    const names = new Intl.DisplayNames(["en"], { type: "language" });
-    const display = names.of(code);
-    if (display && display !== code) {
-      return `${display} (${code})`;
-    }
-  } catch {
-    // Fallback below
-  }
-  return code;
 }
 
 export interface BookSettingsPanelProps {
@@ -207,43 +196,15 @@ export function BookSettingsPanel({
         activeVoice?.language_label || formatLanguageOption(activeVoiceLangCode),
       );
 
-  const languageOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: { code: string; label: string }[] = [];
-
-    if (
-      activeProvider?.supported_languages &&
-      activeProvider.supported_languages.length > 0
-    ) {
-      for (const item of activeProvider.supported_languages) {
-        if (!item?.code || seen.has(item.code)) continue;
-        seen.add(item.code);
-        list.push({
-          code: item.code,
-          label: item.label || formatLanguageOption(item.code),
-        });
-      }
-    } else {
-      const voiceCodes = activeProvider?.voices?.flatMap((v) => v.languages ?? []) ?? [];
-      const rawCodes =
-        voiceCodes.length > 0
-          ? voiceCodes
-          : Object.keys(schemaByKey.get("language")?.option_labels ?? {});
-      for (const code of rawCodes) {
-        if (!code || seen.has(code)) continue;
-        seen.add(code);
-        list.push({ code, label: formatLanguageOption(code) });
-      }
-    }
-
-    if (options.language && !seen.has(options.language)) {
-      list.unshift({
-        code: options.language,
-        label: formatLanguageOption(options.language),
-      });
-    }
-    return list;
-  }, [activeProvider, options.language, schemaByKey]);
+  const languageOptions = useMemo(
+    () =>
+      providerLanguageOptions(
+        activeProvider,
+        options.language,
+        schemaByKey.get("language")?.option_labels ?? {},
+      ),
+    [activeProvider, options.language, schemaByKey],
+  );
 
   const previewKey = `${options.tts_provider}:${options.voice}`;
   const isPreviewLoading = loadingKey === previewKey;
@@ -333,7 +294,7 @@ export function BookSettingsPanel({
         />
         {/* Voice panel: the preview button and the voice-picker button are
             siblings, never nested interactive controls. */}
-        <div className="group flex items-center gap-2.5 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-elevated)]/55 px-3 py-2.5 transition-colors hover:border-[var(--c-ink-3)]">
+        <div className="group flex items-center gap-2.5 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 py-2.5 transition-colors hover:border-[var(--c-ink-3)]">
           <button
             type="button"
             onClick={() => void handleTogglePreview()}
@@ -347,19 +308,49 @@ export function BookSettingsPanel({
             aria-busy={isPreviewLoading || undefined}
             title={isPreviewPlaying ? "Stop sample" : "Preview voice"}
             className={cn(
-              "flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors cursor-pointer ds-focus sm:h-9 sm:w-9",
-              isPreviewPlaying
-                ? "bg-[var(--c-primary)] text-[var(--c-primary-ink)]"
-                : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",
+              "group/play flex h-11 w-11 shrink-0 items-center justify-center rounded-full cursor-pointer ds-focus transition-[background-color,color,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none sm:h-9 sm:w-9",
+              isPreviewLoading
+                ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                : isPreviewPlaying
+                  ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
+                  : "bg-[var(--c-accent)] text-white hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]",
             )}
           >
-            {isPreviewLoading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-            ) : isPreviewPlaying ? (
-              <Square className="h-3 w-3 fill-current" />
-            ) : (
-              <Play className="h-3.5 w-3.5 ml-0.5 fill-current" />
-            )}
+            <span
+              className="relative flex h-4 w-4 shrink-0 items-center justify-center"
+              aria-hidden="true"
+            >
+              <Loader2
+                className={cn(
+                  "absolute h-3.5 w-3.5 animate-spin transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:animate-none motion-reduce:transition-none",
+                  isPreviewLoading ? "scale-100 opacity-100" : "scale-75 opacity-0",
+                )}
+              />
+              <Square
+                className={cn(
+                  "absolute h-3 w-3 fill-current transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                  isPreviewPlaying && !isPreviewLoading
+                    ? "scale-100 opacity-100"
+                    : "scale-75 opacity-0",
+                )}
+              />
+              <Check
+                className={cn(
+                  "absolute h-4 w-4 stroke-[2.5] transition-[opacity,transform] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                  !isPreviewLoading && !isPreviewPlaying
+                    ? "scale-100 rotate-0 opacity-100 group-hover/play:-rotate-45 group-hover/play:scale-50 group-hover/play:opacity-0"
+                    : "scale-50 opacity-0",
+                )}
+              />
+              <Play
+                className={cn(
+                  "absolute ml-0.5 h-3.5 w-3.5 fill-current transition-[opacity,transform] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                  !isPreviewLoading && !isPreviewPlaying
+                    ? "-rotate-45 scale-50 opacity-0 group-hover/play:rotate-0 group-hover/play:scale-100 group-hover/play:opacity-100"
+                    : "scale-50 opacity-0",
+                )}
+              />
+            </span>
           </button>
 
           <button
@@ -427,27 +418,6 @@ export function BookSettingsPanel({
               item={schemaByKey.get("language")!}
               languageOptions={languageOptions}
             />
-          )}
-
-          {(activeProvider?.models?.length ?? 0) > 1 && (
-            <div className="space-y-1.5 border-b border-[var(--c-border)] py-4">
-              <FieldHeader
-                label={settingLabel("tts_model", "Model")}
-                customized={isOptionCustomized(options.tts_model, defaults.tts_model)}
-                onReset={() => onResetField("tts_model")}
-              />
-              <Select
-                value={options.tts_model}
-                onChange={(e) => onChange("tts_model", e.target.value)}
-                aria-label={settingLabel("tts_model", "Model")}
-              >
-                {(activeProvider?.models ?? []).map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name || m.id}
-                  </option>
-                ))}
-              </Select>
-            </div>
           )}
 
           {schemaByKey.get("speed") && (

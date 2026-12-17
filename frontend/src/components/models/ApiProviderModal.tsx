@@ -340,7 +340,7 @@ export function ApiProviderModal({
             const activePreset = presets.find((p) => p.id === presetKey);
             if (!activePreset) return null;
             return (
-              <div className="space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-elevated)]/45 px-3.5 py-3 text-xs leading-relaxed text-[var(--c-ink-2)]">
+              <div className="space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-3 text-xs leading-relaxed text-[var(--c-ink-2)]">
                 {activePreset.key_help && (
                   <p>
                     {activePreset.key_help}{" "}

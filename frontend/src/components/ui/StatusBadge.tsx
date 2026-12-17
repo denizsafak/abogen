@@ -91,7 +91,7 @@ export function StatusBadge({
     return (
       <span
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-full bg-[var(--c-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--c-ink-3)]",
+          "inline-flex items-center gap-1.5 rounded-full bg-[var(--c-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--c-ink-3)]",
           className
         )}
       >
@@ -104,7 +104,7 @@ export function StatusBadge({
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full bg-[var(--c-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--c-ink-2)]",
+        "inline-flex items-center gap-1.5 rounded-full bg-[var(--c-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--c-ink-2)]",
         className
       )}
     >

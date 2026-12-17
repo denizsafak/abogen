@@ -261,8 +261,8 @@ export function TagPromptInput({
     cn(
       "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border px-2.5 py-1 text-[11px] transition-colors ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
       active
-        ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]"
-        : "border-[var(--c-border)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
+        ? "border-[var(--c-accent)] bg-[var(--c-surface)] text-[var(--c-accent)]"
+        : "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)]",
     );
 
   const inlineAttributeGroups = (
@@ -310,7 +310,7 @@ export function TagPromptInput({
         aria-labelledby={mode === "choices_only" ? labelId : undefined}
         aria-describedby={mode === "choices_only" ? resolvedDescribedBy : undefined}
         aria-invalid={mode === "choices_only" && invalid ? true : undefined}
-        className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] p-3 transition-colors focus-within:border-[var(--c-focus-border)] motion-reduce:transition-none"
+        className="rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] p-3 transition-colors hover:border-[var(--c-field-border-active)] focus-within:border-[var(--c-field-border-active)] motion-reduce:transition-none"
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -420,9 +420,9 @@ export function TagPromptInput({
                                   aria-pressed={tokens.includes(token)}
                                   onClick={() => addToken(token)}
                                   className={cn(
-                                    "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border border-[var(--c-border)] px-2 py-0.5 text-[11px] text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
+                                    "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-2 py-0.5 text-[11px] text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)] ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
                                     tokens.includes(token) &&
-                                      "bg-[var(--c-active)] text-[var(--c-ink)]",
+                                      "border-[var(--c-accent)] text-[var(--c-accent)]",
                                   )}
                                 >
                                   {token}

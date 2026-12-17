@@ -107,12 +107,6 @@ export function BookDetailPage() {
     retry: retryUnlessNotFound,
   });
 
-  const { data: providersData } = useQuery({
-    queryKey: ["providers"],
-    queryFn: api.getProviders,
-    staleTime: 60_000,
-  });
-
   const { data: caps } = useQuery({
     queryKey: ["capabilities"],
     queryFn: api.getCapabilities,
@@ -204,7 +198,6 @@ export function BookDetailPage() {
   const author = meta?.author || "";
   const chapters = chaptersData?.chapters ?? [];
   const chapterCount = chapters.length || meta?.chapter_count || 0;
-  const providers = providersData?.providers ?? [];
 
   const absIntegration = ((settingValues.integrations as
     | Record<string, Record<string, unknown>>
@@ -861,7 +854,7 @@ export function BookDetailPage() {
                       onClick={() => startPlayback(ch.start)}
                       aria-label={`Play ${ch.title}`}
                       title={`Play ${ch.title}`}
-                      className="min-h-11 min-w-11 rounded-full bg-[var(--c-elevated)] text-[var(--c-ink-2)] hover:bg-[var(--c-accent-soft)] hover:text-[var(--c-accent)] sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
+                      className="min-h-11 min-w-11 rounded-full bg-[var(--c-surface)] text-[var(--c-ink-2)] hover:bg-[var(--c-accent-soft)] hover:text-[var(--c-accent)] sm:h-7 sm:w-7 sm:min-h-0 sm:min-w-0"
                     >
                       <Play className="h-3 w-3 ml-0.5 fill-current" aria-hidden="true" />
                     </IconButton>
@@ -932,7 +925,6 @@ export function BookDetailPage() {
       <VoicePickerModal
         open={voiceTargetChapter !== null}
         onClose={() => setVoiceTargetChapter(null)}
-        providers={providers}
         selectedProviderId={String(job.request.tts_provider || "kokoro")}
         selectedVoiceId={
           voiceTargetChapter !== null
@@ -940,7 +932,6 @@ export function BookDetailPage() {
               String(job.request.voice || "af_heart")
             : undefined
         }
-        favoriteVoices={providersData?.favorite_voices ?? []}
         title="Override Chapter Voice"
         onSelect={(selection) => {
           void handleVoiceOverride(selection);

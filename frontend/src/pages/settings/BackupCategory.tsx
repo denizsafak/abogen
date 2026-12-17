@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Download, Upload } from "lucide-react";
+import { Download, ShieldCheck, Upload } from "lucide-react";
 import { Alert, Button } from "../../components/ui";
 
 export interface BackupSummary {
@@ -33,8 +33,9 @@ function formatBackupSections(sections: string[]): string {
 }
 
 /**
- * Backup & Import category. Renders only this category's layout and custom
- * controls; every setting label and option still comes from the registry.
+ * Backup & Import category: one flat single-column list of actions on the
+ * shared surface. No multi-column split, no extra tinted containers - each
+ * action reads like a regular settings row.
  */
 export function BackupCategory({
   busy,
@@ -58,20 +59,14 @@ export function BackupCategory({
     summary.migrated_from_version < CURRENT_BACKUP_VERSION;
 
   return (
-    <div className="space-y-5">
-      <Alert tone="info" title="Secrets are excluded from exports">
-        Exported backup files never include API keys, integration passwords,
-        Audiobookshelf tokens, or custom HTTP authorization headers. When you
-        import a backup, your existing local secrets stay untouched.
-      </Alert>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="space-y-3 border-b border-[var(--c-border)] pb-4 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-4">
-          <div>
-            <h3 className="text-sm font-semibold text-[var(--c-ink)]">
+    <div className="space-y-4">
+      <div>
+        <div className="flex flex-col gap-3 border-b border-[var(--c-border)] pb-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 sm:pr-8">
+            <h3 className="text-[13.5px] font-medium text-[var(--c-ink)]">
               Export settings backup
             </h3>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--c-ink-2)]">
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
               Save your preferences, Reader style, voice mixes, cast presets,
               pronunciations, and non-secret integration settings to a JSON file.
             </p>
@@ -81,20 +76,20 @@ export function BackupCategory({
             size="sm"
             disabled={busy}
             aria-busy={busyAction === "export" || undefined}
-            className="min-h-11 sm:min-h-0"
+            className="min-h-11 shrink-0 sm:min-h-0"
             onClick={onExport}
           >
             <Download className="h-3.5 w-3.5" />
-            {busyAction === "export" ? "Exporting..." : "Export settings backup"}
+            {busyAction === "export" ? "Exporting..." : "Export backup"}
           </Button>
         </div>
 
-        <div className="space-y-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[var(--c-ink)]">
+        <div className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 sm:pr-8">
+            <h3 className="text-[13.5px] font-medium text-[var(--c-ink)]">
               Import settings backup
             </h3>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--c-ink-2)]">
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
               Restore preferences from a previous backup file. Invalid files are
               rejected upfront so your current setup is never left half-applied.
             </p>
@@ -115,13 +110,26 @@ export function BackupCategory({
             size="sm"
             disabled={busy}
             aria-busy={busyAction === "import" || undefined}
-            className="min-h-11 sm:min-h-0"
+            className="min-h-11 shrink-0 sm:min-h-0"
             onClick={() => fileInputRef.current?.click()}
           >
             <Upload className="h-3.5 w-3.5" />
             {busyAction === "import" ? "Importing..." : "Choose backup file"}
           </Button>
         </div>
+
+        <p className="flex items-start gap-2 pt-4 text-xs leading-relaxed text-[var(--c-ink-3)]">
+          <ShieldCheck
+            className="mt-0.5 h-3.5 w-3.5 shrink-0"
+            aria-hidden="true"
+          />
+          <span>
+            Secrets are excluded from exports. Backup files never include API
+            keys, integration passwords, Audiobookshelf tokens, or custom HTTP
+            authorization headers. Importing keeps your existing local secrets
+            untouched.
+          </span>
+        </p>
       </div>
 
       {error && (

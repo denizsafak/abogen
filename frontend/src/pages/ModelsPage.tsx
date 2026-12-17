@@ -67,6 +67,7 @@ import {
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
 import { formatProviderName } from "../components/voices/voiceUtils";
+import { compareAlphabetical } from "../lib/alphabetic";
 import {
   acceptedLicenseKeys,
   licenseInfoForEngine,
@@ -140,7 +141,7 @@ function noticeBadgeTone(
 
 /** Quiet pill used for the header's storage and Hugging Face controls. */
 const chipTriggerClass =
-  "ds-focus inline-flex h-[var(--control-height-icon)] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] motion-reduce:transition-none";
+  "ds-focus inline-flex h-[var(--control-height-icon)] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] motion-reduce:transition-none";
 
 /** Small uppercase section label shared by the popover sections. */
 const kickerClass =
@@ -310,7 +311,18 @@ export function ModelsPage({
     for (const cfg of customOnly) {
       items.push({ configured: cfg });
     }
-    return items;
+    const titleOf = (item: {
+      preset?: ApiProviderPreset;
+      configured?: ProviderDescriptor;
+    }) => item.configured?.name || item.preset?.name || "";
+    return items.sort(
+      (a, b) =>
+        compareAlphabetical(titleOf(a), titleOf(b)) ||
+        compareAlphabetical(
+          a.configured?.id || a.preset?.id || "",
+          b.configured?.id || b.preset?.id || "",
+        ),
+    );
   }, [apiProviders, presets]);
   // The API providers tab lists configured providers plus unconfigured presets.
   const totalApiProviderCount = providerListItems.length;
@@ -328,30 +340,46 @@ export function ModelsPage({
         engine.capabilities.includes(capabilityFilter),
       );
     }
-    if (!q) return engines;
-    const variantMatches = (variant: EngineVariantEntry) =>
-      variant.name.toLowerCase().includes(q) ||
-      (variant.description ?? "").toLowerCase().includes(q) ||
-      (variant.quality_notes ?? "").toLowerCase().includes(q) ||
-      variant.languages.some((language) => language.toLowerCase().includes(q)) ||
-      (variant.capability_labels ?? []).some((label) =>
-        label.toLowerCase().includes(q),
-      ) ||
-      variant.license_name.toLowerCase().includes(q);
-    return engines
-      .map((engine) => {
-        if (
-          engine.name.toLowerCase().includes(q) ||
-          engine.description.toLowerCase().includes(q) ||
-          engine.id.toLowerCase().includes(q)
-        ) {
-          return engine;
-        }
-        const variants = engine.variants.filter(variantMatches);
-        return variants.length > 0 ? { ...engine, variants } : null;
-      })
-      .filter((engine): engine is EngineCatalogEntry => engine !== null);
-  }, [catalogData?.engines, q, installFilter, capabilityFilter]);
+    if (q) {
+      const variantMatches = (variant: EngineVariantEntry) =>
+        variant.name.toLowerCase().includes(q) ||
+        (variant.description ?? "").toLowerCase().includes(q) ||
+        (variant.quality_notes ?? "").toLowerCase().includes(q) ||
+        variant.languages.some((language) => language.toLowerCase().includes(q)) ||
+        (variant.capability_labels ?? []).some((label) =>
+          label.toLowerCase().includes(q),
+        ) ||
+        variant.license_name.toLowerCase().includes(q);
+      engines = engines
+        .map((engine) => {
+          if (
+            engine.name.toLowerCase().includes(q) ||
+            engine.description.toLowerCase().includes(q) ||
+            engine.id.toLowerCase().includes(q)
+          ) {
+            return engine;
+          }
+          const variants = engine.variants.filter(variantMatches);
+          return variants.length > 0 ? { ...engine, variants } : null;
+        })
+        .filter((engine): engine is EngineCatalogEntry => engine !== null);
+    }
+    const engineLabel = (engine: EngineCatalogEntry) => {
+      const provider = localProvidersById.get(engine.id);
+      return provider ? formatProviderName(provider) : engine.name;
+    };
+    return [...engines].sort(
+      (a, b) =>
+        compareAlphabetical(engineLabel(a), engineLabel(b)) ||
+        compareAlphabetical(a.id, b.id),
+    );
+  }, [
+    catalogData?.engines,
+    q,
+    installFilter,
+    capabilityFilter,
+    localProvidersById,
+  ]);
 
   const dialogEngine = useMemo(
     () =>
@@ -450,7 +478,11 @@ export function ModelsPage({
   }, [providerListItems, q]);
 
   const filteredSpacy = useMemo(() => {
-    const items = catalogData?.spacy_models ?? [];
+    const items = [...(catalogData?.spacy_models ?? [])].sort(
+      (a, b) =>
+        compareAlphabetical(a.label || a.id, b.label || b.id) ||
+        compareAlphabetical(a.id, b.id),
+    );
     if (!q) return items;
     return items.filter(
       (s) => s.id.toLowerCase().includes(q) || s.label.toLowerCase().includes(q),
@@ -815,8 +847,30 @@ export function ModelsPage({
   const spacyTotalCount = spacyModels.length;
 
   const memory = memoryData ?? catalogData?.memory ?? null;
-  const loadedModels = memory?.loaded_models ?? [];
-  const gpuHolders = memory?.gpu_holders ?? [];
+  const loadedModels = useMemo(
+    () =>
+      [...(memory?.loaded_models ?? [])].sort(
+        (a, b) =>
+          compareAlphabetical(a.variant_name || "", b.variant_name || "") ||
+          compareAlphabetical(
+            `${a.engine_id}:${a.variant_id}`,
+            `${b.engine_id}:${b.variant_id}`,
+          ),
+      ),
+    [memory?.loaded_models],
+  );
+  const gpuHolders = useMemo(
+    () =>
+      [...(memory?.gpu_holders ?? [])].sort(
+        (a, b) =>
+          compareAlphabetical(a.variant_name || "", b.variant_name || "") ||
+          compareAlphabetical(
+            `${a.engine_id}:${a.variant_id}`,
+            `${b.engine_id}:${b.variant_id}`,
+          ),
+      ),
+    [memory?.gpu_holders],
+  );
 
   const hfConfigured = Boolean(catalogData?.hf_token?.configured);
   const hfStatusLabel = hfConfigured
@@ -912,7 +966,7 @@ export function ModelsPage({
           <div className="flex flex-wrap items-center gap-2">
             {hardwareLabel && (
               <span
-                className="inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] px-2.5 text-xs font-medium text-[var(--c-ink-2)]"
+                className="inline-flex h-[var(--control-height-icon)] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-2.5 text-xs font-medium text-[var(--c-ink-2)]"
                 title={hardwareTitle}
               >
                 <Cpu className="h-3.5 w-3.5" aria-hidden="true" />

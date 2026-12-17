@@ -1,5 +1,6 @@
 import { Globe } from "lucide-react";
 import { Dropdown } from "../ui";
+import { resolveLanguageOptionCode } from "../../lib/languageSystem";
 import { LanguageFlagIcon } from "./VoiceIcons";
 
 export interface LanguageSelectOption {
@@ -47,9 +48,13 @@ export function LanguageSelect({
   className,
   menuClassName,
 }: LanguageSelectProps) {
+  // Display the equivalent supported code when a stale value arrives (for
+  // example an old regional code) before the shared settings sync writes it.
+  const resolvedValue =
+    options.length > 0 ? resolveLanguageOptionCode(options, value) : value;
   return (
     <Dropdown
-      value={value}
+      value={resolvedValue}
       onValueChange={onChange}
       ariaLabel={ariaLabel}
       ariaLabelledBy={ariaLabelledBy}

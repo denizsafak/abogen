@@ -9,6 +9,7 @@ import { Alert, Button, EmptyState, LoadingState } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
 import { useBookPlayerCore, useBookPlayerProgress } from "../lib/bookPlayer";
 import { errorMessageOrString } from "../lib/errors";
+import { resolveProviderLanguage } from "../lib/languageSystem";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
@@ -34,7 +35,11 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
-  const { setValues: setSettingValues } = useSettings();
+  const {
+    setValues: setSettingValues,
+    values: settingValues,
+    schemaByKey,
+  } = useSettings();
   const {
     activeBook,
     playing,
@@ -318,6 +323,8 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     const activeVoiceMeta = activeProvider?.voices.find(
       (v) => v.id === listenSession.voice,
     );
+    const activeListenLanguage =
+      listenSession.language || String(settingValues.language || "en-US");
     const listenVoiceLabel =
       activeVoiceMeta?.display_name || listenSession.voice;
     const listenVoiceIsApi =
@@ -356,23 +363,33 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
         <VoicePickerModal
           open={listenVoiceModalOpen}
           onClose={() => setListenVoiceModalOpen(false)}
-          providers={providers}
           selectedProviderId={listenSession.tts_provider}
           selectedVoiceId={listenSession.voice}
-          favoriteVoices={providersData?.favorite_voices ?? []}
           title="Switch Narrator Voice"
           onSelect={({ providerId, modelId, voiceId }) => {
             if (!sessionId) return;
+            const nextProvider = providers.find((p) => p.id === providerId);
+            const nextLanguage = resolveProviderLanguage(
+              nextProvider,
+              activeListenLanguage,
+              schemaByKey.get("language")?.option_labels ?? {},
+            );
             // The listen-only switch writes the one global narrator
             // selection too, so New/Voices/Settings show the same voice.
             void setSettingValues(
-              { tts_provider: providerId, tts_model: modelId, voice: voiceId },
+              {
+                tts_provider: providerId,
+                tts_model: modelId,
+                voice: voiceId,
+                language: nextLanguage,
+              },
               { notifyTitle: "Narrator Voice updated" },
             );
             void updateListenOnlyVoice({
               tts_provider: providerId,
               tts_model: modelId,
               voice: voiceId,
+              language: nextLanguage,
             }).catch((err) =>
               toastError(
                 err instanceof Error ? err.message : "Failed to switch voice",
@@ -541,8 +558,6 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
       <VoicePickerModal
         open={voiceChapterIdx !== null}
         onClose={() => setVoiceChapterIdx(null)}
-        providers={providers}
-        favoriteVoices={providersData?.favorite_voices ?? []}
         title="Override Chapter Voice"
         onSelect={async ({ providerId, modelId, voiceId }) => {
           if (voiceChapterIdx === null || !jobId) return;

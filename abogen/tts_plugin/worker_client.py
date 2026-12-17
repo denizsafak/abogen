@@ -714,6 +714,7 @@ class WorkerEngineSession(EngineSession):
         if not text:
             raise EngineError("Synthesis text must not be empty")
         params, selection = self._select(request)
+        params = dict(params or {})
         voice = str(request.voice.key or "")
         clone_audio = str(params.get("clone_audio_path") or "").strip()
         clone_transcript = str(params.get("clone_transcript") or "")
@@ -721,6 +722,33 @@ class WorkerEngineSession(EngineSession):
         design_prompt = str(params.get("design") or "").strip()
         if design_prompt:
             instruct = design_prompt
+
+        # A saved designed voice carries its identity in its own record: an
+        # anchored voice is cloned from its saved reference clip, and a
+        # seed-locked voice forwards its saved seed and prompt. Resolve this
+        # before calling the worker so previews, conversions and replays all
+        # produce the same voice.
+        payload_voice = voice
+        try:
+            from abogen.domain.designed_voices import (
+                resolve_designed_voice_generation,
+            )
+
+            generation = resolve_designed_voice_generation(voice)
+        except Exception:
+            generation = None
+        if generation is not None:
+            if params.get("seed") is None and generation.get("seed") is not None:
+                params["seed"] = generation["seed"]
+            anchor_path = str(generation.get("anchor_audio_path") or "").strip()
+            if anchor_path and Path(anchor_path).is_file():
+                payload_voice = "clone:__anchor__"
+                clone_audio = anchor_path
+                clone_transcript = str(generation.get("anchor_transcript") or "")
+                instruct = ""
+                params.pop("instruct", None)
+            elif not instruct:
+                instruct = str(generation.get("instruct") or "").strip()
 
         out_dir = Path(tempfile.mkdtemp(prefix="abogen-worker-"))
         out_path = out_dir / "result.wav"
@@ -739,11 +767,11 @@ class WorkerEngineSession(EngineSession):
             payload = {
                 "op": "synthesize",
                 "text": text,
-                "voice": voice,
+                "voice": payload_voice,
                 "language": language,
                 "parameters": {
                     key: value
-                    for key, value in dict(params).items()
+                    for key, value in params.items()
                     if key
                     not in {
                         "clone_audio_path",

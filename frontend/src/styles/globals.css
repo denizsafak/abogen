@@ -74,14 +74,11 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --c-canvas: #f5f5f3;
-  --c-sidebar: #ffffff;
+  /* The one item background: cards, panels, modals, sidebar, inputs,
+     dropdowns, menus, alerts, badges, pills and selected options all share
+     this single value. Use --c-hover for interactive hover/active tint. */
   --c-surface: #ffffff;
-  --c-elevated: #efefec;
   --c-hover: rgba(15, 15, 15, 0.045);
-  /* Opaque hover surface that brightens (never darkens) the base surface:
-     white on white in light mode, the elevated tone in dark mode. */
-  --c-surface-hover: #ffffff;
-  --c-active: #e7e7e3;
   --c-border: rgba(15, 15, 15, 0.085);
   --c-border-strong: rgba(15, 15, 15, 0.16);
   --c-ink: #171717;
@@ -119,35 +116,20 @@
   --c-primary: #171717;
   --c-primary-hover: #2d2d2d;
   --c-primary-ink: #ffffff;
-  /* Neutral focus (never the orange accent): inputs use only this thin
-     neutral border; buttons use the .ds-focus outline. No glow/shadow. */
+  /* Neutral focus (never the orange accent): buttons use the .ds-focus
+     outline, while text fields use the shared subdued hover/active border
+     token below for both pointer hover and keyboard focus. No glow/shadow. */
   --c-focus-border: #8a8a8a;
-
-  /* Backward-compatible aliases */
-  --bg: var(--c-canvas);
-  --sidebar-bg: var(--c-sidebar);
-  --surface: var(--c-surface);
-  --surface-elevated: var(--c-elevated);
-  --surface-hover: var(--c-hover);
-  --border: var(--c-border);
-  --border-strong: var(--c-border-strong);
-  --text: var(--c-ink);
-  --text-muted: var(--c-ink-2);
-  --accent: var(--c-primary);
-  --accent-hover: var(--c-primary-hover);
-  --accent-ink: var(--c-primary-ink);
-  --accent-soft: var(--c-active);
+  /* One calm, low-opacity hover/focus outline shared by text inputs,
+     textareas and select triggers so neither state reads too bright. */
+  --c-field-border-active: rgba(15, 15, 15, 0.24);
   color-scheme: light;
 }
 
 html.dark {
   --c-canvas: #14161a;
-  --c-sidebar: #1f2229;
   --c-surface: #1b1e24;
-  --c-elevated: #252932;
   --c-hover: rgba(255, 255, 255, 0.06);
-  --c-surface-hover: #252932;
-  --c-active: #2e333f;
   --c-border: rgba(255, 255, 255, 0.09);
   --c-border-strong: rgba(255, 255, 255, 0.17);
   --c-ink: #f3f4f6;
@@ -179,21 +161,7 @@ html.dark {
   --c-primary-hover: #e2e4e9;
   --c-primary-ink: #14161a;
   --c-focus-border: #9aa3b2;
-
-  /* Backward-compatible aliases */
-  --bg: var(--c-canvas);
-  --sidebar-bg: var(--c-sidebar);
-  --surface: var(--c-surface);
-  --surface-elevated: var(--c-elevated);
-  --surface-hover: var(--c-hover);
-  --border: var(--c-border);
-  --border-strong: var(--c-border-strong);
-  --text: var(--c-ink);
-  --text-muted: var(--c-ink-2);
-  --accent: var(--c-primary);
-  --accent-hover: var(--c-primary-hover);
-  --accent-ink: var(--c-primary-ink);
-  --accent-soft: var(--c-active);
+  --c-field-border-active: rgba(255, 255, 255, 0.28);
   color-scheme: dark;
 }
 
@@ -399,7 +367,7 @@ input[type="radio"]:not(:disabled) {
 select,
 select option,
 select optgroup {
-  background-color: var(--c-elevated);
+  background-color: var(--c-surface);
   color: var(--c-ink);
 }
 

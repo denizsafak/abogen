@@ -361,7 +361,8 @@ test("settings and studio surfaces expose loading, error, accessible and touch s
 
   const system = readSrc("../pages/settings/SystemCategory.tsx");
   assert.ok(system.includes("destructive: true"), "clear cache uses a destructive confirmation");
-  assert.ok(system.includes("rel=\"noopener noreferrer\""), "license links open safely");
+  assert.ok(!system.includes("Licenses &amp; terms"), "licenses section is removed from System settings");
+  assert.ok(!system.includes("ENGINE_LICENSES"), "System settings no longer lists engine licenses");
   assert.ok(!system.includes("Downloaded models and voices are kept"), "clear cache copy matches the backend cache behavior");
 
   const folders = readSrc("../pages/settings/FoldersCategory.tsx");
@@ -434,7 +435,10 @@ test("settings and studio surfaces expose loading, error, accessible and touch s
 
   const panel = readSrc("../components/studio/BookSettingsPanel.tsx");
   assert.ok(!panel.includes('role="button"'), "the voice card no longer nests the preview button inside role=button");
-  assert.ok(panel.includes("aria-label={settingLabel(\"tts_model\", \"Model\")}"), "the custom model select has an accessible name");
+  assert.ok(
+    !panel.includes('aria-label={settingLabel("tts_model", "Model")}'),
+    "the New page has no duplicate Voice Model selector; models live on the Models page",
+  );
   assert.ok(panel.includes("saved global value"), "restore-to-default semantics are clarified");
 });
 
