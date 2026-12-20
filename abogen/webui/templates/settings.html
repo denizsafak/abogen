@@ -254,6 +254,10 @@
                 <span>Replace Single Newlines</span>
               </label>
               <label class="toggle-pill">
+                <input type="checkbox" name="skip_epub_footnotes" value="true" {% if settings.skip_epub_footnotes %}checked{% endif %}>
+                <span>Skip marked EPUB footnotes on import</span>
+              </label>
+              <label class="toggle-pill">
                 <input type="checkbox" name="generate_epub3" value="true" {% if settings.generate_epub3 %}checked{% endif %}>
                 <span>Generate EPUB 3 (experimental)</span>
               </label>

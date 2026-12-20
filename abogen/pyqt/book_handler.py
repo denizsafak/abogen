@@ -61,7 +61,7 @@ class HandlerDialog(QDialog):
     _save_as_project = False  # New class variable for save_as_project option
 
     # Cache for processed book content to avoid reprocessing
-    # Key: (book_path, modification_time, file_type)
+    # Key: (book_path, modification_time, file_type, newline_policy, skip_footnotes)
     # Value: dict with content_texts, content_lengths, doc_content (for epub), markdown_toc (for markdown)
     _content_cache = {}
 
@@ -330,19 +330,24 @@ class HandlerDialog(QDialog):
 
     def _preprocess_content(self):
         """Pre-process content from the document"""
-        # Create cache key from file path, modification time, file type, and replace_single_newlines setting
         try:
             mod_time = os.path.getmtime(self.book_path)
         except Exception:
             mod_time = 0
 
-        # Include replace_single_newlines in cache key since it affects text cleaning
+        # Keep separate cache entries for different text extraction settings.
         from abogen.utils import load_config
 
         cfg = load_config()
         replace_single_newlines = cfg.get("replace_single_newlines", True)
 
-        cache_key = (self.book_path, mod_time, self.parser.file_type, replace_single_newlines)
+        cache_key = (
+            self.book_path,
+            mod_time,
+            self.parser.file_type,
+            replace_single_newlines,
+            getattr(self.parser, "skip_footnotes", False),
+        )
 
         # Check if content is already cached
         if cache_key in HandlerDialog._content_cache:

@@ -51,6 +51,7 @@ def apply_form_to_settings(current: dict, form: Mapping[str, Any]) -> dict:
     current["save_mode"] = (form.get("save_mode") or "save_next_to_input").strip()
 
     current["replace_single_newlines"] = coerce_bool(form.get("replace_single_newlines"), False)
+    current["skip_epub_footnotes"] = coerce_bool(form.get("skip_epub_footnotes"), False)
     current["use_gpu"] = coerce_bool(form.get("use_gpu"), False)
     current["save_chapters_separately"] = coerce_bool(form.get("save_chapters_separately"), False)
     current["merge_chapters_at_end"] = coerce_bool(form.get("merge_chapters_at_end"), True)
