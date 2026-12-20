@@ -33,6 +33,12 @@ abogen-web
 abogen-cli
 ```
 
+## Skipping marked footnotes in EPUB imports
+
+Abogen includes footnote text by default. To omit it when making an audiobook, enable **Skip marked EPUB footnotes on import** in the desktop Settings menu or in Web UI **Settings → Subtitles & Text**, then open or upload the EPUB again.
+
+This skips text marked by the EPUB `footnote` semantic (for example, `<aside epub:type="footnote">`) and leaves unmarked notes and other asides alone. It does not change the source EPUB or the separate normalization option for footnote indicators such as `[1]`.
+
 ## Project Structure
 
 ```

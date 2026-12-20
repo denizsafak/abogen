@@ -15,6 +15,7 @@ import markdown
 from abogen.utils import detect_encoding
 from abogen.subtitle_utils import clean_text
 from abogen.domain.text_utils import calculate_text_length, prepare_soup_block_breaks
+from abogen.domain.epub_text import read_chapter_html, skip_footnotes_for_import
 
 # Pre-compile frequently used regex patterns
 _BRACKETED_NUMBERS_PATTERN = re.compile(r"\[\s*\d+\s*\]")
@@ -403,7 +404,8 @@ class MarkdownParser(BaseBookParser):
 
 
 class EpubParser(BaseBookParser):
-    def __init__(self, book_path):
+    def __init__(self, book_path: str, *, skip_footnotes: bool = False) -> None:
+        self.skip_footnotes = skip_footnotes
         self.book = None
         self.doc_content = {}
         super().__init__(book_path)
@@ -823,8 +825,8 @@ class EpubParser(BaseBookParser):
                 for nav_point in nav_soup.find_all(["content", "a"])
             ):
                 try:
-                    self.doc_content[href] = item.get_content().decode(
-                        "utf-8", errors="ignore"
+                    self.doc_content[href] = read_chapter_html(
+                        item, skip_footnotes=self.skip_footnotes
                     )
                 except Exception:
                     self.doc_content[href] = ""
@@ -1015,8 +1017,9 @@ class EpubParser(BaseBookParser):
             href = item.get_name()
             if href in spine_set:
                 try:
-                    html_content = item.get_content().decode("utf-8", errors="ignore")
-                    self.doc_content[href] = html_content
+                    self.doc_content[href] = read_chapter_html(
+                        item, skip_footnotes=self.skip_footnotes
+                    )
                 except Exception:
                     self.doc_content[href] = ""
 
@@ -1083,6 +1086,6 @@ def get_book_parser(book_path, file_type=None):
     elif file_type == "markdown":
         return MarkdownParser(book_path)
     elif file_type == "epub":
-        return EpubParser(book_path)
+        return EpubParser(book_path, skip_footnotes=skip_footnotes_for_import())
     else:
         raise ValueError(f"Unsupported file type: {file_type}")

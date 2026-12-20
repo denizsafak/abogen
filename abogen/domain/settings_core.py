@@ -227,6 +227,8 @@ SETTINGS_REGISTRY: list[Setting] = [
     # ── Text processing ──────────────────────────────────────────
     Setting("replace_single_newlines", bool, False,
             description="Replace single newlines with spaces"),
+    Setting("skip_epub_footnotes", bool, False,
+            description="Skip semantically marked footnotes when importing EPUB"),
     Setting("max_subtitle_words", int, 50, min_value=1, max_value=500,
             description="Max words per subtitle"),
     Setting("enable_entity_recognition", bool, True,

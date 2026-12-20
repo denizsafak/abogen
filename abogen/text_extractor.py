@@ -19,6 +19,7 @@ from ebooklib import epub  # type: ignore[import]
 
 from .utils import clean_text, detect_encoding
 from .domain.text_utils import calculate_text_length, prepare_soup_block_breaks
+from .domain.epub_text import read_chapter_html, skip_footnotes_for_import
 
 logger = logging.getLogger(__name__)
 
@@ -401,12 +402,13 @@ def _parse_markdown_frontmatter(frontmatter: str, metadata: MetadataSource) -> N
 
 
 def _extract_epub(path: Path) -> ExtractionResult:
-    extractor = EpubExtractor(path)
+    extractor = EpubExtractor(path, skip_footnotes=skip_footnotes_for_import())
     return extractor.extract()
 
 
 class EpubExtractor:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, skip_footnotes: bool = False) -> None:
+        self.skip_footnotes = skip_footnotes
         self.path = path
         self.book = epub.read_epub(str(path))
         self.doc_content: Dict[str, str] = {}
@@ -651,7 +653,7 @@ class EpubExtractor:
             if href not in spine_set:
                 continue
             try:
-                html_content = item.get_content().decode("utf-8", errors="ignore")
+                html_content = read_chapter_html(item, skip_footnotes=self.skip_footnotes)
             except Exception as exc:
                 logger.error("Error decoding EPUB document %s: %s", href, exc)
                 html_content = ""
@@ -776,7 +778,7 @@ class EpubExtractor:
             if href not in needed and urllib.parse.unquote(href) not in needed:
                 continue
             try:
-                html_content = item.get_content().decode("utf-8", errors="ignore")
+                html_content = read_chapter_html(item, skip_footnotes=self.skip_footnotes)
             except Exception as exc:
                 logger.error("Error decoding EPUB document %s: %s", href, exc)
                 html_content = ""

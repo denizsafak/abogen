@@ -93,7 +93,7 @@ from abogen.tts_plugin.utils import get_voices
 import threading
 from abogen.pyqt.voice_formula_gui import VoiceFormulaDialog
 from abogen.voice_profiles import load_profiles, resolve_profile_language
-from abogen.domain.settings_core import all_settings_defaults
+from abogen.domain.settings_core import all_settings_defaults, coerce_bool
 from plugins.kokoro.engine import language_for_code, language_for_voice_id
 
 # Module-level default cache for use outside __init__
@@ -3523,6 +3523,16 @@ class abogen(QWidget):
         max_words_action.triggered.connect(self.set_max_subtitle_words)
         menu.addAction(max_words_action)
 
+        skip_footnotes_action = QAction("Skip marked EPUB footnotes on import", self)
+        skip_footnotes_action.setCheckable(True)
+        skip_footnotes_action.setChecked(
+            coerce_bool(
+                self.config.get("skip_epub_footnotes"), _DEFAULTS["skip_epub_footnotes"]
+            )
+        )
+        skip_footnotes_action.triggered.connect(self.set_skip_epub_footnotes)
+        menu.addAction(skip_footnotes_action)
+
         # Add silence between chapters option
         silence_action = QAction("Configure silence between chapters", self)
         silence_action.triggered.connect(self.set_silence_between_chapters)
@@ -3672,6 +3682,11 @@ class abogen(QWidget):
         menu.addAction(about_action)
 
         menu.exec(self.settings_btn.mapToGlobal(QPoint(0, self.settings_btn.height())))
+
+    def set_skip_epub_footnotes(self, enabled: bool) -> None:
+        """Set whether the next EPUB import should omit marked footnotes."""
+        self.config["skip_epub_footnotes"] = enabled
+        save_config(self.config)
 
     def toggle_replace_single_newlines(self, enabled):
         self.replace_single_newlines = enabled

@@ -72,6 +72,13 @@ class TestApplyFormToSettings:
         assert settings["use_gpu"] is True
         assert settings["save_chapters_separately"] is True
 
+    def test_skip_epub_footnotes_checkbox(self) -> None:
+        settings = _base()
+        apply_form_to_settings(settings, _form(skip_epub_footnotes="true"))
+        assert settings["skip_epub_footnotes"] is True
+        apply_form_to_settings(settings, _form())
+        assert settings["skip_epub_footnotes"] is False
+
     def test_default_values_preserved(self):
         settings = _base()
         form = _form()
