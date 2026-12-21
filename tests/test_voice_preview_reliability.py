@@ -247,6 +247,31 @@ def test_missing_variant_reports_install_action_not_500(
     assert status_code != 500
 
 
+def test_runtime_missing_family_reports_repair_action_before_load(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    _install_variant(model_store, tmp_path, _QWEN_CUSTOM)
+    _patch_settings(monkeypatch, {})
+    monkeypatch.setattr(
+        "abogen.application.engines.audiocpp_manager.AudioCppEngineManager.family_supported",
+        lambda self, family, refresh=False: False,
+    )
+
+    with pytest.raises(CapabilityUnavailableError) as excinfo:
+        resolve_variant_for_voice("qwen3_tts", "Vivian")
+
+    error = excinfo.value
+    assert error.runtime_update_required is True
+    assert "runtime" in str(error).lower()
+
+    from abogen.adapters.http.errors import map_tts_exception
+
+    status_code, payload = map_tts_exception(error)
+    assert status_code == 422
+    assert payload["error"]["action"]["type"] == "repair_runtime"
+    assert payload["error"]["action"]["engine_id"] == "qwen3_tts"
+
+
 _KOKORO_MULTI = "kokoro-82m-multilingual-q8_0"
 
 

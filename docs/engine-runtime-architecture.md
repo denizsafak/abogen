@@ -52,7 +52,7 @@ Every local engine is represented by an engine manifest and one or more GGUF var
 
 Media requests also pass their language into `resolve_variant_for_voice()`. Variants whose `languages` metadata omits that language are skipped, so when the `kokoro-82m-multilingual-q8_0` variant (bundled G2P, UniDic and eSpeak resources) is installed, Kokoro Japanese voices (including a blend whose first voice is Japanese) route to it, while English and other languages keep using the compact Q8_0/BF16 packages. When only a compact package is installed, Kokoro Japanese uses the automatic client-side supplied-phoneme fallback from the JSON `phonemes` option. The shared `PhonemizerEnvironmentResolver` provisions eSpeak NG (manual > static audio.cpp > system > `espeakng-loader`) and Japanese MeCab/UniDic (validated `libmecab` via `AUDIOCPP_MECAB_LIBRARY` plus embedded UniDic, or `fugashi` + `unidic-lite` client G2P).
 
-Only engines whose phonemizer uses eSpeak NG require `espeak-ng` (currently Kokoro, KittenTTS, Piper TTS, sanoTTS, Inflect v2, Kale TTS, ZipVoice and Chotu-TTS). The manager reports eSpeak availability and setup instructions for those engines. All other engines and the shared aligner run without eSpeak.
+Only engines whose phonemizer uses eSpeak NG require `espeak-ng` (currently Kokoro, KittenTTS, Piper TTS, sanoTTS, Inflect v2, Kale TTS and ZipVoice). The manager reports eSpeak availability and setup instructions for those engines. All other engines and the shared aligner run without eSpeak.
 
 ## Forced Alignment and Word Timestamps
 

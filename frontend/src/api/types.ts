@@ -441,6 +441,11 @@ export interface ProviderVariantItem {
   supports_streaming?: boolean;
   /** True when this variant accepts a per-voice direction prompt. */
   supports_clone_direction?: boolean;
+  /** False when this computer or installed runtime cannot run the variant. */
+  compatible?: boolean;
+  incompatible_reason?: string;
+  /** True when the installed audio.cpp runtime lacks this model family. */
+  runtime_family_blocked?: boolean;
 }
 
 export interface EngineCatalogLicenseInfo {
@@ -768,6 +773,7 @@ export interface EngineVariantEntry extends ModelCatalogEntry {
   license_type?: string;
   vram_gb_estimate?: number;
   espeak_blocked?: boolean;
+  runtime_family_blocked?: boolean;
   extra_quants?: { id: string; label: string; filename: string; size_bytes: number; notes?: string }[];
 }
 
@@ -1286,6 +1292,8 @@ export interface EngineDesignSpec {
   separators: Record<string, string>;
   mutually_exclusive_groups: boolean;
   presets: { id: string; label: string; prompt: string }[];
+  sample_presets?: { id: string; label: string; text: string }[];
+  tag_hint?: string;
   supports_seed: boolean;
   supports_reference_anchor: boolean;
   anchor_variant_id: string;

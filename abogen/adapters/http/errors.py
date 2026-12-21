@@ -116,11 +116,20 @@ def map_tts_exception(exc: BaseException) -> Tuple[int, Dict[str, Any]]:
 
     if isinstance(exc, CapabilityUnavailableError):
         variant_ids = _variant_ids(exc)
+        engine_id = str(getattr(exc, "engine_id", "") or "")
+        if getattr(exc, "runtime_update_required", False):
+            action = (
+                {"type": "repair_runtime", "engine_id": engine_id}
+                if engine_id
+                else {"type": "open_models"}
+            )
+        else:
+            action = _install_action(engine_id, variant_ids)
         return 422, _payload(
             exc,
             code=VARIANT_NOT_INSTALLED,
             message=message,
-            action=_install_action(str(getattr(exc, "engine_id", "") or ""), variant_ids),
+            action=action,
         )
 
     if isinstance(exc, VariantNotInstalledError):

@@ -938,10 +938,29 @@ test("engine setup keeps one badge, one action per row and no step checklist", (
   );
 
   // Reading order: summary, folder, alert, model list (progress lives inside
-  // the Available models container rows), then the quiet runtime utility row.
+  // the Available models rows), then the quiet runtime utility row.
   const folderIndex = dialog.indexOf("{needsStorageChoice &&");
   const alertIndex = dialog.indexOf("{installFailure ?");
-  const listIndex = dialog.indexOf("divide-y divide-[var(--c-border)]");
+  const listIndex = dialog.indexOf('<div className="w-full">');
+  assert.ok(
+    dialog.includes('<div className="w-full">'),
+    "the model list spans the full width of its parent without a boxed container",
+  );
+  assert.equal(
+    dialog.includes("divide-y divide-[var(--c-border)]"),
+    false,
+    "there are no dividers between model rows",
+  );
+  assert.equal(
+    dialog.includes("px-3.5 py-3.5"),
+    false,
+    "model rows have no horizontal padding of their own",
+  );
+  assert.equal(
+    dialog.includes("sm:px-4"),
+    false,
+    "model rows stay edge-to-edge with their parent at every width",
+  );
   const progressIndex = dialog.indexOf("{engine.busy &&");
   const variantProgressIndex = dialog.indexOf(
     "label={`${variant.name} install progress`}",

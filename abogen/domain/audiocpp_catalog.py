@@ -266,6 +266,20 @@ def _select_template_variant(
     return best
 
 
+def _default_variant_task(spec: AudioCppModelSpec) -> str:
+    """Pick the audio.cpp task the model must be loaded with.
+
+    Design-only families (for example MOSS-VoiceGenerator) reject a ``tts``
+    session and require the voice-design task, while shared families keep
+    ``tts`` and select design through request routing/templates.
+    """
+    if spec.supports_task("tts"):
+        return "tts"
+    if spec.supports_task("design"):
+        return "design"
+    return "tts"
+
+
 def _auto_variant(
     family: str,
     engine_id: str,
@@ -361,7 +375,7 @@ def _auto_variant(
         "filename": filename,
         "size_bytes": size_bytes,
         "capabilities": list(capabilities),
-        "task": "tts",
+        "task": _default_variant_task(spec),
         "model_group": model_group,
         "quant": quant,
         "quant_label": quant_label_final,
@@ -594,7 +608,11 @@ def _build_family(
             variant = dict(override)
             variant.setdefault("engine_id", engine_id)
             variant.setdefault("family", family_id)
-            variant.setdefault("task", "tts")
+            default_task = _default_variant_task(spec)
+            if default_task != "tts":
+                variant["task"] = default_task
+            else:
+                variant.setdefault("task", "tts")
             variant.setdefault("repo_id", package_download_info(spec, package)[0])
             variant.setdefault("download_patterns", list(spec_package_files(package)))
             variant.setdefault("size_bytes", int(sizes.get(package_id) or 0))

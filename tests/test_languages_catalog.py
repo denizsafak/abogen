@@ -1,4 +1,4 @@
-"""Verify every language across all 68 engines resolves to a full name and flag key."""
+"""Verify every language across all local engines resolves to a full name and flag key."""
 
 from __future__ import annotations
 

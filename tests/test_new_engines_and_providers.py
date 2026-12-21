@@ -496,7 +496,27 @@ def _base64_wav_json(sample_rate: int = 24000, seconds: float = 0.1) -> bytes:
 
 
 CLONE_DIRECTION_ENGINES = frozenset(
-    {"breeze_tts_2", "cosyvoice", "index_tts", "voxcpm"}
+    {
+        "breeze_tts_2",
+        "cosyvoice",
+        "index_tts",
+        "voxcpm",
+        "omnivoice",
+        "irodori_tts",
+        "m5_tts",
+        "ming3_tts",
+        "moss_tts_v15",
+        "moss_ttsd",
+    }
+)
+
+# Checkpoints in a direction-capable family that lack the caption/style path.
+CLONE_DIRECTION_DISABLED_VARIANTS = frozenset(
+    {
+        "irodori_tts_500m_v3_q8_0",
+        "irodori_tts_500m_v3_f16",
+        "voxcpm2_vocalrender_pro",
+    }
 )
 
 
@@ -505,7 +525,10 @@ def test_clone_direction_is_declared_per_variant() -> None:
     from abogen.domain.engine_manifest import CAPABILITY_VOICE_CLONING, iter_variants
 
     for engine, variant in iter_variants():
-        expected = engine.id in CLONE_DIRECTION_ENGINES
+        expected = (
+            engine.id in CLONE_DIRECTION_ENGINES
+            and variant.id not in CLONE_DIRECTION_DISABLED_VARIANTS
+        )
         assert variant.supports_clone_direction is expected, variant.id
         assert variant.to_dict()["supports_clone_direction"] is expected
         if expected:

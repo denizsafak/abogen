@@ -375,6 +375,27 @@ class AudioCppEngineRegistry:
     def _engine(self, engine_id: str) -> Optional[EngineManifest]:
         return get_engine(engine_id)
 
+    @staticmethod
+    def _runtime_supports_engine(engine: EngineManifest) -> bool:
+        families = {
+            str(variant.family or "").strip().lower()
+            for variant in engine.variants
+            if str(variant.family or "").strip()
+        }
+        if not families:
+            return True
+        try:
+            from abogen.application.engines.audiocpp_manager import (
+                get_audiocpp_manager,
+            )
+
+            supported = get_audiocpp_manager().supported_families()
+        except Exception:
+            return True
+        if not supported:
+            return True
+        return bool(families & {str(item).strip().lower() for item in supported})
+
     def _specs_for_engine(
         self, engine: EngineManifest
     ) -> Tuple[AudioCppModelSpec, ...]:
@@ -403,7 +424,7 @@ class AudioCppEngineRegistry:
         self, engine_id: str, *, variant_id: str = ""
     ) -> Tuple[VoiceManifest, ...]:
         engine = self._engine(engine_id)
-        if engine is None:
+        if engine is None or not self._runtime_supports_engine(engine):
             return ()
         variant = (
             engine.variant(variant_id)
@@ -552,7 +573,7 @@ class AudioCppEngineRegistry:
 
     def manifest(self, engine_id: str) -> Optional[PluginManifest]:
         engine = self._engine(engine_id)
-        if engine is None:
+        if engine is None or not self._runtime_supports_engine(engine):
             return None
         with self._lock:
             cached = self._manifests.get(engine.id)

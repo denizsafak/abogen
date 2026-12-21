@@ -45,14 +45,30 @@ class CapabilityUnavailableError(RuntimeError):
         required_variants: Iterable[VariantManifest] = (),
         installed: bool = False,
         language: str = "",
+        runtime_update_required: bool = False,
     ) -> None:
         self.engine_id = engine_id
         self.engine_name = engine_name
         self.capability = capability
         self.language = language
         self.required_variant_ids = [v.id for v in required_variants]
+        self.runtime_update_required = bool(runtime_update_required)
         readable = capability.replace("_", " ")
-        if self.required_variant_ids:
+        if self.runtime_update_required:
+            if language:
+                message = (
+                    f"{engine_name} needs an audio.cpp runtime that supports "
+                    f"{_language_label(language)} for the installed weights. "
+                    "Update or repair the audio.cpp runtime from Models to use "
+                    "this feature."
+                )
+            else:
+                message = (
+                    f"{engine_name} needs an audio.cpp runtime that supports "
+                    f"{readable} for the installed weights. Update or repair "
+                    "the audio.cpp runtime from Models to use this feature."
+                )
+        elif self.required_variant_ids:
             names = ", ".join(self.required_variant_ids)
             if language:
                 message = (
@@ -259,6 +275,19 @@ def _installed_variant(engine: EngineManifest, variant: VariantManifest) -> Opti
     return path if path.exists() else None
 
 
+def _runtime_blocks_variant(variant: VariantManifest) -> bool:
+    """True when the installed runtime explicitly lacks this variant family."""
+    family = str(getattr(variant, "family", "") or "").strip()
+    if not family:
+        return False
+    try:
+        from .audiocpp_manager import get_audiocpp_manager
+
+        return get_audiocpp_manager().family_supported(family) is False
+    except Exception:
+        return False
+
+
 def resolve_variant_for_capability(
     engine_id: str,
     capability: str,
@@ -315,7 +344,22 @@ def resolve_variant_for_capability(
         if variant not in ordered:
             ordered.append(variant)
 
-    for variant in ordered:
+    usable = [variant for variant in ordered if not _runtime_blocks_variant(variant)]
+    if ordered and not usable:
+        installed_any = any(
+            _installed_variant(engine, variant) is not None for variant in ordered
+        )
+        raise CapabilityUnavailableError(
+            engine_id=engine.id,
+            engine_name=engine.name,
+            capability=capability,
+            required_variants=candidates,
+            installed=installed_any,
+            language=language_key,
+            runtime_update_required=True,
+        )
+
+    for variant in usable:
         path = _record_path(variant.id)
         if path is None:
             path = _installed_variant(engine, variant)
@@ -328,7 +372,7 @@ def resolve_variant_for_capability(
             )
 
     installed_any = any(
-        _installed_variant(engine, variant) is not None for variant in engine.variants
+        _installed_variant(engine, variant) is not None for variant in usable
     )
     raise CapabilityUnavailableError(
         engine_id=engine.id,
@@ -346,6 +390,8 @@ def _installed_selection(
     capability: str,
 ) -> Optional[VariantSelection]:
     """Return a selection for ``variant`` when it is installed locally."""
+    if _runtime_blocks_variant(variant):
+        return None
     path = _record_path(variant.id)
     if path is None:
         path = _installed_variant(engine, variant)
@@ -729,6 +775,7 @@ def ensure_local_weights(
                     engine_name=engine.name,
                     capability=capability or "",
                     required_variants=(pair[1],),
+                    runtime_update_required=_runtime_blocks_variant(pair[1]),
                 )
             return str(path)
         candidate = Path(raw).expanduser()
@@ -752,11 +799,13 @@ def ensure_local_weights(
         return str(resolve_variant_for_capability(engine.id, capability).path)
 
     default = default_variant(engine.id)
-    if default is not None:
+    if default is not None and not _runtime_blocks_variant(default):
         path = _record_path(default.id) or _installed_variant(engine, default)
         if path is not None:
             return str(path)
     for variant in engine.variants:
+        if _runtime_blocks_variant(variant):
+            continue
         path = _record_path(variant.id) or _installed_variant(engine, variant)
         if path is not None:
             return str(path)
@@ -778,6 +827,8 @@ def resolve_variant_path(engine_id: str, variant_id: str) -> Optional[Path]:
         return record_path
     engine, variant = pair
     if engine.id != (engine_id or "").strip().lower():
+        return None
+    if _runtime_blocks_variant(variant):
         return None
     store = get_model_store()
     # This function is the explicit "is this exact variant loadable" check and

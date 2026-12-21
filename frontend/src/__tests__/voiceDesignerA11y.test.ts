@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { insertSampleTag, parseSampleTags } from "../lib/sampleTags.ts";
 
 const readSrc = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -82,6 +83,7 @@ test("The Voices page and Voice Designer share compact presets and the language 
   const page = readSrc("pages/VoicesPage.tsx");
   const source = readSrc(modalPath);
   const presets = readSrc("components/ui/PresetButtons.tsx");
+  const sampleLines = readSrc("lib/sampleLines.ts");
 
   assert.ok(presets.includes("export function PresetButtons"), "one shared preset row exists");
   assert.ok(presets.includes('variant="ghost"'), "presets use the compact ghost button");
@@ -100,6 +102,22 @@ test("The Voices page and Voice Designer share compact presets and the language 
   assert.ok(
     source.includes("ariaLabel: `Use preset ${preset.label}`"),
     "each designer preset is named",
+  );
+  assert.ok(
+    source.includes('ariaLabel="Sample line presets"') &&
+      source.includes("ariaLabel: `Use sample line ${preset.label}`"),
+    "Sample line presets use the same shared preset row",
+  );
+  assert.ok(
+    source.includes("SAMPLE_LINE_PRESETS") &&
+      page.includes("SAMPLE_LINE_PRESETS") &&
+      sampleLines.includes("export const SAMPLE_LINE_PRESETS"),
+    "Voices and Voice Designer share one sample-line preset list",
+  );
+  assert.ok(
+    source.includes("engineSpec?.sample_presets") &&
+      source.includes("parseSampleTags(engineSpec?.tag_hint)"),
+    "the designer consumes model-specific sample presets and inline tag hints",
   );
   assert.ok(source.includes("<LanguageSelect"), "the designer uses the flag language dropdown");
   assert.ok(source.includes('id="designer-language"'), "the language trigger keeps its id");
@@ -147,6 +165,58 @@ test("The generation queue keeps Generate, shows each job's parameters, and canc
     source.includes("generating ? ("),
     false,
     "Generate never turns into a single global Cancel",
+  );
+
+  const queueStart = source.indexOf("queue.map((item)");
+  const queueEnd = source.indexOf("supportsAnchor && (selectedTake", queueStart);
+  assert.ok(queueStart > 0 && queueEnd > queueStart, "the queue markup is found");
+  const queueMarkup = source.slice(queueStart, queueEnd);
+  assert.equal(
+    (queueMarkup.match(/Seed\{" "\}/g) ?? []).length,
+    1,
+    "each queue row shows its seed exactly once",
+  );
+  assert.ok(queueMarkup.includes("<ListRow"), "ready preview rows use the shared list row");
+  assert.ok(
+    queueMarkup.includes("handlePickQueueItem(item.id)"),
+    "picking a ready row selects it for save",
+  );
+  assert.ok(
+    queueMarkup.includes("aria-pressed={isSelected}"),
+    "the selected ready row exposes its pressed state",
+  );
+  assert.ok(
+    queueMarkup.includes("{!isReady && (") &&
+      queueMarkup.includes("DESIGN_QUEUE_STATUS_LABELS[item.status]"),
+    "ready rows do not repeat a Ready label above the prompt",
+  );
+  assert.equal(queueMarkup.includes("Use for save"), false, "the separate use-for-save button is gone");
+  assert.equal(
+    queueMarkup.includes("Selected for save"),
+    false,
+    "the separate selected-for-save button is gone",
+  );
+});
+
+test("The Preview column owns the desktop scroll instead of the queue list", () => {
+  const source = readSrc(modalPath);
+
+  assert.ok(
+    source.includes("md:h-full md:min-h-0 md:overflow-y-auto md:overscroll-contain"),
+    "the Preview column is the scroll container on desktop",
+  );
+  assert.ok(
+    source.includes("const rightColumn = (\n    <div className=\"flex flex-col gap-3\">"),
+    "the Preview column flows inside its scroll container instead of pinning its header",
+  );
+  assert.equal(
+    source.includes("min-h-0 flex-1 space-y-2 overflow-y-auto"),
+    false,
+    "the generation queue no longer scrolls independently inside the Preview column",
+  );
+  assert.ok(
+    source.includes('<ul className="space-y-2 pr-0.5">'),
+    "the queue list flows with the Preview column",
   );
 });
 
@@ -254,6 +324,80 @@ test("TagPromptInput keeps keyboard navigation, Escape layering, tag removal, an
   assert.ok(tag.includes("aria-describedby={resolvedDescribedBy}"), "the prompt exposes its message");
 });
 
+test("Voice Designer renders emotion tags as insertion chips and clears stale sample selections", () => {
+  const source = readSrc(modalPath);
+  const presets = readSrc("components/ui/PresetButtons.tsx");
+
+  assert.ok(source.includes("const sampleTagPresets = useMemo"), "tag chips come from the schema hint");
+  assert.ok(source.includes('ariaLabel="Emotion tags"'), "emotion tags share the preset chip row");
+  assert.ok(source.includes("icon: <Plus"), "each emotion tag shows a plus icon");
+  assert.ok(source.includes("keepFocus: true"), "tag clicks keep the sample input caret active");
+  assert.ok(source.includes("insertSampleTagAtCursor(preset.tag)"), "tag clicks insert the tag token");
+  assert.ok(
+    source.includes("document.activeElement === input"),
+    "the caret position is used only when the sample input is active",
+  );
+  assert.ok(
+    source.includes("setSelectionRange(result.caret, result.caret)"),
+    "the caret moves after the inserted tag",
+  );
+  assert.equal(
+    source.includes("{engineSpec?.tag_hint && ("),
+    false,
+    "the raw emotion-tag hint paragraph is no longer rendered",
+  );
+  assert.ok(presets.includes("onMouseDown"), "preset chips can preserve input focus");
+  assert.ok(presets.includes("event.preventDefault()"), "keepFocus prevents the blur on mousedown");
+
+  assert.ok(source.includes("selectedSamplePresetId"), "one sample preset is tracked as selected");
+  assert.ok(
+    source.includes("handleSampleTextChange(preset.text, preset.id)"),
+    "choosing a sample preset records its id",
+  );
+  assert.ok(
+    source.includes("selectedSamplePresetId === preset.id"),
+    "the active sample preset follows the recorded selection",
+  );
+  const promptHandlerStart = source.indexOf("const handlePromptChange =");
+  const promptHandlerEnd = source.indexOf("const handlePickPromptPreset", promptHandlerStart);
+  assert.ok(
+    source.slice(promptHandlerStart, promptHandlerEnd).includes("setSelectedSamplePresetId(null)"),
+    "changing the voice description clears the selected sample preset",
+  );
+  const nameStart = source.indexOf('id="designer-voice-name"');
+  const nameEnd = source.indexOf("placeholder=", nameStart);
+  assert.ok(
+    source.slice(nameStart, nameEnd).includes("setSelectedSamplePresetId(null)"),
+    "changing the voice name clears the selected sample preset",
+  );
+});
+
+test("sample tag hints parse into insertion tokens and reuse the caret", () => {
+  assert.deepEqual(
+    parseSampleTags("Emotion tags: <angry>, <laugh>, <sigh>").map((item) => item.tag),
+    ["<angry>", "<laugh>", "<sigh>"],
+  );
+  const irodori = parseSampleTags("Emoji tags include: 👂 whisper, 😮‍💨 sigh");
+  assert.deepEqual(irodori.map((item) => item.tag), ["👂", "😮‍💨"]);
+  assert.equal(irodori[0].label, "👂 whisper");
+  const breeze = parseSampleTags(
+    "Inline tags from the Breeze examples: (sigh), (clears throat), [叹气]",
+  );
+  assert.deepEqual(breeze.map((item) => item.tag), ["(sigh)", "(clears throat)", "[叹气]"]);
+  assert.deepEqual(insertSampleTag("Hello", "<laugh>"), {
+    text: "Hello <laugh>",
+    caret: "Hello <laugh>".length,
+  });
+  assert.deepEqual(insertSampleTag("Hello world", "<laugh>", { start: 5, end: 5 }), {
+    text: "Hello<laugh> world",
+    caret: 12,
+  });
+  assert.deepEqual(insertSampleTag("Hello world", "<laugh>", { start: 0, end: 5 }), {
+    text: "<laugh> world",
+    caret: 7,
+  });
+});
+
 test("ModelVoiceDesignerModal supports seeds, reference anchors, and anchor upgrades", () => {
   const source = readSrc(modalPath);
 
@@ -264,7 +408,10 @@ test("ModelVoiceDesignerModal supports seeds, reference anchors, and anchor upgr
     "a typed seed is passed to take generation",
   );
   assert.ok(source.includes("seed: saveSeed"), "the saved voice keeps the chosen seed");
-  assert.ok(source.includes("{take.seed}"), "a ready preview displays its seed");
+  assert.ok(
+    source.includes("take ? take.seed : item.requestedSeed"),
+    "a queue item displays its seed once in the shared metadata line",
+  );
 
   assert.ok(source.includes("anchor_upgrade_available"), "the lock response is inspected");
   assert.ok(source.includes("setAnchorUpgrade"), "the anchor upgrade notice is stored");

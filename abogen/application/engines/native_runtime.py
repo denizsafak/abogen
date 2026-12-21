@@ -2584,6 +2584,44 @@ def query_binary_version(
     return version
 
 
+def probe_runtime_spec_families(binary: Path) -> set[str]:
+    """Return model families shipped in the runtime's ``model_specs`` folder.
+
+    Server-only release archives (for example the official Colab CUDA build)
+    omit ``audiocpp_cli``, so ``--list-loaders`` cannot be probed. Those
+    archives still ship the exact ``model_specs`` tree compiled into that
+    runtime. Reading its ``family`` fields gives the manager a reliable
+    preflight family list instead of letting the server reject an unsupported
+    family with a raw load error later.
+    """
+    try:
+        target = Path(binary).expanduser()
+    except (TypeError, ValueError):
+        return set()
+    candidate_dirs = (
+        target.parent / "model_specs",
+        target.parent.parent / "model_specs",
+        target.parent / "share" / "audio.cpp" / "model_specs",
+    )
+    for directory in candidate_dirs:
+        if not directory.is_dir():
+            continue
+        families: set[str] = set()
+        for path in directory.glob("*.json"):
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(payload, Mapping):
+                continue
+            family = str(payload.get("family") or "").strip().lower()
+            if family:
+                families.add(family)
+        if families:
+            return families
+    return set()
+
+
 def probe_supported_families(
     cli_binary: Path,
     *,
@@ -2671,6 +2709,7 @@ __all__ = [
     "parse_version",
     "platform_slug_for",
     "probe_audiocpp_devices",
+    "probe_runtime_spec_families",
     "probe_supported_families",
     "query_binary_version",
     "rank_build_candidates",

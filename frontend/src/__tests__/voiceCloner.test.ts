@@ -274,8 +274,8 @@ test("VoicesPage and VoicePickerModal share one installed-variant filter", () =>
     "the provider-visibility rule lives in one shared helper",
   );
   assert.ok(
-    utils.includes("return variants.some((variant) => variant.installed);"),
-    "all models with variants follow the same installed check",
+    utils.includes("variant.installed && variant.runtime_family_blocked !== true"),
+    "all models with variants follow the same installed runtime-support check",
   );
   assert.ok(
     hook.includes("selectCatalogProviders"),
@@ -302,9 +302,9 @@ test("ModelVoiceClonerModal exposes an optional Voice direction and forwards it"
   assert.ok(cloner.includes("supportsCloneDirection"), "the modal derives direction support");
   assert.ok(
     cloner.includes(
-      'new Set(["breeze_tts_2", "cosyvoice", "index_tts", "voxcpm"])',
+      'const CLONE_DIRECTION_ENGINES = new Set([\n  "breeze_tts_2",\n  "cosyvoice",\n  "index_tts",\n  "voxcpm",\n  "omnivoice",\n  "irodori_tts",\n  "m5_tts",\n  "ming3_tts",\n  "moss_tts_v15",\n  "moss_ttsd",\n]);',
     ),
-    "the four direction-capable engines are the fallback",
+    "the direction-capable engines are the fallback",
   );
   assert.ok(
     cloner.includes("supports_clone_direction === true"),

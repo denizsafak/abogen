@@ -144,6 +144,23 @@ test("selectCatalogProviders hides uninstalled local engines and keeps API provi
         },
       ],
     }),
+    make({
+      id: "unsupported-runtime",
+      variants: [
+        {
+          id: "v3",
+          name: "v3",
+          capabilities: [],
+          installed: true,
+          ready: false,
+          compatible: false,
+          runtime_family_blocked: true,
+          state: "installed",
+          size_label: "",
+          is_default: true,
+        },
+      ],
+    }),
     make({ id: "api", source: "api", kind: "openai-compatible" }),
     make({ id: "no-variants", variants: [] }),
   ];
@@ -359,7 +376,18 @@ test("preview and playback controls stay monochrome idle and use accent orange w
     "cloner preview stays neutral when idle",
   );
   const designer = readSrc("components/voices/ModelVoiceDesignerModal.tsx");
-  assert.ok(designer.includes("isPlaying\n                            ? \"border-transparent bg-[var(--c-accent)] text-white"), "designer take play is orange only while playing");
+  assert.ok(
+    designer.includes('bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]'),
+    "designer take play stays neutral when idle",
+  );
+  assert.ok(
+    designer.includes('bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]'),
+    "designer take play turns orange while playing",
+  );
+  assert.ok(
+    designer.includes("cursor-wait bg-[var(--c-accent)] text-white opacity-60"),
+    "designer take loading is dimmed orange",
+  );
   const pronunciations = readSrc("pages/settings/PronunciationsCategory.tsx");
   assert.ok(
     pronunciations.includes('loadingKey === "settings:norm" || playingKey === "settings:norm"\n                  ? "accent"\n                  : "secondary"'),
@@ -470,6 +498,26 @@ test("selected voice preview buttons use a green background checkmark with a one
   assert.ok(panel.includes("hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"));
   assert.ok(panel.includes("group-hover/play:-rotate-45 group-hover/play:scale-50 group-hover/play:opacity-0"));
   assert.ok(panel.includes("group-hover/play:rotate-0 group-hover/play:scale-100 group-hover/play:opacity-100"));
+  const designer = readSrc("components/voices/ModelVoiceDesignerModal.tsx");
+  assert.ok(
+    designer.includes("bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"),
+    "the selected designer preview button uses the same shared local green",
+  );
+  assert.ok(
+    designer.includes("voice-selected-outline pointer-events-none absolute -inset-0.5 rounded-full border border-[var(--c-local)]"),
+    "the selected designer preview button renders the same flat local-green outline ring",
+  );
+  assert.ok(
+    designer.includes("handlePickQueueItem") &&
+      designer.includes("selectedOutline.key === item.id") &&
+      designer.includes("selectedOutline.nonce"),
+    "the designer outline pulse is triggered once by picking a ready preview row",
+  );
+  assert.ok(
+    designer.includes("group-hover/play:-rotate-45 group-hover/play:scale-50 group-hover/play:opacity-0") &&
+      designer.includes("group-hover/play:rotate-0 group-hover/play:scale-100 group-hover/play:opacity-100"),
+    "the designer selected checkmark smoothly reveals Play on hover",
+  );
 });
 
 

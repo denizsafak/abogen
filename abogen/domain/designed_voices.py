@@ -174,6 +174,157 @@ def validate_omnivoice_instruct(raw_instruct: str) -> str:
     return _separator("omnivoice", language).join(ordered)
 
 
+_DESCRIPTION_TAG_RE = re.compile(
+    r'^\s*<\s*description\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^>]*))\s*>\s*$',
+    re.IGNORECASE | re.DOTALL,
+)
+_EMBEDDED_DESCRIPTION_TAG_RE = re.compile(
+    r"<\s*/?\s*description\b[^>]*>",
+    re.IGNORECASE,
+)
+_CONTROL_MARKER_RE = re.compile(r"<\|[^|>]*\|>")
+_CJK_TEXT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+_DESIGN_FAMILY_ALIASES = {
+    "voxcpm": "voxcpm2",
+    "voxcpm2": "voxcpm2",
+    "breeze_tts": "breeze_tts",
+    "breeze_tts_2": "breeze_tts",
+}
+
+
+def _unwrapped_instruct(raw_instruct: str) -> str:
+    """Strip pasted wrappers and prompt-control markers from one prompt."""
+    text = str(raw_instruct or "").strip()
+    if not text:
+        return ""
+    while True:
+        wrapped = _DESCRIPTION_TAG_RE.match(text)
+        if not wrapped:
+            break
+        text = next(
+            (group for group in wrapped.groups() if group is not None), ""
+        ).strip()
+        if not text:
+            return ""
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    text = _EMBEDDED_DESCRIPTION_TAG_RE.sub(" ", text)
+    return _CONTROL_MARKER_RE.sub(" ", text)
+
+
+def _collapse_instruct_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _finish_instruct_sentence(text: str, *, force_ascii_period: bool = False) -> str:
+    if not text:
+        return ""
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text).strip()
+    if text[-1] in ".!?。！？…":
+        return text
+    cleaned = text.rstrip(" ,;:-，；：")
+    if not cleaned:
+        return text
+    if force_ascii_period or not _CJK_TEXT_RE.search(cleaned):
+        return cleaned + "."
+    return cleaned + "。"
+
+
+def normalize_maya1_instruct(raw_instruct: str) -> str:
+    """Normalize a Maya1 voice description for its inline prompt tag.
+
+    Maya1 embeds the description as ``<description="..."> text``. The model
+    can read the description aloud before the utterance when the description
+    is unterminated or contains raw quotes/newlines that break that tag
+    (huggingface.co/maya-research/maya1/discussions/25). Collapse whitespace,
+    unwrap pasted description tags, neutralize raw quotes and close the
+    description with sentence punctuation.
+    """
+    cleaned = _collapse_instruct_text(_unwrapped_instruct(raw_instruct))
+    if not cleaned:
+        return ""
+    cleaned = (
+        cleaned.replace('"', "'")
+        .replace("\u201c", "'")
+        .replace("\u201d", "'")
+    )
+    return _finish_instruct_sentence(cleaned, force_ascii_period=True)
+
+
+def normalize_voxcpm2_instruct(raw_instruct: str) -> str:
+    """Normalize a VoxCPM2 style description for its leading ``(...)`` tag.
+
+    VoxCPM2 expects the style description in parentheses at the start of the
+    spoken text. An unmatched or embedded closing parenthesis ends the tag
+    early and turns the rest of the description into spoken words, so remove
+    parentheses from the description and collapse newlines/whitespace.
+    """
+    cleaned = _collapse_instruct_text(_unwrapped_instruct(raw_instruct))
+    while len(cleaned) >= 2 and cleaned[0] == "(" and cleaned[-1] == ")":
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return ""
+    cleaned = cleaned.replace("(", " ").replace(")", " ")
+    cleaned = _collapse_instruct_text(cleaned)
+    return cleaned.rstrip(" ,;:")
+
+
+def normalize_freeform_instruct(raw_instruct: str) -> str:
+    """Normalize a free-form voice description for any design engine.
+
+    Newlines, pasted wrapper tags and raw prompt-control markers can break the
+    model-specific prompt template or leak into speech. Collapse them while
+    keeping the user's wording intact.
+    """
+    cleaned = _collapse_instruct_text(_unwrapped_instruct(raw_instruct))
+    return cleaned
+
+
+def _instruct_family(provider_id: str) -> str:
+    pid = (provider_id or "").strip().lower()
+    engine = get_engine(pid)
+    family = str(getattr(engine, "family", "") or "").strip().lower()
+    if not family:
+        family = _DESIGN_FAMILY_ALIASES.get(pid, pid)
+    if family in {"voxcpm", "voxcpm2"}:
+        return "voxcpm2"
+    return family
+
+
+def normalize_design_instruct(provider_id: str, raw_instruct: str) -> str:
+    """Normalize a design prompt for the engine that will synthesize it."""
+    cleaned = str(raw_instruct or "").strip()
+    if not cleaned:
+        return ""
+    family = _instruct_family(provider_id)
+    if family == "omnivoice":
+        return validate_omnivoice_instruct(cleaned)
+    if family == "maya1":
+        return normalize_maya1_instruct(cleaned)
+    if family == "voxcpm2":
+        return normalize_voxcpm2_instruct(cleaned)
+    return normalize_freeform_instruct(cleaned)
+
+
+def normalize_runtime_instruct(provider_id: str, raw_instruct: str) -> str:
+    """Normalize a runtime direction/instruction without changing enums.
+
+    Maya1 and VoxCPM2 place the instruction inside delimiters in the prompt,
+    so they get the full delimiter-safe normalizers. Other engines only lose
+    pasted wrappers, control markers and newlines so exact style names and
+    enum values such as ``happy`` stay untouched.
+    """
+    cleaned = str(raw_instruct or "").strip()
+    if not cleaned:
+        return ""
+    family = _instruct_family(provider_id)
+    if family == "maya1":
+        return normalize_maya1_instruct(cleaned)
+    if family == "voxcpm2":
+        return normalize_voxcpm2_instruct(cleaned)
+    return _collapse_instruct_text(_unwrapped_instruct(cleaned))
+
+
 def _attributes_from_tokens(language: str, tokens: List[str]) -> Dict[str, str]:
     group_by_token = _OMNIVOICE_GROUP_BY_TOKEN.get(language, {})
     attributes: Dict[str, str] = {}
@@ -725,9 +876,7 @@ def save_designed_voice(
     if not clean_name:
         raise ValueError("Voice name is required.")
 
-    clean_instruct = (instruct or "").strip()
-    if pid == "omnivoice":
-        clean_instruct = validate_omnivoice_instruct(clean_instruct)
+    clean_instruct = normalize_design_instruct(pid, instruct)
     if not clean_instruct:
         raise ValueError("Design prompt or attributes must not be empty.")
 
@@ -976,6 +1125,11 @@ __all__ = [
     "get_designed_voice",
     "get_designed_voice_anchor_path",
     "list_designed_voices",
+    "normalize_design_instruct",
+    "normalize_freeform_instruct",
+    "normalize_maya1_instruct",
+    "normalize_runtime_instruct",
+    "normalize_voxcpm2_instruct",
     "resolve_designed_voice_generation",
     "resolve_designed_voices_dir",
     "resolve_designed_voices_path",

@@ -21,7 +21,6 @@
     "chatterbox_q8_0": 2088399204,
     "chatterbox_turbo_f16": 0,
     "chatterbox_turbo_q8_0": 699102368,
-    "chotu_tts_v0_3_f32": 3691648,
     "confucius4_tts_orig": 8192757760,
     "cosyvoice3_f32": 6995036864,
     "cosyvoice3_q8_0": 2257658336,
@@ -1146,7 +1145,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": true,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -1267,7 +1266,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": true,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -1388,7 +1387,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": true,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -1884,128 +1883,6 @@
       "min_ram_gb": 4.0,
       "vram_gb_estimate": 2.0,
       "family": "chatterbox_turbo"
-    },
-    "chotu_tts": {
-      "engine_id": "chotu_tts",
-      "name": "Chotu-TTS v0.3",
-      "version": "0.3.0",
-      "description": "Native CPU FP32 English TTS with eight built-in voices and a standalone GGUF package.",
-      "help_text": "Native CPU FP32 English TTS with eight built-in voices and a standalone GGUF package.",
-      "author": "KingNish",
-      "license_name": "Apache-2.0",
-      "license_url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3",
-      "license_commercial": true,
-      "requires_license_acceptance": false,
-      "acceptance_key": "",
-      "license_summary": "Chotu-TTS v0.3: Apache-2.0. Commercial use: Yes. Requires eSpeak NG.",
-      "license_restrictions": [],
-      "license_source_url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3",
-      "license_checked": "2026-12-17",
-      "license_use": "Yes",
-      "license_notes": "Requires eSpeak NG for text input.",
-      "model_card_url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3",
-      "source_url": "https://github.com/0xShug0/audio.cpp",
-      "docs_url": "https://github.com/0xShug0/audio.cpp/blob/main/docs/models/chotu_tts.md",
-      "community_model": true,
-      "status": "experimental",
-      "category": "tts",
-      "tasks": [
-        "tts"
-      ],
-      "languages": [
-        "en"
-      ],
-      "capabilities": [
-        "preset_voices"
-      ],
-      "requires_espeak": true,
-      "has_voice_design": false,
-      "excluded_packages": [],
-      "variants": [
-        {
-          "id": "chotu_tts_v0_3_f32",
-          "engine_id": "chotu_tts",
-          "name": "Chotu-TTS v0.3 F32 GGUF",
-          "family": "chotu_tts",
-          "description": "Native CPU FP32 English TTS with eight built-in voices and a standalone GGUF package.",
-          "repo_id": "estebanstifli/Chotu-TTS-v0.3-GGUF",
-          "filename": "chotu-tts-v0.3-f32.gguf",
-          "size_bytes": 3691648,
-          "capabilities": [
-            "preset_voices"
-          ],
-          "task": "tts",
-          "model_group": "chotu_tts_v0_3_f32",
-          "quant": "F32",
-          "quant_label": "F32",
-          "download_patterns": [
-            "chotu-tts-v0.3-f32.gguf"
-          ],
-          "support_files": [],
-          "revision": "4bac501eaae9134ea196d81b868121ca2e665a93",
-          "license_name": "Apache-2.0",
-          "license_url": "https://huggingface.co/KingNish/Chotu-TTS-v0.3",
-          "license_type": "apache-2-0",
-          "license_commercial": true,
-          "requires_license_acceptance": false,
-          "acceptance_key": "",
-          "languages": [
-            "en"
-          ],
-          "sample_rate": 24000,
-          "voice_ids": [
-            "af_heart",
-            "af_bella",
-            "af_nicole",
-            "am_adam",
-            "am_fenrir",
-            "am_michael",
-            "bf_emma",
-            "bm_lewis"
-          ],
-          "min_vram_gb": 0.5,
-          "min_ram_gb": 1.0,
-          "vram_gb_estimate": 0.5,
-          "requires_gpu": false,
-          "cpu_only": false,
-          "is_default": true,
-          "supports_voice_mixer": false,
-          "supports_cloning": false,
-          "requires_ref_transcript": false,
-          "supports_voice_design": false,
-          "supports_emotion_tags": false,
-          "supports_streaming": true,
-          "requires_espeak": true,
-          "supports_seed": false,
-          "supports_reference_anchor": false,
-          "anchor_variant_id": "",
-          "recommended_anchor_seconds": 15.0,
-          "recommended_clone_seconds": [
-            6.0,
-            15.0
-          ],
-          "supports_clone_direction": false,
-          "watermark_note": "",
-          "platforms": [
-            "linux",
-            "windows",
-            "darwin"
-          ],
-          "architectures": [],
-          "quality_notes": "Experimental CPU FP32 English TTS with eight built-in voices. Requires espeak-ng for its native phonemizer.",
-          "load_options": {},
-          "session_options": {},
-          "default_request_options": {},
-          "extra_quants": [],
-          "community_model": true,
-          "load_directory": false
-        }
-      ],
-      "sample_rate": 24000,
-      "min_vram_gb": 0.5,
-      "min_ram_gb": 1.0,
-      "vram_gb_estimate": 0.5,
-      "family": "chotu_tts"
     },
     "confucius4_tts": {
       "engine_id": "confucius4_tts",
@@ -4450,8 +4327,7 @@
           "filename": "FireRedTTS3-Base-GGUF/fireredtts3-base-orig.gguf",
           "size_bytes": 12301254464,
           "capabilities": [
-            "voice_cloning",
-            "voice_design"
+            "voice_cloning"
           ],
           "task": "tts",
           "model_group": "fireredtts3_base_orig",
@@ -4526,7 +4402,7 @@
           "supports_voice_mixer": false,
           "supports_cloning": true,
           "requires_ref_transcript": false,
-          "supports_voice_design": true,
+          "supports_voice_design": false,
           "supports_emotion_tags": false,
           "supports_streaming": false,
           "requires_espeak": false,
@@ -4564,8 +4440,7 @@
           "filename": "FireRedTTS3-Base-GGUF/fireredtts3-base-q8_0.gguf",
           "size_bytes": 4180336192,
           "capabilities": [
-            "voice_cloning",
-            "voice_design"
+            "voice_cloning"
           ],
           "task": "tts",
           "model_group": "fireredtts3_base_q8_0",
@@ -4640,7 +4515,7 @@
           "supports_voice_mixer": false,
           "supports_cloning": true,
           "requires_ref_transcript": false,
-          "supports_voice_design": true,
+          "supports_voice_design": false,
           "supports_emotion_tags": false,
           "supports_streaming": false,
           "requires_espeak": false,
@@ -4754,7 +4629,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -4823,7 +4698,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -4936,7 +4811,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -5005,7 +4880,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -5074,7 +4949,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -5143,7 +5018,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -5212,7 +5087,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -7624,7 +7499,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -7635,7 +7510,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -7694,7 +7569,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -7705,7 +7580,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -7764,7 +7639,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -7775,7 +7650,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -7834,7 +7709,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -7845,7 +7720,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -7904,7 +7779,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -7915,7 +7790,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -7941,8 +7816,7 @@
           "filename": "Irodori-TTS-500M-v3-GGUF/irodori-tts-500m-v3-q8_0.gguf",
           "size_bytes": 1093742688,
           "capabilities": [
-            "voice_cloning",
-            "voice_design"
+            "voice_cloning"
           ],
           "task": "tts",
           "model_group": "irodori_tts_500m_v3_q8_0",
@@ -7973,7 +7847,7 @@
           "supports_voice_mixer": false,
           "supports_cloning": true,
           "requires_ref_transcript": false,
-          "supports_voice_design": true,
+          "supports_voice_design": false,
           "supports_emotion_tags": false,
           "supports_streaming": true,
           "requires_espeak": false,
@@ -8044,7 +7918,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -8055,7 +7929,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -8114,7 +7988,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -8125,7 +7999,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -8151,8 +8025,7 @@
           "filename": "Irodori-TTS-500M-v3-GGUF/irodori-tts-500m-v3-f16.gguf",
           "size_bytes": 1254816224,
           "capabilities": [
-            "voice_cloning",
-            "voice_design"
+            "voice_cloning"
           ],
           "task": "tts",
           "model_group": "irodori_tts_500m_v3_f16",
@@ -8183,7 +8056,7 @@
           "supports_voice_mixer": false,
           "supports_cloning": true,
           "requires_ref_transcript": false,
-          "supports_voice_design": true,
+          "supports_voice_design": false,
           "supports_emotion_tags": false,
           "supports_streaming": true,
           "requires_espeak": false,
@@ -12135,7 +12008,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -12214,7 +12087,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -12293,7 +12166,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -12372,7 +12245,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -12699,7 +12572,7 @@
           "supports_cloning": false,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": false,
           "requires_espeak": false,
           "supports_seed": true,
@@ -12768,7 +12641,7 @@
           "supports_cloning": false,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": false,
           "requires_espeak": false,
           "supports_seed": true,
@@ -14624,7 +14497,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -14706,7 +14579,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -15612,7 +15485,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -15682,7 +15555,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -15752,7 +15625,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -15864,7 +15737,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -15934,7 +15807,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -16004,7 +15877,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -16073,7 +15946,7 @@
           "capabilities": [
             "voice_design"
           ],
-          "task": "tts",
+          "task": "design",
           "model_group": "moss_voicegen_bf16_codec_f16_decode",
           "quant": "BF16",
           "quant_label": "BF16",
@@ -16350,7 +16223,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -16361,7 +16234,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -16449,7 +16322,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -16460,7 +16333,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -16548,7 +16421,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -16559,7 +16432,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -16646,7 +16519,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -16657,7 +16530,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -16724,7 +16597,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": true,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -16735,7 +16608,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": false,
+          "supports_clone_direction": true,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -23868,8 +23741,7 @@
           "filename": "VoxCPM2-GGUF/finetune/vocalrender-pro-orig.gguf",
           "size_bytes": 9544158368,
           "capabilities": [
-            "voice_cloning",
-            "voice_design"
+            "voice_cloning"
           ],
           "task": "tts",
           "model_group": "voxcpm2_vocalrender_pro",
@@ -23929,7 +23801,7 @@
           "supports_voice_mixer": false,
           "supports_cloning": true,
           "requires_ref_transcript": false,
-          "supports_voice_design": true,
+          "supports_voice_design": false,
           "supports_emotion_tags": false,
           "supports_streaming": true,
           "requires_espeak": false,
@@ -23941,7 +23813,7 @@
             6.0,
             15.0
           ],
-          "supports_clone_direction": true,
+          "supports_clone_direction": false,
           "watermark_note": "",
           "platforms": [
             "linux",
@@ -25123,7 +24995,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,
@@ -25204,7 +25076,7 @@
           "supports_cloning": true,
           "requires_ref_transcript": false,
           "supports_voice_design": false,
-          "supports_emotion_tags": false,
+          "supports_emotion_tags": true,
           "supports_streaming": true,
           "requires_espeak": false,
           "supports_seed": true,

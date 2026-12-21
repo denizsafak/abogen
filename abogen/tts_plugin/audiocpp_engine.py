@@ -133,6 +133,16 @@ def _direction_payload_key(spec: gguf_registry.GgufModelSpec) -> Optional[str]:
     return None
 
 
+#: Families whose design path is selected by an explicit request template
+#: rather than by the loaded task, so the model actually uses its voice
+#: design weights and template formatting.
+_DESIGN_TEMPLATE_FAMILIES: Dict[str, str] = {
+    "firered_audio": "voice_design",
+    "fireredtts3": "voice_design",
+    "ming3_tts": "voice_design",
+}
+
+
 def _requires_reference_text(spec: gguf_registry.GgufModelSpec) -> bool:
     spec_obj = _model_spec_for_family(spec.family)
     rule = family_rule_for(spec.family, spec_obj)
@@ -1136,6 +1146,24 @@ class AudioCppSession(EngineSession, BatchSynthesizer, StreamingSynthesizer):
             or merged.get("emotion_text")
             or ""
         ).strip()
+        from abogen.domain.designed_voices import (
+            normalize_design_instruct,
+            normalize_runtime_instruct,
+        )
+
+        if design_instruct:
+            # Normalize every design description for the family that consumes
+            # it (Maya1/VoxCPM2 embed it in delimiters; free-form templates
+            # still lose pasted wrappers, newlines and control markers).
+            design_instruct = normalize_design_instruct(
+                spec.family or self._engine.plugin_id, design_instruct
+            )
+        if instruct:
+            # Preset/cloned directions and saved voice instructions follow the
+            # same delimiter-safe rules without altering exact enum values.
+            instruct = normalize_runtime_instruct(
+                spec.family or self._engine.plugin_id, instruct
+            )
 
         # Capability checks against the selected GGUF variant.
         if clone_wav is not None and not spec.supports_cloning:
@@ -1274,6 +1302,14 @@ class AudioCppSession(EngineSession, BatchSynthesizer, StreamingSynthesizer):
                 if "emotion_text" not in options and "emo_text" not in merged:
                     options["emotion_text"] = instruct
                 options.setdefault("use_emotion_text", True)
+            if design_instruct and clone_wav is None:
+                design_template = _DESIGN_TEMPLATE_FAMILIES.get(spec.family)
+                if design_template:
+                    options["template_name"] = design_template
+            if spec.family == "cosyvoice3" and instruct:
+                # CosyVoice3 ignores its instruction unless the instruct
+                # template is selected; keep an explicit user template if set.
+                options.setdefault("template_name", "instruct")
             if options:
                 base_payload["options"] = options
 

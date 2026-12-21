@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Anchor, Cpu, Loader2, Pause, Play, Square, Wand2 } from "lucide-react";
+import { Anchor, Check, Cpu, Loader2, Play, Plus, Square, Wand2 } from "lucide-react";
 import {
   api,
   type DesignedTakeItem,
@@ -12,8 +12,8 @@ import {
 import {
   Alert,
   Button,
-  IconButton,
   Input,
+  ListRow,
   LoadingState,
   Modal,
   ModalFooter,
@@ -29,11 +29,10 @@ import { TagPromptInput } from "./TagPromptInput";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { invalidateVoices } from "../../lib/queryInvalidation";
 import { providerLanguageOptions, resolveProviderLanguage } from "../../lib/languageSystem";
+import { DEFAULT_SAMPLE_LINE, SAMPLE_LINE_PRESETS } from "../../lib/sampleLines";
+import { insertSampleTag, parseSampleTags } from "../../lib/sampleTags";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-
-const DEFAULT_SAMPLE_TEXT =
-  "Chapter One. A gentle breeze moved across the harbor as dawn broke.";
 
 const TOUCH_TARGET = "min-h-[44px] sm:min-h-0";
 
@@ -201,7 +200,8 @@ export function ModelVoiceDesignerModal({
     initialVoice?.language_mode === "zh" ? "zh" : "en",
   );
   const [language, setLanguage] = useState(appLanguage);
-  const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_TEXT);
+  const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_LINE);
+  const [selectedSamplePresetId, setSelectedSamplePresetId] = useState<string | null>(null);
   const [seedInput, setSeedInput] = useState(
     initialVoice?.seed != null ? String(initialVoice.seed) : "",
   );
@@ -212,6 +212,14 @@ export function ModelVoiceDesignerModal({
   const [runnerTick, setRunnerTick] = useState(0);
   const [selectedQueueId, setSelectedQueueId] = useState<string | null>(null);
   const [playingTakeId, setPlayingTakeId] = useState<string | null>(null);
+  const [loadingTakeId, setLoadingTakeId] = useState<string | null>(null);
+  // One-shot outline pulse on the selected preview button: bumped only when
+  // the user picks a ready queue row, never on the automatic newest-ready
+  // selection or on mount. Mirrors the Voices catalog selection system.
+  const [selectedOutline, setSelectedOutline] = useState<{
+    key: string;
+    nonce: number;
+  } | null>(null);
   const [variantId, setVariantId] = useState("");
   const [savedVoiceId, setSavedVoiceId] = useState<string | undefined>(
     initialVoice?.id ?? undefined,
@@ -231,6 +239,7 @@ export function ModelVoiceDesignerModal({
   });
 
   const takeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const sampleTextRef = useRef<HTMLTextAreaElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const queueRef = useRef<DesignQueueItem[]>([]);
   const activeQueueIdRef = useRef<string | null>(null);
@@ -337,9 +346,11 @@ export function ModelVoiceDesignerModal({
     setSeedInput(nextSeed);
     setOmniLang(initialVoice?.language_mode === "zh" ? "zh" : "en");
     setLanguage(defaultLanguage);
-    setSampleText(DEFAULT_SAMPLE_TEXT);
+    setSampleText(DEFAULT_SAMPLE_LINE);
+    setSelectedSamplePresetId(null);
     setQueue([]);
     setSelectedQueueId(null);
+    setSelectedOutline(null);
     stopTakeAudio();
     setSaving(false);
     setStatusMessage("");
@@ -379,6 +390,14 @@ export function ModelVoiceDesignerModal({
     (omniLang === "zh" ? "\uff0c" : ", ");
   const exclusiveGroups = Boolean(engineSpec?.mutually_exclusive_groups);
   const presets = engineSpec?.presets ?? schemaData?.presets ?? [];
+  const samplePresets =
+    engineSpec?.sample_presets && engineSpec.sample_presets.length > 0
+      ? engineSpec.sample_presets
+      : SAMPLE_LINE_PRESETS;
+  const sampleTagPresets = useMemo(
+    () => parseSampleTags(engineSpec?.tag_hint),
+    [engineSpec?.tag_hint],
+  );
 
   const activeVariant =
     engineSpec?.variants?.find((variant) => variant.id === variantId) ?? null;
@@ -449,16 +468,18 @@ export function ModelVoiceDesignerModal({
       takeAudioRef.current = null;
     }
     setPlayingTakeId(null);
+    setLoadingTakeId(null);
   };
 
   const toggleTakeAudio = (take: DesignedTakeItem) => {
-    if (playingTakeId === take.take_id) {
+    if (playingTakeId === take.take_id || loadingTakeId === take.take_id) {
       stopTakeAudio();
       return;
     }
     stopTakeAudio();
     const audio = new Audio(api.designedTakeAudioUrl(take.take_id));
     takeAudioRef.current = audio;
+    setLoadingTakeId(take.take_id);
     audio.onended = () => {
       if (takeAudioRef.current === audio) stopTakeAudio();
     };
@@ -471,9 +492,33 @@ export function ModelVoiceDesignerModal({
       }
     };
     void audio.play().then(
-      () => setPlayingTakeId(take.take_id),
+      () => {
+        if (takeAudioRef.current !== audio) return;
+        setLoadingTakeId(null);
+        setPlayingTakeId(take.take_id);
+      },
       () => undefined,
     );
+  };
+
+  // One-shot outline pulse clears after the selection animation window so a
+  // later re-render cannot replay it.
+  useEffect(() => {
+    if (!selectedOutline) return;
+    const pending = selectedOutline;
+    const timer = window.setTimeout(() => {
+      setSelectedOutline((current) => (current === pending ? null : current));
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [selectedOutline]);
+
+  /** Select a ready preview for Save and pulse its green check button once. */
+  const handlePickQueueItem = (id: string) => {
+    setSelectedQueueId(id);
+    setSelectedOutline((current) => ({
+      key: id,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
   };
 
   /** Abort the in-flight preview request and stop the backend worker. */
@@ -576,7 +621,7 @@ export function ModelVoiceDesignerModal({
     try {
       const res = await api.generateDesignedTakes(
         {
-          text: item.sampleText.trim() || DEFAULT_SAMPLE_TEXT,
+          text: item.sampleText.trim() || DEFAULT_SAMPLE_LINE,
           instruct: item.prompt,
           engine_id: provider!.id,
           variant_id: item.variantId || undefined,
@@ -730,19 +775,54 @@ export function ModelVoiceDesignerModal({
   const handleLanguageChange = (next: string) => {
     setOmniLang(next === "zh" ? "zh" : "en");
     setPromptText("");
+    setSelectedSamplePresetId(null);
     setStatusMessage("");
     setErrors((prev) => ({ ...prev, prompt: undefined }));
   };
 
   const handlePromptChange = (next: string) => {
     setPromptText(next);
+    setSelectedSamplePresetId(null);
     setErrors((prev) => ({ ...prev, prompt: undefined }));
     setStatusMessage("");
   };
 
-  const handleSampleTextChange = (next: string) => {
+  const handlePickPromptPreset = (preset: { label: string; prompt: string }) => {
+    if (choicesOnly) {
+      // The curated OmniVoice presets use the English attribute vocabulary.
+      setOmniLang("en");
+    }
+    handlePromptChange(preset.prompt);
+    if (!name.trim()) setName(preset.label);
+  };
+
+  const handleSampleTextChange = (next: string, presetId: string | null = null) => {
     setSampleText(next);
+    setSelectedSamplePresetId(presetId);
     setStatusMessage("");
+  };
+
+  const insertSampleTagAtCursor = (tag: string) => {
+    const input = sampleTextRef.current;
+    const active =
+      typeof document !== "undefined" &&
+      input !== null &&
+      document.activeElement === input;
+    const selection =
+      active && input
+        ? {
+            start: input.selectionStart ?? sampleText.length,
+            end: input.selectionEnd ?? input.selectionStart ?? sampleText.length,
+          }
+        : null;
+    const result = insertSampleTag(sampleText, tag, selection);
+    handleSampleTextChange(result.text);
+    if (input) {
+      window.requestAnimationFrame(() => {
+        input.focus();
+        input.setSelectionRange(result.caret, result.caret);
+      });
+    }
   };
 
   const surpriseMe = () => {
@@ -789,7 +869,7 @@ export function ModelVoiceDesignerModal({
         prompt: builtInstruct,
         language: language || appLanguage,
         requestedSeed: resolvedSeed,
-        sampleText: sampleText.trim() || DEFAULT_SAMPLE_TEXT,
+        sampleText: sampleText.trim() || DEFAULT_SAMPLE_LINE,
         variantId,
         status: "queued" as const,
         take: null,
@@ -934,6 +1014,7 @@ export function ModelVoiceDesignerModal({
           value={name}
           onChange={(event) => {
             setName(event.target.value);
+            setSelectedSamplePresetId(null);
             setErrors((prev) => ({ ...prev, name: undefined }));
           }}
           aria-invalid={Boolean(errors.name) || undefined}
@@ -1056,34 +1137,29 @@ export function ModelVoiceDesignerModal({
             attributesLabel="Add attribute"
           />
         ) : (
-          <>
-            <Textarea
-              id="designer-prompt"
-              rows={4}
-              value={promptText}
-              onChange={(event) => handlePromptChange(event.target.value)}
-              aria-labelledby="designer-prompt-label"
-              aria-invalid={Boolean(errors.prompt) || undefined}
-              aria-describedby={errors.prompt ? "designer-prompt-error" : undefined}
-              placeholder="Describe the voice, for example: warm mid-range narrator, slow and steady, gentle humor."
-              className="resize-none"
-            />
-            {presets.length > 0 && (
-              <PresetButtons
-                ariaLabel="Suggested descriptions"
-                presets={presets.map((preset) => ({
-                  id: preset.id,
-                  label: preset.label,
-                  active: promptText.trim() === preset.prompt,
-                  ariaLabel: `Use preset ${preset.label}`,
-                  onClick: () => {
-                    handlePromptChange(preset.prompt);
-                    if (!name.trim()) setName(preset.label);
-                  },
-                }))}
-              />
-            )}
-          </>
+          <Textarea
+            id="designer-prompt"
+            rows={4}
+            value={promptText}
+            onChange={(event) => handlePromptChange(event.target.value)}
+            aria-labelledby="designer-prompt-label"
+            aria-invalid={Boolean(errors.prompt) || undefined}
+            aria-describedby={errors.prompt ? "designer-prompt-error" : undefined}
+            placeholder="Describe the voice, for example: warm mid-range narrator, slow and steady, gentle humor."
+            className="resize-none"
+          />
+        )}
+        {presets.length > 0 && (
+          <PresetButtons
+            ariaLabel="Suggested descriptions"
+            presets={presets.map((preset) => ({
+              id: preset.id,
+              label: preset.label,
+              active: promptText.trim() === preset.prompt.trim(),
+              ariaLabel: `Use preset ${preset.label}`,
+              onClick: () => handlePickPromptPreset(preset),
+            }))}
+          />
         )}
         {errors.prompt && (
           <p id="designer-prompt-error" className="text-xs text-[var(--c-danger)]">
@@ -1095,7 +1171,7 @@ export function ModelVoiceDesignerModal({
   );
 
   const rightColumn = (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div className="flex flex-col gap-3">
       <section aria-labelledby="designer-preview-label" className="space-y-2">
         <div className="flex items-baseline justify-between gap-2">
           <h4
@@ -1118,11 +1194,50 @@ export function ModelVoiceDesignerModal({
           </label>
           <Textarea
             id="designer-sample-text"
+            ref={sampleTextRef}
             rows={2}
             value={sampleText}
             onChange={(event) => handleSampleTextChange(event.target.value)}
             placeholder="The sentence the preview will read aloud..."
             className="resize-none"
+          />
+          {sampleTagPresets.length > 0 && (
+            <PresetButtons
+              ariaLabel="Emotion tags"
+              presets={sampleTagPresets.map((preset) => ({
+                id: preset.id,
+                label: preset.label,
+                icon: <Plus className="h-3 w-3" aria-hidden="true" />,
+                keepFocus: true,
+                title: `Insert ${preset.tag}`,
+                ariaLabel: `Insert ${preset.label}`,
+                onClick: () => insertSampleTagAtCursor(preset.tag),
+              }))}
+            />
+          )}
+          <PresetButtons
+            ariaLabel="Sample line presets"
+            maxLabelLength={34}
+            presets={samplePresets.map((preset) => ({
+              id: preset.id,
+              label: preset.label,
+              title: preset.text,
+              active:
+                selectedSamplePresetId === preset.id &&
+                sampleText.trim() === preset.text.trim(),
+              ariaLabel: `Use sample line ${preset.label}`,
+              onClick: () => handleSampleTextChange(preset.text, preset.id),
+            }))}
+            trailingAction={
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-[11px]"
+                onClick={() => handleSampleTextChange(DEFAULT_SAMPLE_LINE)}
+              >
+                Reset
+              </Button>
+            }
           />
         </div>
 
@@ -1154,7 +1269,7 @@ export function ModelVoiceDesignerModal({
 
       <section
         aria-labelledby="designer-queue-label"
-        className="flex min-h-0 flex-1 flex-col gap-2"
+        className="flex flex-col gap-2"
       >
         <div className="flex items-baseline justify-between gap-2">
           <h4 id="designer-queue-label" className="text-xs font-medium text-[var(--c-ink)]">
@@ -1164,13 +1279,13 @@ export function ModelVoiceDesignerModal({
             {activeQueueCount > 0
               ? `${activeQueueCount} in progress`
               : selectedQueueItem
-                ? "Latest preview selected for save"
+                ? "Preview selected for save"
                 : "Change the details and generate again"}
           </span>
         </div>
 
         {queue.length === 0 ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed border-[var(--c-border)] px-4 py-4 text-center">
+          <div className="flex items-center justify-center rounded-md border border-dashed border-[var(--c-border)] px-4 py-6 text-center">
             <p className="max-w-xs text-[11px] leading-relaxed text-[var(--c-ink-3)]">
               {isEditing
                 ? "Keep your existing voice parameters, or generate a new preview to re-audition."
@@ -1178,125 +1293,181 @@ export function ModelVoiceDesignerModal({
             </p>
           </div>
         ) : (
-          <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+          <ul className="space-y-2 pr-0.5">
             {queue.map((item) => {
               const take = item.take;
               const isGeneratingItem = item.status === "generating";
-              const isSelected = Boolean(selectedQueueItem && selectedQueueItem.id === item.id);
+              const isReady = Boolean(take && item.status === "ready");
+              const isSelected = Boolean(
+                isReady && selectedQueueItem && selectedQueueItem.id === item.id,
+              );
               const isPlaying = Boolean(take && playingTakeId === take.take_id);
-              return (
-                <li
-                  key={item.id}
-                  className={cn(
-                    "rounded-md border px-2.5 py-2",
-                    isSelected
-                      ? "border-[var(--c-focus-border)] bg-[var(--c-surface)]"
-                      : "border-[var(--c-border)] bg-[var(--c-surface)]",
-                  )}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--c-ink-2)]">
-                        {isGeneratingItem && (
-                          <Loader2
-                            className="h-3 w-3 animate-spin motion-reduce:animate-none"
-                            aria-hidden="true"
-                          />
-                        )}
-                        {DESIGN_QUEUE_STATUS_LABELS[item.status]}
-                        {isGeneratingItem ? ` ${item.elapsedSec ?? 0}s` : ""}
-                      </span>
-                      <p
-                        className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--c-ink)]"
-                        title={item.prompt}
-                      >
-                        {item.prompt}
-                      </p>
-                      <p className="mt-0.5 truncate text-[10.5px] text-[var(--c-ink-3)]">
-                        {languageLabel(item.language)} · Seed{" "}
-                        {take ? take.seed : item.requestedSeed}
-                      </p>
+              const isLoadingTake = Boolean(take && loadingTakeId === take.take_id);
+              const details = (
+                <>
+                  {!isReady && (
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--c-ink-2)]">
                       {isGeneratingItem && (
-                        <div
-                          className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--c-hover)]"
-                          role="progressbar"
-                          aria-label="Preview generation in progress"
-                        >
-                          <div className="h-full w-1/2 animate-pulse rounded-full bg-[var(--c-accent)] motion-reduce:animate-none" />
-                        </div>
+                        <Loader2
+                          className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
                       )}
-                      {item.status === "failed" && item.error && (
-                        <div className="mt-1 space-y-1">
-                          <p className="text-[10.5px] leading-relaxed text-[var(--c-danger)]">
-                            {item.error}
-                          </p>
-                          {item.canRetryOnCpu && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              className={TOUCH_TARGET}
-                              onClick={() => retryQueueItemOnCpu(item.id)}
-                            >
-                              <Cpu className="h-3 w-3" aria-hidden="true" />
-                              Run on CPU
-                            </Button>
-                          )}
-                        </div>
+                      {DESIGN_QUEUE_STATUS_LABELS[item.status]}
+                      {isGeneratingItem ? ` ${item.elapsedSec ?? 0}s` : ""}
+                    </span>
+                  )}
+                  <p
+                    className={cn(
+                      "line-clamp-2 text-[11px] leading-relaxed text-[var(--c-ink)]",
+                      !isReady && "mt-1",
+                    )}
+                    title={item.prompt}
+                  >
+                    {item.prompt}
+                  </p>
+                  <p className="mt-0.5 truncate text-[10.5px] text-[var(--c-ink-3)]">
+                    {languageLabel(item.language)} · Seed{" "}
+                    {take ? take.seed : item.requestedSeed}
+                    {isReady && take ? ` · ${take.duration_seconds.toFixed(1)}s` : ""}
+                  </p>
+                  {isGeneratingItem && (
+                    <div
+                      className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--c-hover)]"
+                      role="progressbar"
+                      aria-label="Preview generation in progress"
+                    >
+                      <div className="h-full w-1/2 animate-pulse rounded-full bg-[var(--c-accent)] motion-reduce:animate-none" />
+                    </div>
+                  )}
+                  {item.status === "failed" && item.error && (
+                    <div className="mt-1 space-y-1">
+                      <p className="text-[10.5px] leading-relaxed text-[var(--c-danger)]">
+                        {item.error}
+                      </p>
+                      {item.canRetryOnCpu && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className={TOUCH_TARGET}
+                          onClick={() => retryQueueItemOnCpu(item.id)}
+                        >
+                          <Cpu className="h-3 w-3" aria-hidden="true" />
+                          Run on CPU
+                        </Button>
                       )}
                     </div>
-                    {(item.status === "queued" || isGeneratingItem) && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className={TOUCH_TARGET}
-                        aria-label={
-                          item.status === "queued"
-                            ? "Cancel queued preview"
-                            : "Cancel generating preview"
-                        }
-                        onClick={() => cancelQueueItem(item.id)}
-                      >
-                        <Square className="h-3 w-3 fill-current" aria-hidden="true" />
-                        Cancel
-                      </Button>
-                    )}
-                  </div>
-
-                  {take && item.status === "ready" && (
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <IconButton
-                        title={isPlaying ? "Pause preview" : "Play preview"}
+                  )}
+                </>
+              );
+              return (
+                <li key={item.id}>
+                  {isReady && take ? (
+                    <ListRow
+                      active={isSelected}
+                      data-design-selected={isSelected ? "true" : undefined}
+                      onClick={() => handlePickQueueItem(item.id)}
+                    >
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleTakeAudio(take);
+                        }}
                         aria-label={isPlaying ? "Pause preview" : "Play preview"}
-                        onClick={() => toggleTakeAudio(take)}
+                        aria-pressed={isPlaying}
+                        aria-busy={isLoadingTake || undefined}
+                        title={isPlaying ? "Pause preview" : "Play preview"}
                         className={cn(
-                          "min-h-[44px] min-w-[44px] shrink-0 rounded-full border ds-focus sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
-                          isPlaying
-                            ? "border-transparent bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] hover:text-white"
-                            : "border-[var(--c-border)]",
+                          "group/play relative flex h-7 w-7 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full border-0 p-0 cursor-pointer ds-focus transition-[background-color,color,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
+                          isLoadingTake
+                            ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                            : isPlaying
+                              ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
+                              : isSelected
+                                ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"
+                                : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",
                         )}
                       >
-                        {isPlaying ? (
-                          <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
-                        ) : (
-                          <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                        )}
-                      </IconButton>
-                      <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                        {take.duration_seconds.toFixed(1)}s
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[10.5px] text-[var(--c-ink-3)]">
-                        Seed{" "}
-                        <span className="font-mono text-[var(--c-ink-2)]">{take.seed}</span>
-                      </span>
-                      <Button
-                        size="sm"
-                        variant={isSelected ? "secondary" : "ghost"}
+                        {isSelected &&
+                          selectedOutline &&
+                          selectedOutline.key === item.id && (
+                            <span
+                              key={selectedOutline.nonce}
+                              aria-hidden="true"
+                              className={cn(
+                                "voice-selected-outline pointer-events-none absolute -inset-0.5 rounded-full border border-[var(--c-local)]",
+                                (isPlaying || isLoadingTake) && "opacity-0",
+                              )}
+                            />
+                          )}
+                        <span
+                          className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                          aria-hidden="true"
+                        >
+                          <Loader2
+                            className={cn(
+                              "absolute h-3 w-3 animate-spin transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:animate-none motion-reduce:transition-none",
+                              isLoadingTake ? "scale-100 opacity-100" : "scale-75 opacity-0",
+                            )}
+                          />
+                          <Square
+                            className={cn(
+                              "absolute h-2.5 w-2.5 fill-current transition-[opacity,transform] duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                              isPlaying && !isLoadingTake
+                                ? "scale-100 opacity-100"
+                                : "scale-75 opacity-0",
+                            )}
+                          />
+                          <Check
+                            className={cn(
+                              "absolute h-3.5 w-3.5 stroke-[2.5] transition-[opacity,transform] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                              isSelected && !isPlaying && !isLoadingTake
+                                ? "scale-100 rotate-0 opacity-100 group-hover/play:-rotate-45 group-hover/play:scale-50 group-hover/play:opacity-0"
+                                : "scale-50 opacity-0",
+                            )}
+                          />
+                          <Play
+                            className={cn(
+                              "absolute ml-0.5 h-3 w-3 fill-current transition-[opacity,transform] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                              !isLoadingTake && !isPlaying
+                                ? isSelected
+                                  ? "-rotate-45 scale-50 opacity-0 group-hover/play:rotate-0 group-hover/play:scale-100 group-hover/play:opacity-100"
+                                  : "scale-100 opacity-100"
+                                : "scale-50 opacity-0",
+                            )}
+                          />
+                        </span>
+                      </button>
+                      <button
+                        type="button"
                         aria-pressed={isSelected}
-                        className={TOUCH_TARGET}
-                        onClick={() => setSelectedQueueId(item.id)}
+                        className="min-w-0 flex-1 cursor-pointer text-left ds-focus"
                       >
-                        {isSelected ? "Selected for save" : "Use for save"}
-                      </Button>
+                        {details}
+                      </button>
+                    </ListRow>
+                  ) : (
+                    <div className="rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-2.5 py-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">{details}</div>
+                        {(item.status === "queued" || isGeneratingItem) && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className={TOUCH_TARGET}
+                            aria-label={
+                              item.status === "queued"
+                                ? "Cancel queued preview"
+                                : "Cancel generating preview"
+                            }
+                            onClick={() => cancelQueueItem(item.id)}
+                          >
+                            <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                            Cancel
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </li>
@@ -1419,7 +1590,7 @@ export function ModelVoiceDesignerModal({
             <div className="min-w-0 border-b border-[var(--c-border)] px-5 pt-5 pb-5 md:h-full md:min-h-0 md:border-b-0 md:border-r md:border-[var(--c-border)] md:py-5 md:pl-5 md:pr-5">
               {leftColumn}
             </div>
-            <div className="min-w-0 px-5 pb-5 md:h-full md:min-h-0 md:py-5 md:pl-5 md:pr-5">
+            <div className="min-w-0 px-5 pb-5 md:h-full md:min-h-0 md:overflow-y-auto md:overscroll-contain md:py-5 md:pl-5 md:pr-5">
               {rightColumn}
             </div>
           </div>

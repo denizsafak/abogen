@@ -54,7 +54,18 @@ const DEFAULT_SAMPLE_TEXT =
   "Chapter One. A gentle breeze moved across the harbor as dawn broke.";
 
 /** Engines known to accept a per-voice direction prompt. */
-const CLONE_DIRECTION_ENGINES = new Set(["breeze_tts_2", "cosyvoice", "index_tts", "voxcpm"]);
+const CLONE_DIRECTION_ENGINES = new Set([
+  "breeze_tts_2",
+  "cosyvoice",
+  "index_tts",
+  "voxcpm",
+  "omnivoice",
+  "irodori_tts",
+  "m5_tts",
+  "ming3_tts",
+  "moss_tts_v15",
+  "moss_ttsd",
+]);
 
 /** Hard storage bounds enforced by the backend for every reference clip. */
 const CLONE_MIN_SECONDS = 3;
@@ -281,11 +292,17 @@ export function ModelVoiceClonerModal({
   // A direction prompt is offered when the manifest says so, with a small
   // engine-name fallback for manifests that predate the capability flag.
   const supportsCloneDirection = useMemo(() => {
+    // The active weights decide first: a sibling variant may support a
+    // direction while these weights do not (for example caption-free
+    // checkpoints in a family that also ships caption-conditioned ones).
+    if (activeVariant && typeof activeVariant.supports_clone_direction === "boolean") {
+      return activeVariant.supports_clone_direction;
+    }
     if (variants.some((variant) => variant.supports_clone_direction === true)) {
       return true;
     }
     return CLONE_DIRECTION_ENGINES.has(engineId);
-  }, [variants, engineId]);
+  }, [activeVariant, variants, engineId]);
 
   const languageSource = useMemo<ProviderDescriptor | null>(() => {
     const entryLanguages = catalogEntry?.languages;

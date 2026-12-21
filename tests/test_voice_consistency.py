@@ -41,6 +41,11 @@ from abogen.domain.designed_voices import (
     delete_designed_voice,
     get_designed_voice,
     get_designed_voice_anchor_path,
+    normalize_design_instruct,
+    normalize_freeform_instruct,
+    normalize_maya1_instruct,
+    normalize_runtime_instruct,
+    normalize_voxcpm2_instruct,
     resolve_designed_voices_path,
     save_designed_voice,
     validate_omnivoice_instruct,
@@ -344,6 +349,105 @@ def test_omnivoice_rejects_free_text_mixed_language_and_conflicts() -> None:
             name="Invalid Legacy Prompt",
             instruct="male, female",
         )
+
+
+def test_maya1_instruct_is_normalized_for_inline_description_tag(tmp_path: Path, monkeypatch) -> None:
+    assert normalize_maya1_instruct("warm narrator") == "warm narrator."
+    assert normalize_maya1_instruct('  <description="warm narrator">  ') == "warm narrator."
+    assert normalize_maya1_instruct('A "deep"\nvoice,') == "A 'deep' voice."
+    assert normalize_maya1_instruct("Calm voice.") == "Calm voice."
+    assert normalize_design_instruct("maya1", "warm narrator") == "warm narrator."
+
+    # VoxCPM2 wraps the style in parentheses at the start of the text; any
+    # closing parenthesis inside the description would end that tag early.
+    assert normalize_voxcpm2_instruct("(A warm (gentle)\nvoice)") == "A warm gentle voice"
+    assert normalize_voxcpm2_instruct("warm) voice") == "warm voice"
+    assert normalize_design_instruct("voxcpm2", "warm (steady) voice") == "warm steady voice"
+    assert normalize_design_instruct("voxcpm", "(warm narrator)") == "warm narrator"
+
+    # Other free-form design engines keep their wording but lose wrapper tags,
+    # control markers and broken newlines.
+    assert normalize_freeform_instruct('warm\n"steady" <|im_end|>') == 'warm "steady"'
+    assert normalize_design_instruct("qwen3_tts", "warm\nnarrator") == "warm narrator"
+    assert normalize_design_instruct("fireredtts3", "<description=\"warm voice\">") == "warm voice"
+    # Runtime enum/style values must stay untouched.
+    assert normalize_runtime_instruct("neutts", "happy") == "happy"
+    assert normalize_runtime_instruct("qwen3_tts", "Very happy.\n") == "Very happy."
+
+    monkeypatch.setenv("ABOGEN_DESIGNED_VOICES_PATH", str(tmp_path / "designed_voices.json"))
+    record = save_designed_voice(
+        provider_id="maya1",
+        name="Warm Narrator",
+        instruct="warm narrator",
+    )
+    assert record.instruct == "warm narrator."
+
+
+def test_design_schema_carries_model_specific_examples_and_tag_hints() -> None:
+    from abogen.domain import gguf_registry
+    from abogen.domain.designed_voices import get_design_schema
+    from abogen.domain.engine_manifest import get_engine, iter_variants
+
+    schema = get_design_schema()
+    engines = schema["engines"]
+    for engine_id in (
+        "qwen3_tts",
+        "voxcpm",
+        "breeze_tts_2",
+        "omnivoice",
+        "maya1",
+        "firered_audio",
+        "fireredtts3",
+        "irodori_tts",
+        "ming3_tts",
+        "moss_voicegen",
+    ):
+        entry = engines[engine_id]
+        prompts = [preset["prompt"] for preset in entry["presets"]]
+        assert len(prompts) >= 6, engine_id
+        assert len(set(prompts)) == len(prompts), engine_id
+
+    assert "female, young adult, moderate pitch, british accent" in {
+        preset["prompt"] for preset in engines["omnivoice"]["presets"]
+    }
+    assert "Speak in a warm, intimate storytelling voice, unhurried." in {
+        preset["prompt"] for preset in engines["ming3_tts"]["presets"]
+    }
+    for engine_id in ("maya1", "omnivoice", "breeze_tts_2", "irodori_tts", "ming3_tts"):
+        entry = engines[engine_id]
+        assert entry["sample_presets"], f"{engine_id} has model-specific sample lines"
+        assert entry["tag_hint"], f"{engine_id} names its inline tags"
+    maya_prompts = [item["prompt"] for item in engines["maya1"]["presets"]]
+    assert all("ai_machine_voice" not in prompt for prompt in maya_prompts)
+    assert any(
+        prompt.startswith("Creative AI machine voice character.")
+        for prompt in maya_prompts
+    )
+    maya_lines = [item["text"] for item in engines["maya1"]["sample_presets"]]
+    assert any("<laugh>" in text for text in maya_lines)
+    assert any("[laughter]" in item["text"] for item in engines["omnivoice"]["sample_presets"])
+    assert any("[Sigh]" in item["text"] for item in engines["ming3_tts"]["sample_presets"])
+
+    # Capability metadata follows the weights: clone-only checkpoints are not
+    # offered in the Voice Designer, while documented inline tag support shows.
+    assert gguf_registry.get_model("moss_voicegen_bf16_codec_f16_decode").task == "design"
+    for variant_id in (
+        "fireredtts3_base_orig",
+        "fireredtts3_base_q8_0",
+        "irodori_tts_500m_v3_q8_0",
+        "irodori_tts_500m_v3_f16",
+        "voxcpm2_vocalrender_pro",
+    ):
+        assert "voice_design" not in gguf_registry.get_model(variant_id).capabilities
+    for engine_id in ("maya1", "breeze_tts_2", "omnivoice", "irodori_tts", "ming3_tts"):
+        engine = get_engine(engine_id)
+        assert any(variant.supports_emotion_tags for variant in engine.variants), engine_id
+    # MOSS-VoiceGenerator is design-only and must load with the design task.
+    assert any(
+        variant.family == "moss_voicegen"
+        and gguf_registry.get_model(variant.id).task == "design"
+        for _, variant in iter_variants()
+    )
 
 
 def test_voice_audit_flags_invalid_omnivoice_records(tmp_path: Path) -> None:

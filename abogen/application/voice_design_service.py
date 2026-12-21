@@ -26,10 +26,10 @@ from abogen.domain.designed_voices import (
     DesignedVoiceRecord,
     audit_designed_voice,
     get_designed_voice,
+    normalize_design_instruct,
     save_designed_voice,
     save_designed_voice_anchor,
     serialize_designed_voice,
-    validate_omnivoice_instruct,
 )
 from abogen.domain.engine_manifest import (
     CAPABILITY_VOICE_DESIGN,
@@ -432,9 +432,7 @@ def generate_takes(
     if not clean_text:
         raise ValueError("Preview text is required.")
 
-    clean_instruct = (instruct or "").strip()
-    if engine.id == "omnivoice":
-        clean_instruct = validate_omnivoice_instruct(clean_instruct)
+    clean_instruct = normalize_design_instruct(engine.id, instruct)
 
     try:
         take_count = int(count)
@@ -668,9 +666,7 @@ def lock_and_save_designed_voice(
     if engine is None:
         raise ValueError(f"Unknown TTS engine: {engine_id}")
 
-    clean_instruct = (instruct or "").strip()
-    if engine.id == "omnivoice":
-        clean_instruct = validate_omnivoice_instruct(clean_instruct)
+    clean_instruct = normalize_design_instruct(engine.id, instruct)
     if not clean_instruct:
         raise ValueError("Design prompt or attributes must not be empty.")
 

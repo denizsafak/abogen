@@ -2,9 +2,10 @@
 
 This directory contains the audio.cpp model-spec files Abogen actually uses:
 one JSON spec for every installable text-to-speech or voice-design family
-(68 TTS families plus MOSS-VoiceGenerator) and the shared
-`qwen3_forced_aligner` aligner. The snapshot follows audio.cpp main as of
-2026-12-19 and is Apache-2.0 licensed.
+(67 families across 66 engines, including MOSS-VoiceGenerator) and the shared
+`qwen3_forced_aligner` aligner. The snapshot follows the audio.cpp v0.9.8-mr3
+runtime release and is Apache-2.0 licensed. Chotu-TTS is omitted because the
+published v0.9.8-mr3 runtime does not compile its model family.
 
 ASR, music generation, audio separation, speech-to-speech and audio-tool
 specs are intentionally not included because Abogen does not expose those

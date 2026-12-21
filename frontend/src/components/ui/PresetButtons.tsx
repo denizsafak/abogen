@@ -8,6 +8,10 @@ export interface PresetButtonItem {
   onClick: () => void;
   /** True for the preset that matches the current value (highlighted). */
   active?: boolean;
+  /** Optional leading icon for insertion actions. */
+  icon?: ReactNode;
+  /** Keep focus in the target input when clicking this preset. */
+  keepFocus?: boolean;
   /** Tooltip text; defaults to the full label when it is truncated. */
   title?: string;
   /** Accessible name when the visible label is not enough on its own. */
@@ -57,12 +61,18 @@ export function PresetButtons({
             title={preset.title ?? (truncated ? preset.label : undefined)}
             aria-label={preset.ariaLabel}
             aria-pressed={preset.active}
+            onMouseDown={
+              preset.keepFocus
+                ? (event) => event.preventDefault()
+                : undefined
+            }
             onClick={preset.onClick}
             className={cn(
               "h-7 text-[11px]",
               preset.active && "bg-[var(--c-hover)] text-[var(--c-ink)]",
             )}
           >
+            {preset.icon}
             {visible}
           </Button>
         );

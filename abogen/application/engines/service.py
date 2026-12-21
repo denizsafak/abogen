@@ -268,6 +268,20 @@ def _variant_runs_here(
     return True, ""
 
 
+def _runtime_family_blocked(runtime: Any, family: str) -> bool:
+    """True when the installed runtime explicitly lacks ``family``."""
+    key = str(family or "").strip()
+    if not key:
+        return False
+    probe = getattr(runtime, "family_supported", None)
+    if not callable(probe):
+        return False
+    try:
+        return probe(key) is False
+    except Exception:
+        return False
+
+
 def _compute_routing(
     engine: EngineManifest, hardware: Any, compatibility: Any
 ) -> Dict[str, str]:
@@ -1051,6 +1065,7 @@ class EngineService:
             runtime_status = self.runtime.status(engine.id)
             compatibility = self.compatibility(engine)
             variants: List[Dict[str, Any]] = []
+            family_blocked_cache: Dict[str, bool] = {}
             for variant in engine.variants:
                 state = self.store.state_for(engine, variant)
                 installed = bool(state.installed)
@@ -1059,9 +1074,29 @@ class EngineService:
                 espeak_blocked = bool(
                     compatibility.required_espeak and not compatibility.espeak_available
                 )
-                ready = installed and runtime_ready and not espeak_blocked
+                variant_family = str(getattr(variant, "family", "") or "").strip()
+                if variant_family and variant_family not in family_blocked_cache:
+                    family_blocked_cache[variant_family] = _runtime_family_blocked(
+                        self.runtime, variant_family
+                    )
+                family_blocked = bool(
+                    variant_family and family_blocked_cache.get(variant_family)
+                )
+                ready = (
+                    installed
+                    and runtime_ready
+                    and not espeak_blocked
+                    and not family_blocked
+                )
                 variant_runs_here, variant_reason = _variant_runs_here(
                     variant, hardware.system, hardware.machine
+                )
+                family_reason = (
+                    f"{variant.name} needs an audio.cpp runtime that supports the "
+                    f"'{variant_family}' model family. Update or repair the runtime "
+                    "from Models to use this model."
+                    if family_blocked
+                    else ""
                 )
                 item = variant.to_dict()
                 variant_lang_items = describe_engine_languages(engine.id, variant.languages)
@@ -1097,8 +1132,11 @@ class EngineService:
                         "runtime_installed": runtime_status.installed,
                         "runtime_state": runtime_status.state,
                         "compatible": compatibility.compatible
-                        and variant_runs_here,
-                        "incompatible_reason": variant_reason,
+                        and variant_runs_here
+                        and not family_blocked,
+                        "incompatible_reason": (
+                            variant_reason if not variant_runs_here else family_reason
+                        ),
                         "compatibility_reasons": list(compatibility.reasons),
                         "compatibility_warnings": list(compatibility.warnings),
                         "active": active_models.get(engine.id) == variant.id,
@@ -1115,6 +1153,7 @@ class EngineService:
                         "gguf": variant.gguf,
                         "quant": variant.quant,
                         "espeak_blocked": espeak_blocked,
+                        "runtime_family_blocked": family_blocked,
                     }
                 )
                 variants.append(item)

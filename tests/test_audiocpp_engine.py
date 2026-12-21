@@ -634,6 +634,96 @@ def test_engine_design_and_emotion_payloads(harness) -> None:
     qwen_session.dispose()
     qwen.dispose()
 
+    # Maya1 embeds the description in its inline tag; normalize punctuation
+    # and quotes so the model does not read the prompt aloud.
+    maya = AudioCppEngine("maya1", variant_id="maya1_q8_0", manager=manager)
+    maya_session = maya.createSession()
+    maya_session.synthesize(
+        _request(
+            "Hello there.",
+            voice="design:__draft__",
+            params={"instruct": 'A "warm"\nvoice,', "language": "en-US"},
+        )
+    )
+    maya_payload = client.run_calls[-1][1]
+    assert maya_payload["instruct"] == "A 'warm' voice."
+    assert "instruct" not in (maya_payload.get("options") or {})
+
+    # Inline emotion tags stay untouched in the spoken text.
+    maya_session.synthesize(
+        _request(
+            "Welcome back. <laugh> Today is going to be interesting.",
+            voice="design:__draft__",
+            params={"instruct": "Warm voice", "language": "en-US"},
+        )
+    )
+    tagged_maya = client.run_calls[-1][1]
+    assert tagged_maya["text"] == (
+        "Welcome back. <laugh> Today is going to be interesting."
+    )
+    assert tagged_maya["instruct"] == "Warm voice."
+    maya_session.dispose()
+    maya.dispose()
+
+    # Design templates select the real voice-design path on families whose
+    # session defaults to cloning/plain TTS.
+    for engine_id, variant_id in (
+        ("firered_audio", "firered_audio_q8_0"),
+        ("fireredtts3", "fireredtts3_instruct_q8_0"),
+        ("ming3_tts", "ming_3_0_tts_0_5b_q8_0"),
+    ):
+        design_engine = AudioCppEngine(engine_id, variant_id=variant_id, manager=manager)
+        design_session = design_engine.createSession()
+        design_session.synthesize(
+            _request(
+                "Hello there.",
+                voice="design:__draft__",
+                params={"instruct": "Warm\n narrator", "language": "en-US"},
+            )
+        )
+        design_payload = client.run_calls[-1][1]
+        assert design_payload["options"]["template_name"] == "voice_design"
+        assert design_payload["instruct"] == "Warm narrator"
+        design_session.dispose()
+        design_engine.dispose()
+
+    # OmniVoice supports non-verbal tags directly in the text and validates
+    # its attribute-token design prompt.
+    omni = AudioCppEngine("omnivoice", variant_id="omnivoice-0.6b", manager=manager)
+    omni_session = omni.createSession()
+    omni_session.synthesize(
+        _request(
+            "[laughter] That was a great story.",
+            voice="design:__draft__",
+            params={
+                "instruct": "female, young adult, moderate pitch, british accent",
+                "language": "en-US",
+            },
+        )
+    )
+    omni_payload = client.run_calls[-1][1]
+    assert omni_payload["text"] == "[laughter] That was a great story."
+    assert omni_payload["instruct"] == (
+        "female, young adult, moderate pitch, british accent"
+    )
+    omni_session.dispose()
+    omni.dispose()
+
+    # VoxCPM2 descriptions with parentheses/newlines cannot break out of the
+    # leading style tag and leak into the spoken text.
+    vox_breakout = AudioCppEngine("voxcpm", variant_id="voxcpm-2-q8", manager=manager)
+    vox_breakout_session = vox_breakout.createSession()
+    vox_breakout_session.synthesize(
+        _request(
+            "Hello there.",
+            voice="design:__draft__",
+            params={"instruct": "A warm (gentle)\nvoice)", "language": "en-US"},
+        )
+    )
+    assert client.run_calls[-1][1]["text"] == "(A warm gentle voice)Hello there."
+    vox_breakout_session.dispose()
+    vox_breakout.dispose()
+
 
 def test_engine_streaming_and_offline_fallback(harness) -> None:
     client, manager = harness

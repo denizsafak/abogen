@@ -175,9 +175,10 @@ export { providerSupportsVoiceMixer };
 
 /**
  * The one provider-visibility rule for the Voices catalog: local engines
- * appear once at least one variant is installed, while API providers and
- * engines without catalog variants stay visible. Both the Voices page and
- * every "Choose a Voice" popup use this shared list.
+ * appear once at least one installed variant is supported by the installed
+ * runtime, while API providers and engines without catalog variants stay
+ * visible. Both the Voices page and every "Choose a Voice" popup use this
+ * shared list.
  */
 export function selectCatalogProviders(
   providers: ProviderDescriptor[],
@@ -188,7 +189,9 @@ export function selectCatalogProviders(
     }
     const variants = provider.variants ?? [];
     if (variants.length === 0) return true;
-    return variants.some((variant) => variant.installed);
+    return variants.some(
+      (variant) => variant.installed && variant.runtime_family_blocked !== true,
+    );
   });
 }
 

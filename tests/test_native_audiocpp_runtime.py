@@ -831,6 +831,93 @@ def test_server_only_runtime_treats_family_probe_as_unknown(
     assert called == []
 
 
+def test_server_only_runtime_reads_families_from_shipped_model_specs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.audiocpp_manager import AudioCppEngineManager
+
+    manager = AudioCppEngineManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+    )
+    runtime_dir = tmp_path / "runtime"
+    specs_dir = runtime_dir / "model_specs"
+    specs_dir.mkdir(parents=True)
+    (specs_dir / "kokoro_tts.json").write_text(
+        json.dumps({"family": "kokoro_tts", "tasks": ["tts"]}),
+        encoding="utf-8",
+    )
+    (specs_dir / "qwen3_forced_aligner.json").write_text(
+        json.dumps({"family": "qwen3_forced_aligner", "tasks": ["align"]}),
+        encoding="utf-8",
+    )
+    server = runtime_dir / "audiocpp_server"
+    server.write_bytes(b"server")
+    monkeypatch.setattr(manager, "binary_path", lambda refresh=False: server)
+    monkeypatch.setattr(manager, "cli_binary_path", lambda: None)
+
+    assert manager.supported_families(refresh=True) == {
+        "kokoro_tts",
+        "qwen3_forced_aligner",
+    }
+    assert manager.family_supported("kokoro_tts") is True
+    assert manager.family_supported("chotu_tts") is False
+    assert manager.family_supported("not_a_family") is False
+
+
+def test_compatibility_reports_family_missing_from_installed_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.audiocpp_manager import AudioCppEngineManager
+
+    manager = AudioCppEngineManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+    )
+    server = tmp_path / "audiocpp_server"
+    server.write_bytes(b"server")
+    monkeypatch.setattr(manager, "binary_path", lambda refresh=False: server)
+    monkeypatch.setattr(manager, "custom_binary_path", lambda: None)
+    monkeypatch.setattr(manager, "binary_version", lambda binary=None: "v0.9.8")
+    monkeypatch.setattr(
+        manager,
+        "hardware",
+        lambda refresh=False: SimpleNamespace(
+            system="linux",
+            machine="x86_64",
+            cpu_count=8,
+            ram_gb=16.0,
+            disk_free_bytes=10**12,
+            cuda_available=False,
+            to_dict=lambda: {},
+        ),
+    )
+    monkeypatch.setattr(
+        manager,
+        "select_backend",
+        lambda hardware=None: SimpleNamespace(
+            backend="cpu", requested="cpu", reason=""
+        ),
+    )
+    monkeypatch.setattr(
+        manager, "supported_families", lambda refresh=False: {"kokoro_tts"}
+    )
+
+    report = manager.compatibility("supertonic")
+    assert report.compatible is False
+    joined = " ".join(report.reasons)
+    assert "supertonic" in joined
+    assert "model family" in joined
+    assert "Update or repair" in joined
+
+    monkeypatch.setattr(
+        manager,
+        "supported_families",
+        lambda refresh=False: {"supertonic"},
+    )
+    assert manager.compatibility("supertonic").compatible is True
+
+
 def test_missing_linux_cuda_runtime_libraries_checks_loader_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

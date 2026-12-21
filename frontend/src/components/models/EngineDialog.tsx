@@ -547,7 +547,7 @@ export function EngineDialog({
         ) : null}
 
         <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center justify-between gap-2">
             <span className={kickerClass}>
               {allReady ? "Installed models" : "Available models"}
             </span>
@@ -559,9 +559,9 @@ export function EngineDialog({
                   : "Pick one model to install"}
             </span>
           </div>
-          <div className="divide-y divide-[var(--c-border)] overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]">
+          <div className="w-full">
           {engine.busy && !anyVariantBusy && (
-            <div className="space-y-2 px-3.5 py-3 sm:px-4">
+            <div className="space-y-2 py-3">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="inline-flex min-w-0 items-center gap-2 text-[var(--c-ink-2)]">
                   <Loader2
@@ -637,7 +637,7 @@ export function EngineDialog({
             return (
               <div
                 key={variant.id}
-                className="flex flex-wrap items-start justify-between gap-3 px-3.5 py-3.5 transition-colors sm:px-4"
+                className="flex w-full flex-wrap items-start justify-between gap-3 py-3.5 transition-colors"
               >
                 <div className="flex min-w-0 flex-1 items-start gap-3">
                   <span

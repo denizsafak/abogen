@@ -881,32 +881,51 @@ class AudioCppEngineManager:
             return ""
 
     def supported_families(self, *, refresh: bool = False) -> Optional[set[str]]:
-        """Probe model families compiled into the optional CLI binary."""
+        """Probe model families compiled into the installed runtime.
+
+        Prefer ``audiocpp_cli --list-loaders`` when the archive includes the
+        CLI. Server-only official archives omit it, so fall back to the
+        runtime's shipped ``model_specs`` folder, which mirrors the compiled
+        family set. Never probe the server binary's error output.
+        """
         binary = self.binary_path()
         if binary is None:
             return None
-        # ``--list-loaders`` exists only on the CLI. Server-only official
-        # archives (for example the Ubuntu CUDA 12.8 Colab asset) omit it;
-        # treat the family list as unknown instead of probing the server,
-        # whose error output must never be parsed as a loader list.
         cli = self.cli_binary_path()
-        if cli is None:
-            self._probed_families = None
-            self._probed_binary = ""
-            return None
-        key = str(cli)
+        key = f"{cli or binary}:{binary}"
         if not refresh and self._probed_families is not None and self._probed_binary == key:
             return set(self._probed_families)
-        try:
-            probe = self._family_probe or native_runtime.probe_supported_families
-            families = set(
-                self._call_probe(probe, Path(cli), self._probe_env(Path(cli))) or ()
-            )
-        except Exception:
-            families = set()
+        families: set[str] = set()
+        if cli is not None:
+            try:
+                probe = self._family_probe or native_runtime.probe_supported_families
+                families = set(
+                    self._call_probe(probe, Path(cli), self._probe_env(Path(cli))) or ()
+                )
+            except Exception:
+                families = set()
+        if not families:
+            try:
+                families = set(native_runtime.probe_runtime_spec_families(Path(binary)))
+            except Exception:
+                families = set()
         self._probed_families = families or None
         self._probed_binary = key
         return set(families) if families else None
+
+    def family_supported(self, family: str, *, refresh: bool = False) -> Optional[bool]:
+        """Return whether the installed runtime supports ``family``.
+
+        ``None`` means the runtime is not installed or its family list could
+        not be probed, so callers must not block on family support.
+        """
+        key = str(family or "").strip().lower()
+        if not key:
+            return None
+        families = self.supported_families(refresh=refresh)
+        if not families:
+            return None
+        return key in {item.strip().lower() for item in families}
 
     def verify_binary(self, binary: Optional[Path] = None) -> Dict[str, Any]:
         target = binary or self.binary_path()
@@ -1100,6 +1119,26 @@ class AudioCppEngineManager:
                     native_runtime.require_supported_version(version_text, source="audio.cpp")
                 except native_runtime.AudioCppVersionError as exc:
                     reasons.append(str(exc))
+        families = self.supported_families()
+        engine_families = {
+            str(variant.family or "").strip().lower()
+            for variant in engine.variants
+            if str(variant.family or "").strip()
+        }
+        if (
+            families
+            and engine_families
+            and engine_families.isdisjoint(
+                {item.strip().lower() for item in families}
+            )
+        ):
+            names = ", ".join(sorted(engine_families))
+            reasons.append(
+                f"{engine.name} needs the audio.cpp model family "
+                f"'{names}', which the installed audio.cpp runtime does "
+                "not support. Update or repair the audio.cpp runtime from "
+                "Models to use this engine."
+            )
         return CompatibilityReport(
             engine_id=engine.id,
             compatible=not reasons,
@@ -1643,12 +1682,17 @@ class AudioCppEngineManager:
 
     def _validate_family_supported(self, spec: gguf_registry.GgufModelSpec) -> None:
         families = self.supported_families()
-        if families and spec.family and spec.family not in families:
+        family = str(spec.family or "").strip().lower()
+        if (
+            families
+            and family
+            and family not in {item.strip().lower() for item in families}
+        ):
             raise AudioCppUnsupportedModelError(
-                f"The installed audio.cpp binary does not support the '{spec.family}' "
-                f"model family required by {spec.name}. Update audio.cpp to a build "
-                "that includes this family, or choose a supported model. "
-                f"Binary families: {', '.join(sorted(families))}.",
+                f"The installed audio.cpp runtime does not support the "
+                f"'{spec.family}' model family required by {spec.name}. "
+                "Update or repair the audio.cpp runtime from Models, or choose "
+                "a supported model.",
                 code="unsupported_family",
             )
 

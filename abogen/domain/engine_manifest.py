@@ -109,8 +109,13 @@ class VoiceDesignSpec:
         separators: Language code -> token separator used when joining.
         mutually_exclusive_groups: True when at most one token per group may
             be selected (OmniVoice attribute prompting).
-        presets: Ready-made prompts, each a dict with ``id``, ``label`` and
-            ``prompt``.
+        presets: Ready-made voice-description prompts, each a dict with
+            ``id``, ``label`` and ``prompt``.
+        sample_presets: Model-specific preview lines, each a dict with
+            ``id``, ``label`` and ``text``. Empty falls back to the shared
+            preview sentence presets in the UI.
+        tag_hint: Short model-specific hint naming supported inline
+            emotion/style tags, shown under the sample line.
     """
 
     mode: str = "free_text"
@@ -121,6 +126,8 @@ class VoiceDesignSpec:
     )
     mutually_exclusive_groups: bool = False
     presets: Tuple[Dict[str, str], ...] = ()
+    sample_presets: Tuple[Dict[str, str], ...] = ()
+    tag_hint: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -135,6 +142,8 @@ class VoiceDesignSpec:
             "separators": dict(self.separators),
             "mutually_exclusive_groups": self.mutually_exclusive_groups,
             "presets": [dict(preset) for preset in self.presets],
+            "sample_presets": [dict(preset) for preset in self.sample_presets],
+            "tag_hint": self.tag_hint,
         }
 
 
@@ -723,6 +732,83 @@ OMNIVOICE_DESIGN_SPEC = VoiceDesignSpec(
     },
     separators={"en": ", ", "zh": "\uff0c"},
     mutually_exclusive_groups=True,
+    presets=(
+        {
+            "id": "british_narrator",
+            "label": "British Narrator",
+            "prompt": "female, young adult, moderate pitch, british accent",
+        },
+        {
+            "id": "deep_documentary",
+            "label": "Deep Documentary",
+            "prompt": "male, middle-aged, low pitch, american accent",
+        },
+        {
+            "id": "whispered_story",
+            "label": "Whispered Story",
+            "prompt": "female, young adult, low pitch, whisper",
+        },
+        {
+            "id": "young_host",
+            "label": "Young Host",
+            "prompt": "male, young adult, high pitch, australian accent",
+        },
+        {
+            "id": "elderly_storyteller",
+            "label": "Elderly Storyteller",
+            "prompt": "female, elderly, moderate pitch, british accent",
+        },
+        {
+            "id": "child_character",
+            "label": "Child Character",
+            "prompt": "child, high pitch, american accent",
+        },
+        {
+            "id": "indian_narrator",
+            "label": "Indian Narrator",
+            "prompt": "male, young adult, moderate pitch, indian accent",
+        },
+        {
+            "id": "calm_american",
+            "label": "Calm American Voice",
+            "prompt": "female, middle-aged, low pitch, american accent",
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "laugh_story",
+            "label": "Laugh line",
+            "text": (
+                "That was a great story! [laughter] I did not see the ending "
+                "coming."
+            ),
+        },
+        {
+            "id": "sigh_line",
+            "label": "Sigh line",
+            "text": (
+                "[sigh] It has been a long day, but the harbor is quiet now."
+            ),
+        },
+        {
+            "id": "curious_question",
+            "label": "Curious question",
+            "text": (
+                "[question-en] Did you hear that sound from the hallway?"
+            ),
+        },
+        {
+            "id": "surprise_line",
+            "label": "Surprise",
+            "text": "[surprise-ah] I cannot believe we finally made it!",
+        },
+    ),
+    tag_hint=(
+        "Non-verbal tags: [laughter], [sigh], [confirmation-en], "
+        "[question-en], [question-ah], [question-oh], [question-ei], "
+        "[question-yi], [surprise-ah], [surprise-oh], [surprise-wa], "
+        "[surprise-yo], [dissatisfaction-hnn]"
+    ),
 )
 
 #: Qwen3-TTS VoiceDesign takes free-form prose. The groups are suggestion
@@ -781,6 +867,45 @@ QWEN3_DESIGN_SPEC = VoiceDesignSpec(
                 "low vocal tension."
             ),
         },
+        {
+            "id": "podcast_host",
+            "label": "Podcast Host",
+            "prompt": (
+                "Friendly, conversational podcast host with a bright mid-range "
+                "voice, natural pacing and easy warmth."
+            ),
+        },
+        {
+            "id": "news_anchor",
+            "label": "News Anchor",
+            "prompt": (
+                "Polished news anchor with a clear, confident voice, precise "
+                "articulation and measured delivery."
+            ),
+        },
+        {
+            "id": "excited_announcer",
+            "label": "Excited Announcer",
+            "prompt": (
+                "Energetic young announcer with a bright, lively voice and "
+                "upbeat, fast-paced delivery."
+            ),
+        },
+        {
+            "id": "gentle_whisper",
+            "label": "Gentle Whisper",
+            "prompt": (
+                "Quiet, breathy whisper close to the microphone, slow and "
+                "intimate, calm and reassuring."
+            ),
+        },
+        {
+            "id": "angry_delivery",
+            "label": "Angry Delivery",
+            "prompt": (
+                "Sharp, angry voice with clipped words and tense, forceful delivery."
+            ),
+        },
     ),
 )
 
@@ -806,9 +931,19 @@ VOXCPM2_DESIGN_SPEC = VoiceDesignSpec(
     mutually_exclusive_groups=False,
     presets=(
         {
+            "id": "gentle_young_woman",
+            "label": "Gentle Young Woman",
+            "prompt": "A young woman, gentle and sweet voice.",
+        },
+        {
             "id": "warm_narrator",
             "label": "Warm Audiobook Narrator",
             "prompt": "A warm, steady narrator with crisp diction and gentle pacing.",
+        },
+        {
+            "id": "cheerful_fast",
+            "label": "Cheerful and Lively",
+            "prompt": "Slightly faster, cheerful tone.",
         },
         {
             "id": "documentary_clear",
@@ -820,10 +955,32 @@ VOXCPM2_DESIGN_SPEC = VoiceDesignSpec(
             "label": "Dramatic Fiction",
             "prompt": "An expressive storyteller with dynamic cadence and rich emotion.",
         },
+        {
+            "id": "calm_evening",
+            "label": "Calm Evening Read",
+            "prompt": "A soft, calm late-night voice with slow pacing and gentle warmth.",
+        },
+        {
+            "id": "energetic_host",
+            "label": "Energetic Host",
+            "prompt": (
+                "An energetic young host with a bright voice, lively pacing and "
+                "a confident smile."
+            ),
+        },
+        {
+            "id": "deep_villain",
+            "label": "Deep Villain",
+            "prompt": (
+                "A deep, gravelly middle-aged villain voice with slow, menacing "
+                "delivery."
+            ),
+        },
     ),
 )
 
-#: Breeze-TTS-2 voice design is also free-form prose.
+#: Breeze-TTS-2 voice design is also free-form prose. Examples follow the
+#: bundled Breeze docs and the upstream BreezeTTS 2 model card.
 BREEZE_DESIGN_SPEC = VoiceDesignSpec(
     mode="free_text",
     attribute_groups={
@@ -840,6 +997,767 @@ BREEZE_DESIGN_SPEC = VoiceDesignSpec(
     },
     separators={"en": ", ", "zh": "\uff0c"},
     mutually_exclusive_groups=False,
+    presets=(
+        {
+            "id": "studio_narrator",
+            "label": "Studio Narrator",
+            "prompt": (
+                "A warm female narrator with calm pacing and studio clarity."
+            ),
+        },
+        {
+            "id": "product_demo",
+            "label": "Product Demo",
+            "prompt": (
+                "A confident product demo narrator with steady pacing."
+            ),
+        },
+        {
+            "id": "clear_default",
+            "label": "Clear and Natural",
+            "prompt": "Speak clearly and naturally.",
+        },
+        {
+            "id": "reflective_woman",
+            "label": "Reflective Young Woman",
+            "prompt": (
+                "A warm, thoughtful young woman with a clear voice and a calm, "
+                "reflective delivery."
+            ),
+        },
+        {
+            "id": "gentle_confident_zh",
+            "label": "Gentle Confident Woman",
+            "prompt": (
+                "\u4e00\u4f4d\u6e29\u67d4\u81ea\u4fe1\u7684\u5e74\u8f7b"
+                "\u5973\u6027\uff0c\u58f0\u97f3\u6e05\u6670\uff0c\u8bed"
+                "\u6c14\u4eb2\u5207\uff0c\u8868\u8fbe\u8f7b\u5feb\u800c"
+                "\u5bcc\u6709\u611f\u67d3\u529b\u3002"
+            ),
+        },
+        {
+            "id": "serious_direction",
+            "label": "Serious Direction",
+            "prompt": "Speak slowly with a restrained, serious tone.",
+        },
+        {
+            "id": "deep_documentary",
+            "label": "Deep Documentary",
+            "prompt": (
+                "A deep, measured documentary narrator with clear articulation "
+                "and unhurried pacing."
+            ),
+        },
+        {
+            "id": "playful_storyteller",
+            "label": "Playful Storyteller",
+            "prompt": (
+                "A playful storyteller with a bright voice, lively pacing and "
+                "lively emotional shifts."
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "sigh_greeting",
+            "label": "Sigh greeting",
+            "text": (
+                "(sigh) It is good to hear your voice again after all this time."
+            ),
+        },
+        {
+            "id": "laugh_story_zh",
+            "label": "Laugh story",
+            "text": (
+                "[\u7b11] \u6b22\u8fce\u6765\u5230\u4eca\u665a\u7684\u6545"
+                "\u4e8b\u65f6\u95f4\uff0c\u8ba9\u6211\u4eec\u4e00\u8d77"
+                "\u5f00\u59cb\u5427\u3002"
+            ),
+        },
+        {
+            "id": "sigh_line_zh",
+            "label": "Sigh line",
+            "text": (
+                "[\u53f9\u6c14] \u6ca1\u60f3\u5230\u8fc7\u4e86\u8fd9"
+                "\u4e48\u4e45\uff0c\u4f60\u8fd8\u8bb0\u5f97\u6211\u7684"
+                "\u58f0\u97f3\u3002"
+            ),
+        },
+        {
+            "id": "clears_throat",
+            "label": "Clears throat",
+            "text": (
+                "(clears throat) We need to discuss what happened last night."
+            ),
+        },
+    ),
+    tag_hint=(
+        "Inline tags from the Breeze examples: (sigh), (clears throat), "
+        "[\u53f9\u6c14], [\u7b11]"
+    ),
+)
+
+#: Maya1 voice design examples follow the upstream model card and its
+#: voice-description prompt guide.
+MAYA1_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    presets=(
+        {
+            "id": "event_host",
+            "label": "Energetic Event Host",
+            "prompt": (
+                "Female, in her 30s with an American accent and is an event "
+                "host, energetic, clear diction"
+            ),
+        },
+        {
+            "id": "calm_narrator",
+            "label": "Calm Male Narrator",
+            "prompt": "Male, late 20s, neutral American, warm baritone, calm pacing",
+        },
+        {
+            "id": "dark_villain",
+            "label": "Dark Villain",
+            "prompt": (
+                "Dark villain character, Male voice in their 40s with a British "
+                "accent. low pitch, gravelly timbre, slow pacing, angry tone at "
+                "high intensity."
+            ),
+        },
+        {
+            "id": "demon",
+            "label": "Demon Character",
+            "prompt": (
+                "Demon character, Male voice in their 30s with a Middle Eastern "
+                "accent. screaming tone at high intensity."
+            ),
+        },
+        {
+            "id": "goddess",
+            "label": "Mythical Goddess",
+            "prompt": (
+                "Mythical godlike magical character, Female voice in their 30s "
+                "slow pacing, curious tone at medium intensity."
+            ),
+        },
+        {
+            "id": "podcast_host",
+            "label": "Podcast Host",
+            "prompt": (
+                "Realistic male voice in the 30s age with a american accent. "
+                "Normal pitch, warm timbre, conversational pacing, neutral tone "
+                "delivery at med intensity, podcast Domain, podcast_host role, "
+                "neutral delivery"
+            ),
+        },
+        {
+            "id": "warm_narrator",
+            "label": "Warm Narrator",
+            "prompt": "A warm narrator with clear diction.",
+        },
+        {
+            "id": "ai_machine",
+            "label": "AI Machine Voice",
+            "prompt": (
+                "Creative AI machine voice character. Male voice in their 20s "
+                "with an American accent. Normal pitch, robotic timbre, "
+                "conversational pacing, neutral tone at medium intensity."
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "podcast_laugh",
+            "label": "Podcast laugh",
+            "text": (
+                "Welcome back to another episode of our podcast! "
+                "<laugh_harder> Today we are diving into an absolutely "
+                "fascinating topic."
+            ),
+        },
+        {
+            "id": "welcome_laugh",
+            "label": "Welcome laugh",
+            "text": "Welcome back. <laugh> Today is going to be interesting.",
+        },
+        {
+            "id": "quiet_sigh",
+            "label": "Quiet sigh",
+            "text": (
+                "The experiment worked. <sigh> We can finally take a breath."
+            ),
+        },
+        {
+            "id": "dramatic_snort",
+            "label": "Dramatic snort",
+            "text": (
+                "You dare challenge me, mortal <snort> how amusing."
+            ),
+        },
+        {
+            "id": "whisper_line",
+            "label": "Whispered line",
+            "text": (
+                "She spoke softly, <whisper> as if the room might be listening."
+            ),
+        },
+    ),
+    tag_hint=(
+        "Emotion tags: <angry>, <appalled>, <chuckle>, <cry>, <curious>, "
+        "<disappointed>, <excited>, <exhale>, <gasp>, <giggle>, <gulp>, "
+        "<laugh>, <laugh_harder>, <mischievous>, <sarcastic>, <scream>, "
+        "<sigh>, <sing>, <snort>, <whisper>"
+    ),
+)
+
+#: FireRedAudio voice design examples follow its model card and the
+#: structured timbre/pace/emotion descriptions used in its demos.
+FIRERED_AUDIO_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    presets=(
+        {
+            "id": "bright_young_female",
+            "label": "Bright Young Female",
+            "prompt": (
+                "\u4ee5\u5973\u6027\u9ad8\u97f3\u533a\u7684\u6e05\u4eae"
+                "\u97f3\u8272,\u8868\u73b0\u51fa\u9752\u5e74\u9636\u6bb5"
+                "\u7684\u7279\u8d28,\u97f3\u91cf\u7565\u5f3a,\u8bed\u901f"
+                "\u9002\u4e2d\u7a0d\u5feb,\u8bed\u8c03\u5e26\u6709\u89e3"
+                "\u91ca\u610f\u5473\u548c\u6025\u5207\u7684\u60c5\u611f"
+                "\u6d41\u9732,\u786e\u4fdd\u8bed\u97f3\u6d41\u7545\u81ea"
+                "\u7136\u3002"
+            ),
+        },
+        {
+            "id": "calm_male_zh",
+            "label": "Calm Male Narrator",
+            "prompt": (
+                "\u4ee5\u7537\u6027\u4e2d\u4f4e\u97f3\u533a\u7684\u6c89"
+                "\u7a33\u97f3\u8272\uff0c\u8868\u73b0\u51fa\u4e2d\u5e74"
+                "\u9636\u6bb5\u7684\u7279\u8d28\uff0c\u97f3\u91cf\u9002"
+                "\u4e2d\uff0c\u8bed\u901f\u8212\u7f13\uff0c\u8bed\u8c03"
+                "\u5e73\u548c\u800c\u5bcc\u6709\u8010\u5fc3\uff0c\u786e"
+                "\u4fdd\u8bed\u97f3\u81ea\u7136\u6d41\u7545\u3002"
+            ),
+        },
+        {
+            "id": "warm_storyteller",
+            "label": "Warm Storyteller",
+            "prompt": (
+                "A warm adult female narrator with clear articulation, gentle "
+                "pacing and a calm, inviting tone."
+            ),
+        },
+        {
+            "id": "documentary",
+            "label": "Documentary Voice",
+            "prompt": (
+                "A measured male documentary narrator with a deep, resonant "
+                "voice and unhurried pacing."
+            ),
+        },
+        {
+            "id": "lively_host",
+            "label": "Lively Host",
+            "prompt": (
+                "A bright, energetic young female host with a lively pace and "
+                "cheerful delivery."
+            ),
+        },
+        {
+            "id": "gentle_elder",
+            "label": "Gentle Elder",
+            "prompt": (
+                "An elderly male voice with a soft, warm timbre, slow pacing and "
+                "thoughtful delivery."
+            ),
+        },
+        {
+            "id": "anxious_character",
+            "label": "Anxious Character",
+            "prompt": (
+                "A nervous young male voice speaking quickly with hesitation and "
+                "urgency."
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "doc_line_zh",
+            "label": "Documentary line",
+            "text": (
+                "\u662f\u6211\u8bf7\u4ed6\u6765\u7684\uff0c\u53ef\u4ed6"
+                "\u4ec0\u4e48\u4e5f\u4e0d\u77e5\u9053\uff0c\u4ed6\u6765"
+                "\u53ea\u662f\u60f3\u6253\u542c\u4e00\u4e0b\uff0c\u4f60"
+                "\u4eec\u5382\u662f\u4e0d\u662f\u6709\u65e7\u9505\u7089"
+                "\uff1f"
+            ),
+        },
+        {
+            "id": "chinese_greeting",
+            "label": "Chinese greeting",
+            "text": (
+                "\u4eca\u5929\u5929\u6c14\u5f88\u597d\uff0c\u6211\u4eec"
+                "\u4e00\u8d77\u53bb\u516c\u56ed\u6563\u6b65\u5427\u3002"
+            ),
+        },
+        {
+            "id": "harbor_line",
+            "label": "Harbor line",
+            "text": "Chapter one: a cold wind crossed the harbor before dawn.",
+        },
+    ),
+)
+
+#: FireRedTTS3-Instruct voice design examples follow its model card.
+FIREREDTTS3_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    presets=(
+        {
+            "id": "gentle_young_woman",
+            "label": "Gentle Young Woman",
+            "prompt": (
+                "\u4e00\u4e2a\u5e74\u8f7b\u5973\u6027\u7684\u6e29\u67d4"
+                "\u55d3\u97f3\uff0c\u8bed\u901f\u7a0d\u6162\uff0c\u5e26"
+                "\u4e00\u70b9\u4fcf\u76ae\u3002"
+            ),
+        },
+        {
+            "id": "calm_male_zh",
+            "label": "Calm Male Narrator",
+            "prompt": (
+                "\u4e00\u4e2a\u4e2d\u5e74\u7537\u6027\u7684\u6c89\u7a33"
+                "\u55d3\u97f3\uff0c\u8bed\u901f\u9002\u4e2d\uff0c\u5410"
+                "\u5b57\u6e05\u6670\uff0c\u5e26\u4e00\u70b9\u6e29\u548c"
+                "\u7684\u7b11\u610f\u3002"
+            ),
+        },
+        {
+            "id": "playful_child_zh",
+            "label": "Playful Child",
+            "prompt": (
+                "\u4e00\u4e2a\u6d3b\u6cfc\u7684\u513f\u7ae5\u55d3\u97f3"
+                "\uff0c\u97f3\u8c03\u6e05\u4eae\uff0c\u8bed\u901f\u8f7b"
+                "\u5feb\uff0c\u5e26\u7740\u597d\u5947\u548c\u559c\u60a6"
+                "\u3002"
+            ),
+        },
+        {
+            "id": "storyteller",
+            "label": "Expressive Storyteller",
+            "prompt": (
+                "An expressive young female storyteller with a bright voice, "
+                "lively pacing and rich emotional range."
+            ),
+        },
+        {
+            "id": "documentary",
+            "label": "Calm Documentary",
+            "prompt": (
+                "A calm, authoritative male documentary narrator with a deep "
+                "voice and measured pacing."
+            ),
+        },
+        {
+            "id": "soft_whisper",
+            "label": "Soft Whisper",
+            "prompt": "A soft, breathy young woman's whisper, slow and intimate.",
+        },
+        {
+            "id": "elder_storyteller",
+            "label": "Elder Storyteller",
+            "prompt": (
+                "A warm elderly male voice with a gentle, unhurried storytelling "
+                "cadence."
+            ),
+        },
+        {
+            "id": "news_anchor",
+            "label": "News Anchor",
+            "prompt": (
+                "A polished female news anchor with clear articulation, "
+                "confident tone and measured pacing."
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "chinese_greeting",
+            "label": "Chinese greeting",
+            "text": (
+                "\u4eca\u5929\u5929\u6c14\u5f88\u597d\uff0c\u6211\u4eec"
+                "\u4e00\u8d77\u53bb\u516c\u56ed\u6563\u6b65\u5427\u3002"
+            ),
+        },
+        {
+            "id": "chinese_story",
+            "label": "Chinese story",
+            "text": (
+                "\u508d\u665a\u7684\u5217\u8f66\u7f13\u7f13\u7a7f\u8fc7"
+                "\u5c71\u8c37\uff0c\u6700\u540e\u4e00\u7f15\u5149\u843d"
+                "\u5728\u5b89\u9759\u7684\u7530\u91ce\u4e0a\u3002"
+            ),
+        },
+        {
+            "id": "harbor_line",
+            "label": "Harbor line",
+            "text": "Good evening. The harbor is quiet tonight.",
+        },
+    ),
+)
+
+#: Irodori-TTS is Japanese-only. Captions follow the v4 model card's voice
+#: design and style-control examples, and sample lines show emoji annotations.
+IRODORI_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    presets=(
+        {
+            "id": "formal_man",
+            "label": "Formal Male",
+            "prompt": (
+                "\u843d\u3061\u7740\u3044\u305f\u5927\u4eba\u306e\u7537"
+                "\u6027\u3002\u30d5\u30a9\u30fc\u30de\u30eb\u306a\u5834"
+                "\u3067\u3001\u6df1\u304f\u97ff\u304f\u58f0\u3067\u4e01"
+                "\u5be7\u304b\u3064\u6b53\u8fce\u306e\u610f\u3092\u8fbc"
+                "\u3081\u3066\u8a71\u3057\u3066\u3044\u308b\u3002"
+            ),
+        },
+        {
+            "id": "bright_woman",
+            "label": "Bright Female Clerk",
+            "prompt": (
+                "\u82e5\u304f\u5143\u6c17\u306a\u5973\u6027\u306e\u58f0"
+                "\u3002\u30ab\u30d5\u30a7\u306e\u5e97\u54e1\u306e\u3088"
+                "\u3046\u306b\u3001\u660e\u308b\u304f\u30cf\u30ad\u30cf"
+                "\u30ad\u3068\u3057\u305f\u5c11\u3057\u9ad8\u3081\u306e"
+                "\u30c8\u30fc\u30f3\u3067\u8a71\u3057\u3066\u3044\u308b"
+                "\u3002"
+            ),
+        },
+        {
+            "id": "polite_man",
+            "label": "Polite Male",
+            "prompt": (
+                "\u4f4e\u3081\u306e\u58f0\u306e\u7537\u6027\u304c\u3001"
+                "\u4e01\u5be7\u306b\u9053\u3092\u5c0b\u306d\u3066\u3044"
+                "\u308b\u3002\u7a4f\u3084\u304b\u3067\u793c\u5100\u6b63"
+                "\u3057\u304f\u3001\u4f59\u88d5\u306e\u3042\u308b\u53e3"
+                "\u8abf\u3002"
+            ),
+        },
+        {
+            "id": "anxious_woman",
+            "label": "Anxious Young Woman",
+            "prompt": (
+                "\u82e5\u3044\u5973\u6027\u304c\u3001\u614c\u3066\u305f"
+                "\u69d8\u5b50\u3067\u65e9\u53e3\u306b\u8a71\u3057\u3066"
+                "\u3044\u308b\u3002\u7126\u308a\u3068\u4e0d\u5b89\u304c"
+                "\u58f0\u306b\u306b\u3058\u3093\u3067\u3044\u308b\u3002"
+            ),
+        },
+        {
+            "id": "hurt_crying",
+            "label": "Hurt and Crying",
+            "prompt": (
+                "\u6df1\u304f\u50b7\u3064\u304d\u3001\u4eca\u306b\u3082"
+                "\u6ce3\u304d\u51fa\u3057\u305d\u3046\u306a\u69d8\u5b50"
+                "\u3002\u58f0\u304c\u9707\u3048\u3066\u304a\u308a\u3001"
+                "\u60b2\u75db\u306a\u30c8\u30fc\u30f3\u3067\u5f31\u3005"
+                "\u3057\u304f\u8a71\u3059\u3002"
+            ),
+        },
+        {
+            "id": "angry_woman",
+            "label": "Angry Woman",
+            "prompt": (
+                "\u6fc0\u3057\u3044\u6012\u308a\u3092\u611f\u3058\u3066"
+                "\u304a\u308a\u3001\u58f0\u3092\u8352\u3089\u3052\u3066"
+                "\u3044\u308b\u3002\u76f8\u624b\u3092\u8cac\u3081\u7acb"
+                "\u3066\u308b\u3088\u3046\u306a\u5f37\u3044\u53e3\u8abf"
+                "\u3067\u3001\u611f\u60c5\u7684\u306a\u30c8\u30fc\u30f3"
+                "\u3002"
+            ),
+        },
+        {
+            "id": "calm_narrator",
+            "label": "Calm Narrator",
+            "prompt": (
+                "\u7a4f\u3084\u304b\u306a\u8a9e\u308a\u624b\u304c\u3001"
+                "\u805e\u304d\u53d6\u308a\u3084\u3059\u3044\u58f0\u3067"
+                "\u3086\u3063\u304f\u308a\u3068\u7269\u8a9e\u3092\u8aad"
+                "\u307f\u805e\u304b\u305b\u3066\u3044\u308b\u3002"
+            ),
+        },
+        {
+            "id": "cheerful_elder",
+            "label": "Cheerful Elder",
+            "prompt": (
+                "\u660e\u308b\u304f\u5143\u6c17\u306a\u9ad8\u9f62\u306e"
+                "\u7537\u6027\u3002\u89aa\u3057\u307f\u3084\u3059\u304f"
+                "\u3001\u6e29\u304b\u307f\u306e\u3042\u308b\u53e3\u8abf"
+                "\u3067\u697d\u3057\u305d\u3046\u306b\u8a71\u3057\u3066"
+                "\u3044\u308b\u3002"
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "thanks_smile",
+            "label": "Smiling thanks",
+            "text": (
+                "\u672c\u65e5\u306f\u304a\u8d8a\u3057\u3044\u305f\u3060"
+                "\u304d\u3001\u8aa0\u306b\u3042\u308a\u304c\u3068\u3046"
+                "\u3054\u3056\u3044\u307e\u3059\u3002\U0001f60a"
+            ),
+        },
+        {
+            "id": "tired_sigh",
+            "label": "Tired sigh",
+            "text": (
+                "\u3042\u3041\u3001\u75b2\u308c\u305f\u2026\U0001f62e"
+                "\u200d\U0001f4a8 \u5c11\u3057\u4f11\u307e\u305b\u3066"
+                "\u304f\u3060\u3055\u3044\u3002"
+            ),
+        },
+        {
+            "id": "whisper",
+            "label": "Whisper",
+            "text": "\U0001f442 \u305d\u3063\u3068\u3001\u79d8\u5bc6\u306e\u8a71\u3092\u3059\u308b\u306d\u3002",
+        },
+        {
+            "id": "cough",
+            "label": "Cough",
+            "text": (
+                "\U0001f927 \u3054\u3081\u3093\u3001\u5c11\u3057\u98a8"
+                "\u90aa\u6c17\u5473\u307f\u305f\u3044\u3002"
+            ),
+        },
+        {
+            "id": "story_narration",
+            "label": "Storytelling",
+            "text": (
+                "\U0001f4d6 \u3080\u304b\u3057\u3080\u304b\u3057\u3001"
+                "\u3042\u308b\u9759\u304b\u306a\u6e2f\u753a\u306b\u304a"
+                "\u3058\u3044\u3055\u3093\u304c\u4f4f\u3093\u3067\u3044"
+                "\u307e\u3057\u305f\u3002"
+            ),
+        },
+    ),
+    tag_hint=(
+        "Emoji tags include: \U0001f442 whisper, \U0001f62e\u200d\U0001f4a8 sigh, "
+        "\U0001f92d chuckle, \U0001f62d crying, \U0001f631 scream, \U0001f927 cough, "
+        "\U0001f60a cheerful, \U0001f620 angry, \U0001f632 surprised, "
+        "\U0001f4d6 narration, \u23e9 fast, \U0001f422 slow, \u23f8\ufe0f pause"
+    ),
+)
+
+#: Ming 3.0 TTS examples follow the upstream cookbook's free-form and
+#: voice-design examples, plus its inline paralinguistic tags.
+MING3_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    presets=(
+        {
+            "id": "warm_storytelling",
+            "label": "Warm Storytelling",
+            "prompt": "Speak in a warm, intimate storytelling voice, unhurried.",
+        },
+        {
+            "id": "encouraging_coach",
+            "label": "Encouraging Coach",
+            "prompt": (
+                "Sound like an encouraging sports coach, energetic and firm "
+                "without shouting."
+            ),
+        },
+        {
+            "id": "calm_adult_man",
+            "label": "Calm Adult Man",
+            "prompt": "A calm adult man with a clear, warm voice.",
+        },
+        {
+            "id": "bedtime_zh",
+            "label": "Gentle Bedtime Story",
+            "prompt": (
+                "\u7528\u6e29\u67d4\u3001\u8212\u7f13\u7684\u58f0\u97f3"
+                "\u8bb2\u8ff0\u7761\u524d\u6545\u4e8b\uff0c\u50cf\u5728"
+                "\u8f7b\u58f0\u5b89\u6170\u5b69\u5b50\u3002"
+            ),
+        },
+        {
+            "id": "asmr_whisper",
+            "label": "ASMR Whisper",
+            "prompt": (
+                "\u8fd9\u662f\u4e00\u79cdASMR\u8033\u8bed\uff0c\u8f7b"
+                "\u67d4\u7684\u666e\u901a\u8bdd\u5973\u58f0\uff0c\u6c14"
+                "\u97f3\u6210\u5206\u91cd\uff0c\u97f3\u91cf\u6781\u4f4e"
+                "\uff0c\u7d27\u8d34\u9ea6\u514b\u98ce\uff0c\u8bed\u901f"
+                "\u6781\u6162\u3002"
+            ),
+        },
+        {
+            "id": "empress_roleplay",
+            "label": "Dignified Empress",
+            "prompt": (
+                "\u8fd9\u662f\u4e00\u4e2a\u5bab\u6597\u5267\u4e2d\u7684"
+                "\u5a01\u4e25\u7687\u540e\u7684\u58f0\u97f3\uff0c\u4e2d"
+                "\u5e74\u5973\u6027\u58f0\u97f3\u6c89\u7a33\uff0c\u8bed"
+                "\u901f\u96cd\u5bb9\u548c\u7f13\uff0c\u8bed\u6c14\u8868"
+                "\u9762\u6ce2\u6f9c\u4e0d\u60ca\uff0c\u5b9e\u5219\u6697"
+                "\u85cf\u950b\u8292\u548c\u4e45\u5c45\u4e0a\u4f4d\u7684"
+                "\u5a01\u538b\u3002"
+            ),
+        },
+        {
+            "id": "clear_child",
+            "label": "Clear Child Voice",
+            "prompt": (
+                "A clear, sweet child voice with brisk pacing, precise "
+                "articulation and cheerful, expressive delivery."
+            ),
+        },
+        {
+            "id": "night_radio",
+            "label": "Night Radio Host",
+            "prompt": (
+                "A warm, thoughtful radio host with a calm, unhurried voice and "
+                "a gentle smile."
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "warm_greeting",
+            "label": "Warm greeting",
+            "text": "Good evening. [Breathing] The harbor is quiet tonight.",
+        },
+        {
+            "id": "sigh_line",
+            "label": "Sigh line",
+            "text": "[Sigh] I have been waiting all afternoon for your answer.",
+        },
+        {
+            "id": "surprise_line",
+            "label": "Surprised reaction",
+            "text": (
+                "You did not tell me? [Surprise-ah] I thought we agreed on the plan!"
+            ),
+        },
+        {
+            "id": "laugh_line",
+            "label": "Laugh line",
+            "text": (
+                "[Laughter] That is the funniest thing I have heard all week."
+            ),
+        },
+        {
+            "id": "question_line",
+            "label": "Curious question",
+            "text": "[Question-en] Did you leave the window open in the study?",
+        },
+    ),
+    tag_hint=(
+        "Paralinguistic tags: [Breathing], [Cough], [Sigh], [Laughter], [Uhm], "
+        "[Surprise-ah], [Surprise-oh], [Dissatisfaction-hnn], [Confirmation-en], "
+        "[Question-ei], [Question-ah], [Question-en], [Question-oh], "
+        "[Question-huh]"
+    ),
+)
+
+#: MOSS-VoiceGenerator examples follow its model card and bundled docs.
+MOSS_VOICEGEN_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    presets=(
+        {
+            "id": "warm_radio",
+            "label": "Warm Radio Host",
+            "prompt": "A warm male radio voice in his fifties, calm, never shrill.",
+        },
+        {
+            "id": "warm_female_narrator",
+            "label": "Warm Female Narrator",
+            "prompt": (
+                "A warm female narrator in her thirties with a clear, gentle "
+                "voice and measured pacing."
+            ),
+        },
+        {
+            "id": "soft_late_night",
+            "label": "Soft Late Night",
+            "prompt": (
+                "A soft, breathy female voice close to the microphone, slow, "
+                "relaxed and intimate."
+            ),
+        },
+        {
+            "id": "bright_young_woman",
+            "label": "Bright Young Woman",
+            "prompt": (
+                "A bright, energetic young woman with clear diction and lively "
+                "pacing."
+            ),
+        },
+        {
+            "id": "deep_documentary",
+            "label": "Deep Documentary",
+            "prompt": (
+                "A deep, resonant middle-aged male voice with calm, authoritative "
+                "delivery."
+            ),
+        },
+        {
+            "id": "playful_character",
+            "label": "Playful Character",
+            "prompt": (
+                "A playful, mischievous young voice with a light, teasing tone "
+                "and quick pacing."
+            ),
+        },
+        {
+            "id": "elder_storyteller",
+            "label": "Elder Storyteller",
+            "prompt": (
+                "A gentle elderly voice with a warm, weathered timbre and slow "
+                "storytelling pace."
+            ),
+        },
+        {
+            "id": "cheerful_child",
+            "label": "Cheerful Child",
+            "prompt": (
+                "A cheerful child voice, bright and expressive, with quick, "
+                "excited delivery."
+            ),
+        },
+        {
+            "id": "gentle_chinese",
+            "label": "Gentle Chinese Voice",
+            "prompt": (
+                "\u4e00\u4e2a\u6e29\u67d4\u7684\u5e74\u8f7b\u5973\u58f0"
+                "\uff0c\u8bed\u901f\u9002\u4e2d\uff0c\u58f0\u97f3\u6e05"
+                "\u6670\u800c\u6709\u611f\u67d3\u529b\u3002"
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "late_show",
+            "label": "Late show",
+            "text": "Good evening, and welcome back to the late show.",
+        },
+        {
+            "id": "harbor_line",
+            "label": "Harbor line",
+            "text": "Chapter one: a cold wind crossed the harbor before dawn.",
+        },
+        {
+            "id": "chinese_greeting",
+            "label": "Chinese greeting",
+            "text": (
+                "\u4eca\u5929\u5929\u6c14\u5f88\u597d\uff0c\u6211\u4eec"
+                "\u4e00\u8d77\u53bb\u516c\u56ed\u6563\u6b65\u5427\u3002"
+            ),
+        },
+    ),
 )
 
 # -- Unified audio.cpp GGUF manifests ------------------------------------
@@ -1281,8 +2199,22 @@ ALIGNER_ENGINE = _engine_from_registry(
     ),
 )
 
-def _catalog_design_spec() -> VoiceDesignSpec:
-    """Generic free-text designer metadata for catalogued design engines."""
+_CATALOG_DESIGN_SPECS: Dict[str, VoiceDesignSpec] = {
+    "firered_audio": FIRERED_AUDIO_DESIGN_SPEC,
+    "fireredtts3": FIREREDTTS3_DESIGN_SPEC,
+    "irodori_tts": IRODORI_DESIGN_SPEC,
+    "maya1": MAYA1_DESIGN_SPEC,
+    "ming3_tts": MING3_DESIGN_SPEC,
+    "moss_voicegen": MOSS_VOICEGEN_DESIGN_SPEC,
+}
+
+
+def _catalog_design_spec(engine_id: str = "") -> VoiceDesignSpec:
+    """Model-specific designer metadata, with a free-text generic fallback."""
+    key = str(engine_id or "").strip().lower()
+    spec = _CATALOG_DESIGN_SPECS.get(key)
+    if spec is not None:
+        return spec
     return VoiceDesignSpec(
         mode="free_text",
         attribute_groups=QWEN3_DESIGN_SPEC.attribute_groups,
@@ -1336,7 +2268,7 @@ def _catalog_engine_manifests(
                 languages=meta.languages,
                 plugin_id=engine_id,
                 help_text=meta.help_text or meta.description,
-                design_spec=_catalog_design_spec() if has_design else None,
+                design_spec=_catalog_design_spec(engine_id) if has_design else None,
                 runtime=_native_runtime_manifest(engine_id, variants),
                 variants=variants,
                 family=specs[0].family,
@@ -1448,6 +2380,12 @@ __all__ = [
     "VOXCPM2_DESIGN_SPEC",
     "VOXCPM_LANGUAGES",
     "BREEZE_DESIGN_SPEC",
+    "FIRERED_AUDIO_DESIGN_SPEC",
+    "FIREREDTTS3_DESIGN_SPEC",
+    "IRODORI_DESIGN_SPEC",
+    "MAYA1_DESIGN_SPEC",
+    "MING3_DESIGN_SPEC",
+    "MOSS_VOICEGEN_DESIGN_SPEC",
     "RuntimeManifest",
     "VariantManifest",
     "VoiceDesignSpec",

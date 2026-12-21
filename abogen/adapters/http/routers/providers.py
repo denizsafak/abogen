@@ -1041,6 +1041,11 @@ def _build_providers_payload_uncached(
                     "supports_clone_direction": bool(
                         item.get("supports_clone_direction")
                     ),
+                    "compatible": bool(item.get("compatible", True)),
+                    "incompatible_reason": item.get("incompatible_reason") or "",
+                    "runtime_family_blocked": bool(
+                        item.get("runtime_family_blocked")
+                    ),
                 }
                 for item in variants
             ]

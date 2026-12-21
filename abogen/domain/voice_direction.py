@@ -25,6 +25,12 @@ VOICE_DIRECTION_ENGINES = frozenset(
         "index_tts",
         "voxcpm",
         "qwen3_tts",
+        "omnivoice",
+        "irodori_tts",
+        "m5_tts",
+        "ming3_tts",
+        "moss_tts_v15",
+        "moss_ttsd",
     }
 )
 

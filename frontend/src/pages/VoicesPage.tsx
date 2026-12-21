@@ -52,20 +52,12 @@ import {
 } from "../lib/engineLicenses";
 import { errorMessage } from "../lib/errors";
 import { invalidateProviders, invalidateVoices } from "../lib/queryInvalidation";
+import { DEFAULT_SAMPLE_LINE, SAMPLE_LINE_PRESETS } from "../lib/sampleLines";
 import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useSettings } from "../lib/settings";
 import { useToast } from "../lib/toast";
 
 type VoicesTab = "catalog" | "cast" | "clones";
-
-const DEFAULT_PREVIEW_TEXT =
-  "Hello! This is a preview of my audiobook narrator voice.";
-
-const PREVIEW_SAMPLES = [
-  "The library was quiet, save for the turning of pages.",
-  "Chapter one: a cold wind crossed the harbor before dawn.",
-  "She spoke softly, as if the room might be listening.",
-];
 
 /**
  * Voices workspace powered by the unified flat VoiceCatalog component,
@@ -80,7 +72,7 @@ export function VoicesPage() {
 
   const [tab, setTab] = useState<VoicesTab>("catalog");
   useScrollMemoryKey(`voices:${tab}`);
-  const [sampleText, setSampleText] = useState(DEFAULT_PREVIEW_TEXT);
+  const [sampleText, setSampleText] = useState(DEFAULT_SAMPLE_LINE);
 
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<ProviderDescriptor | null>(null);
@@ -282,8 +274,14 @@ export function VoicesPage() {
   const readyCloningProviders = providers.filter((provider) =>
     providerSupportsCapability(provider, "voice_cloning"),
   );
-  const declaredCloningProviders = providers.filter((provider) =>
-    providerDeclaresCapability(provider, "voice_cloning"),
+  const declaredCloningProviders = providers.filter(
+    (provider) =>
+      !(
+        (provider.variants?.length ?? 0) > 0 &&
+        provider.variants?.every(
+          (variant) => variant.runtime_family_blocked === true,
+        )
+      ) && providerDeclaresCapability(provider, "voice_cloning"),
   );
   const cloningProviders = [
     ...readyCloningProviders,
@@ -452,18 +450,19 @@ export function VoicesPage() {
           <PresetButtons
             ariaLabel="Preview sentence presets"
             maxLabelLength={34}
-            presets={PREVIEW_SAMPLES.map((sentence) => ({
-              id: sentence,
-              label: sentence,
-              active: sampleText === sentence,
-              onClick: () => setSampleText(sentence),
+            presets={SAMPLE_LINE_PRESETS.map((preset) => ({
+              id: preset.id,
+              label: preset.label,
+              title: preset.text,
+              active: sampleText === preset.text,
+              onClick: () => setSampleText(preset.text),
             }))}
             trailingAction={
               <Button
                 size="sm"
                 variant="ghost"
                 className="h-7 text-[11px]"
-                onClick={() => setSampleText(DEFAULT_PREVIEW_TEXT)}
+                onClick={() => setSampleText(DEFAULT_SAMPLE_LINE)}
               >
                 Reset
               </Button>

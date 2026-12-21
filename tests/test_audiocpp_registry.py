@@ -54,8 +54,8 @@ def test_every_audio_cpp_tts_family_is_registered() -> None:
     }
     assert expected_families
     assert expected_families <= covered_families, sorted(expected_families - covered_families)
-    assert len(expected_families) == 68
-    assert len(ENGINE_MANIFESTS) == 67
+    assert len(expected_families) == 67
+    assert len(ENGINE_MANIFESTS) == 66
 
 
 def test_registry_projects_audio_cpp_voices_and_parameters() -> None:
@@ -248,7 +248,7 @@ def test_engine_service_catalog_exposes_dynamic_license_metadata() -> None:
 
     catalog = EngineService().catalog(refresh=True)
     engines = {engine["id"]: engine for engine in catalog["engines"]}
-    assert len(engines) == 67
+    assert len(engines) == 66
     piper = engines["piper_tts"]["license_info"]
     assert piper["requires_acceptance"] is False
     assert piper["acceptance_key"] == ""
@@ -265,10 +265,55 @@ def test_engine_service_catalog_exposes_dynamic_license_metadata() -> None:
     assert nc_variant["acceptance_key"]
 
 
+def test_engine_catalog_marks_family_unsupported_by_installed_runtime(
+    monkeypatch,
+) -> None:
+    from abogen.application.engines.audiocpp_manager import AudioCppEngineManager
+    from abogen.application.engines.service import EngineService
+
+    monkeypatch.setattr(
+        AudioCppEngineManager,
+        "supported_families",
+        lambda self, refresh=False: {"kokoro_tts"},
+    )
+    service = EngineService()
+    catalog = service.catalog(refresh=True)
+    engines = {engine["id"]: engine for engine in catalog["engines"]}
+    qwen = engines["qwen3_tts"]
+    assert qwen["compatibility"]["compatible"] is False
+    assert "model family" in " ".join(qwen["compatibility"]["reasons"])
+    variant = next(
+        item
+        for item in qwen["variants"]
+        if item["id"] == "qwen3_tts_0_6b_customvoice_q8_0"
+    )
+    assert variant["compatible"] is False
+    assert variant["ready"] is False
+    assert variant["runtime_family_blocked"] is True
+    assert "runtime" in variant["incompatible_reason"].lower()
+
+
+def test_registry_hides_engines_unsupported_by_installed_runtime(
+    monkeypatch,
+) -> None:
+    from abogen.application.engines.audiocpp_manager import AudioCppEngineManager
+
+    monkeypatch.setattr(
+        AudioCppEngineManager,
+        "supported_families",
+        lambda self, refresh=False: {"kokoro_tts"},
+    )
+    registry = AudioCppEngineRegistry(spec_provider=AudioCppSpecProvider())
+    manifest_ids = {manifest.id for manifest in registry.manifests()}
+    assert "kokoro" in manifest_ids
+    assert "qwen3_tts" not in manifest_ids
+    assert registry.manifest("qwen3_tts") is None
+
+
 def test_bundled_specs_are_limited_to_tts_design_and_aligner() -> None:
     provider = AudioCppSpecProvider()
     specs = provider.all_specs()
-    assert len(specs) == 69
+    assert len(specs) == 68
     for removed in (
         "voice_isolator.json",
         "vibevoice_asr.json",
@@ -336,7 +381,7 @@ def test_every_published_audio_cpp_tts_package_is_registered() -> None:
                 or (primary and primary in registered_files)
             ), (family_id, package_id)
             checked += 1
-    assert checked == 236
+    assert checked == 235
     assert gguf_registry.get_model("auk_qwen_q8_0") is None
     assert gguf_registry.get_model("vocos_mel_24khz") is None
 
@@ -385,7 +430,6 @@ def test_missing_audio_cpp_models_are_discovered_from_specs() -> None:
     from abogen.domain.engine_manifest import get_engine
 
     for engine_id, variant_id, family in (
-        ("chotu_tts", "chotu_tts_v0_3_f32", "chotu_tts"),
         (
             "longcat_audiodit2",
             "longcat_audiodit2_nar_3_5b_dmdr_f16",
@@ -402,9 +446,8 @@ def test_missing_audio_cpp_models_are_discovered_from_specs() -> None:
         assert spec is not None and spec.family == family
         assert spec.size_bytes > 0
 
-    chotu = gguf_registry.get_model("chotu_tts_v0_3_f32")
-    assert chotu is not None and chotu.requires_espeak is True
-    assert chotu.voice_ids and len(chotu.voice_ids) == 8
+    assert get_engine("chotu_tts") is None
+    assert gguf_registry.get_model("chotu_tts_v0_3_f32") is None
     longcat = gguf_registry.get_model("longcat_audiodit2_nar_3_5b_dmdr_f16")
     assert longcat is not None
     assert longcat.requires_ref_transcript is True

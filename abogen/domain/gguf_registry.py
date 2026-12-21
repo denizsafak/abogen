@@ -516,13 +516,39 @@ def _capabilities(
     return tuple(values)
 
 
-_CLONE_DIRECTION_ENGINES = frozenset({"breeze_tts_2", "cosyvoice", "index_tts", "voxcpm"})
+_CLONE_DIRECTION_ENGINES = frozenset(
+    {
+        "breeze_tts_2",
+        "cosyvoice",
+        "index_tts",
+        "voxcpm",
+        "omnivoice",
+        "irodori_tts",
+        "m5_tts",
+        "ming3_tts",
+        "moss_tts_v15",
+        "moss_ttsd",
+    }
+)
+
+
+_EMOTION_TAG_ENGINES = frozenset(
+    {
+        "chatterbox",
+        "ming3_tts",
+        "neutts",
+        "breeze_tts_2",
+        "omnivoice",
+    }
+)
 
 
 def _spec(**kwargs: Any) -> GgufModelSpec:
     """Build one spec, filling booleans from capabilities when omitted."""
     if kwargs.get("supports_clone_direction") and str(kwargs.get("engine_id") or "") not in _CLONE_DIRECTION_ENGINES:
         kwargs["supports_clone_direction"] = False
+    if str(kwargs.get("engine_id") or "") in _EMOTION_TAG_ENGINES:
+        kwargs.setdefault("supports_emotion_tags", True)
     caps = tuple(kwargs.get("capabilities") or ())
     kwargs.setdefault("supports_cloning", "voice_cloning" in caps)
     kwargs.setdefault("supports_voice_design", "voice_design" in caps)

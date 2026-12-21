@@ -110,7 +110,10 @@ test("ModelVoiceDesignerModal queues generations, saves the chosen preview, and 
 
   assert.ok(source.includes("DesignQueueItem"), "generated previews live in a typed queue");
   assert.ok(source.includes("Play preview"), "a ready preview can be played");
-  assert.ok(source.includes("{take.seed}"), "a ready preview shows its seed");
+  assert.ok(
+    source.includes("take ? take.seed : item.requestedSeed"),
+    "a ready preview shows its seed",
+  );
   assert.ok(source.includes("handleSave"), "the voice is saved through one handler");
   assert.ok(source.includes("handleSave(true)"), "Save also selects and uses the saved voice");
   assert.equal(source.includes('"Save & use"'), false, "Save & use is removed in favor of Save");
