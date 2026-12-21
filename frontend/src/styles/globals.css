@@ -292,6 +292,23 @@ html.dark {
 }
 
 /*
+ * Selected voice preview outline: a flat border ring expands just past the
+ * green button and fades out once when the voice is selected. The forwards
+ * fill keeps it hidden after the single run. Reduced motion keeps the ring
+ * as a static outline so the selection stays visible.
+ */
+@keyframes voice-selected-outline {
+  from {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.3);
+  }
+}
+
+/*
  * Drop-box shimmer: a soft band of light travels diagonally from the
  * top-left corner to the bottom-right over most of a slow cycle, then
  * rests. The y translation is larger than the x translation because
@@ -531,6 +548,10 @@ input[type="range"]:disabled {
 
 .live-pulse-dot {
   animation: pulse-dot 1.3s ease-in-out infinite;
+}
+
+.voice-selected-outline {
+  animation: voice-selected-outline 1s var(--ease-out) both;
 }
 
 .abogen-shimmer-layer {
@@ -853,6 +874,7 @@ html.dark .abogen-shimmer-sweep {
   .animate-fade-up,
   .animate-fade-in,
   .live-pulse-dot,
+  .voice-selected-outline,
   .animate-toast-in,
   .animate-toast-out,
   .connection-ring,

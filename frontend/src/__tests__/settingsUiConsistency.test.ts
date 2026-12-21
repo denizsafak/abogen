@@ -409,13 +409,17 @@ test("settings store and language surfaces share one provider-language resolver"
 });
 
 
-test("selected voice preview buttons use an orange background checkmark and smoothly reveal Play on hover", () => {
+test("selected voice preview buttons use a green background checkmark with a one-shot outline and smoothly reveal Play on hover", () => {
   const catalog = readSrc("components/voices/VoiceCatalog.tsx");
   assert.ok(catalog.includes("group/play"), "the preview button is a named hover group");
   assert.ok(
     catalog.includes("isSelected") &&
-      catalog.includes("bg-[var(--c-accent)] text-white hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"),
-    "the selected voice preview button is orange idle and returns to the default theme on hover",
+      catalog.includes("bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"),
+    "the selected voice preview button uses the shared local green idle and returns to the default theme on hover",
+  );
+  assert.ok(
+    !catalog.includes("bg-[var(--c-accent)] text-white hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"),
+    "the selected voice checkmark no longer uses the accent orange fill",
   );
   assert.ok(
     catalog.includes("group-hover/play:-rotate-45 group-hover/play:scale-50 group-hover/play:opacity-0"),
@@ -432,6 +436,35 @@ test("selected voice preview buttons use an orange background checkmark and smoo
   assert.ok(
     catalog.includes("transition-[background-color,color,opacity] duration-[var(--duration-normal)]"),
     "button color and loading opacity changes transition smoothly",
+  );
+  assert.ok(
+    catalog.includes("voice-selected-outline pointer-events-none absolute -inset-0.5 rounded-full border border-[var(--c-local)]"),
+    "the green selected voice button renders a flat local-green outline ring",
+  );
+  assert.ok(
+    catalog.includes("handlePickVoice") &&
+      catalog.includes("selectedOutline.key === voiceKey") &&
+      catalog.includes("selectedOutline.nonce"),
+    "the outline pulse is triggered once by picking a voice row",
+  );
+  assert.ok(
+    catalog.includes('onClick={() => handlePickVoice(v, voiceKey)}'),
+    "selecting a voice row bumps the one-shot outline pulse",
+  );
+  const css = readSrc("styles/globals.css");
+  assert.ok(css.includes("@keyframes voice-selected-outline"), "the selected voice outline keyframes live in the shared stylesheet");
+  assert.ok(
+    css.includes("animation: voice-selected-outline 1s var(--ease-out) both;"),
+    "the selected voice outline plays once with the shared easing",
+  );
+  assert.ok(
+    !css.includes("voice-selected-outline 2.4s var(--ease-out) infinite"),
+    "the selected voice outline no longer loops forever",
+  );
+  const reducedMotion = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+  assert.ok(
+    reducedMotion.includes(".voice-selected-outline"),
+    "the selected voice outline stops animating under reduced motion",
   );
   const panel = readSrc("components/studio/BookSettingsPanel.tsx");
   assert.ok(panel.includes("hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"));

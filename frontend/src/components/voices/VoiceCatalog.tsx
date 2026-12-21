@@ -232,6 +232,35 @@ export function VoiceCatalog({
     onSelectVoice?.(voice);
   };
 
+  // One-shot outline pulse: bumped when the user picks a voice row so the
+  // selected green button plays its ring animation once on selection, not on
+  // initial mount, preview playback or later re-renders. The failsafe timer
+  // clears the pulse after the animation window (or if the row unmounts).
+  const [selectedOutline, setSelectedOutline] = useState<{
+    key: string;
+    nonce: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!selectedOutline) return;
+    const pending = selectedOutline;
+    const timer = window.setTimeout(() => {
+      setSelectedOutline((current) => (current === pending ? null : current));
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [selectedOutline]);
+
+  const handlePickVoice = (voice: EnrichedVoiceItem, voiceKey: string) => {
+    setSelectedOutline((current) => ({
+      key: voiceKey,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
+    if (mode === "page") {
+      handleSetNarrator(voice);
+    } else {
+      onSelectVoice?.(voice);
+    }
+  };
+
   // Selected voice is shown by an inset accent outline on its row (see
   // the row classes below); the outline color transitions handle the
   // handover between rows, so no pill exit machinery is needed.
@@ -1140,13 +1169,7 @@ export function VoiceCatalog({
                           key={voiceKey}
                           active={isSelected}
                           data-voice-selected={isSelected ? "true" : undefined}
-                          onClick={() => {
-                            if (mode === "page") {
-                              handleSetNarrator(v);
-                            } else {
-                              onSelectVoice?.(v);
-                            }
-                          }}
+                          onClick={() => handlePickVoice(v, voiceKey)}
                           className="group"
                         >
                           {/* Preview Button */}
@@ -1165,16 +1188,28 @@ export function VoiceCatalog({
                             aria-busy={isLoading || undefined}
                             title={isPlaying ? "Stop preview" : "Preview voice"}
                             className={cn(
-                              "group/play flex h-7 w-7 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full cursor-pointer ds-focus transition-[background-color,color,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
+                              "group/play relative flex h-7 w-7 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full cursor-pointer ds-focus transition-[background-color,color,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
                               isLoading
                                 ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
                                 : isPlaying
                                   ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
                                   : isSelected
-                                    ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"
+                                    ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"
                                     : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]"
                             )}
                           >
+                            {isSelected &&
+                              selectedOutline &&
+                              selectedOutline.key === voiceKey && (
+                                <span
+                                  key={selectedOutline.nonce}
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "voice-selected-outline pointer-events-none absolute -inset-0.5 rounded-full border border-[var(--c-local)]",
+                                    (isPlaying || isLoading) && "opacity-0",
+                                  )}
+                                />
+                              )}
                             <span
                               className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center"
                               aria-hidden="true"
