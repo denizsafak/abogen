@@ -7,6 +7,7 @@ import os
 import re
 import threading
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from abogen.domain.settings_core import (
@@ -95,87 +96,27 @@ def _default_save(cfg: Dict[str, Any]) -> None:
     save_config(cfg)
 
 
-#: Settings renamed when "Default ..." naming was removed: old key -> new key.
-#: Saved values are copied to the new key the first time they are read and
-#: the old key is dropped on the next save, so nothing is lost or stored twice.
-_RENAMED_KEYS: Dict[str, str] = {
-    "default_tts_provider": "tts_provider",
-    "default_tts_model": "tts_model",
-    "default_voice": "voice",
-    "default_language": "language",
-    "default_output_folder": "output_folder",
-    "default_speaker": "speaker_preset",
-}
-
-#: Keys removed from the registry whose values were folded into others.
-_RETIRED_KEYS: tuple[str, ...] = ("supertonic_speed",)
-
-#: Legacy PyQt/backup keys accepted in patches and translated to canonical keys.
-_PATCH_KEY_ALIASES: Dict[str, str] = {
-    **_RENAMED_KEYS,
+# PyQt stores a few shared values under its own config keys.
+_HOST_KEY_MAP: Dict[str, str] = {
+    "save_option": "save_mode",
     "selected_output_folder": "output_folder",
+    "silence_duration": "silence_between_chapters",
     "selected_voice": "voice",
     "selected_format": "output_format",
-    "save_option": "save_mode",
-    "silence_duration": "silence_between_chapters",
 }
 
 
-def _canonicalize_patch(patch: Mapping[str, Any]) -> Dict[str, Any]:
-    """Translate legacy setting keys in a patch to their canonical names."""
-    out: Dict[str, Any] = {}
-    for key, value in patch.items():
-        canonical = _PATCH_KEY_ALIASES.get(str(key), str(key))
-        if canonical == "speed" and str(key) == "supertonic_speed":
-            continue  # retired: the one global speed stays as saved
-        out[canonical] = value
-    return out
-
-
-def _apply_legacy_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Backfill canonical keys from renamed/legacy keys when absent."""
+def _apply_host_config_aliases(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Backfill canonical keys from the active PyQt config keys when absent."""
     merged = dict(raw)
-    for old_key, new_key in _RENAMED_KEYS.items():
-        if new_key not in merged and old_key in merged:
-            merged[new_key] = merged[old_key]
-    if "save_mode" not in merged and "save_option" in merged:
-        merged["save_mode"] = merged["save_option"]
-    if "output_folder" not in merged and "selected_output_folder" in merged:
-        merged["output_folder"] = merged["selected_output_folder"]
-    if "silence_between_chapters" not in merged and "silence_duration" in merged:
-        merged["silence_between_chapters"] = merged["silence_duration"]
-    if "voice" not in merged and "selected_voice" in merged:
-        merged["voice"] = merged["selected_voice"]
-    if "output_format" not in merged and "selected_format" in merged:
-        merged["output_format"] = merged["selected_format"]
-    if merged.get("subtitle_format") == "ass_centered":
-        merged["subtitle_format"] = "ass_centered_wide"
-    # One-time migration: older Kokoro-scoped GPU toggles become the one
-    # global ``use_gpu`` setting when the global key was never saved.
-    if "use_gpu" not in merged:
-        for legacy_key in ("kokoro_use_gpu", "use_gpu_acceleration", "gpu_acceleration"):
-            if legacy_key in merged:
-                merged["use_gpu"] = merged[legacy_key]
-                break
-    # Speed is one global setting. A saved Supertonic-only speed becomes the
-    # global speed when none was saved and Supertonic is the active engine.
-    if (
-        "speed" not in merged
-        and "supertonic_speed" in merged
-        and str(merged.get("tts_provider") or "") == "supertonic"
-    ):
-        merged["speed"] = merged["supertonic_speed"]
+    for host_key, canonical in _HOST_KEY_MAP.items():
+        if canonical not in merged and host_key in merged:
+            merged[canonical] = merged[host_key]
     return merged
 
 
-def _drop_retired_keys(cfg: Dict[str, Any]) -> None:
-    """Remove renamed/retired keys once their values live under the new key."""
-    for key in (*_RENAMED_KEYS.keys(), *_RETIRED_KEYS):
-        cfg.pop(key, None)
-
-
-def _sync_legacy_aliases(raw_cfg: Dict[str, Any]) -> None:
-    """Keep legacy PyQt config keys synchronized alongside canonical keys."""
+def _sync_host_config_aliases(raw_cfg: Dict[str, Any]) -> None:
+    """Mirror shared values to the active PyQt config keys."""
     if "save_mode" in raw_cfg:
         mode = str(raw_cfg["save_mode"])
         raw_cfg["save_option"] = SAVE_MODE_LABELS.get(mode, mode)
@@ -261,7 +202,8 @@ class SettingsService:
         stamp = self._source_stamp()
         if self._cache_valid and self._cache_stamp == stamp:
             return
-        raw = _apply_legacy_aliases(self._load_fn() or {})
+        loaded = self._load_fn() or {}
+        raw = _apply_host_config_aliases(dict(loaded))
         result = self._normalize_all(raw)
         self._raw_cache = copy.deepcopy(raw)
         self._all_cache = result
@@ -314,7 +256,6 @@ class SettingsService:
         return data
 
     def update(self, patch: Mapping[str, Any]) -> Dict[str, Any]:
-        patch = _canonicalize_patch(patch)
         errors: Dict[str, str] = {}
         clear_llm = bool(patch.get("clear_llm_api_key", False))
         for key, value in patch.items():
@@ -452,8 +393,7 @@ class SettingsService:
     def _sync_and_save(
         self, raw_cfg: Dict[str, Any], *, clear_model_store: bool = False
     ) -> None:
-        _drop_retired_keys(raw_cfg)
-        _sync_legacy_aliases(raw_cfg)
+        _sync_host_config_aliases(raw_cfg)
         self._save_fn(raw_cfg)
         self._clear_cache_locked()
         self._clear_dependent_caches()

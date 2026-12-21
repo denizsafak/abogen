@@ -149,7 +149,7 @@ def _patched_conversion_deps():
     ), patch(
         "abogen.application.conversion_service._create_voice_resolver",
         return_value=_FakeResolver(),
-    ), patch("abogen.application.cleanup.flush_cuda"):
+    ):
         yield
 
 

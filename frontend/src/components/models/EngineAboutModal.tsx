@@ -3,6 +3,7 @@ import type { EngineCatalogEntry, EngineVariantEntry } from "../../api/types";
 import { formatBytes } from "../../lib/format";
 import { Button, Modal, ModalFooter } from "../ui";
 import { orderedCapabilityPairs } from "./CapabilityList";
+import { LanguageBadgeList } from "./LanguageBadgeList";
 
 /**
  * One shared About pop-up for an engine or one of its variants.
@@ -18,13 +19,11 @@ export interface EngineAboutModalProps {
   engine: EngineCatalogEntry | null;
   /** Show one variant's details instead of the whole engine. */
   variant?: EngineVariantEntry | null;
+  /** Full provider-level language list (e.g. 646 for OmniVoice, 100 for Higgs Audio). */
+  allLanguages?: { code: string; label: string }[] | null;
   onClose: () => void;
   /** Optional primary action that opens guided setup. */
   onSetup?: (engine: EngineCatalogEntry) => void;
-}
-
-function joined(values?: string[] | null): string {
-  return (values ?? []).filter(Boolean).join(", ") || "Not specified";
 }
 
 function capabilityText(
@@ -92,18 +91,25 @@ export function EngineAboutModal({
   open,
   engine: engineProp,
   variant: variantProp = null,
+  allLanguages: allLanguagesProp,
   onClose,
   onSetup,
 }: EngineAboutModalProps) {
   const snapshotRef = useRef<{
     engine: EngineCatalogEntry | null;
     variant: EngineVariantEntry | null;
-  }>({ engine: engineProp, variant: variantProp });
+    allLanguages?: { code: string; label: string }[] | null;
+  }>({ engine: engineProp, variant: variantProp, allLanguages: allLanguagesProp });
   if (engineProp) {
-    snapshotRef.current = { engine: engineProp, variant: variantProp };
+    snapshotRef.current = {
+      engine: engineProp,
+      variant: variantProp,
+      allLanguages: allLanguagesProp,
+    };
   }
   const engine = engineProp ?? snapshotRef.current.engine;
   const variant = engineProp ? variantProp : snapshotRef.current.variant;
+  const allLanguages = engineProp ? allLanguagesProp : snapshotRef.current.allLanguages;
   if (!engine) return null;
 
   const current = variant ?? null;
@@ -123,7 +129,8 @@ export function EngineAboutModal({
 
   const fallbackRepo =
     current?.repo_id ||
-    engine.variants.find((item) => item.is_default)?.repo_id ||
+    (engine.variants.find((item) => item.is_recommended) ??
+      engine.variants.find((item) => item.is_default))?.repo_id ||
     engine.variants[0]?.repo_id ||
     "";
   const modelCardUrl =
@@ -141,7 +148,8 @@ export function EngineAboutModal({
 
   const qualityNotes =
     current?.quality_notes ||
-    engine.variants.find((item) => item.is_default)?.quality_notes ||
+    (engine.variants.find((item) => item.is_recommended) ??
+      engine.variants.find((item) => item.is_default))?.quality_notes ||
     "";
   const watermarkNotes = Array.from(
     new Set(
@@ -210,7 +218,15 @@ export function EngineAboutModal({
           <AboutRow label="License">
             {licenseName} ({commercialLabel(engine, current)})
           </AboutRow>
-          <AboutRow label="Languages">{joined(languages)}</AboutRow>
+          <AboutRow label="Languages">
+            <LanguageBadgeList
+              languages={languages}
+              languageItems={current?.language_items ?? engine.language_items}
+              allLanguages={allLanguages}
+              totalCount={engine.language_count}
+              mode="full"
+            />
+          </AboutRow>
           <AboutRow label="Size">{size || "Not specified"}</AboutRow>
           <AboutRow label="Capabilities">{capabilities}</AboutRow>
           <AboutRow label="Hardware">{hardwareText(engine, current)}</AboutRow>

@@ -19,29 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from abogen.application.engines import native_runtime
-from abogen.application.engines import runtime_manager as runtime_manager_module
 from abogen.application.engines.model_store import ModelStore
-from abogen.application.engines.runtime_manager import (
-    RUNTIME_STATE_INSTALLED,
-    RUNTIME_STATE_NOT_INSTALLED,
-    HardwareReport,
-    RuntimeManager,
-)
-from abogen.application.engines.service import EngineService
-
-
-def _hardware(**overrides) -> HardwareReport:
-    values = {
-        "system": "linux",
-        "machine": "x86_64",
-        "python_version": "3.12.8",
-        "cpu_count": 8,
-        "ram_gb": 32.0,
-        "disk_free_bytes": 10**12,
-        "uv_available": False,
-    }
-    values.update(overrides)
-    return HardwareReport(**values)
 
 
 def _fake_devices() -> list[dict]:
@@ -51,22 +29,322 @@ def _fake_devices() -> list[dict]:
     ]
 
 
-def test_release_assets_are_pinned_for_every_platform() -> None:
-    assert native_runtime.AUDIOCPP_VERSION == "v0.9.7"
+def _release_payload() -> dict:
+    tag = "v0.9.8-mr3-acemusic"
+    names = [
+        "bin-macos-arm64-metal.tar.gz",
+        "bin-macos-x64-cpu.tar.gz",
+        "bin-ubuntu-x64-cpu-portable.tar.gz",
+        "bin-ubuntu-x64-cpu.tar.gz",
+        "bin-ubuntu-x64-cuda12.8-colab.tar.gz",
+        "bin-ubuntu-x64-rocm10.0.0-rocblas-test.tar.gz",
+        "bin-ubuntu-x64-rocm10.0.0-test.tar.gz",
+        "bin-ubuntu-x64-vulkan-portable.tar.gz",
+        "bin-ubuntu-x64-vulkan.tar.gz",
+        "bin-windows-x64-cpu-portable.zip",
+        "bin-windows-x64-cpu.zip",
+        "bin-windows-x64-cuda12.4.zip",
+        "bin-windows-x64-cuda13.3.zip",
+        "bin-windows-x64-vulkan-portable.zip",
+        "bin-windows-x64-vulkan.zip",
+        "cudart-ubuntu-x64-cuda12.8.tar.gz",
+        "cudart-ubuntu-x64-cuda13.3.tar.gz",
+        "cudart-windows-x64-cuda12.4.zip",
+        "cudart-windows-x64-cuda13.3.zip",
+        "lib-ubuntu-x64-cuda12.8.tar.gz",
+        "server-config-examples.zip",
+    ]
+    assets = []
+    for index, suffix in enumerate(names):
+        name = f"audio-{tag}-{suffix}"
+        if suffix == "server-config-examples.zip":
+            name = f"audio-{tag}-{suffix}"
+        assets.append(
+            {
+                "name": name,
+                "size": 1000 + index,
+                "digest": "sha256:" + hashlib.sha256(name.encode()).hexdigest(),
+                "browser_download_url": (
+                    f"https://github.com/0xShug0/audio.cpp/releases/download/{tag}/{name}"
+                ),
+            }
+        )
+    return {"tag_name": tag, "assets": assets}
+
+
+def test_release_catalog_parses_classifies_and_roundtrips() -> None:
+    assert native_runtime.AUDIOCPP_VERSION == "v0.9.8"
+    assert native_runtime.AUDIOCPP_RELEASE_TAG == "v0.9.8-mr3-acemusic"
     assert native_runtime.AUDIOCPP_GH_REPO == "0xShug0/audio.cpp"
-    assert set(native_runtime.AUDIOCPP_ASSETS) == {
-        "linux-x64",
-        "windows-x64",
-        "darwin-arm64",
-        "darwin-x64",
+    catalog = native_runtime.parse_release_payload(_release_payload())
+    assert catalog.tag == "v0.9.8-mr3-acemusic"
+    assert catalog.source == "api"
+    kinds = {asset.kind for asset in catalog.assets}
+    assert kinds == {"binary", "cudart", "library", "examples"}
+    assert set(native_runtime.available_backends("linux-x64", catalog=catalog)) == {
+        "cuda",
+        "vulkan",
+        "rocm",
+        "cpu",
     }
-    for slug, asset in native_runtime.AUDIOCPP_ASSETS.items():
-        assert len(asset["sha256"]) == 64
-        assert int(asset["size"]) > 0
-        assert asset["filename"].startswith("audio-v0.9.7-bin-")
-        url = native_runtime.audiocpp_asset_url(slug)
-        assert url.startswith("https://github.com/0xShug0/audio.cpp/releases/download/v0.9.7/")
-        assert url.endswith(asset["filename"])
+    assert set(native_runtime.available_backends("windows-x64", catalog=catalog)) == {
+        "cuda",
+        "vulkan",
+        "cpu",
+    }
+    assert native_runtime.available_backends("darwin-arm64", catalog=catalog) == ("metal",)
+    assert native_runtime.available_backends("darwin-x64", catalog=catalog) == ("cpu",)
+
+    cuda = catalog.binaries_for_backend("linux-x64", "cuda")[0]
+    assert cuda.cuda_version == "12.8"
+    assert cuda.variant == "cuda12.8-colab"
+    assert cuda.sha256 and len(cuda.sha256) == 64
+    assert cuda.release_tag == "v0.9.8-mr3-acemusic"
+    assert catalog.cudart_for("linux-x64", "12.8") is not None
+    assert catalog.cudart_for("linux-x64", "13.3") is not None
+    assert catalog.cudart_for("windows-x64", "12.4") is not None
+    assert catalog.cudart_for("windows-x64", "13.3") is not None
+
+    vulkan_assets = catalog.binaries_for_backend("linux-x64", "vulkan")
+    assert {asset.portable for asset in vulkan_assets} == {True, False}
+    rocm_assets = catalog.binaries_for_backend("linux-x64", "rocm")
+    assert rocm_assets and all(asset.is_test for asset in rocm_assets)
+    assert catalog.binaries_for_backend("linux-x64", "cuda")[0].portable is False
+    assert all(asset.kind != "examples" for asset in catalog.binaries())
+
+    # Cached payloads re-classify identically and preserve size/digest/url.
+    roundtrip = native_runtime.parse_release_payload(
+        catalog.to_payload(), source="cache"
+    )
+    by_name = {asset.filename: asset for asset in roundtrip.assets}
+    original = {asset.filename: asset for asset in catalog.assets}
+    assert set(by_name) == set(original)
+    for name, asset in by_name.items():
+        assert asset.kind == original[name].kind
+        assert asset.size == original[name].size
+        assert asset.sha256 == original[name].sha256
+        assert asset.url == original[name].url
+        assert asset.platform_slug == original[name].platform_slug
+        assert asset.backend == original[name].backend
+        assert asset.cuda_version == original[name].cuda_version
+        assert asset.portable == original[name].portable
+
+    bundled = native_runtime.bundled_release_catalog()
+    assert bundled.source == "bootstrap"
+    asset = native_runtime.choose_asset_for_backend(
+        "vulkan", platform_slug="linux-x64", catalog=bundled, avx512_supported=False
+    )
+    assert asset is not None and asset.portable is True
+    assert asset.filename.endswith("bin-ubuntu-x64-vulkan-portable.tar.gz")
+    standard = native_runtime.choose_asset_for_backend(
+        "vulkan", platform_slug="linux-x64", catalog=bundled, avx512_supported=True
+    )
+    assert standard is not None and standard.portable is False
+    assert "https://github.com/0xShug0/audio.cpp/releases/download/" in (
+        native_runtime.audiocpp_asset_url("linux-x64", backend="cpu", catalog=bundled)
+    )
+
+
+def test_fetch_release_catalog_uses_cache_and_refreshes(tmp_path: Path) -> None:
+    cache = tmp_path / "release-catalog.json"
+    calls: list[str] = []
+
+    def ok_fetcher(url: str, timeout: float) -> dict:
+        calls.append(url)
+        return _release_payload()
+
+    fresh = native_runtime.fetch_release_catalog(
+        refresh=True, fetcher=ok_fetcher, cache_path=cache
+    )
+    assert fresh.source == "api"
+    assert cache.is_file()
+    assert calls
+    loaded = json.loads(cache.read_text(encoding="utf-8"))
+    assert loaded["tag_name"] == "v0.9.8-mr3-acemusic"
+
+    native_runtime.reset_release_cache()
+
+    def failing_fetcher(url: str, timeout: float) -> dict:
+        raise OSError("offline")
+
+    cached = native_runtime.fetch_release_catalog(
+        refresh=True, fetcher=failing_fetcher, cache_path=cache
+    )
+    assert cached.source == "cache"
+    assert cached.tag == "v0.9.8-mr3-acemusic"
+    assert any(asset.kind == "cudart" for asset in cached.assets)
+
+    # A fresh unrefreshed call uses the disk cache without hitting the network.
+    native_runtime.reset_release_cache()
+
+    def unexpected_fetcher(url: str, timeout: float) -> dict:
+        raise AssertionError("network should not be used when cache exists")
+
+    warm = native_runtime.fetch_release_catalog(
+        refresh=False, fetcher=unexpected_fetcher, cache_path=cache
+    )
+    assert warm.source == "cache"
+    native_runtime.reset_release_cache()
+
+
+def test_rank_build_candidates_linux_and_windows_matrix() -> None:
+    catalog = native_runtime.bundled_release_catalog()
+    linux = native_runtime.rank_build_candidates(
+        system="linux",
+        machine="x86_64",
+        catalog=catalog,
+        requested_backend="auto",
+        cuda_available=True,
+        cuda_driver_version="620.85.02",
+        cuda_compute_capability="7.5",
+        vulkan_available=True,
+        avx512_supported=False,
+    )
+    assert [candidate.backend for candidate in linux[:5]] == [
+        "cuda",
+        "vulkan",
+        "vulkan",
+        "cpu",
+        "cpu",
+    ]
+    assert linux[0].cuda_version == "12.8"
+    assert linux[0].cudart_filename.endswith("cudart-ubuntu-x64-cuda12.8.tar.gz")
+    assert linux[1].portable is True and linux[2].portable is False
+    assert linux[3].portable is True and linux[4].portable is False
+    assert all(candidate.backend != "rocm" for candidate in linux)
+
+    avx512 = native_runtime.rank_build_candidates(
+        system="linux",
+        machine="x86_64",
+        catalog=catalog,
+        requested_backend="cpu",
+        avx512_supported=True,
+    )
+    assert [candidate.portable for candidate in avx512] == [False, True]
+
+    old_gpu = native_runtime.rank_build_candidates(
+        system="linux",
+        machine="x86_64",
+        catalog=catalog,
+        requested_backend="auto",
+        cuda_available=True,
+        cuda_driver_version="620.85.02",
+        cuda_compute_capability="6.1",
+        vulkan_available=True,
+    )
+    assert old_gpu[0].backend == "cuda"
+    assert old_gpu[0].cuda_version == "12.8"
+
+    old_driver = native_runtime.rank_build_candidates(
+        system="linux",
+        machine="x86_64",
+        catalog=catalog,
+        requested_backend="cuda",
+        cuda_available=True,
+        cuda_driver_version="545.29",
+        cuda_compute_capability="8.9",
+        vulkan_available=True,
+    )
+    assert old_driver[0].backend == "vulkan"
+    assert old_driver[0].fallback is True
+    assert "driver" in old_driver[0].reason.lower() or "capability" in old_driver[0].reason.lower()
+
+    windows_new = native_runtime.rank_build_candidates(
+        system="windows",
+        machine="AMD64",
+        catalog=catalog,
+        requested_backend="auto",
+        cuda_available=True,
+        cuda_driver_version="620.00",
+        cuda_compute_capability="8.9",
+        vulkan_available=True,
+    )
+    assert windows_new[0].backend == "cuda"
+    assert windows_new[0].cuda_version == "13.3"
+    assert windows_new[0].cudart_filename.endswith("cudart-windows-x64-cuda13.3.zip")
+    assert windows_new[1].backend == "cuda"
+    assert windows_new[1].cuda_version == "12.4"
+    assert windows_new[2].backend == "vulkan"
+
+    windows_turing_old_driver = native_runtime.rank_build_candidates(
+        system="windows",
+        machine="AMD64",
+        catalog=catalog,
+        requested_backend="auto",
+        cuda_available=True,
+        cuda_driver_version="570.00",
+        cuda_compute_capability="7.5",
+        vulkan_available=True,
+    )
+    assert windows_turing_old_driver[0].backend == "cuda"
+    assert windows_turing_old_driver[0].cuda_version == "12.4"
+    assert windows_turing_old_driver[0].cudart_filename.endswith(
+        "cudart-windows-x64-cuda12.4.zip"
+    )
+
+    windows_pascal = native_runtime.rank_build_candidates(
+        system="windows",
+        machine="AMD64",
+        catalog=catalog,
+        requested_backend="auto",
+        cuda_available=True,
+        cuda_driver_version="551.86",
+        cuda_compute_capability="6.1",
+        vulkan_available=True,
+    )
+    assert windows_pascal[0].backend == "cuda"
+    assert windows_pascal[0].cuda_version == "12.4"
+    assert all(
+        candidate.cuda_version != "13.3"
+        for candidate in windows_pascal
+        if candidate.backend == "cuda"
+    )
+
+    windows_too_old = native_runtime.rank_build_candidates(
+        system="windows",
+        machine="AMD64",
+        catalog=catalog,
+        requested_backend="auto",
+        cuda_available=True,
+        cuda_driver_version="546.00",
+        cuda_compute_capability="6.1",
+        vulkan_available=True,
+    )
+    assert windows_too_old[0].backend == "vulkan"
+
+    darwin_arm = native_runtime.rank_build_candidates(
+        system="darwin",
+        machine="arm64",
+        catalog=catalog,
+        requested_backend="auto",
+    )
+    assert darwin_arm[0].backend == "metal"
+    darwin_arm_cpu = native_runtime.rank_build_candidates(
+        system="darwin",
+        machine="arm64",
+        catalog=catalog,
+        requested_backend="cpu",
+    )
+    assert darwin_arm_cpu[0].backend == "metal"
+    assert darwin_arm_cpu[0].fallback is True
+    darwin_x64 = native_runtime.rank_build_candidates(
+        system="darwin",
+        machine="x86_64",
+        catalog=catalog,
+        requested_backend="auto",
+    )
+    assert darwin_x64[0].backend == "cpu"
+
+    explicit_vulkan = native_runtime.rank_build_candidates(
+        system="linux",
+        machine="x86_64",
+        catalog=catalog,
+        requested_backend="vulkan",
+        vulkan_available=False,
+        cuda_available=False,
+    )
+    assert explicit_vulkan[0].backend == "cpu"
+    assert explicit_vulkan[0].fallback is True
 
 
 @pytest.mark.parametrize(
@@ -134,6 +412,8 @@ def _tar_with(entries: list[tuple[tarfile.TarInfo, bytes]]) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as bundle:
         for info, payload in entries:
+            if payload and info.size == 0:
+                info.size = len(payload)
             bundle.addfile(info, io.BytesIO(payload) if payload else None)
     return buffer.getvalue()
 
@@ -172,6 +452,22 @@ def test_tarball_extraction_skips_links_and_rejects_traversal(tmp_path: Path) ->
     assert not (tmp_path / "escape.txt").exists()
 
 
+def test_tarball_extraction_preserves_relative_soname_symlinks(tmp_path: Path) -> None:
+    library = tarfile.TarInfo("lib/libcublas.so.12.8.0")
+    library.size = 3
+    soname = tarfile.TarInfo("lib/libcublas.so.12")
+    soname.type = tarfile.SYMTYPE
+    soname.linkname = "libcublas.so.12.8.0"
+    archive = tmp_path / "cudart.tar.gz"
+    archive.write_bytes(_tar_with([(library, b"so!"), (soname, b"")]))
+    destination = tmp_path / "cudart"
+    native_runtime._extract_archive(archive, destination, log_handle=None)
+    assert (destination / "lib" / "libcublas.so.12.8.0").read_bytes() == b"so!"
+    link = destination / "lib" / "libcublas.so.12"
+    assert link.is_symlink()
+    assert link.readlink() == Path("libcublas.so.12.8.0")
+
+
 def test_zip_extraction_skips_links_and_rejects_absolute_paths(tmp_path: Path) -> None:
     archive = tmp_path / "native.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
@@ -196,7 +492,7 @@ def test_zip_extraction_skips_links_and_rejects_absolute_paths(tmp_path: Path) -
 def test_find_installed_binary_uses_canonical_then_fallback(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(native_runtime, "current_platform_slug", lambda: "linux-x64")
     server_name = native_runtime.audiocpp_server_binary_name()
-    canonical = tmp_path / "audio-cpp" / "0.9.7" / "linux-x64" / server_name
+    canonical = tmp_path / "audio-cpp" / "0.9.8" / "linux-x64" / server_name
     canonical.parent.mkdir(parents=True)
     canonical.write_bytes(b"bin")
     assert native_runtime.find_installed_audiocpp_binary(tmp_path) == canonical
@@ -270,113 +566,316 @@ def test_select_audiocpp_device_prefers_metal_then_cuda_then_vulkan_then_hip() -
     assert native_runtime.select_audiocpp_device([]) == ("cpu", 0, "CPU")
 
 
-def test_runtime_manager_installs_native_runtime(tmp_path: Path, monkeypatch) -> None:
-    slug = "linux-x64"
-    monkeypatch.setattr(native_runtime, "current_platform_slug", lambda: slug)
-    monkeypatch.setattr(runtime_manager_module, "current_platform_slug", lambda: slug)
-    monkeypatch.setattr(
-        runtime_manager_module,
-        "probe_audiocpp_devices",
-        lambda binary: _fake_devices(),
-    )
-
-    def fake_install(target_root, *, temp_root, progress=None, cancel_event=None, log_handle=None):
-        final = Path(target_root) / "audio-cpp" / "0.9.7" / slug
-        final.mkdir(parents=True)
-        binary = final / "audiocpp_server"
-        binary.write_bytes(b"#!/bin/sh\n")
-        binary.chmod(0o700)
-        (final / "audiocpp_cli").write_bytes(b"#!/bin/sh\n")
-        (final / "libggml-base.so").write_bytes(b"lib")
-        (final / "model_specs").mkdir()
-        if progress is not None:
-            progress(0.97, "ready")
-        return binary
-
-    monkeypatch.setattr(runtime_manager_module, "install_audiocpp_runtime", fake_install)
-    manager = RuntimeManager(
-        runtimes_dir=tmp_path / "runtimes",
-        models_dir=tmp_path / "models",
-        hardware=_hardware(),
-    )
-    status = manager.install("breeze_tts_2")
-    assert status.installed is True
-    assert status.state == RUNTIME_STATE_INSTALLED
-    assert status.binary_path.endswith("audiocpp_server")
-    marker = tmp_path / "runtimes" / "breeze_tts_2" / "abogen-runtime.json"
-    data = json.loads(marker.read_text(encoding="utf-8"))
-    assert data["native_runtime"] == "audiocpp"
-    assert data["binary_path"] == status.binary_path
-    assert data["devices"]
-    assert data["device"]["backend"] == "vulkan"
-
-    probe = manager.probe("breeze_tts_2")
-    assert probe["ok"] is True
-    assert probe["devices"]
-
-    assert manager.remove("breeze_tts_2") is True
-    assert manager.status("breeze_tts_2").state == RUNTIME_STATE_NOT_INSTALLED
-
-
-def test_runtime_manager_reports_a_missing_native_binary_as_broken(tmp_path: Path, monkeypatch) -> None:
-    slug = "linux-x64"
-    monkeypatch.setattr(native_runtime, "current_platform_slug", lambda: slug)
-    monkeypatch.setattr(runtime_manager_module, "current_platform_slug", lambda: slug)
-    root = tmp_path / "runtimes" / "breeze_tts_2"
-    root.mkdir(parents=True)
-    (root / "abogen-runtime.json").write_text(
-        '{"engine_id": "breeze_tts_2", "engine_version": "2.0.0", "native_runtime": "audiocpp"}',
-        encoding="utf-8",
-    )
-    manager = RuntimeManager(
-        runtimes_dir=tmp_path / "runtimes",
-        models_dir=tmp_path / "models",
-        hardware=_hardware(),
-    )
-    status = manager.status("breeze_tts_2")
-    assert status.installed is False
-    assert status.state == "broken"
-
-
-def test_engine_catalog_lists_three_cross_platform_breeze_variants(
-    tmp_path: Path, monkeypatch
+def test_runtime_install_propagates_version_error_without_name_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    slug = "linux-x64"
-    monkeypatch.setattr(native_runtime, "current_platform_slug", lambda: slug)
-    monkeypatch.setattr(runtime_manager_module, "current_platform_slug", lambda: slug)
-    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(tmp_path / "settings"))
-    monkeypatch.setenv("HF_HOME", str(tmp_path / "models"))
-    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "models" / "hub"))
-    service = EngineService(
-        model_store=ModelStore(models_dir=tmp_path / "models"),
-        runtime_manager=RuntimeManager(
-            runtimes_dir=tmp_path / "runtimes",
-            models_dir=tmp_path / "models",
-            hardware=_hardware(),
-        ),
-        settings_provider=lambda: {},
-        settings_updater=lambda patch: None,
+    from abogen.application.engines.audiocpp_manager import (
+        AudioCppEngineManager,
+        HardwareReport,
     )
-    catalog = service.catalog()
-    engines = {item["id"]: item for item in catalog["engines"]}
-    breeze = engines["breeze_tts_2"]
-    assert [variant["id"] for variant in breeze["variants"]] == [
-        "breeze-tts-2-q8",
-        "breeze-tts-2-q4",
-        "breeze-tts-2-bf16",
-    ]
-    assert breeze["runtime_required"] is True
-    assert breeze["compatibility"]["compatible"] is True
-    assert breeze["routing"] == {
-        "effective_device": "cpu",
-        "status": "cpu_only",
-        "label": "CPU",
-        "reason": "Runs on the CPU through the audiocpp runtime.",
-    }
-    for variant in breeze["variants"]:
-        assert variant["runtime_required"] is True
-        assert variant["requires_license_acceptance"] is True
-        assert variant["acceptance_key"] == "breeze_tts_2:non-commercial-v1.1"
-        assert variant["clone_requires_transcript"] is True
-        assert set(variant["capabilities"]) == {"voice_cloning", "voice_design"}
-        assert variant["sample_rate"] == 24000
+
+    manager = AudioCppEngineManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+        hardware=HardwareReport(
+            system="linux",
+            machine="x86_64",
+            cpu_count=8,
+            ram_gb=32.0,
+            disk_free_bytes=10**12,
+            vulkan_available=True,
+        ),
+    )
+    monkeypatch.setattr(
+        native_runtime,
+        "fetch_release_catalog",
+        lambda **kwargs: native_runtime.bundled_release_catalog(),
+    )
+
+    def fail_install(*args, **kwargs):
+        raise native_runtime.AudioCppVersionError(
+            "audio.cpp reports version 0.9.7, but Abogen requires 0.9.8 or newer."
+        )
+
+    monkeypatch.setattr(
+        native_runtime, "install_audiocpp_runtime", fail_install
+    )
+    with pytest.raises(native_runtime.AudioCppVersionError, match="0.9.7"):
+        manager.install("kokoro")
+    assert manager.is_installing("kokoro") is False
+
+
+def test_manager_install_falls_back_to_next_ranked_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.audiocpp_manager import (
+        AudioCppEngineManager,
+        HardwareReport,
+    )
+
+    manager = AudioCppEngineManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+        hardware=HardwareReport(
+            system="linux",
+            machine="x86_64",
+            cpu_count=8,
+            ram_gb=32.0,
+            disk_free_bytes=10**12,
+            cuda_available=True,
+            cuda_device_name="RTX 2060",
+            cuda_driver_version="620.85.02",
+            cuda_compute_capability="7.5",
+            vulkan_available=True,
+        ),
+        version_probe=lambda _path: "0.9.8",
+    )
+    monkeypatch.setattr(
+        native_runtime,
+        "fetch_release_catalog",
+        lambda **kwargs: native_runtime.bundled_release_catalog(),
+    )
+    monkeypatch.setattr(
+        native_runtime,
+        "missing_cuda_runtime_libraries",
+        lambda *args, **kwargs: ("libcublas.so.12",),
+    )
+    attempted: list[tuple[str, bool]] = []
+
+    def fake_install(target_root, *, candidate=None, needs_cudart=False, **kwargs):
+        attempted.append((candidate.backend, bool(needs_cudart)))
+        if candidate.backend == "cuda":
+            raise RuntimeError("CUDA smoke test failed")
+        published_dir = (
+            Path(target_root) / "audio-cpp" / "0.9.8" / "linux-x64" / candidate.backend
+        )
+        published_dir.mkdir(parents=True, exist_ok=True)
+        server = published_dir / native_runtime.audiocpp_server_binary_name()
+        server.write_bytes(b"vulkan")
+        return server
+
+    monkeypatch.setattr(native_runtime, "install_audiocpp_runtime", fake_install)
+    log = io.StringIO()
+    published = manager.install("kokoro", log_handle=log)
+    assert [backend for backend, _needs in attempted] == ["cuda", "vulkan"]
+    assert attempted[0][1] is True
+    assert attempted[1][1] is False
+    assert published.parent.name == "vulkan"
+    assert "CUDA smoke test failed" in log.getvalue()
+    assert manager.is_installing("kokoro") is False
+
+
+def test_locate_server_accepts_archive_without_optional_cli(tmp_path: Path) -> None:
+    server_name = native_runtime.audiocpp_server_binary_name()
+    server = tmp_path / server_name
+    server.write_bytes(b"server")
+    located_server, located_cli = native_runtime._locate_server(tmp_path)
+    assert located_server == server
+    assert located_cli is None
+
+
+def _catalog_for_assets(
+    *entries: tuple[str, bytes],
+) -> native_runtime.ReleaseCatalog:
+    tag = native_runtime.AUDIOCPP_RELEASE_TAG
+    assets = []
+    for name, payload in entries:
+        assets.append(
+            {
+                "name": name,
+                "size": len(payload),
+                "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
+                "browser_download_url": (
+                    f"https://github.com/0xShug0/audio.cpp/releases/download/{tag}/{name}"
+                ),
+            }
+        )
+    return native_runtime.parse_release_payload({"tag_name": tag, "assets": assets})
+
+
+def test_install_runtime_publishes_server_only_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _tar_with(
+        [
+            (
+                tarfile.TarInfo(native_runtime.audiocpp_server_binary_name()),
+                b"server!",
+            )
+        ]
+    )
+    tag = native_runtime.AUDIOCPP_RELEASE_TAG
+    archive_name = f"audio-{tag}-bin-ubuntu-x64-cpu.tar.gz"
+    catalog = _catalog_for_assets((archive_name, archive_bytes))
+    downloaded_urls: list[str] = []
+
+    def fake_download(url, destination, **kwargs):
+        downloaded_urls.append(url)
+        destination.write_bytes(archive_bytes)
+
+    monkeypatch.setattr(native_runtime, "_download_asset", fake_download)
+    checked = []
+    monkeypatch.setattr(
+        native_runtime,
+        "_run_self_check",
+        lambda server, cli, log, **kwargs: checked.append((server, cli, kwargs)),
+    )
+    published = native_runtime.install_audiocpp_runtime(
+        tmp_path / "runtimes",
+        temp_root=tmp_path / "tmp",
+        platform_slug="linux-x64",
+        catalog=catalog,
+        backend="cpu",
+    )
+    assert published.name == native_runtime.audiocpp_server_binary_name()
+    assert published.is_file()
+    assert not (published.parent / native_runtime.audiocpp_cli_binary_name()).exists()
+    assert checked and checked[0][1] is None
+    assert checked[0][2]["expected_backend"] == "cpu"
+    assert checked[0][2]["env"]
+    assert downloaded_urls and downloaded_urls[0].endswith(archive_name)
+    metadata = native_runtime.load_install_metadata(published.parent)
+    assert metadata is not None
+    assert metadata["backend"] == "cpu"
+    assert metadata["binary_asset"]["filename"] == archive_name
+    assert metadata["cudart_asset"] is None
+
+
+def test_install_runtime_pairs_matching_cudart_archive_and_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tag = native_runtime.AUDIOCPP_RELEASE_TAG
+    binary_name = f"audio-{tag}-bin-ubuntu-x64-cuda12.8-colab.tar.gz"
+    cudart_name = f"audio-{tag}-cudart-ubuntu-x64-cuda12.8.tar.gz"
+    binary_archive = _tar_with(
+        [
+            (
+                tarfile.TarInfo(native_runtime.audiocpp_server_binary_name()),
+                b"server!",
+            )
+        ]
+    )
+    cudart_archive = _tar_with(
+        [
+            (tarfile.TarInfo("libcublas.so.12"), b"cublas"),
+            (tarfile.TarInfo("libcublasLt.so.12"), b"lt"),
+            (tarfile.TarInfo("libcudart.so.12"), b"rt"),
+            (tarfile.TarInfo("libcufft.so.11"), b"fft"),
+        ]
+    )
+    catalog = _catalog_for_assets(
+        (binary_name, binary_archive), (cudart_name, cudart_archive)
+    )
+    downloaded_urls: list[str] = []
+
+    def fake_download(url, destination, **kwargs):
+        downloaded_urls.append(url)
+        destination.write_bytes(
+            binary_archive if url.endswith(binary_name) else cudart_archive
+        )
+
+    monkeypatch.setattr(native_runtime, "_download_asset", fake_download)
+    checked = []
+    monkeypatch.setattr(
+        native_runtime,
+        "_run_self_check",
+        lambda server, cli, log, **kwargs: checked.append(kwargs),
+    )
+    candidate = native_runtime.rank_build_candidates(
+        system="linux",
+        machine="x86_64",
+        catalog=catalog,
+        requested_backend="cuda",
+        cuda_available=True,
+        cuda_driver_version="620.85.02",
+        cuda_compute_capability="7.5",
+    )[0]
+    assert candidate.backend == "cuda"
+    assert candidate.cudart_asset is not None
+    published = native_runtime.install_build_candidate(
+        tmp_path / "runtimes",
+        temp_root=tmp_path / "tmp",
+        candidate=candidate,
+        catalog_tag=tag,
+        needs_cudart=True,
+    )
+    assert published.is_file()
+    assert len(downloaded_urls) == 2
+    assert downloaded_urls[0].endswith(binary_name)
+    assert downloaded_urls[1].endswith(cudart_name)
+    assert (published.parent / "cudart" / "libcublas.so.12").read_bytes() == b"cublas"
+    metadata = native_runtime.load_install_metadata(published.parent)
+    assert metadata is not None
+    assert metadata["cudart_source"] == "paired"
+    assert metadata["cudart_asset"]["filename"] == cudart_name
+    assert metadata["runtime_library_dirs"] == [".", "cudart"]
+    assert checked and checked[0]["expected_backend"] == "cuda"
+
+
+def test_server_only_runtime_treats_family_probe_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.audiocpp_manager import AudioCppEngineManager
+
+    manager = AudioCppEngineManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+    )
+    server = tmp_path / "audiocpp_server"
+    server.write_bytes(b"server")
+    monkeypatch.setattr(manager, "binary_path", lambda refresh=False: server)
+    assert manager.cli_binary_path() is None
+    called = []
+    manager._family_probe = lambda path: called.append(path) or {"bogus"}
+    assert manager.supported_families(refresh=True) is None
+    assert called == []
+
+
+def test_missing_linux_cuda_runtime_libraries_checks_loader_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(native_runtime.sys, "platform", "win32")
+    assert native_runtime.missing_linux_cuda_runtime_libraries() == ()
+
+    monkeypatch.setattr(native_runtime.sys, "platform", "linux")
+    lines = "\n".join(
+        f"{name} (libc6,x86-64) => /usr/local/cuda/lib64/{name}"
+        for name in native_runtime.LINUX_CUDA12_RUNTIME_LIBRARIES
+    )
+    monkeypatch.setattr(
+        native_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(stdout=lines, stderr="", returncode=0),
+    )
+    monkeypatch.setattr(native_runtime.os, "environ", {})
+    assert native_runtime.missing_linux_cuda_runtime_libraries() == ()
+
+    partial = lines.replace("libcublas.so.12 (libc6,x86-64) => /usr/local/cuda/lib64/libcublas.so.12", "")
+    monkeypatch.setattr(
+        native_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(stdout=partial, stderr="", returncode=0),
+    )
+    assert native_runtime.missing_linux_cuda_runtime_libraries() == (
+        "libcublas.so.12",
+    )
+
+
+def test_run_self_check_explains_missing_shared_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = tmp_path / "audiocpp_server"
+    server.write_bytes(b"server")
+    message = (
+        f"{server}: error while loading shared libraries: libcublas.so.12: "
+        "cannot open shared object file: No such file or directory"
+    )
+    monkeypatch.setattr(
+        native_runtime.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            stdout="", stderr=message, returncode=127
+        ),
+    )
+    with pytest.raises(RuntimeError, match=r"libcublas\.so\.12"):
+        native_runtime._run_self_check(server, None, None)

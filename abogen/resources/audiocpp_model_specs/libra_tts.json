@@ -1,0 +1,329 @@
+{
+  "schema_version": 1,
+  "family": "libra_tts",
+  "display_name": "Libra-TTS",
+  "description": "Libra-TTS preset-voice synthesis in 16 languages with speaking styles.",
+  "category": "tts",
+  "status": "experimental",
+  "tasks": [
+    "tts"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "en",
+    "zh",
+    "ja",
+    "ko",
+    "de",
+    "fr",
+    "es",
+    "it",
+    "pt",
+    "ru",
+    "ar",
+    "hi",
+    "pa",
+    "bn",
+    "ur",
+    "id"
+  ],
+  "capabilities": {
+    "tts": [
+      "built_in_voices",
+      "style_control",
+      "long_form"
+    ]
+  },
+  "runtime": {
+    "tags": [
+      "gguf",
+      "stream"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "stream_chunk_policy",
+        "type": "enum",
+        "description": "Grow starts with one codec frame and doubles up to stream_frames_per_event. Fixed uses stream_frames_per_event from the start.",
+        "required": false,
+        "default": "grow",
+        "values": ["grow", "fixed"]
+      },
+      {
+        "name": "stream_frames_per_event",
+        "type": "int",
+        "description": "Codec frames per fixed event or maximum frames per growing event. One frame is 80 ms of audio.",
+        "required": false,
+        "default": 12,
+        "min": 1,
+        "max": 48
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Language code or name. Auto detects the script per text chunk.",
+        "required": false,
+        "default": "auto"
+      },
+      {
+        "name": "voice_id",
+        "type": "enum",
+        "description": "Built-in speaker.",
+        "required": false,
+        "default": "nina",
+        "values": [
+          "nina",
+          "sofia",
+          "aliya",
+          "omar",
+          "jon",
+          "bob",
+          "maya",
+          "sam"
+        ]
+      },
+      {
+        "name": "style",
+        "type": "string",
+        "description": "Speaking style name or one of the trained phrases from config.json.",
+        "required": false
+      },
+      {
+        "name": "instruction",
+        "type": "string",
+        "description": "Alias for style on CLI and speech API requests.",
+        "required": false
+      },
+      {
+        "name": "instruct",
+        "type": "string",
+        "description": "Alias for style on CLI and speech API requests.",
+        "required": false
+      },
+      {
+        "name": "pace",
+        "type": "enum",
+        "description": "Speaking pace to apply with a style.",
+        "required": false,
+        "values": [
+          "slow",
+          "fast"
+        ]
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Counter-based codec sampling seed.",
+        "required": false,
+        "default": 0,
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "max_tokens",
+        "type": "int",
+        "description": "Maximum codec frames per text chunk, at 12.5 frames per second.",
+        "required": false,
+        "min": 1,
+        "max": 1200
+      },
+      {
+        "name": "temperature",
+        "type": "float",
+        "description": "First-code sampler temperature, strictly positive.",
+        "required": false,
+        "default": 0.5,
+        "min": 0
+      },
+      {
+        "name": "top_k",
+        "type": "int",
+        "description": "First-code top-k limit. Zero disables the filter.",
+        "required": false,
+        "default": 50,
+        "min": 0
+      },
+      {
+        "name": "subtalker_temperature",
+        "type": "float",
+        "description": "Residual-code sampler temperature, strictly positive.",
+        "required": false,
+        "default": 0.5,
+        "min": 0
+      },
+      {
+        "name": "subtalker_top_k",
+        "type": "int",
+        "description": "Residual-code top-k limit. Zero disables the filter.",
+        "required": false,
+        "default": 50,
+        "min": 0
+      },
+      {
+        "name": "repetition_penalty",
+        "type": "float",
+        "description": "First-code repetition penalty, strictly positive.",
+        "required": false,
+        "default": 1.05,
+        "min": 0
+      },
+      {
+        "name": "text_chunk_size",
+        "type": "int",
+        "description": "Maximum Unicode codepoints per utterance.",
+        "required": false,
+        "min": 1
+      },
+      {
+        "name": "text_chunk_mode",
+        "type": "enum",
+        "description": "Framework text chunking policy.",
+        "required": false,
+        "default": "tag_aware",
+        "values": [
+          "default",
+          "tag_aware",
+          "japanese",
+          "endline"
+        ]
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Talker and predictor weight storage.",
+        "required": false,
+        "default": "native",
+        "values": [
+          "native",
+          "f32",
+          "f16",
+          "bf16",
+          "q8_0"
+        ]
+      },
+      {
+        "name": "attention",
+        "type": "enum",
+        "description": "Shared attention implementation.",
+        "required": false,
+        "default": "auto",
+        "values": [
+          "auto",
+          "flash",
+          "eager"
+        ]
+      }
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "libra_tts_q8_0",
+      "display_name": "Libra-TTS Q8_0 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Libra-TTS-GGUF",
+      "files": [
+        "Libra-TTS-GGUF/libra-tts-q8_0.gguf"
+      ],
+      "strip_prefix": "Libra-TTS-GGUF"
+    },
+    {
+      "id": "libra_tts_f16",
+      "display_name": "Libra-TTS F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Libra-TTS-GGUF",
+      "files": [
+        "Libra-TTS-GGUF/libra-tts-f16.gguf"
+      ],
+      "strip_prefix": "Libra-TTS-GGUF"
+    },
+    {
+      "id": "libra_tts_bf16",
+      "display_name": "Libra-TTS BF16 GGUF",
+      "format": "gguf",
+      "precision": "bf16",
+      "target_directory": "Libra-TTS-GGUF",
+      "files": [
+        "Libra-TTS-GGUF/libra-tts-bf16.gguf"
+      ],
+      "strip_prefix": "Libra-TTS-GGUF"
+    }
+  ],
+  "dependencies": [],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokenizer": "model:tokenizer.json"
+      },
+      "optional_files": {
+        "en_lexicon": "model:frontend/en_lexicon.tsv",
+        "en_acronyms": "model:frontend/en_acronyms.txt",
+        "zh_rare_tokens": "model:frontend/zh_rare_tokens.json"
+      },
+      "tensors": {
+        "model_weights": {
+          "source": "weights:",
+          "prefix": "model"
+        },
+        "codec_weights": {
+          "source": "weights:",
+          "prefix": "codec"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokenizer": "model:tokenizer.json"
+      },
+      "optional_files": {
+        "en_lexicon": "model:frontend/en_lexicon.tsv",
+        "en_acronyms": "model:frontend/en_acronyms.txt",
+        "zh_rare_tokens": "model:frontend/zh_rare_tokens.json"
+      },
+      "tensors": {
+        "model_weights": "model:model.safetensors",
+        "codec_weights": "model:codec.safetensors"
+      }
+    }
+  ],
+  "ui": {
+    "recommended_package": "libra_tts_q8_0",
+    "builtin_voices": ["nina", "sofia", "aliya", "omar", "jon", "bob", "maya", "sam"],
+    "default_voice": "nina",
+    "tags": [
+      "TTS",
+      "Stream"
+    ],
+    "docs": [
+      "docs/community_models/libra_tts.md"
+    ]
+  }
+}

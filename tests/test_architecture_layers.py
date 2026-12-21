@@ -36,9 +36,7 @@ FORBIDDEN_IN_DOMAIN = (
 ROOT_MODULE_ALLOWLIST = {
     "__init__.py",
     "bootstrap.py",
-    "check_cuda.py",
     "constants.py",
-    "is_nvidia.py",
     "offline_mode.py",
     "shutdown.py",
     "utils.py",
@@ -149,3 +147,43 @@ def test_custom_weights_feature_is_removed() -> None:
                 violations.append(f"{rel}: still references {symbol}")
 
     assert not violations, "Custom weights leftovers:\n" + "\n".join(violations)
+
+
+def test_builtin_local_engines_are_dynamic_not_shipped_plugin_packages() -> None:
+    repo_root = ABOGEN_ROOT.parent
+    assert not (repo_root / "plugins").exists()
+
+    violations: List[str] = []
+    for pkg in CORE_PACKAGES:
+        for py_file in _iter_py_files(pkg):
+            for imp in _extract_imports(py_file):
+                if imp == "plugins" or imp.startswith("plugins."):
+                    rel = py_file.relative_to(repo_root)
+                    violations.append(f"{rel}: imports {imp}")
+    assert not violations, "Built-in engines must use AudioCppEngineRegistry:\n" + "\n".join(violations)
+
+
+def test_domain_has_no_network_or_subprocess_imports() -> None:
+    forbidden = ("httpx", "urllib.request", "urllib.error", "urllib.urlopen", "requests", "subprocess")
+    # Pre-existing domain modules outside the audio.cpp refactor; keep this
+    # list strictly frozen so no new domain module introduces I/O imports.
+    legacy_allowlist = {
+        "abogen/domain/audio_buffer.py": {"subprocess"},
+        "abogen/domain/audio_decode.py": {"subprocess"},
+        "abogen/domain/audio_sink.py": {"subprocess"},
+        "abogen/domain/huggingface_token.py": {"httpx"},
+    }
+    violations: List[str] = []
+    for py_file in _iter_py_files("domain"):
+        rel = py_file.relative_to(ABOGEN_ROOT.parent).as_posix()
+        allowed = legacy_allowlist.get(rel, set())
+        for imp in _extract_imports(py_file):
+            if _matches_forbidden(imp, forbidden) and not _matches_forbidden(imp, tuple(allowed)):
+                violations.append(f"{rel}: imports {imp}")
+    assert not violations, "Domain must not perform network/subprocess I/O:\n" + "\n".join(violations)
+
+
+def test_retired_engine_shim_modules_stay_deleted() -> None:
+    engines_dir = ABOGEN_ROOT / "application" / "engines"
+    assert not (engines_dir / "models_catalog.py").exists()
+    assert not (engines_dir / "gguf_registry.py").exists()

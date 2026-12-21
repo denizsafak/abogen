@@ -691,14 +691,25 @@ def test_cli_web_serve_point_to_abogen_server(
     assert "abogen-server" in capsys.readouterr().err
 
 
-def test_plugin_builtin_dir_ignores_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from abogen.tts_plugin.plugin_manager import get_builtin_plugins_dir
+def test_plugin_discovery_ignores_cwd_plugins_and_uses_builtin_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.tts_plugin.plugin_manager import PluginManager
 
-    (tmp_path / "plugins" / "evil").mkdir(parents=True)
+    evil = tmp_path / "plugins" / "evil"
+    evil.mkdir(parents=True)
+    (evil / "__init__.py").write_text("raise RuntimeError('must not import')\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    builtin = get_builtin_plugins_dir()
-    assert builtin != (tmp_path / "plugins").resolve()
-    assert (builtin / "kokoro").is_dir()
+    monkeypatch.delenv("ABOGEN_PLUGINS_DIR", raising=False)
+    monkeypatch.setattr(
+        "abogen.tts_plugin.plugin_manager.get_user_plugins_dir",
+        lambda: tmp_path / "user_plugins",
+    )
+    manager = PluginManager()
+    manager.discover()
+    ids = {manifest.id for manifest in manager.list_plugins()}
+    assert "evil" not in ids
+    assert {"kokoro", "supertonic", "kitten_tts"}.issubset(ids)
 
 
 def test_voice_spec_rejects_file_paths() -> None:
@@ -706,62 +717,14 @@ def test_voice_spec_rejects_file_paths() -> None:
 
     assert validate_voice_spec("af_heart") == "af_heart"
     assert validate_voice_spec("af_heart,af_bella") == "af_heart,af_bella"
-    assert validate_voice_spec("af_heart*0.5+af_bella*0.5").startswith("af_heart*")
+    assert validate_voice_spec("af_heart(0.5)+af_bella(0.5)") == "af_heart(0.5)+af_bella(0.5)"
+    with pytest.raises(ValueError):
+        validate_voice_spec("af_heart*0.5+af_bella*0.5")
     for bad in ("/etc/passwd.pt", "../secret.pt", "voice.pt", "C:\\voice.pt", "style.json"):
         with pytest.raises(ValueError):
             validate_voice_spec(bad)
 
 
-def test_voice_spec_passes_tensor_through_without_bool_eval() -> None:
-    # Regression: formula voices are resolved to tensors before they
-    # reach the Kokoro engine; validating them must never evaluate
-    # ``tensor or ""`` (ambiguous-truth RuntimeError broke previews).
-    import torch
-
-    from abogen.domain.voice_loader import validate_voice_spec
-
-    tensor = torch.zeros(3, 4)
-    assert validate_voice_spec(tensor) is tensor
-
-    from plugins.kokoro.engine import KokoroSession
-    from abogen.tts_plugin.errors import EngineError
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-
-    class _Seg:
-        graphemes = "hello"
-        audio = [0.0] * 240
-        tokens = []
-
-    class _FakePipeline:
-        model = None
-
-        def __call__(self, text, voice, speed, split_pattern=None):
-            assert voice is tensor
-            return [_Seg()]
-
-    session = KokoroSession(_FakePipeline())
-    request = SynthesisRequest(
-        text="hello",
-        voice=VoiceSelection(source="builtin", key=tensor),  # type: ignore[arg-type]
-        parameters=ParameterValues(values={"speed": 1.0}),
-        format=AudioFormat(mime="audio/wav", extension="wav"),
-    )
-    segments = list(session.synthesizeBatch([request]))
-    assert len(segments) == 1
-
-    bad_request = SynthesisRequest(
-        text="hello",
-        voice=VoiceSelection(source="builtin", key="/etc/passwd.pt"),
-        parameters=ParameterValues(values={"speed": 1.0}),
-        format=AudioFormat(mime="audio/wav", extension="wav"),
-    )
-    with pytest.raises(EngineError, match="not file paths"):
-        list(session.synthesizeBatch([bad_request]))
 
 
 def test_generic_500_hides_exception_text(tmp_path: Path) -> None:

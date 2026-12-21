@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, MoreHorizontal, MoreVertical } from "lucide-react";
+import { Check, ChevronDown, MoreHorizontal, MoreVertical, Search, X } from "lucide-react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { useOverlayLayer } from "../../lib/overlayStack";
+import { foldSearchText } from "../../lib/languageSystem";
 import {
   ANCHORED_VIEWPORT_MARGIN,
   placeAnchoredPanel,
@@ -109,6 +110,8 @@ export interface DropdownOption {
   disabled?: boolean;
   /** Optional leading node (for example a language flag icon). */
   icon?: React.ReactNode;
+  /** Optional plain-text search string (defaults to string label + value). */
+  searchText?: string;
 }
 
 export interface DropdownProps {
@@ -117,6 +120,10 @@ export interface DropdownProps {
   options: DropdownOption[];
   disabled?: boolean;
   placeholder?: string;
+  /** Show a sticky search input inside the listbox for large option sets. */
+  searchable?: boolean;
+  /** Placeholder text for the search input when ``searchable`` is enabled. */
+  searchPlaceholder?: string;
   /** Accessible name for the trigger button. */
   ariaLabel?: string;
   /** Optional label element id for the trigger button. */
@@ -237,6 +244,8 @@ export function Dropdown({
   options,
   disabled,
   placeholder = "Select...",
+  searchable = false,
+  searchPlaceholder = "Search...",
   ariaLabel,
   ariaLabelledBy,
   ariaDescribedBy,
@@ -253,8 +262,13 @@ export function Dropdown({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const [highlighted, setHighlighted] = useState(-1);
+  const keyboardNavRef = useRef(false);
   const anchorRef = useRef(-1);
   const lastTriggerTopRef = useRef<string | null>(null);
   const typeaheadRef = useRef<{ text: string; timer: number | null }>({ text: "", timer: null });
@@ -266,92 +280,148 @@ export function Dropdown({
     [options, value],
   );
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+
+  const filteredOptions = useMemo(() => {
+    if (!searchable) return options;
+    const q = foldSearchText(searchQuery.trim());
+    if (!q) return options;
+    return options.filter((opt) => {
+      const hay = foldSearchText(
+        opt.searchText ??
+          `${typeof opt.label === "string" ? opt.label : ""} ${opt.value}`,
+      );
+      return hay.includes(q);
+    });
+  }, [options, searchable, searchQuery]);
+
+  const INITIAL_VISIBLE_COUNT = 60;
+  const SCROLL_LOAD_STEP = 80;
+  const visibleOptions = useMemo(() => {
+    if (!searchable || filteredOptions.length <= visibleLimit) {
+      return filteredOptions;
+    }
+    const slice = filteredOptions.slice(0, visibleLimit);
+    if (
+      !searchQuery.trim() &&
+      selected &&
+      !slice.some((opt) => opt.value === selected.value)
+    ) {
+      return [selected, ...slice];
+    }
+    return slice;
+  }, [searchable, filteredOptions, visibleLimit, searchQuery, selected]);
+
+  const handleListScroll = useCallback(() => {
+    if (!searchable) return;
+    const el = listRef.current;
+    if (!el) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
+      setVisibleLimit((prev) =>
+        prev < filteredOptions.length
+          ? Math.min(filteredOptions.length, prev + SCROLL_LOAD_STEP)
+          : prev,
+      );
+    }
+  }, [searchable, filteredOptions.length]);
+
   const position = useAnchoredPanelPosition({
     open,
     triggerRef,
     measure: (trigger) => measureMenu(trigger, options, anchorRef.current),
-    deps: [options],
+    deps: [options.length],
   });
 
   const firstEnabled = useCallback(
-    () => options.findIndex((opt) => !opt.disabled),
-    [options],
+    () => visibleOptions.findIndex((opt) => !opt.disabled),
+    [visibleOptions],
   );
   const lastEnabled = useCallback(() => {
-    for (let i = options.length - 1; i >= 0; i -= 1) {
-      if (!options[i].disabled) return i;
+    for (let i = visibleOptions.length - 1; i >= 0; i -= 1) {
+      if (!visibleOptions[i].disabled) return i;
     }
     return -1;
-  }, [options]);
+  }, [visibleOptions]);
 
   const moveHighlight = useCallback(
     (from: number, delta: 1 | -1) => {
-      if (options.length === 0) return -1;
+      if (visibleOptions.length === 0) return -1;
       let next = from;
-      for (let count = 0; count < options.length; count += 1) {
-        next = (next + delta + options.length) % options.length;
-        if (!options[next].disabled) return next;
+      for (let count = 0; count < visibleOptions.length; count += 1) {
+        next = (next + delta + visibleOptions.length) % visibleOptions.length;
+        if (!visibleOptions[next].disabled) return next;
       }
       return from;
     },
-    [options],
+    [visibleOptions],
   );
 
   const openMenu = useCallback(
     (highlightIndex?: number) => {
       if (disabled) return;
-      const highlight = highlightIndex ?? (selectedIndex >= 0 ? selectedIndex : firstEnabled());
-      anchorRef.current = selectedIndex >= 0 ? selectedIndex : highlight;
+      setSearchQuery("");
+      setVisibleLimit(INITIAL_VISIBLE_COUNT);
+      const visibleSelectedIdx = visibleOptions.findIndex((opt) => opt.value === value);
+      const highlight =
+        highlightIndex ?? (visibleSelectedIdx >= 0 ? visibleSelectedIdx : firstEnabled());
+      anchorRef.current = visibleSelectedIdx >= 0 ? visibleSelectedIdx : highlight;
       lastTriggerTopRef.current = null;
       setHighlighted(highlight);
       setOpen(true);
     },
-    [disabled, options, selectedIndex, firstEnabled],
+    [disabled, visibleOptions, value, firstEnabled],
   );
 
   const closeMenu = useCallback((returnFocus = false) => {
     setOpen(false);
+    setSearchQuery("");
+    setVisibleLimit(INITIAL_VISIBLE_COUNT);
     if (returnFocus) triggerRef.current?.focus();
   }, []);
 
   const selectIndex = useCallback(
     (index: number) => {
-      const opt = options[index];
+      const opt = visibleOptions[index];
       if (!opt || opt.disabled) return;
       onValueChange(opt.value);
       closeMenu(true);
     },
-    [options, onValueChange, closeMenu],
+    [visibleOptions, onValueChange, closeMenu],
   );
 
   // Scroll the list so the anchored (selected) row is centered in view,
   // re-applying only when the trigger itself moved (not on menu scrolling).
   useEffect(() => {
-    if (!open || !mounted || !position) return;
+    if (!open || !mounted || !position || searchable) return;
     const positionKey = `${position.triggerTop}:${position.maxHeight}`;
     if (lastTriggerTopRef.current === positionKey) return;
     lastTriggerTopRef.current = positionKey;
     if (menuRef.current) menuRef.current.scrollTop = position.scrollTop;
-  }, [open, mounted, position]);
+  }, [open, mounted, position, searchable]);
 
   // Outside click closes the menu; Escape is dispatched by the shared
   // overlay stack so only the topmost menu or modal closes per Escape.
-  useOutsideClick(open, [rootRef, menuRef], () => setOpen(false));
+  useOutsideClick(open, [rootRef, menuRef], () => closeMenu(false));
 
   useOverlayLayer(menuId, open, () => {
-    setOpen(false);
-    triggerRef.current?.focus();
+    closeMenu(true);
   });
 
-  // Move keyboard focus into the listbox while it is open so arrows, Enter
-  // and type-to-search work without tabbing through every option.
+  // Move keyboard focus into the listbox (or its search input) while open so
+  // arrows, Enter and search work without tabbing through every option.
   useEffect(() => {
-    if (open && mounted) menuRef.current?.focus({ preventScroll: true });
-  }, [open, mounted]);
+    if (!open || !mounted) return;
+    if (searchable && searchInputRef.current) {
+      searchInputRef.current.focus({ preventScroll: true });
+    } else {
+      menuRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, mounted, searchable]);
 
-  // Keep the highlighted option in view while navigating.
+  // Keep the highlighted option in view during keyboard navigation only
+  // (never fight pointer scrolling on mouse hover).
   useEffect(() => {
-    if (!open || highlighted < 0) return;
+    if (!open || highlighted < 0 || !keyboardNavRef.current) return;
+    keyboardNavRef.current = false;
     menuRef.current
       ?.querySelector(`[data-dropdown-index="${highlighted}"]`)
       ?.scrollIntoView({ block: "nearest" });
@@ -378,18 +448,29 @@ export function Dropdown({
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setHighlighted((prev) => moveHighlight(prev, 1));
+      keyboardNavRef.current = true;
+      setHighlighted((prev) => {
+        const next = moveHighlight(prev, 1);
+        if (searchable && next >= visibleOptions.length - 4 && visibleLimit < filteredOptions.length) {
+          setVisibleLimit((limit) => Math.min(filteredOptions.length, limit + SCROLL_LOAD_STEP));
+        }
+        return next;
+      });
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
+      keyboardNavRef.current = true;
       setHighlighted((prev) => moveHighlight(prev, -1));
     } else if (event.key === "Home") {
       event.preventDefault();
+      keyboardNavRef.current = true;
       setHighlighted(firstEnabled());
     } else if (event.key === "End") {
       event.preventDefault();
+      keyboardNavRef.current = true;
       setHighlighted(lastEnabled());
     } else if (event.key === "PageDown") {
       event.preventDefault();
+      keyboardNavRef.current = true;
       setHighlighted((prev) => {
         let next = prev;
         for (let i = 0; i < 8; i += 1) next = moveHighlight(next, 1);
@@ -397,17 +478,18 @@ export function Dropdown({
       });
     } else if (event.key === "PageUp") {
       event.preventDefault();
+      keyboardNavRef.current = true;
       setHighlighted((prev) => {
         let next = prev;
         for (let i = 0; i < 8; i += 1) next = moveHighlight(next, -1);
         return next;
       });
-    } else if (event.key === "Enter" || event.key === " ") {
+    } else if (event.key === "Enter" || (!searchable && event.key === " ")) {
       event.preventDefault();
       if (highlighted >= 0) selectIndex(highlighted);
     } else if (event.key === "Tab") {
-      setOpen(false);
-    } else if (event.key.length === 1) {
+      closeMenu(false);
+    } else if (!searchable && event.key.length === 1) {
       // Type-to-search: jump to the next option starting with what was typed.
       const state = typeaheadRef.current;
       state.text = (state.text + event.key).toLowerCase();
@@ -417,14 +499,14 @@ export function Dropdown({
         state.timer = null;
       }, 500);
       const query = state.text;
-      const order = options.map((_, i) => i);
+      const order = visibleOptions.map((_, i) => i);
       order.sort((a, b) => {
-        const rank = (i: number) => ((i - highlighted - 1 + options.length) % options.length + options.length) % options.length;
+        const rank = (i: number) => ((i - highlighted - 1 + visibleOptions.length) % visibleOptions.length + visibleOptions.length) % visibleOptions.length;
         return rank(a) - rank(b);
       });
       const match = order.find((i) => {
-        if (options[i].disabled) return false;
-        const label = typeof options[i].label === "string" ? options[i].label : String(options[i].value);
+        if (visibleOptions[i].disabled) return false;
+        const label = typeof visibleOptions[i].label === "string" ? visibleOptions[i].label : String(visibleOptions[i].value);
         return label.toLowerCase().startsWith(query);
       });
       if (match !== undefined) setHighlighted(match);
@@ -478,39 +560,93 @@ export function Dropdown({
             ref={menuRef}
             id={menuId}
             role="listbox"
+            data-anchored-portal="menu"
+            data-scroll-lock-allow=""
             aria-labelledby={triggerId}
             aria-activedescendant={highlightedId}
             tabIndex={-1}
             onKeyDown={onMenuKeyDown}
             // The menu is portalled; keep keyboard focus in it while open so
-            // arrow keys work without extra tab stops on every option.
-            onMouseDown={(event) => event.preventDefault()}
+            // arrow keys work without extra tab stops on every option, while
+            // allowing pointer focus inside the optional search input.
+            onMouseDown={(event) => {
+              if ((event.target as HTMLElement | null)?.tagName !== "INPUT") {
+                event.preventDefault();
+              }
+            }}
             className={cn(
-              "corner-outer-md corner-gap-15 fixed z-[120] overflow-x-hidden rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
+              "corner-outer-md corner-gap-15 fixed z-[130] overflow-x-hidden rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] outline-none focus:outline-none",
+              searchable ? "flex flex-col overflow-hidden p-0" : "p-1.5",
               closing ? "animate-dropdown-out pointer-events-none" : "animate-dropdown-in",
               menuClassName,
             )}
             style={{
               left: position.left,
               top: position.top,
-              width: position.width,
+              width: Math.max(position.width, searchable ? 256 : 0),
               maxHeight: position.maxHeight,
-              // Scrollbar only when the list actually overflows; a
-              // permanently scrollable menu shows a stray scrollbar
-              // track on platforms with classic scrollbars.
-              overflowY: position.scrollable ? "auto" : "hidden",
+              // When searchable, scrolling lives exclusively on the inner
+              // options list so items never bleed above the flush search bar.
+              overflowY: searchable ? "hidden" : position.scrollable ? "auto" : "hidden",
               transformOrigin: position.placement === "above" ? "bottom center" : "top center",
             }}
           >
-            {options.length === 0 ? (
-              <div className="px-2.5 py-2 text-xs text-[var(--c-ink-3)]">No options</div>
+            {searchable && (
+              <div className="shrink-0 border-b border-[var(--c-border)] bg-[var(--c-surface)] p-1.5">
+                <div className="relative flex items-center">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--c-ink-3)]"
+                    aria-hidden="true"
+                  />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      setVisibleLimit(INITIAL_VISIBLE_COUNT);
+                      setHighlighted(0);
+                      if (listRef.current) listRef.current.scrollTop = 0;
+                    }}
+                    placeholder={searchPlaceholder}
+                    aria-label={searchPlaceholder}
+                    className="h-8 w-full rounded-concentric border border-[var(--c-border)] bg-[var(--c-canvas)] pl-8 pr-7 text-xs text-[var(--c-ink)] placeholder:text-[var(--c-ink-3)] focus:border-[var(--c-field-border-active)] focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setHighlighted(0);
+                        searchInputRef.current?.focus();
+                      }}
+                      className="absolute right-2 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-concentric text-[var(--c-ink-3)] hover:text-[var(--c-ink)]"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            <div
+              ref={listRef}
+              onScroll={handleListScroll}
+              className={cn(
+                searchable && "min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5",
+              )}
+            >
+            {visibleOptions.length === 0 ? (
+              <div className="px-2.5 py-2 text-xs text-[var(--c-ink-3)]">
+                {searchQuery.trim() ? "No matching options" : "No options"}
+              </div>
             ) : (
-              options.map((opt, index) => {
+              visibleOptions.map((opt, index) => {
                 const isSelected = opt.value === value;
                 const isHighlighted = index === highlighted;
                 return (
                   <button
-                    key={`${opt.value}-${index}`}
+                    key={opt.value}
                     id={`${menuId}-option-${index}`}
                     type="button"
                     role="option"
@@ -547,6 +683,7 @@ export function Dropdown({
                 );
               })
             )}
+            </div>
           </div>,
           document.body,
         )}
@@ -761,6 +898,8 @@ export function ActionMenu({
             ref={menuRef}
             id={menuId}
             role="menu"
+            data-anchored-portal="menu"
+            data-scroll-lock-allow=""
             aria-labelledby={triggerId}
             aria-activedescendant={highlightedId}
             tabIndex={-1}
@@ -769,7 +908,7 @@ export function ActionMenu({
             // arrow keys work without extra tab stops on every item.
             onMouseDown={(event) => event.preventDefault()}
             className={cn(
-              "corner-outer-md corner-gap-15 fixed z-[120] overflow-x-hidden rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
+              "corner-outer-md corner-gap-15 fixed z-[130] overflow-x-hidden rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-1.5 outline-none focus:outline-none",
               closing ? "animate-dropdown-out pointer-events-none" : "animate-dropdown-in",
               menuClassName,
             )}

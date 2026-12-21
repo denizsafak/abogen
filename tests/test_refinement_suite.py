@@ -27,18 +27,9 @@ from abogen.application.voice_preview import generate_preview_wav
 from abogen.domain.enums import Language
 from abogen.domain.settings_core import get_setting
 from abogen.utils import get_user_log_path
-from plugins.supertonic import PLUGIN_MANIFEST
-from plugins.supertonic.engine import (
-    SUPERTONIC_LANGUAGE_CODES,
-    _SUPERTONIC_LANG_MAP,
-    _SUPERTONIC_SAMPLE_RATE,
-)
-from plugins.supertonic.pipeline import (
-    SUPERTONIC_DEFAULT_SPEED,
-    SUPERTONIC_DEFAULT_STEPS,
-    SUPERTONIC_HF_REPO,
-    SUPERTONIC_HF_REVISION,
-)
+from abogen.application.engines.audiocpp_registry import get_audiocpp_engine_registry
+from abogen.domain import gguf_registry
+from abogen.domain.engine_manifest import get_engine
 
 
 def _make_wav(path: Path, sample_rate: int = 24000, seconds: float = 0.25) -> None:
@@ -248,16 +239,18 @@ class TestPlaybackProgressAndPyQtSync:
 
 class TestSupertonic3AndLiveChapters:
     def test_supertonic_3_pin_sample_rate_and_31_languages(self) -> None:
-        assert SUPERTONIC_HF_REPO == "supertone-oss-archive/supertonic-3"
-        assert SUPERTONIC_HF_REVISION == "aafc6e32416a594460b32413efc49d7fe4ce6d46"
-        assert _SUPERTONIC_SAMPLE_RATE == 44100
-        assert SUPERTONIC_DEFAULT_STEPS == 8
-        assert SUPERTONIC_DEFAULT_SPEED == 1.05
-        assert PLUGIN_MANIFEST.version == "3.0.0"
-        assert _SUPERTONIC_LANG_MAP[Language.NA] == "na"
-        assert "na" in SUPERTONIC_LANGUAGE_CODES
-        # Supertonic 3 supports 31 languages + auto ("na")
-        assert len(set(SUPERTONIC_LANGUAGE_CODES)) >= 32
+        spec = gguf_registry.get_model("supertonic-3")
+        assert spec is not None
+        assert spec.family == "supertonic"
+        assert spec.sample_rate == 44100
+        assert spec.filename.endswith("supertonic-3-q8_0.gguf")
+        plugin_manifest = get_audiocpp_engine_registry().manifest("supertonic")
+        assert plugin_manifest is not None
+        assert plugin_manifest.version == "3.0.0"
+        engine = get_engine("supertonic")
+        assert engine is not None
+        assert len(engine.variants[0].languages) == 31
+        assert "en" in engine.variants[0].languages
 
         req = ConversionRequest(tts_provider="supertonic")
         assert req.supertonic_total_steps == 8
@@ -350,6 +343,10 @@ class TestSupertonic3AndLiveChapters:
     def test_voice_preview_resolves_profile_and_rejects_missing_profile(
         self, monkeypatch
     ) -> None:
+        monkeypatch.setattr(
+            "abogen.application.voice_preview._resolve_preview_selection",
+            lambda *args, **kwargs: None,
+        )
         import pytest
 
         monkeypatch.setattr("abogen.application.voice_preview.load_profiles", lambda: {})
@@ -404,6 +401,10 @@ class TestSupertonic3AndLiveChapters:
     def test_kokoro_preview_llm_unconfigured_falls_back_without_error(
         self, monkeypatch, caplog
     ) -> None:
+        monkeypatch.setattr(
+            "abogen.application.voice_preview._resolve_preview_selection",
+            lambda *args, **kwargs: None,
+        )
         import logging
 
         from abogen.integrations.llm import LLMClientError

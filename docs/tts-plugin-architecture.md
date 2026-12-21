@@ -340,7 +340,7 @@ HostContext:
 ### 6.1 Plugin Exports
 
 ```python
-# plugins/kokoro/__init__.py
+# <settings_dir>/plugins/my_plugin/__init__.py
 
 PLUGIN_MANIFEST = PluginManifest(...)
 MODEL_REQUIREMENTS = [...]  # Static at plugin level
@@ -373,7 +373,7 @@ def create_engine(
 
 ```
 1. DISCOVERY
-   Host scans plugin directories
+   Host scans configured user plugin directories (settings `plugins/` and `ABOGEN_PLUGINS_DIR`)
    Loads PLUGIN_MANIFEST and MODEL_REQUIREMENTS
 
 2. MODEL DOWNLOAD (if MODEL_REQUIREMENTS non-empty)

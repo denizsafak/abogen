@@ -74,11 +74,10 @@ class TestResolveVoiceTargetRegression:
 
 
 class TestPipelinePoolRegression:
-    """Verify that PipelinePool behaves like the old inline get_pipeline closure."""
+    """Verify that PipelinePool caches per provider and disposes cleanly."""
 
     @patch("abogen.domain.pipeline_factory.create_pipeline_for_job")
-    @patch("abogen.domain.pipeline_factory.initialize_voice_cache")
-    def test_same_provider_returns_cached_pipeline(self, _cache, mock_create):
+    def test_same_provider_returns_cached_pipeline(self, mock_create):
         mock_pipeline = MagicMock()
         mock_create.return_value = mock_pipeline
         pool = PipelinePool()
@@ -89,8 +88,7 @@ class TestPipelinePoolRegression:
         assert mock_create.call_count == 1
 
     @patch("abogen.domain.pipeline_factory.create_pipeline_for_job")
-    @patch("abogen.domain.pipeline_factory.initialize_voice_cache")
-    def test_different_providers_get_separate_pipelines(self, _cache, mock_create):
+    def test_different_providers_get_separate_pipelines(self, mock_create):
         p1 = MagicMock(name="kokoro")
         p2 = MagicMock(name="supertonic")
         mock_create.side_effect = [p1, p2]
@@ -102,8 +100,7 @@ class TestPipelinePoolRegression:
         assert r2 is p2
 
     @patch("abogen.domain.pipeline_factory.create_pipeline_for_job")
-    @patch("abogen.domain.pipeline_factory.initialize_voice_cache")
-    def test_dispose_all_cleans_up(self, _cache, mock_create):
+    def test_dispose_all_cleans_up(self, mock_create):
         p1 = MagicMock()
         p2 = MagicMock()
         mock_create.side_effect = [p1, p2]
@@ -116,30 +113,3 @@ class TestPipelinePoolRegression:
         p1.dispose.assert_called_once()
         p2.dispose.assert_called_once()
         assert pool._pipelines == {}
-
-    @patch("abogen.domain.pipeline_factory.create_pipeline_for_job")
-    @patch("abogen.domain.pipeline_factory.initialize_voice_cache")
-    def test_voice_cache_initialized_only_once(self, mock_cache, mock_create):
-        mock_create.return_value = MagicMock()
-        pool = PipelinePool()
-        request = MagicMock()
-
-        pool.get("kokoro", "en", use_gpu=True, request=request)
-        pool.get("kokoro", "en", use_gpu=True, request=request)
-        assert mock_cache.call_count == 1
-
-    @patch("abogen.domain.pipeline_factory.create_pipeline_for_job")
-    @patch("abogen.domain.pipeline_factory.initialize_voice_cache")
-    def test_after_dispose_voice_cache_can_reinitialize(self, mock_cache, mock_create):
-        mock_create.return_value = MagicMock()
-        pool = PipelinePool()
-        request = MagicMock()
-
-        pool.get("kokoro", "en", use_gpu=True, request=request)
-        assert mock_cache.call_count == 1
-
-        pool.dispose_all()
-        assert pool._voice_cache_initialized is False
-
-        pool.get("kokoro", "en", use_gpu=True, request=request)
-        assert mock_cache.call_count == 2

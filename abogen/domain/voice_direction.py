@@ -92,10 +92,10 @@ def filter_provider_direction_params(
 ) -> Dict[str, Any]:
     """Drop model-wide direction keys for engines with per-voice direction.
 
-    Old installs may still carry a model-wide ``instruct`` or ``emo_text`` in
-    ``provider_params`` from before per-voice directions existed. Those keys
-    are ignored for direction-capable engines so they cannot override every
-    voice's own setting.
+    Saved model options may carry a model-wide ``instruct`` or ``emo_text``
+    from before per-voice directions existed. Those keys are ignored for
+    direction-capable engines so they cannot override every voice's own
+    setting.
     """
     output: Dict[str, Any] = dict(params or {})
     if not engine_supports_voice_direction(

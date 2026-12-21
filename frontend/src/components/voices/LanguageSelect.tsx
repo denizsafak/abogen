@@ -1,11 +1,16 @@
 import { Globe } from "lucide-react";
 import { Dropdown } from "../ui";
-import { resolveLanguageOptionCode } from "../../lib/languageSystem";
+import {
+  compareLanguagesByPopularity,
+  languageSearchText,
+  resolveLanguageOptionCode,
+} from "../../lib/languageSystem";
 import { LanguageFlagIcon } from "./VoiceIcons";
 
 export interface LanguageSelectOption {
   code: string;
   label: string;
+  nativeName?: string;
 }
 
 export interface LanguageSelectProps {
@@ -52,10 +57,14 @@ export function LanguageSelect({
   // example an old regional code) before the shared settings sync writes it.
   const resolvedValue =
     options.length > 0 ? resolveLanguageOptionCode(options, value) : value;
+  const orderedOptions =
+    options.length > 50 ? [...options].sort(compareLanguagesByPopularity) : options;
   return (
     <Dropdown
       value={resolvedValue}
       onValueChange={onChange}
+      searchable={orderedOptions.length >= 25}
+      searchPlaceholder="Search languages..."
       ariaLabel={ariaLabel}
       ariaLabelledBy={ariaLabelledBy}
       ariaDescribedBy={ariaDescribedBy}
@@ -63,9 +72,10 @@ export function LanguageSelect({
       disabled={disabled}
       className={className}
       menuClassName={menuClassName}
-      options={options.map((opt) => ({
+      options={orderedOptions.map((opt) => ({
         value: opt.code,
         label: opt.label,
+        searchText: languageSearchText(opt.code, opt.label, opt.nativeName),
         icon: <OptionIcon code={opt.code} label={opt.label} />,
       }))}
     />

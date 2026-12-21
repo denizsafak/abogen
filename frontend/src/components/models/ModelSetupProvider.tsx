@@ -15,6 +15,7 @@ import {
 } from "../../api/client";
 import {
   acceptedLicenseKeys,
+  licenseFallbackForVariant,
   licenseInfoForEngine,
   type EngineLicenseInfo,
 } from "../../lib/engineLicenses";
@@ -173,16 +174,27 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
           !accepted.includes(model.acceptance_key),
       );
     if (blocked) {
-      const info: EngineLicenseInfo = licenseInfoForEngine(blocked.engine_id) ?? {
-        engineId: blocked.engine_id,
-        engineName: blocked.name,
-        licenseName: blocked.license_name,
-        licenseUrl: blocked.license_url,
-        requiresAcceptance: true,
-        acceptanceKey: blocked.acceptance_key,
-        summary: blocked.quality_notes,
-        restrictions: [],
-      };
+      const catalogEngine = (catalogData?.engines ?? []).find(
+        (item) => item.id === blocked.engine_id,
+      );
+      const info: EngineLicenseInfo =
+        licenseInfoForEngine(
+          blocked.engine_id,
+          licenseFallbackForVariant(
+            catalogEngine?.license_info,
+            blocked,
+            catalogEngine?.name,
+          ),
+        ) ?? {
+          engineId: blocked.engine_id,
+          engineName: catalogEngine?.name || blocked.name,
+          licenseName: blocked.license_name,
+          licenseUrl: blocked.license_url,
+          requiresAcceptance: true,
+          acceptanceKey: blocked.acceptance_key,
+          summary: catalogEngine?.license_info?.summary || blocked.quality_notes,
+          restrictions: catalogEngine?.license_info?.restrictions ?? [],
+        };
       setPendingInstallBatch({ ids: variantIds });
       setReviewLicense(info);
       return;
@@ -264,7 +276,7 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
         const ok = await confirm({
           title: `Remove the ${engine.name} runtime?`,
           description:
-            "This deletes only the isolated Python environment. Installed weights and saved voices stay untouched.",
+            "This removes only the shared audio.cpp runtime binary. Downloaded GGUF models and saved voices stay untouched.",
           confirmLabel: "Remove Runtime",
           destructive: true,
         });
@@ -356,16 +368,26 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
           onInstall={(variantIds) => void handleInstallMany(variantIds)}
           onInstallOne={(variantId) => void handleInstallMany([variantId])}
           onLicenseRequired={(variant) => {
+            const catalogEngine = (catalogData?.engines ?? []).find(
+              (item) => item.id === variant.engine_id,
+            );
             const info: EngineLicenseInfo =
-              licenseInfoForEngine(variant.engine_id) ?? {
+              licenseInfoForEngine(
+                variant.engine_id,
+                licenseFallbackForVariant(
+                  catalogEngine?.license_info,
+                  variant,
+                  catalogEngine?.name,
+                ),
+              ) ?? {
                 engineId: variant.engine_id,
-                engineName: variant.name,
+                engineName: catalogEngine?.name || variant.name,
                 licenseName: variant.license_name,
                 licenseUrl: variant.license_url,
                 requiresAcceptance: true,
                 acceptanceKey: variant.acceptance_key,
-                summary: variant.quality_notes,
-                restrictions: [],
+                summary: catalogEngine?.license_info?.summary || variant.quality_notes,
+                restrictions: catalogEngine?.license_info?.restrictions ?? [],
               };
             setPendingInstallBatch({ ids: [variant.id] });
             setReviewLicense(info);

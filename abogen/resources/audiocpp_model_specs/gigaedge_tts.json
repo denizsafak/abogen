@@ -1,0 +1,252 @@
+{
+  "schema_version": 1,
+  "family": "gigaedge_tts",
+  "display_name": "GigaEdge TTS",
+  "description": "GigaEdge TTS: compact Russian VITS-family text-to-speech with BERT prosody features, two built-in voices and its own Russian text normalization, stress and homograph models.",
+  "category": "tts",
+  "status": "community",
+  "tasks": [
+    "tts"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "ru"
+  ],
+  "runtime": {
+    "tags": [
+      "gguf",
+      "stream"
+    ]
+  },
+  "capabilities": {
+    "tts": [
+      "built_in_voices",
+      "long_form"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "voice_id",
+        "type": "enum",
+        "values": [
+          "voice_1",
+          "voice_2"
+        ],
+        "required": false,
+        "default": "voice_1",
+        "description": "Built-in voice: voice_1 is a female voice, voice_2 a male one."
+      },
+      {
+        "name": "speed",
+        "type": "float",
+        "required": false,
+        "min": 0.25,
+        "max": 4.0,
+        "default": 1.0,
+        "description": "Speech speed multiplier; 2 speaks twice as fast."
+      },
+      {
+        "name": "gain_db",
+        "type": "float",
+        "required": false,
+        "min": -60.0,
+        "max": 40.0,
+        "default": 0.0,
+        "description": "Gain in dB on top of the gain of the voice."
+      },
+      {
+        "name": "noise_scale",
+        "type": "float",
+        "required": false,
+        "min": 0.0,
+        "max": 2.0,
+        "default": 0.2,
+        "description": "Acoustic latent noise scale; 0 gives the same audio on every run."
+      },
+      {
+        "name": "noise_scale_w",
+        "type": "float",
+        "required": false,
+        "min": 0.0,
+        "max": 2.0,
+        "default": 0.4,
+        "description": "Stochastic duration noise scale; 0 gives the same timing on every run."
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "required": false,
+        "min": 0,
+        "description": "Noise seed of the request; omitted requests use a fixed seed."
+      },
+      {
+        "name": "sentence_pause_ms",
+        "type": "int",
+        "required": false,
+        "min": 0,
+        "max": 5000,
+        "default": 500,
+        "description": "Silence after a sentence."
+      }
+    ],
+    "session": [
+      {
+        "name": "homographs",
+        "type": "enum",
+        "values": [
+          "model",
+          "rules"
+        ],
+        "required": false,
+        "default": "model",
+        "description": "Homograph reading: the rules and the homograph models (model), or the rules and the prevailing readings only (rules)."
+      },
+      {
+        "name": "text_data_path",
+        "type": "path",
+        "required": false,
+        "description": "Directory with the CC BY-SA dictionaries of the original model part (text/ru of ai-sage/GigaEdge-Models: yo.dict, morph.dict). The published GGUF does not carry them; without them 'ё' is restored only by the stress dictionary and the extra table, and numbers agree with nouns by the built-in tables only."
+      },
+      {
+        "name": "conv1d_direct",
+        "type": "enum",
+        "values": [
+          "auto",
+          "off",
+          "scalar",
+          "avx2",
+          "avx512"
+        ],
+        "required": false,
+        "default": "auto",
+        "description": "Flow, decoder and text-side convolutions through the direct CPU kernels (conv1d_direct) instead of the ggml im2col graphs. auto uses them on a CPU session when the CPU has AVX-512F or AVX2+FMA and keeps the ggml graphs otherwise (other backends, other CPUs); off always keeps the ggml graphs; scalar, avx2 and avx512 force one kernel and are rejected on a non-CPU session or a CPU without it."
+      }
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "amx-community/GigaEdge-TTS-GGUF",
+      "revision": "77a0cda3c61825fd146e2903a2590476188381ff",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "gigaedge_tts_f32",
+      "display_name": "GigaEdge TTS F32 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "f32",
+      "target_directory": "GigaEdge-TTS-GGUF",
+      "files": [
+        "gigaedge-tts-f32.gguf"
+      ]
+    },
+    {
+      "id": "gigaedge_tts_f16",
+      "display_name": "GigaEdge TTS F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "GigaEdge-TTS-GGUF",
+      "files": [
+        "gigaedge-tts-f16.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "ui": {
+    "recommended_package": "gigaedge_tts_f32",
+    "tags": [
+      "TTS",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/gigaedge_tts.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "voice": "model:voice.json",
+        "bert_vocab": "model:bert_vocab.txt",
+        "text/stress.dict": "model:text/stress.dict",
+        "text/nouns.tsv": "model:text/nouns.tsv",
+        "text/units.tsv": "model:text/units.tsv",
+        "text/abbreviations.tsv": "model:text/abbreviations.tsv",
+        "text/words.tsv": "model:text/words.tsv",
+        "text/government.tsv": "model:text/government.tsv",
+        "text/readings.tsv": "model:text/readings.tsv"
+      },
+      "optional_files": {
+        "question_rules": "model:question_rules.json",
+        "notice": "model:NOTICE",
+        "text/e_to_eh.tsv": "model:text/e_to_eh.tsv",
+        "text/english.dict": "model:text/english.dict",
+        "text/homographs.dict": "model:text/homographs.dict",
+        "text/homographs.tsv": "model:text/homographs.tsv",
+        "text/homographs2_vocab.txt": "model:text/homographs2_vocab.txt",
+        "text/homographs_priors.tsv": "model:text/homographs_priors.tsv",
+        "text/homographs_variants.tsv": "model:text/homographs_variants.tsv",
+        "text/homographs_vocab.txt": "model:text/homographs_vocab.txt",
+        "text/hyphen.tsv": "model:text/hyphen.tsv",
+        "text/no_pause_words.txt": "model:text/no_pause_words.txt",
+        "text/stress_overrides.tsv": "model:text/stress_overrides.tsv",
+        "text/stress_vocab.txt": "model:text/stress_vocab.txt",
+        "text/yo_extra.tsv": "model:text/yo_extra.tsv"
+      },
+      "tensors": {
+        "weights": "weights:"
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "voice": "model:voice.json",
+        "bert_vocab": "model:bert_vocab.txt",
+        "text/stress.dict": "model:text/stress.dict",
+        "text/nouns.tsv": "model:text/nouns.tsv",
+        "text/units.tsv": "model:text/units.tsv",
+        "text/abbreviations.tsv": "model:text/abbreviations.tsv",
+        "text/words.tsv": "model:text/words.tsv",
+        "text/government.tsv": "model:text/government.tsv",
+        "text/readings.tsv": "model:text/readings.tsv"
+      },
+      "optional_files": {
+        "question_rules": "model:question_rules.json",
+        "notice": "model:NOTICE",
+        "text/e_to_eh.tsv": "model:text/e_to_eh.tsv",
+        "text/english.dict": "model:text/english.dict",
+        "text/homographs.dict": "model:text/homographs.dict",
+        "text/homographs.tsv": "model:text/homographs.tsv",
+        "text/homographs2_vocab.txt": "model:text/homographs2_vocab.txt",
+        "text/homographs_priors.tsv": "model:text/homographs_priors.tsv",
+        "text/homographs_variants.tsv": "model:text/homographs_variants.tsv",
+        "text/homographs_vocab.txt": "model:text/homographs_vocab.txt",
+        "text/hyphen.tsv": "model:text/hyphen.tsv",
+        "text/no_pause_words.txt": "model:text/no_pause_words.txt",
+        "text/stress_overrides.tsv": "model:text/stress_overrides.tsv",
+        "text/stress_vocab.txt": "model:text/stress_vocab.txt",
+        "text/yo_extra.tsv": "model:text/yo_extra.tsv"
+      },
+      "tensors": {
+        "weights": "model:model.safetensors"
+      }
+    }
+  ]
+}

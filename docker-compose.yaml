@@ -26,10 +26,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu126}
-        TORCH_VERSION: ${TORCH_VERSION:-}
-        USE_GPU: ${USE_GPU:-true}
     image: abogen:latest
     user: "${ABOGEN_UID:-1000}:${ABOGEN_GID:-1000}"
     network_mode: ${ABOGEN_NETWORK_MODE:-bridge}
@@ -47,7 +43,6 @@ services:
       ABOGEN_UPLOAD_ROOT: /data/uploads
       ABOGEN_OUTPUT_DIR: "/data/outputs"
       ABOGEN_TEMP_DIR: "/data/cache"
-      ABOGEN_HF_HOME: "/config/huggingface"
       HOME: "/tmp/abogen-home"
     # --- GPU support -----------------------------------------------------
     # These settings assume the NVIDIA Container Toolkit is installed.

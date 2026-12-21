@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 import fitz  # PyMuPDF
 
 from abogen.utils import detect_encoding
-from abogen.domain.subtitle_utils import clean_text as legacy_clean_text
+from abogen.domain.subtitle_utils import clean_text
 from abogen.domain.text_utils import calculate_text_length
 from abogen.domain.text_extractor import (
     build_epub_prefix_html,
@@ -140,7 +140,7 @@ class PdfParser(BaseBookParser):
 
         data = extract_pdf_document(
             self.pdf_doc,
-            cleaner=legacy_clean_text,
+            cleaner=clean_text,
             strip_pages=False,
         )
         page_texts = []
@@ -204,12 +204,12 @@ class MarkdownParser(BaseBookParser):
         document = parse_markdown_document(
             self.markdown_text,
             os.path.splitext(os.path.basename(self.book_path))[0],
-            cleaner=legacy_clean_text,
+            cleaner=clean_text,
             strip_frontmatter=False,
         )
         self.processed_nav_structure = document.nav_tree
 
-        cleaned_full_text = legacy_clean_text(document.text)
+        cleaned_full_text = clean_text(document.text)
 
         # If no TOC found, treat as single chapter
         if not self.processed_nav_structure:
@@ -322,7 +322,7 @@ class EpubParser(BaseBookParser):
             if slice_html.strip():
                 text = epub_html_to_text(
                     slice_html,
-                    cleaner=legacy_clean_text,
+                    cleaner=clean_text,
                     process_lists=True,
                     safe_list_start=False,
                 )
@@ -347,7 +347,7 @@ class EpubParser(BaseBookParser):
             if prefix_html.strip():
                 prefix_text = epub_html_to_text(
                     prefix_html,
-                    cleaner=legacy_clean_text,
+                    cleaner=clean_text,
                     process_lists=False,
                     safe_list_start=False,
                 )
@@ -375,7 +375,7 @@ class EpubParser(BaseBookParser):
         doc_content, docs = extract_epub_spine_documents(
             self.book,
             spine_docs,
-            cleaner=legacy_clean_text,
+            cleaner=clean_text,
             process_lists=True,
             safe_list_start=False,
         )

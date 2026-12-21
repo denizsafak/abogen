@@ -18,10 +18,10 @@ from abogen.application.engines.model_store import (
     INSTALL_STATE_NOT_INSTALLED,
     ModelStore,
 )
-from abogen.application.engines.runtime_manager import (
+from abogen.application.engines.audiocpp_manager import (
+    AudioCppEngineManager,
     CompatibilityReport,
     HardwareReport,
-    RuntimeManager,
 )
 from abogen.application.engines.service import (
     EngineService,
@@ -35,11 +35,9 @@ def _hardware(**overrides) -> HardwareReport:
     values = {
         "system": "linux",
         "machine": "x86_64",
-        "python_version": "3.12.8",
-        "cpu_count": 8,
+                "cpu_count": 8,
         "ram_gb": 32.0,
         "disk_free_bytes": 10**12,
-        "uv_available": True,
     }
     values.update(overrides)
     return HardwareReport(**values)
@@ -88,7 +86,7 @@ def _service(
 ) -> EngineService:
     values = settings if settings is not None else {}
     store = ModelStore(models_dir=tmp_path / "models")
-    runtime = RuntimeManager(
+    runtime = AudioCppEngineManager(
         runtimes_dir=tmp_path / "runtimes",
         models_dir=tmp_path / "models",
         hardware=hardware or _hardware(),
@@ -189,7 +187,7 @@ def test_routing_reports_unavailable_engine_with_reasons() -> None:
         ("Connection reset: Remote end closed connection without response", "network", "retry"),
         ("CUDA out of memory. Tried to allocate 2.00 GiB", "memory", "memory"),
         (
-            "uv pip install failed: ModuleNotFoundError: No module named 'torch'",
+            "audio.cpp runtime self-test failed",
             "runtime",
             "repair",
         ),
@@ -299,14 +297,30 @@ def test_catalog_routing_marks_incompatible_engines_unavailable(
 # -- weight verification ---------------------------------------------------
 
 
-def _legacy_install(store: ModelStore, tmp_path: Path) -> Path:
+def _write_install_record(store: ModelStore, tmp_path: Path) -> Path:
+    from abogen.application.engines.model_store import InstallFile, InstallRecord, sha256_file
+
     engine = get_engine("pocket_tts")
     variant = engine.variant("pocket-tts-b6369a24")  # type: ignore[union-attr]
     weights = _write_variant(
         tmp_path / "weights" / "pocket",
-        {"model.safetensors": b"verified weights" * 64},
+        {"pocket-tts-english-q8_0.gguf": b"verified weights" * 64},
     )
-    store._record_legacy(engine, variant, weights)  # type: ignore[arg-type]
+    target = weights / "pocket-tts-english-q8_0.gguf"
+    record = InstallRecord(
+        engine_id=engine.id,  # type: ignore[union-attr]
+        variant_id=variant.id,
+        installed_path=str(weights),
+        installed_at=1.0,
+        verified_at=1.0,
+        size_on_disk=target.stat().st_size,
+        files=[InstallFile(path=target.name, size=target.stat().st_size, sha256=sha256_file(target))],
+        manifest_version=engine.version,  # type: ignore[union-attr]
+        folder_root=str(store.models_dir),
+    )
+    store._load_records()[variant.id] = record
+    store._write_records()
+    store.invalidate_variant(variant.id)
     return weights
 
 
@@ -315,7 +329,7 @@ def test_verify_variant_reports_installed_and_broken(
 ) -> None:
     service = _service(tmp_path)
     store = service.store
-    weights = _legacy_install(store, tmp_path)
+    weights = _write_install_record(store, tmp_path)
 
     result = service.verify_variant("pocket-tts-b6369a24", full_hash=True)
     assert result["ok"] is True
@@ -328,7 +342,7 @@ def test_verify_variant_reports_installed_and_broken(
     assert result["verified_at"] > 0
     assert result["message"]
 
-    (weights / "model.safetensors").write_bytes(b"tampered")
+    (weights / "pocket-tts-english-q8_0.gguf").write_bytes(b"tampered")
     broken = service.verify_variant("pocket-tts-b6369a24", full_hash=True)
     assert broken["ok"] is False
     assert broken["installed"] is False
@@ -340,7 +354,6 @@ def test_verify_variant_handles_unknown_and_uninstalled_models(
     tmp_path: Path, isolated_storage: Path, monkeypatch
 ) -> None:
     service = _service(tmp_path)
-    monkeypatch.setattr(service.store, "detect_existing", lambda *args, **kwargs: None)
 
     unknown = service.verify_variant("not-a-real-variant")
     assert unknown["ok"] is False
@@ -360,7 +373,6 @@ def test_verify_variant_endpoint(
     tmp_path: Path, isolated_storage: Path, monkeypatch
 ) -> None:
     service = _service(tmp_path)
-    monkeypatch.setattr(service.store, "detect_existing", lambda *args, **kwargs: None)
     app = FastAPI()
     app.include_router(models_router)
     app.state.runtime = SimpleNamespace(engine_service=service)
@@ -373,7 +385,7 @@ def test_verify_variant_endpoint(
     assert missing.status_code == 409
     assert missing.json()["detail"]["state"] == INSTALL_STATE_NOT_INSTALLED
 
-    _legacy_install(service.store, tmp_path)
+    _write_install_record(service.store, tmp_path)
     verified = client.post("/api/models/variants/pocket-tts-b6369a24/verify")
     assert verified.status_code == 200
     payload = verified.json()

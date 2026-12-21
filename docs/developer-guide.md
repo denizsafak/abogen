@@ -267,5 +267,5 @@ Plugins declare capabilities in `PluginManifest.capabilities`. Host validates at
 - **Engine Runtime Architecture**: `docs/engine-runtime-architecture.md`
 - **Plugin Architecture**: `docs/tts-plugin-architecture.md`
 - **Testing Guide**: `docs/testing.md`
-- **Plugin Examples**: `plugins/kokoro/`, `plugins/supertonic/`
+- **Dynamic Built-in Engines**: `abogen/application/engines/audiocpp_registry.py`, `abogen/domain/audiocpp_catalog.py`, `abogen/resources/audiocpp_tts_catalog.json`, `abogen/resources/audiocpp_model_specs/`, and `abogen/tts_plugin/audiocpp_engine.py`
 - **Protocol Definitions**: `abogen/tts_plugin/engine.py`, `abogen/tts_plugin/capabilities.py`

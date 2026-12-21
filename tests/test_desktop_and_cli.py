@@ -208,9 +208,14 @@ def test_cli_models_status(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Captu
             from abogen.application.model_manager import ModelItemStatus, ModelsStatusSummary
 
             return ModelsStatusSummary(
-                kokoro_model=[ModelItemStatus(id="kokoro-v1_0.pth", category="model", label="kokoro", installed=True)],
-                kokoro_voices=[ModelItemStatus(id="af_heart", category="voice", label="af_heart", installed=False)],
-                spacy_models=[],
+                spacy_models=[
+                    ModelItemStatus(
+                        id="en_core_web_sm",
+                        category="spacy",
+                        label="en_core_web_sm",
+                        installed=False,
+                    )
+                ]
             )
 
     monkeypatch.setattr("abogen.adapters.cli.main.ModelManager", FakeModelManager)
@@ -242,7 +247,9 @@ def test_build_pypi_frontend_bundle_and_wheel_guards(tmp_path: Path) -> None:
     good_whl = tmp_path / "good.whl"
     with zipfile.ZipFile(good_whl, "w") as zf:
         zf.writestr("abogen/adapters/http/static/index.html", "<html></html>")
-        zf.writestr("plugins/kokoro/engine.py", "# ok")
+        zf.writestr("abogen/resources/audiocpp_model_specs/kokoro_tts.json", "{}")
+        zf.writestr("abogen/resources/audiocpp_model_specs/piper_tts.json", "{}")
+        zf.writestr("abogen/resources/audiocpp_tts_catalog.json", "{}")
     build_pypi.verify_wheel_contents(good_whl)
 
 
@@ -279,7 +286,7 @@ def test_launch_auth_token_is_persistent_across_launches(tmp_path: Path) -> None
     import os
     import stat
 
-    from abogen.adapters.http.launcher import load_or_create_auth_token
+    from abogen.adapters.http.auth_token import load_or_create_auth_token
 
     first = load_or_create_auth_token(tmp_path)
     assert len(first) >= 32

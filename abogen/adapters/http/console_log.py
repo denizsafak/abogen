@@ -149,8 +149,7 @@ def attach_event_bus_logger(event_bus: EventBus) -> Callable[[], None]:
         "model_download",
         "runtime_install",
         "runtime_repair",
-        "huggingface",
-    }
+        }
 
     def _on_event(env: EventEnvelope) -> None:
         ev_type = env.type

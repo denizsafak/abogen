@@ -118,18 +118,15 @@ test("one shared SelectionPill powers chapters and the voice mixer", () => {
   assert.ok(mixer.includes("mixDragCount"), "drag shows a count pill above the cursor");
   assert.ok(mixer.includes("<DragCountPill"), "mixer uses the shared drag count pill");
   assert.ok(mixer.includes('singular="mix"'), "mixer count pill labels mixes");
-  const providerModal = readSrc("../components/voices/ProviderSettingsModal.tsx");
-  assert.ok(!providerModal.includes("isKokoro"), "kokoro uses the shared zero-parameter settings path");
-  assert.equal(
-    providerModal.includes('if (!provider || provider.id === "kokoro") return null;'),
-    false,
-    "kokoro is no longer excluded from the settings popup",
+  const providerModal = readSrc("../components/models/DynamicModelConfigModal.tsx");
+  assert.ok(
+    providerModal.includes("getModelConfigSchema") && providerModal.includes("saveModelConfig"),
+    "the dynamic model popup loads and saves schema-driven configs",
   );
   assert.ok(
-    providerModal.includes(
-      "This engine uses the global Speech Speed, Language, and Hardware Acceleration settings.",
-    ),
-    "zero-parameter engines show the shared global-settings note",
+    providerModal.includes("groupModelOptions") &&
+      providerModal.includes("hasSessionOptionChanges"),
+    "the popup groups schema options and detects session reload changes",
   );
   const catalog = readSrc("../components/voices/VoiceCatalog.tsx");
   assert.equal(
@@ -181,7 +178,7 @@ test("no component redefines a setting, label or option list", () => {
     "../pages/NewAudiobookPage.tsx",
     "../pages/VoicesPage.tsx",
     "../components/studio/BookSettingsPanel.tsx",
-    "../components/voices/ProviderSettingsModal.tsx",
+    "../components/models/DynamicModelConfigModal.tsx",
     "../components/voices/VoicePickerModal.tsx",
   ];
   const retiredKeys = [

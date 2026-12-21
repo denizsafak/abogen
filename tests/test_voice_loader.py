@@ -62,11 +62,11 @@ class TestResolveVoice:
     def test_formula_voice_without_pipeline(self):
         """Test formula voice returns spec when no pipeline."""
         result = resolve_voice(
-            voice_spec="model*0.5+0.3*other",
+            voice_spec="af_heart(0.5)+af_bella(0.3)",
             pipeline=None,
             use_gpu=False,
         )
-        assert result == "model*0.5+0.3*other"
+        assert result == "af_heart(0.5)+af_bella(0.3)"
 
     def test_caching(self):
         """Test that voices are cached."""

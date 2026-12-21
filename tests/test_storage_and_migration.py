@@ -1,4 +1,4 @@
-"""Tests for SQLiteStore, ConversionRequest serialization, and v8 JSON migration."""
+"""Tests for SQLiteStore and ConversionRequest serialization."""
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from abogen.application.conversion_config import (
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.storage import (
     SQLiteStore,
-    migrate_legacy_json_state,
     request_from_dict,
     request_to_dict,
 )
@@ -129,83 +128,5 @@ def test_sqlite_store_crud_and_events(tmp_path: Path) -> None:
         assert store.delete_job("job-1") is True
         assert store.count_jobs() == 0
         assert store.get_events(job_id="job-1") == []
-    finally:
-        store.close()
-
-
-def test_migrate_legacy_json_state_v8_and_idempotent(tmp_path: Path) -> None:
-    json_path = tmp_path / "queue_state.json"
-    legacy_payload = {
-        "version": 8,
-        "queue": ["j_pending"],
-        "jobs": [
-            {
-                "id": "j_running",
-                "original_filename": "running_book.epub",
-                "stored_path": str(tmp_path / "running_book.epub"),
-                "language": "en-US",
-                "voice": "af_heart",
-                "speed": 1.0,
-                "use_gpu": True,
-                "subtitle_mode": "Sentence",
-                "output_format": "mp3",
-                "save_mode": "save_next_to_input",
-                "output_folder": None,
-                "replace_single_newlines": False,
-                "subtitle_format": "srt",
-                "created_at": 1000.0,
-                "status": "running",
-                "progress": 0.4,
-                "logs": [{"timestamp": 1001.0, "message": "Started", "level": "info"}],
-                "result": {"audio_path": None, "subtitle_paths": [], "artifacts": {}},
-                "chapters": [{"index": 0, "title": "Ch 1", "enabled": True}],
-                "generate_epub3": True,
-            },
-            {
-                "id": "j_pending",
-                "original_filename": "next.txt",
-                "stored_path": str(tmp_path / "next.txt"),
-                "language": "es",
-                "voice": "ef_dora",
-                "speed": 1.1,
-                "use_gpu": False,
-                "subtitle_mode": "Disabled",
-                "output_format": "wav",
-                "save_mode": "custom_folder",
-                "output_folder": str(tmp_path),
-                "replace_single_newlines": True,
-                "subtitle_format": "srt",
-                "created_at": 1005.0,
-                "status": "pending",
-                "queue_position": 1,
-                "logs": [],
-                "result": {},
-            },
-        ],
-    }
-    json_path.write_text(json.dumps(legacy_payload), encoding="utf-8")
-
-    store = SQLiteStore(tmp_path / "abogen.db")
-    try:
-        migrated = migrate_legacy_json_state(store, json_path)
-        assert migrated == 2
-        assert not json_path.exists()
-        assert json_path.with_suffix(".json.bak").exists()
-
-        running_job = store.get_job("j_running")
-        assert running_job is not None
-        assert running_job["status"] == "failed"
-        assert "Interrupted" in running_job["state"]["error"]
-        assert running_job["request"]["epub3_export"]["book_id"] == "j_running"
-        events = store.get_events(job_id="j_running")
-        assert len(events) == 1 and events[0]["data"]["message"] == "Started"
-
-        pending_job = store.get_job("j_pending")
-        assert pending_job is not None
-        assert pending_job["status"] == "pending"
-        assert pending_job["request"]["language"] == "es"
-
-        # Calling again is a no-op
-        assert migrate_legacy_json_state(store, json_path.with_suffix(".json.bak")) == 0
     finally:
         store.close()

@@ -56,7 +56,6 @@ try:
 except Exception:
     pass
 
-import abogen.infrastructure.huggingface as hf_tracker
 import threading  # for efficient waiting
 
 logger = logging.getLogger(__name__)
@@ -362,7 +361,6 @@ class ConversionThread(QThread):
             f"\nVoice: {self.voice}\nLanguage: {self.lang_code}\nSpeed: {self.speed}\nGPU: {self.use_gpu}\nFile: {self.file_name}\nSubtitle mode: {self.subtitle_mode}\nOutput format: {self.output_format}\nSave option: {self.save_option}\n"
         )
         try:
-            hf_tracker.set_log_callback(lambda msg: self.log_updated.emit(msg))
             sink_stack = ExitStack()
             # Show configuration
             self.log_updated.emit("Configuration:")
@@ -822,6 +820,7 @@ class ConversionThread(QThread):
                             Path(chapter_out_path),
                             separate_chapters_format,
                             cancel_check=lambda: self.cancel_requested,
+                            sample_rate=self._target_sample_rate(),
                         ))
                     else:
                         self.log_updated.emit(
@@ -954,6 +953,7 @@ class ConversionThread(QThread):
                             voice=loaded_voice,
                             speed=self.speed,
                             split_pattern=active_split_pattern,
+                            align_words=self.subtitle_mode != "Disabled",
                         )
                         for text_segment in text_segments
                     )
@@ -1030,6 +1030,12 @@ class ConversionThread(QThread):
                             max_subtitle_words=self.max_subtitle_words,
                             language=self.lang_code,
                             use_spacy_segmentation=getattr(self, "use_spacy_segmentation", False),
+                            sample_rate=self._target_sample_rate(),
+                            align_words=self.subtitle_mode in (
+                                "Sentence + Highlighting",
+                                "Sentence + Comma",
+                                "Line",
+                            ),
                         )
 
                         chars_before = stats.processed_chars
@@ -1361,14 +1367,23 @@ class ConversionThread(QThread):
         self._timestamp_response = treat_as_subtitle
         self._timestamp_response_event.set()
 
+    def _target_sample_rate(self) -> int:
+        backend = getattr(self, "backend", None)
+        engine = getattr(backend, "_engine", None)
+        spec = getattr(engine, "spec", None)
+        rate = int(getattr(spec, "sample_rate", 0) or 0)
+        return rate if rate > 0 else 24000
+
     @contextmanager
     def _open_merged_sink(self, path, cancel_check=None):
         """Open audio sink for the merged output, handling m4b cover art."""
+        rate = self._target_sample_rate()
         if self.output_format in ("wav", "flac", "mp3", "opus"):
             with open_audio_sink(
                 Path(path),
                 self.output_format,
                 cancel_check=cancel_check,
+                sample_rate=rate,
             ) as sink:
                 yield sink
         elif self.output_format == "m4b":
@@ -1381,6 +1396,7 @@ class ConversionThread(QThread):
             cmd = build_ffmpeg_command(
                 Path(path),
                 self.output_format,
+                sample_rate=rate,
             )
             cmd.insert(2, "-thread_queue_size")
             cmd.insert(3, "32768")
@@ -1404,6 +1420,7 @@ class ConversionThread(QThread):
                 self.output_format,
                 ffmpeg_cmd=cmd,
                 cancel_check=cancel_check,
+                sample_rate=rate,
             ) as sink:
                 yield sink
         else:
@@ -1462,10 +1479,7 @@ class ConversionThread(QThread):
         self.cancel_requested = True
         self.should_cancel = True
         self.waiting_for_user_input = False
-        # Clear voice cache (instance and module-level)
         self.voice_cache.clear()
-        from abogen.domain.voice_cache import clear_voice_cache
-        clear_voice_cache()
         # Terminate subprocess if running
         if self.process:
             try:
@@ -1502,8 +1516,8 @@ class VoicePreviewThread(QThread):
 
     def _get_cache_path(self):
         """Generate a unique filename for the voice with its parameters"""
-        # For a voice formula, use a hash of the formula
-        if "*" in self.voice:
+        # For a voice mix expression, use a hash of the expression
+        if "(" in self.voice or "+" in self.voice:
             voice_id = (
                 f"voice_formula_{hashlib.md5(self.voice.encode()).hexdigest()[:8]}"
             )

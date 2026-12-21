@@ -1,7 +1,6 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ModelDownloadNotice } from "./api/sse";
 import { AppShell } from "./components/layout/AppShell";
 import { ScrollManager } from "./components/layout/ScrollManager";
 import { ConnectionGate } from "./components/layout/ConnectionGate";
@@ -42,33 +41,17 @@ const queryClient = new QueryClient({
     queries: {
       refetchOnWindowFocus: false,
       retry: 1,
+      staleTime: 30_000,
+      gcTime: 10 * 60_000,
     },
   },
 });
-
-function LegacyStudioRedirect() {
-  const { draftId } = useParams<{ draftId: string }>();
-  return <Navigate to={draftId ? `/new/${encodeURIComponent(draftId)}` : "/new"} replace />;
-}
-
-function LegacyJobRedirect({ reader = false }: { reader?: boolean }) {
-  const { jobId } = useParams<{ jobId: string }>();
-  if (!jobId) return <Navigate to="/library" replace />;
-  const base = `/books/${encodeURIComponent(jobId)}`;
-  return <Navigate to={reader ? `${base}/reader` : base} replace />;
-}
 
 function RouteLoadingFallback() {
   return <LoadingState label="Loading page..." className="py-16" />;
 }
 
-function AppRoutes({
-  connected,
-  modelNotice,
-}: {
-  connected: boolean;
-  modelNotice: ModelDownloadNotice | null;
-}) {
+function AppRoutes({ connected }: { connected: boolean }) {
   return (
     <AppShell sseConnected={connected}>
       <ScrollManager />
@@ -85,17 +68,10 @@ function AppRoutes({
           <Route path="/books/:jobId/reader" element={<ReaderPage />} />
           <Route path="/voices" element={<VoicesPage />} />
           <Route path="/activity" element={<ActivityPage />} />
-          <Route path="/models" element={<ModelsPage modelNotice={modelNotice} />} />
+          <Route path="/models" element={<ModelsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/settings/:section" element={<SettingsPage />} />
 
-          {/* Backward-compatible legacy route redirects */}
-          <Route path="/queue" element={<Navigate to="/library" replace />} />
-          <Route path="/studio/:draftId" element={<LegacyStudioRedirect />} />
-          <Route path="/jobs/:jobId" element={<LegacyJobRedirect />} />
-          <Route path="/jobs/:jobId/reader" element={<LegacyJobRedirect reader />} />
-          <Route path="/overrides" element={<Navigate to="/settings?section=pronunciations" replace />} />
-          <Route path="/books" element={<Navigate to="/new?source=calibre" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
@@ -127,10 +103,10 @@ export function App() {
             <DialogProvider>
               <BookPlayerProvider>
                 <ConnectionGate>
-                  {({ connected, modelNotice }) => (
+                  {({ connected }) => (
                     <BrowserRouter>
                       <ModelSetupProvider>
-                        <AppRoutes connected={connected} modelNotice={modelNotice} />
+                        <AppRoutes connected={connected} />
                       </ModelSetupProvider>
                     </BrowserRouter>
                   )}

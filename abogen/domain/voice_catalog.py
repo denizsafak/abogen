@@ -23,7 +23,7 @@ def build_voice_catalog() -> List[Dict[str, str]]:
         - gender_code: "f", "m", or ""
         - display_name: human-readable voice name
     """
-    from plugins.kokoro.engine import language_for_voice_id
+    from abogen.domain.kokoro_voices import language_for_voice_id
 
     catalog: List[Dict[str, str]] = []
     gender_map = {"f": "Female", "m": "Male"}

@@ -23,11 +23,14 @@ class SpeechJob:
     speed: float
     split_pattern: str
     total_steps: Optional[int] = None
+    align_words: bool = False
 
     def call_kwargs(self) -> dict[str, Any]:
         kwargs = dict(voice=self.voice, speed=self.speed, split_pattern=self.split_pattern)
         if self.total_steps is not None:
             kwargs["total_steps"] = self.total_steps
+        if self.align_words:
+            kwargs["align_words"] = True
         return kwargs
 
 

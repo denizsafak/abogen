@@ -15,7 +15,9 @@ from typing import Optional, Sequence
 
 REQUIRED_WHEEL_ENTRIES = (
     "abogen/adapters/http/static/index.html",
-    "plugins/kokoro/engine.py",
+    "abogen/resources/audiocpp_model_specs/kokoro_tts.json",
+    "abogen/resources/audiocpp_model_specs/piper_tts.json",
+    "abogen/resources/audiocpp_tts_catalog.json",
 )
 
 
@@ -46,7 +48,7 @@ def ensure_frontend_bundle(repo_root: Path, *, skip_build: bool = False) -> Path
 
 
 def verify_wheel_contents(wheel_path: Path) -> None:
-    """Ensure built wheel contains both compiled SPA assets and built-in plugins."""
+    """Ensure built wheel contains both compiled SPA assets and bundled specs."""
     with zipfile.ZipFile(wheel_path, "r") as zf:
         names = set(zf.namelist())
     missing = [entry for entry in REQUIRED_WHEEL_ENTRIES if entry not in names]

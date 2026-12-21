@@ -277,7 +277,7 @@ def test_settings_models_voices_and_overrides_endpoints(tmp_path: Path) -> None:
             # Models status
             ms = client.get("/api/models/status")
             assert ms.status_code == 200
-            assert "kokoro_model" in ms.json()
+            assert "spacy_models" in ms.json()
 
             # Voice catalog
             cat = client.get("/api/voices/catalog")

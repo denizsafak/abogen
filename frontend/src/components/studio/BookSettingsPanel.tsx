@@ -35,7 +35,6 @@ export interface StudioOptionsState {
   voice: string;
   language: string;
   speed: number;
-  supertonic_total_steps: number;
   output_format: string;
   silence_between_chapters: number;
   generate_epub3: boolean;
@@ -222,7 +221,6 @@ export function BookSettingsPanel({
       speed: options.speed,
       tts_provider: options.tts_provider,
       tts_model: options.tts_model,
-      supertonic_total_steps: options.supertonic_total_steps,
     });
   };
 
@@ -423,8 +421,6 @@ export function BookSettingsPanel({
           {schemaByKey.get("speed") && (
             <SettingsField item={schemaByKey.get("speed")!} />
           )}
-          {options.tts_provider === "supertonic" &&
-            overrideField("supertonic_total_steps", "supertonic_total_steps")}
         </div>
       </div>
 

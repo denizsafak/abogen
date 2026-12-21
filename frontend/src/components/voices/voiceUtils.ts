@@ -1,5 +1,6 @@
 import type { ProviderDescriptor, VoiceCatalogItem } from "../../api/types";
 import { compareAlphabetical } from "../../lib/alphabetic.ts";
+import { providerSupportsVoiceMixer } from "../../lib/modelConfigSchema.ts";
 import {
   formatLanguageOption,
   languageBaseKey,
@@ -160,17 +161,17 @@ export function providerSupportsVoiceDirection(
 ): boolean {
   if (!provider || isApiProvider(provider)) return false;
   if (provider.supports_voice_direction) return true;
-  if (
-    (provider.variants ?? []).some(
-      (variant) => variant.supports_clone_direction === true,
-    )
-  ) {
+  if (provider.model_schema_summary?.direction_key) return true;
+  if (provider.model_schema_summary?.capabilities?.supports_voice_direction) {
     return true;
   }
-  return new Set(["breeze_tts_2", "cosyvoice", "index_tts", "voxcpm", "qwen3_tts"]).has(
-    provider.id,
+  if (provider.direction_key) return true;
+  return (provider.variants ?? []).some(
+    (variant) => variant.supports_clone_direction === true,
   );
 }
+
+export { providerSupportsVoiceMixer };
 
 /**
  * The one provider-visibility rule for the Voices catalog: local engines
@@ -250,15 +251,75 @@ export function deriveAccentLabel(voice: VoiceCatalogItem): string {
   return label || "Standard";
 }
 
+/** Kokoro voice-id prefix -> canonical language code (audio.cpp). */
+export const KOKORO_VOICE_LANGUAGE: Record<string, string> = {
+  af: "en-us",
+  am: "en-us",
+  bf: "en-gb",
+  bm: "en-gb",
+  ef: "es",
+  em: "es",
+  ff: "fr",
+  hf: "hi",
+  hm: "hi",
+  if: "it",
+  im: "it",
+  jf: "ja",
+  jm: "ja",
+  pf: "pt-br",
+  pm: "pt-br",
+  zf: "zh",
+  zm: "zh",
+};
+
+export function kokoroVoiceLanguageCode(voiceId: string): string {
+  return KOKORO_VOICE_LANGUAGE[String(voiceId || "").trim().toLowerCase().slice(0, 2)] || "";
+}
+
+export function normalizeKokoroLanguage(language: string): string {
+  const raw = String(language || "").trim().toLowerCase().replace(/_/g, "-");
+  if (!raw) return "en-us";
+  if (raw === "en" || raw === "en-us") return "en-us";
+  if (raw === "en-gb") return "en-gb";
+  if (raw === "pt" || raw === "pt-br") return "pt-br";
+  return raw.split("-")[0];
+}
+
 /**
- * Build a Kokoro weighted formula string from `[voiceId, weight]` entries.
+ * Return a human-readable warning when an explicit language does not match
+ * the first voice of a Kokoro mix. audio.cpp uses the first voice to choose
+ * the phonemizer language.
+ */
+export function kokoroMixLanguageWarning(
+  entries: [string, number][],
+  language: string,
+): string | null {
+  const valid = entries.filter(([id, w]) => Boolean(id) && Number.isFinite(w) && w > 0);
+  if (valid.length === 0) return null;
+  const firstVoice = valid[0][0];
+  const actual = kokoroVoiceLanguageCode(firstVoice);
+  const expected = normalizeKokoroLanguage(language);
+  if (!actual || actual === expected) return null;
+  const matching = valid.find(([id]) => kokoroVoiceLanguageCode(id) === expected);
+  return matching
+    ? `The first voice ${firstVoice} (${actual}) sets the language. Move a ${expected} voice such as ${matching[0]} first or change the narrator language.`
+    : `The first voice ${firstVoice} (${actual}) does not match ${expected}. Put a matching voice first or change the language.`;
+}
+
+/**
+ * Build the native audio.cpp Kokoro blend expression from `[voiceId, weight]`
+ * entries: ``voiceA(w1)+voiceB(w2)`` with weights normalized by their sum.
  */
 export function buildKokoroFormula(entries: [string, number][]): string {
   const valid = entries.filter(([id, w]) => Boolean(id) && Number.isFinite(w) && w > 0);
   if (valid.length === 0) return "";
   const total = valid.reduce((acc, [, w]) => acc + w, 0);
   if (total <= 0) return "";
-  return valid.map(([id, w]) => `${id}*${(w / total).toFixed(4)}`).join(" + ");
+  const formatWeight = (value: number) =>
+    value.toFixed(6).replace(/0+$/, "").replace(/\.$/, "") || "0";
+  return valid
+    .map(([id, w]) => `${id}(${formatWeight(w / total)})`)
+    .join("+");
 }
 
 /**

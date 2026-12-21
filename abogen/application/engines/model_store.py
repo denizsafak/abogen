@@ -1,54 +1,43 @@
-"""Verified local storage for engine weight variants.
+"""Verified local storage for audio.cpp GGUF model variants.
 
 The store is the only component allowed to download model weights. A variant is
 ``installed`` only when every required file exists at a recorded absolute path
-and has the recorded size (and, when a full verification is requested, the
-recorded SHA-256). Loading resolves the recorded path; it never receives a
-Hugging Face repository id and never downloads.
-
-Existing Hugging Face cache entries and legacy Supertonic/Kokoro layouts are
-detected and recorded in place, so upgrades do not download weights twice and
-the legacy PyQt app continues to find the same files.
+and has the recorded size (and, when full verification is requested, the
+recorded SHA-256). Loading resolves the recorded path; it never downloads.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import shutil
 import threading
 import time
-import uuid
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from abogen.domain.engine_manifest import (
-    EngineManifest,
-    VariantManifest,
-    get_variant,
+from abogen.application.cache_temp_service import get_cache_temp_service
+from abogen.application.engines.errors import (
+    BrokenVariantError,
+    DownloadCancelled,
+    VariantNotInstalledError,
+)
+from abogen.domain.engine_manifest import EngineManifest, VariantManifest, get_variant
+from abogen.domain.model_paths import (
+    format_size_bytes,
+    load_configured_model_folders,
+    resolve_active_model_folder,
+    resolve_gguf_models_dir,
+    validate_model_folder,
 )
 from abogen.domain.path_utils import (
+    atomic_swap_dir,
     is_path_within,
     normalize_path_key,
     same_path,
-)
-from abogen.domain.model_paths import (
-    KOKORO_REPO_ID,
-    find_cached_hf_file,
-    find_cached_supertonic_dir,
-    format_size_bytes,
-    iter_hf_hub_cache_dirs,
-    iter_supertonic_cache_dirs,
-    load_configured_model_folders,
-    resolve_active_model_folder,
-    resolve_models_dir,
-    resolve_supertonic_cache_dir,
-    standard_hf_hub_cache_dirs,
-    validate_model_folder,
+    sha256_file as _shared_sha256_file,
 )
 from abogen.infrastructure.json_store import write_json
 
@@ -64,51 +53,6 @@ INSTALL_STATE_UNAVAILABLE = "unavailable"
 UNAVAILABLE_FOLDER_REASON = (
     "Storage folder is unavailable. Reconnect the drive to use this model."
 )
-
-# ``os.environ`` is process-global, so two concurrent downloads must not
-# interleave their cache/temp overrides. Downloads hold this lock while the
-# override context is active.
-_DOWNLOAD_ENV_LOCK = threading.RLock()
-
-
-class DownloadCancelled(RuntimeError):
-    """Raised by the downloader when the user cancels an install."""
-
-
-class VariantNotInstalledError(RuntimeError):
-    """Raised when a feature needs weights that are not installed."""
-
-    def __init__(
-        self,
-        *,
-        engine_id: str,
-        variant_id: str,
-        capability: str = "",
-        message: str = "",
-    ) -> None:
-        self.engine_id = engine_id
-        self.variant_id = variant_id
-        self.capability = capability
-        super().__init__(
-            message
-            or (
-                f"{variant_id} is required for {capability.replace('_', ' ') or 'this feature'} "
-                "but is not installed. Install it from Models."
-            )
-        )
-
-
-class BrokenVariantError(RuntimeError):
-    """Raised when installed weights fail verification."""
-
-    def __init__(self, *, engine_id: str, variant_id: str, reason: str) -> None:
-        self.engine_id = engine_id
-        self.variant_id = variant_id
-        self.reason = reason
-        super().__init__(
-            f"{variant_id} is installed but its files are incomplete ({reason}). "
-            "Reinstall this model from Models."
-        )
 
 
 @dataclass
@@ -132,13 +76,7 @@ class InstallRecord:
     size_on_disk: int = 0
     files: List[InstallFile] = field(default_factory=list)
     revision: str = ""
-    source: str = "huggingface"
     manifest_version: str = ""
-    storage: str = "folder"
-    legacy: bool = False
-    repo_id: str = ""
-    download_patterns: List[str] = field(default_factory=list)
-    extra_repos: List[Dict[str, Any]] = field(default_factory=list)
     folder_root: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -156,28 +94,6 @@ class InstallRecord:
                         sha256=str(item.get("sha256") or ""),
                     )
                 )
-        extra_repos = []
-        for extra in raw.get("extra_repos") or []:
-            if not isinstance(extra, dict) or not extra.get("repo_id"):
-                continue
-            extra_files = []
-            for item in extra.get("files") or []:
-                if isinstance(item, dict) and item.get("path"):
-                    extra_files.append(
-                        {
-                            "path": str(item.get("path")),
-                            "size": int(item.get("size") or 0),
-                            "sha256": str(item.get("sha256") or ""),
-                        }
-                    )
-            extra_repos.append(
-                {
-                    "repo_id": str(extra.get("repo_id")),
-                    "path": str(extra.get("path") or ""),
-                    "revision": str(extra.get("revision") or ""),
-                    "files": extra_files,
-                }
-            )
         return cls(
             engine_id=str(raw.get("engine_id") or ""),
             variant_id=str(raw.get("variant_id") or ""),
@@ -187,13 +103,7 @@ class InstallRecord:
             size_on_disk=int(raw.get("size_on_disk") or 0),
             files=files,
             revision=str(raw.get("revision") or ""),
-            source=str(raw.get("source") or "huggingface"),
             manifest_version=str(raw.get("manifest_version") or ""),
-            storage=str(raw.get("storage") or "folder"),
-            legacy=bool(raw.get("legacy", False)),
-            repo_id=str(raw.get("repo_id") or ""),
-            download_patterns=list(raw.get("download_patterns") or []),
-            extra_repos=extra_repos,
             folder_root=str(raw.get("folder_root") or ""),
         )
 
@@ -211,7 +121,6 @@ class VariantState:
     size_on_disk: int = 0
     installed_at: float = 0.0
     verified_at: float = 0.0
-    legacy: bool = False
     storage_folder: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -226,31 +135,27 @@ class VariantState:
             "size_label": format_size_bytes(self.size_on_disk),
             "installed_at": self.installed_at,
             "verified_at": self.verified_at,
-            "legacy": self.legacy,
             "storage_folder": self.storage_folder,
         }
 
 
 def sha256_file(path: Path, *, cancel_event: Optional[threading.Event] = None) -> str:
-    """Hash a file in streaming chunks; raise DownloadCancelled on cancel."""
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while True:
-            if cancel_event is not None and cancel_event.is_set():
-                raise DownloadCancelled("Hashing cancelled.")
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+    return _shared_sha256_file(
+        path,
+        cancel_event=cancel_event,
+        cancel_error=lambda: DownloadCancelled("Verification cancelled by the user."),
+    )
 
 
 def _iter_files(path: Path) -> Iterable[Path]:
-    if path.is_file():
-        yield path
+    root = Path(path).expanduser()
+    if root.is_file():
+        yield root
         return
-    for child in sorted(path.rglob("*")):
-        if child.is_file() and not child.name.endswith(".part"):
+    if not root.is_dir():
+        return
+    for child in sorted(root.rglob("*")):
+        if child.is_file():
             yield child
 
 
@@ -259,28 +164,42 @@ def _path_is_inside(path: Path, root: Path) -> bool:
 
 
 def _safe_component(value: str) -> str:
-    safe = "".join(ch for ch in str(value) if ch.isalnum() or ch in "_-")
-    return safe or "model"
+    text = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(value or ""))
+    text = text.strip(".-")
+    return text or "model"
 
 
 def _same_path(first: Path, second: Path) -> bool:
-    return same_path(first, second)
+    try:
+        return same_path(Path(first), Path(second))
+    except Exception:
+        return str(first) == str(second)
 
 
 def _mount_root_missing(path: Path) -> bool:
-    """True when a missing install path lost its whole drive or mount point.
-
-    Walking up to the nearest existing ancestor distinguishes "the drive was
-    unplugged" from "one file inside the folder is missing": if only a shared
-    mount parent (``/media``, ``/mnt``, a drive root) still exists, the whole
-    storage folder is away.
-    """
-    probe = Path(path).expanduser()
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
-    if probe.exists():
+    target = Path(path).expanduser()
+    if target.exists():
         return False
-    return str(probe) in {"/", "/media", "/mnt", "/run/media", "/Volumes"}
+    # Check whether the path sits under a common removable-media mount root
+    # whose immediate mount point directory is currently absent.
+    parts = target.parts
+    if len(parts) >= 3:
+        mount_prefixes = {
+            ("/", "media"),
+            ("/", "mnt"),
+            ("/", "Volumes"),
+        }
+        if (parts[0], parts[1]) in mount_prefixes:
+            mount_point = Path(parts[0], parts[1], parts[2])
+            if not mount_point.exists():
+                return True
+        if len(parts) >= 4 and (parts[0], parts[1], parts[2]) == ("/", "run", "media"):
+            mount_point = Path(parts[0], parts[1], parts[2], parts[3])
+            if not mount_point.exists():
+                return True
+    if os.name == "nt" and target.drive and not Path(target.drive + "\\").exists():
+        return True
+    return False
 
 
 def _copy_tree_dereferenced(source: Path, destination: Path) -> None:
@@ -288,7 +207,6 @@ def _copy_tree_dereferenced(source: Path, destination: Path) -> None:
     if destination.exists():
         shutil.rmtree(destination, ignore_errors=True)
     shutil.copytree(source, destination, symlinks=False)
-    # copytree already follows links; this also repairs a platform that kept one.
     for child in sorted(destination.rglob("*")):
         if not child.is_symlink():
             continue
@@ -300,119 +218,8 @@ def _copy_tree_dereferenced(source: Path, destination: Path) -> None:
             shutil.copy2(real, child)
 
 
-#: Core weight files that must exist in a snapshot before it counts as an
-#: install. A lone voice sample or an empty repository shell must never make a
-#: model look installed again after the user removed it.
-_MANIFEST_CORE_FILES: Dict[str, Tuple[str, ...]] = {
-    KOKORO_REPO_ID: ("config.json", "kokoro-v1_0.pth"),
-}
-
-
-def _manifest_expected_files(variant: VariantManifest) -> Tuple[str, ...]:
-    """Return manifest-declared filenames that an install must contain.
-
-    ``download_patterns`` is the manifest allow-list; wildcard patterns cannot
-    be checked as exact files and are skipped. A manifest may also expose an
-    explicit ``files`` tuple.
-    """
-    declared = getattr(variant, "files", None) or variant.download_patterns or ()
-    files: List[str] = []
-    for item in declared:
-        text = str(item or "").strip().replace("\\", "/")
-        if not text or any(char in text for char in "*?["):
-            continue
-        parts = Path(text).parts
-        if text.startswith("/") or ".." in parts:
-            continue
-        files.append(text)
-    if files:
-        return tuple(files)
-    return _MANIFEST_CORE_FILES.get(variant.repo_id, ())
-
-
-def _find_hf_snapshot(
-    repo_id: str,
-    revision: Optional[str],
-    *,
-    required_files: Iterable[str] = (),
-) -> Optional[Path]:
-    """Return an existing Hugging Face snapshot directory without network.
-
-    A pinned revision is honored exactly: only ``snapshots/<revision>`` (and
-    the matching ``refs/<revision>`` value for a branch or tag) is accepted.
-    Falling back to an arbitrary snapshot would silently load different
-    weights than the manifest requested, so the latest-snapshot fallback is
-    used only when no revision is given.
-
-    When ``required_files`` is non-empty, every listed file must exist in the
-    snapshot. Without a manifest list, a snapshot must at least contain a
-    top-level file outside ``voices/``; a single stray voice sample is not an
-    installation.
-    """
-    required = tuple(str(item) for item in required_files if str(item or "").strip())
-    pinned = str(revision or "").strip()
-    for cache in iter_hf_hub_cache_dirs():
-        repo_dir = cache / f"models--{repo_id.replace('/', '--')}"
-        if not repo_dir.is_dir():
-            continue
-        snapshots = repo_dir / "snapshots"
-        if not snapshots.is_dir():
-            continue
-        candidates: List[Path] = []
-        if pinned:
-            candidates.append(snapshots / pinned)
-            ref = repo_dir / "refs" / pinned
-            if ref.is_file():
-                try:
-                    resolved = ref.read_text(encoding="utf-8").strip()
-                except OSError:
-                    resolved = ""
-                if resolved:
-                    candidates.append(snapshots / resolved)
-        else:
-            ref = repo_dir / "refs" / "main"
-            if ref.is_file():
-                try:
-                    resolved = ref.read_text(encoding="utf-8").strip()
-                except OSError:
-                    resolved = ""
-                if resolved:
-                    candidates.append(snapshots / resolved)
-            candidates.extend(
-                sorted((p for p in snapshots.iterdir() if p.is_dir()), reverse=True)
-            )
-        for candidate in candidates:
-            try:
-                if not candidate.is_dir():
-                    continue
-                if required:
-                    if not all((candidate / name).is_file() for name in required):
-                        continue
-                    return candidate
-                # Refuse empty snapshot shells that Hugging Face leaves behind,
-                # and repositories that only hold a voice sample directory.
-                if any(
-                    child.is_file()
-                    for child in candidate.iterdir()
-                    if child.name != "voices"
-                ):
-                    return candidate
-            except OSError:
-                continue
-    return None
-
-
 class ModelStore:
-    """Install, verify, remove and resolve local variants.
-
-    Args:
-        models_dir: Root models folder (shared with legacy PyQt).
-        downloader: Optional injection used by tests. Signature:
-            ``(repo_id, revision, patterns, token, cache_dir, progress, cancel)
-            -> Path``.
-        event_sink: Optional callable receiving progress dictionaries.
-        hash_on_install: Compute full SHA-256 for every file during install.
-    """
+    """Install, verify, remove and resolve local GGUF variants."""
 
     def __init__(
         self,
@@ -431,9 +238,6 @@ class ModelStore:
         self._lock = threading.RLock()
         self._records: Optional[Dict[str, InstallRecord]] = None
         self._known_roots: set[Path] = set()
-        # Verified states and resolved paths are safe to reuse between
-        # catalogue reads and per-sentence voice resolution. Every mutation
-        # (install, remove, verify, move, folder switch) clears them.
         self._state_cache: Dict[str, Tuple[Tuple[Any, ...], VariantState]] = {}
         self._path_cache: Dict[str, Path] = {}
         self._cache_revision = 0
@@ -454,8 +258,6 @@ class ModelStore:
             record.installed_at,
             record.verified_at,
             record.size_on_disk,
-            record.source,
-            record.storage,
             record.manifest_version,
             len(record.files),
         )
@@ -465,12 +267,7 @@ class ModelStore:
         self._path_cache.pop(variant_id, None)
 
     def invalidate_cache(self, *, reload_records: bool = False) -> None:
-        """Drop cached states/paths after an external storage change.
-
-        Passing ``reload_records=True`` also re-reads every folder's
-        ``installs.json`` so a storage-folder switch discovers records on the
-        new folder immediately.
-        """
+        """Drop cached states/paths after an external storage change."""
         with self._lock:
             if reload_records:
                 self._records = None
@@ -484,14 +281,14 @@ class ModelStore:
             self._invalidate_variant_cache_locked(variant_id)
             self._cache_revision += 1
 
-    def _invalidate_variant_cache(self, variant_id: str) -> None:
+    def _invalidate_variant(self, variant_id: str) -> None:
         self.invalidate_variant(variant_id)
 
     # -- paths ---------------------------------------------------------
 
     @property
     def models_dir(self) -> Path:
-        return self._models_dir if self._models_dir is not None else resolve_models_dir()
+        return self._models_dir if self._models_dir is not None else resolve_gguf_models_dir()
 
     @property
     def store_dir(self) -> Path:
@@ -502,13 +299,7 @@ class ModelStore:
         return self.store_dir / "installs.json"
 
     def folder_roots(self) -> List[Path]:
-        """Return every storage folder that may hold install records.
-
-        The primary (legacy) folder comes first, then the active folder, then
-        every configured folder. Records found in any of them are scanned, so
-        an install is never downloaded twice just because it lives on another
-        drive.
-        """
+        """Return every storage folder that may hold install records."""
         candidates: List[Path] = [self.models_dir]
         try:
             candidates.append(resolve_active_model_folder())
@@ -543,20 +334,11 @@ class ModelStore:
     def _record_path_for(self, root: Path) -> Path:
         return Path(root).expanduser() / "abogen" / "installs.json"
 
-    def variant_dir(self, engine_id: str, variant_id: str) -> Path:
-        """Canonical app-owned directory for weights not hosted on HF."""
-        return (
-            self.store_dir
-            / "models"
-            / _safe_component(engine_id)
-            / _safe_component(variant_id)
-        )
-
     def weights_dir(self, folder: Path, engine_id: str, variant_id: str) -> Path:
         """Destination for a verified install inside a storage folder."""
         return (
             Path(folder).expanduser()
-            / "weights"
+            / "gguf"
             / _safe_component(engine_id)
             / _safe_component(variant_id)
         )
@@ -570,8 +352,6 @@ class ModelStore:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
-            # A corrupt index must not hide installs; fall back to filesystem
-            # discovery and rewrite it on the next install.
             return records
         for item in raw.get("installs") or []:
             if isinstance(item, dict):
@@ -590,7 +370,6 @@ class ModelStore:
                 for record in self._read_record_file(self._record_path_for(root)):
                     if not record.folder_root:
                         record.folder_root = str(root)
-                    # Primary folder wins when the same variant appears twice.
                     records.setdefault(record.variant_id, record)
             self._records = records
             return records
@@ -598,7 +377,6 @@ class ModelStore:
     def _write_record_file(self, root: Path, records: List[InstallRecord]) -> None:
         root = Path(root).expanduser()
         if not root.exists() and not _same_path(root, self.models_dir):
-            # Never recreate an unplugged drive with an empty index.
             return
         store_dir = root / "abogen"
         store_dir.mkdir(parents=True, exist_ok=True)
@@ -629,9 +407,6 @@ class ModelStore:
                 except OSError:
                     key = str(root)
                 if _same_path(root, self.models_dir):
-                    # The primary folder keeps a mirror of every record, so a
-                    # record for an unplugged drive is still known after a
-                    # restart and reports "unavailable" instead of vanishing.
                     items = list(records.values())
                 else:
                     group = groups.get(key)
@@ -656,7 +431,6 @@ class ModelStore:
         if not root.exists():
             return False, f"missing path {root}"
         if not record.files:
-            # Legacy record created from an existing cache without a file list.
             if root.is_dir() and not any(root.iterdir()):
                 return False, "empty weight directory"
             if root.is_file() and root.stat().st_size <= 0:
@@ -678,36 +452,10 @@ class ModelStore:
                         return False, f"checksum mismatch for {item.path}"
                 except OSError as exc:
                     return False, f"cannot hash {item.path}: {exc}"
-        for extra in record.extra_repos:
-            extra_root = Path(str(extra.get("path") or "")).expanduser()
-            if not extra_root.exists():
-                return False, f"missing support repository {extra.get('repo_id') or extra_root}"
-            for item in extra.get("files") or []:
-                if not isinstance(item, dict) or not item.get("path"):
-                    continue
-                target = extra_root / str(item["path"])
-                if not target.is_file():
-                    return False, f"missing file {item['path']} in {extra.get('repo_id')}"
-                if item.get("size") and target.stat().st_size != int(item["size"]):
-                    return False, f"size mismatch for {item['path']} in {extra.get('repo_id')}"
-                if full_hash and item.get("sha256"):
-                    try:
-                        if sha256_file(target) != str(item["sha256"]):
-                            return False, (
-                                f"checksum mismatch for {item['path']} in "
-                                f"{extra.get('repo_id')}"
-                            )
-                    except OSError as exc:
-                        return False, f"cannot hash {item['path']}: {exc}"
         return True, ""
 
     def _record_folder_unavailable(self, record: InstallRecord) -> bool:
-        """True when the record's whole storage folder or mount is away.
-
-        The record is deliberately kept and the variant is reported as
-        ``unavailable`` instead of ``broken`` or ``not_installed``, so
-        reconnecting the drive restores the verified install untouched.
-        """
+        """True when the record's whole storage folder or mount is away."""
         root = self._record_root(record)
         try:
             root_exists = root.exists()
@@ -731,13 +479,6 @@ class ModelStore:
         return _mount_root_missing(installed)
 
     def _record_size(self, record: InstallRecord) -> int:
-        """Return the size recorded at install/verify time.
-
-        Older records did not persist ``size_on_disk``; their file list still
-        carries every recorded size, so no directory walk is needed on reads.
-        Only a truly fileless legacy record falls back to a one-time scan (and
-        its VariantState is cached).
-        """
         if record.size_on_disk > 0:
             return int(record.size_on_disk)
         if record.files:
@@ -763,18 +504,15 @@ class ModelStore:
                 self._invalidate_variant_cache_locked(variant_id)
 
         folder = str(self._record_root(record))
-        if record.source == "huggingface" and not record.installed_path:
+        if not record.installed_path:
             return VariantState(
                 engine_id=record.engine_id,
                 variant_id=record.variant_id,
                 state=INSTALL_STATE_NOT_INSTALLED,
                 installed=False,
-                legacy=record.legacy,
                 storage_folder=folder,
             )
         if self._record_folder_unavailable(record):
-            # Never cache "unavailable": reconnecting the drive must restore
-            # the install immediately on the next read.
             return VariantState(
                 engine_id=record.engine_id,
                 variant_id=record.variant_id,
@@ -784,7 +522,6 @@ class ModelStore:
                 installed_path=record.installed_path,
                 installed_at=record.installed_at,
                 verified_at=record.verified_at,
-                legacy=record.legacy,
                 storage_folder=folder,
             )
         if _verified is None:
@@ -794,7 +531,7 @@ class ModelStore:
         size = self._record_size(record)
         pair = get_variant(record.variant_id)
         if pair is not None:
-            engine, variant = pair
+            engine, _variant = pair
             if record.manifest_version and record.manifest_version != engine.version:
                 state = VariantState(
                     engine_id=record.engine_id,
@@ -805,7 +542,6 @@ class ModelStore:
                     size_on_disk=size,
                     installed_at=record.installed_at,
                     verified_at=record.verified_at,
-                    legacy=record.legacy,
                     storage_folder=folder,
                 )
                 with self._lock:
@@ -822,7 +558,6 @@ class ModelStore:
                 size_on_disk=size,
                 installed_at=record.installed_at,
                 verified_at=record.verified_at,
-                legacy=record.legacy,
                 storage_folder=folder,
             )
             with self._lock:
@@ -837,35 +572,11 @@ class ModelStore:
             size_on_disk=size,
             installed_at=record.installed_at,
             verified_at=record.verified_at,
-            legacy=record.legacy,
             storage_folder=folder,
         )
         with self._lock:
             self._state_cache[variant_id] = (cache_key, state)
         return state
-
-    def detect_existing(self, engine: EngineManifest, variant: VariantManifest) -> Optional[Path]:
-        """Find weights already present in a legacy cache without downloading."""
-        if variant.source == "supertonic":
-            return find_cached_supertonic_dir()
-        if not variant.repo_id:
-            return None
-        if variant.storage == "file":
-            cached = find_cached_hf_file(variant.repo_id, variant.download_patterns[0] if variant.download_patterns else "", revision=variant.revision)
-            if cached is not None and cached.is_file():
-                return cached
-            return None
-        snapshot = _find_hf_snapshot(
-            variant.repo_id,
-            variant.revision,
-            required_files=_manifest_expected_files(variant),
-        )
-        if snapshot is not None:
-            return snapshot
-        # Legacy Supertonic installations can live outside the HF cache.
-        if engine.id == "supertonic":
-            return find_cached_supertonic_dir()
-        return None
 
     def state_for_record(self, record: InstallRecord) -> VariantState:
         """Return the verified state of an already recorded install."""
@@ -875,55 +586,12 @@ class ModelStore:
         record = self.get_record(variant.id)
         if record is not None:
             return self._record_state(record)
-        existing = self.detect_existing(engine, variant)
-        if existing is not None:
-            # Migrate state in place: record the existing directory but never
-            # move or copy the user's files. Hash lazily on the next verify.
-            self._record_legacy(engine, variant, existing)
-            migrated = self.get_record(variant.id)
-            if migrated is not None:
-                return self._record_state(migrated)
         return VariantState(
             engine_id=engine.id,
             variant_id=variant.id,
             state=INSTALL_STATE_NOT_INSTALLED,
             installed=False,
         )
-
-    def _record_legacy(
-        self,
-        engine: EngineManifest,
-        variant: VariantManifest,
-        path: Path,
-    ) -> InstallRecord:
-        files: List[InstallFile] = []
-        try:
-            for file in _iter_files(path):
-                rel = str(file.relative_to(path)) if path.is_dir() else file.name
-                files.append(InstallFile(path=rel, size=file.stat().st_size, sha256=""))
-        except OSError:
-            files = []
-        now = self._clock()
-        record = InstallRecord(
-            engine_id=engine.id,
-            variant_id=variant.id,
-            installed_path=str(path.resolve()),
-            installed_at=now,
-            verified_at=now,
-            size_on_disk=int(sum(item.size for item in files)),
-            files=files,
-            revision=variant.revision or "",
-            source=variant.source,
-            manifest_version=engine.version,
-            storage=variant.storage,
-            legacy=True,
-            folder_root=str(self.models_dir),
-        )
-        with self._lock:
-            self._load_records()[variant.id] = record
-            self._write_records()
-        self._invalidate_variant_cache(variant.id)
-        return record
 
     def verify(self, variant_id: str, *, full_hash: bool = True) -> VariantState:
         """Re-run verification and update the record timestamp."""
@@ -932,7 +600,7 @@ class ModelStore:
             record = self.get_record(variant_id)
             if record is None:
                 raise KeyError(f"Unknown variant: {variant_id}")
-            self._invalidate_variant_cache(variant_id)
+            self._invalidate_variant(variant_id)
             return self._record_state(record)
         engine, variant = pair
         record = self.get_record(variant_id)
@@ -943,7 +611,7 @@ class ModelStore:
         if ok:
             record.verified_at = self._clock()
             self._write_records()
-        self._invalidate_variant_cache(variant_id)
+        self._invalidate_variant(variant_id)
         return self._record_state(record, _verified=(ok, reason))
 
     # -- resolution ----------------------------------------------------
@@ -963,10 +631,6 @@ class ModelStore:
         if cached_path is not None and cached_path.exists():
             return cached_path
         record = self.get_record(variant_id)
-        if record is None:
-            existing = self.detect_existing(engine, variant)
-            if existing is not None:
-                record = self._record_legacy(engine, variant, existing)
         if record is None:
             raise VariantNotInstalledError(
                 engine_id=engine.id,
@@ -1000,225 +664,25 @@ class ModelStore:
             self._path_cache[variant_id] = path
         return path
 
-    # -- download ------------------------------------------------------
+    # -- install / move / remove --------------------------------------
 
-    def _default_downloader(
-        self,
-        repo_id: str,
-        revision: Optional[str],
-        patterns: Tuple[str, ...],
-        token: Optional[str],
-        cache_dir: Path,
-        progress: Callable[[float, str], None],
-        cancel_event: Optional[threading.Event],
-        *,
-        local_dir: Optional[Path] = None,
-    ) -> Path:
-        import inspect
-
-        from huggingface_hub import snapshot_download
-
-        # huggingface_hub hands this class to tqdm.contrib.concurrent, which
-        # calls class-level helpers such as get_lock(); a duck-typed stand-in
-        # fails there with "type object '_ProgressBar' has no attribute
-        # 'get_lock'". Subclass the real bar instead, hide its terminal
-        # output, and report progress through the activity callback.
-        from tqdm.auto import tqdm as _tqdm
-
-        class _ProgressBar(_tqdm):  # type: ignore[misc,valid-type]
-            """tqdm bar that reports progress and supports cancellation."""
-
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                kwargs.setdefault("disable", True)
-                super().__init__(*args, **kwargs)
-                self._last_report = 0.0
-
-            def update(self, n: int = 1) -> None:  # type: ignore[override]
-                if cancel_event is not None and cancel_event.is_set():
-                    raise DownloadCancelled("Download cancelled by the user.")
-                super().update(n)
-                now = time.monotonic()
-                if now - self._last_report < 0.35:
-                    return
-                self._last_report = now
-                total = int(self.total or 0)
-                ratio = (self.n / total) if total > 0 else 0.0
-                progress(
-                    min(0.99, max(0.0, ratio)),
-                    f"Downloading {repo_id}",
-                )
-
-        kwargs: Dict[str, Any] = {
-            "repo_id": repo_id,
-            "cache_dir": str(cache_dir),
-            "tqdm_class": _ProgressBar,
-        }
-        if revision:
-            kwargs["revision"] = revision
-        if token:
-            kwargs["token"] = token
-        if patterns:
-            kwargs["allow_patterns"] = list(patterns)
-        if local_dir is not None:
-            kwargs["local_dir"] = str(local_dir)
-            try:
-                parameters = inspect.signature(snapshot_download).parameters
-            except (TypeError, ValueError):
-                parameters = {}
-            if "local_dir_use_symlinks" in parameters:
-                kwargs["local_dir_use_symlinks"] = False
-        return Path(snapshot_download(**kwargs))
-
-    def _download_extra_repos(
-        self,
-        *,
-        name: str,
-        repo_ids: Tuple[str, ...],
-        primary_repo_id: str,
-        downloader: Callable[..., Path],
-        cache_dir: Path,
-        token: Optional[str],
-        reporter: Callable[[float, str], None],
-        cancel_event: Optional[threading.Event],
-    ) -> List[Dict[str, Any]]:
-        """Download and verify support repositories next to the main weights.
-
-        Some engines split code and weights across repositories (a tokenizer,
-        an audio codec, a helper checkpoint). They must land in the same Hugging
-        Face cache during the online install so no engine fetches anything at
-        load time. Each entry records its repository, snapshot path, revision
-        and verified files.
-        """
-        records: List[Dict[str, Any]] = []
-        for repo in repo_ids:
-            repo_id = str(repo or "").strip()
-            if not repo_id or repo_id == primary_repo_id:
-                continue
-            if any(str(item.get("repo_id")) == repo_id for item in records):
-                continue
-            reporter(0.06, f"Downloading {name} support files ({repo_id})")
-            try:
-                extra_path = Path(
-                    downloader(
-                        repo_id,
-                        None,
-                        (),
-                        token,
-                        cache_dir,
-                        reporter,
-                        cancel_event,
-                    )
-                )
-            except DownloadCancelled:
-                raise
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Could not download the support repository {repo_id} for "
-                    f"{name}: {exc}"
-                ) from exc
-            if not extra_path.exists():
-                raise RuntimeError(
-                    f"Download of the support repository {repo_id} for {name} "
-                    "produced no files."
-                )
-            extra_files = self._collect_files(
-                extra_path,
-                f"{name} ({repo_id})",
-                progress=reporter,
-                cancel_event=cancel_event,
-            )
-            records.append(
-                {
-                    "repo_id": repo_id,
-                    "path": str(extra_path.resolve()),
-                    "revision": "",
-                    "files": [asdict(item) for item in extra_files],
-                }
-            )
-        return records
-
-    @contextmanager
-    def _download_env(self, folder: Optional[Path]) -> Iterator[None]:
-        """Point caches and temp files at a storage folder during a download.
-
-        The change touches process-global environment variables, so the lock is
-        held for the whole download: a second thread cannot restore its own
-        values over this one and leave the first download writing elsewhere.
-        """
-        if folder is None:
-            yield
-            return
-        tmp = Path(folder).expanduser() / "tmp"
-        try:
-            tmp.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-        values = {
-            "HF_HOME": str(Path(folder).expanduser() / "huggingface"),
-            "HF_HUB_CACHE": str(Path(folder).expanduser() / "huggingface" / "hub"),
-            "HF_HUB_DISABLE_SYMLINKS": "1",
-            "UV_CACHE_DIR": str(tmp),
-            "PIP_CACHE_DIR": str(tmp),
-            "TMPDIR": str(tmp),
-            "TEMP": str(tmp),
-            "TMP": str(tmp),
-        }
-        with _DOWNLOAD_ENV_LOCK:
-            saved: Dict[str, Optional[str]] = {key: os.environ.get(key) for key in values}
-            os.environ.update(values)
-            try:
-                yield
-            finally:
-                for key, previous in saved.items():
-                    if previous is None:
-                        os.environ.pop(key, None)
-                    else:
-                        os.environ[key] = previous
-
-    def _place_download(
-        self,
-        downloaded: Path,
-        folder: Path,
-        engine_id: str,
-        variant_id: str,
-    ) -> Path:
-        """Copy a download into ``<folder>/weights`` without symlinks.
-
-        Hugging Face snapshots are trees of symlinks into ``blobs``. A storage
-        folder that may be on a removable drive must be self-contained, so the
-        files are copied (links dereferenced) into a sibling staging path and
-        only swapped into place after the copy completes. A failed copy never
-        destroys a previously installed copy.
-        """
-        source = Path(downloaded).expanduser()
-        destination = self.weights_dir(folder, engine_id, variant_id)
+    def _place_copy(self, source: Path, destination: Path) -> None:
+        """Copy a downloaded file/tree into ``destination`` transactionally."""
+        source = Path(source).expanduser()
         destination.parent.mkdir(parents=True, exist_ok=True)
-        staging = destination.parent / (
-            f".{destination.name}.tmp-{uuid.uuid4().hex[:8]}"
-        )
-        backup = destination.parent / (
-            f".{destination.name}.old-{uuid.uuid4().hex[:8]}"
-        )
-        shutil.rmtree(staging, ignore_errors=True)
-        try:
+        cache_svc = get_cache_temp_service()
+        with cache_svc.acquire_staging_dir(
+            destination.parent,
+            f"copy-{_safe_component(destination.name)}",
+            deterministic=False,
+            owner=destination.name,
+            category="model_copy",
+        ) as staging:
             if source.is_file():
-                staging.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, staging / source.name)
             else:
                 _copy_tree_dereferenced(source, staging)
-            if destination.exists():
-                os.replace(destination, backup)
-            try:
-                os.replace(staging, destination)
-            except Exception:
-                if backup.exists() and not destination.exists():
-                    os.replace(backup, destination)
-                raise
-            shutil.rmtree(backup, ignore_errors=True)
-            return destination / source.name if source.is_file() else destination
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+            atomic_swap_dir(staging, destination)
 
     def install(
         self,
@@ -1229,259 +693,138 @@ class ModelStore:
         token: Optional[str] = None,
         target_folder: Optional[Path] = None,
     ) -> VariantState:
-        """Download, verify and record a variant. Raises on cancel or failure."""
+        """Download, verify and record a GGUF variant."""
         pair = get_variant(variant_id)
         if pair is None:
             raise KeyError(f"Unknown variant: {variant_id}")
         engine, variant = pair
-        if variant.source == "local":
-            raise ValueError("Local weights are already installed by path.")
-        if variant.source == "supertonic":
-            return self._install_supertonic(
-                engine,
-                variant,
-                progress=progress,
-                cancel_event=cancel_event,
-                token=token,
-                target_folder=target_folder,
-            )
-        return self._install_hf(
-            engine_id=engine.id,
-            variant_id=variant.id,
-            name=variant.name,
-            repo_id=variant.repo_id,
-            revision=variant.revision,
-            patterns=variant.download_patterns,
-            storage=variant.storage,
-            source=variant.source,
-            size_bytes=variant.size_bytes,
-            manifest_version=engine.version,
-            progress=progress,
-            cancel_event=cancel_event,
-            token=token,
-            extra_repos=variant.extra_repos,
-            target_folder=target_folder,
+        if variant.source != "gguf":
+            raise ValueError(f"{variant.name} is not an audio.cpp GGUF variant.")
+        from abogen.application.engines.gguf_downloader import (
+            GgufDownloadCancelled,
+            GgufDownloader,
         )
 
-    def _install_hf(
-        self,
-        *,
-        engine_id: str,
-        variant_id: str,
-        name: str,
-        repo_id: str,
-        revision: Optional[str],
-        patterns: Tuple[str, ...],
-        storage: str,
-        source: str,
-        size_bytes: int,
-        manifest_version: str,
-        progress: Optional[Callable[[float, str], None]],
-        cancel_event: Optional[threading.Event],
-        token: Optional[str],
-        extra_repos: Tuple[str, ...] = (),
-        target_folder: Optional[Path] = None,
-    ) -> VariantState:
-        """Shared Hugging Face download and verification path."""
-        if not repo_id:
-            raise ValueError(f"{name} has no download source configured.")
-        # The manifest is authoritative for the file allow-list: a variant that
-        # declares download patterns must never pull the whole repository.
-        pair = get_variant(variant_id)
-        if pair is not None and pair[1].download_patterns:
-            patterns = tuple(pair[1].download_patterns)
-        total = max(1, int(size_bytes))
         reporter = progress or (lambda ratio, message: None)
-        _log.info("Models [%s] Preparing %s from %s", engine_id, name, repo_id)
-        reporter(0.01, f"Preparing {name}")
-
         folder = (
             Path(target_folder).expanduser().resolve()
             if target_folder is not None
             else Path(self.models_dir).expanduser()
         )
-        needed = int(total * 1.15)
-        validation = validate_model_folder(str(folder), required_bytes=needed)
+        total = max(1, int(variant.size_bytes or 0))
+        validation = validate_model_folder(str(folder), required_bytes=int(total * 1.1))
         if not validation["ok"]:
             raise OSError(
-                validation["error"]
-                or f"Not enough disk space for {name} in {folder}."
+                validation["error"] or f"Not enough disk space for {variant.name} in {folder}."
             )
         folder = Path(validation["path"])
-
-        downloader = self._downloader or self._default_downloader
-        # Always keep downloads inside the selected storage folder. Resolving
-        # the cache from ``HF_HUB_CACHE`` here would point an install at
-        # ``~/.config/abogen`` or ``~/.cache/huggingface`` whenever the folder
-        # changed after ``huggingface_hub`` was imported.
-        cache_dir = folder / "huggingface" / "hub"
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-        staging = (
-            folder
-            / "tmp"
-            / f".download-{_safe_component(variant_id)}-{uuid.uuid4().hex[:8]}"
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = self.weights_dir(folder, engine.id, variant.id)
+        reporter(0.01, f"Preparing {variant.name}")
+        cache_svc = get_cache_temp_service()
+        lease = cache_svc.acquire_staging_dir(
+            folder,
+            f"gguf-{_safe_component(variant_id)}",
+            deterministic=True,
+            owner=variant_id,
+            category="model_download",
         )
-        reporter(0.03, "Starting download")
+        staging = lease.path
+
         try:
-            with self._download_env(folder):
-                if self._downloader is None and target_folder is not None:
-                    downloaded = Path(
-                        self._default_downloader(
-                            repo_id,
-                            revision,
-                            tuple(patterns or ()),
-                            token,
-                            cache_dir,
-                            reporter,
-                            cancel_event,
-                            local_dir=staging,
-                        )
+            if self._downloader is not None:
+                cache_dir = folder / "tmp"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                downloaded = Path(
+                    self._downloader(
+                        variant.repo_id,
+                        variant.revision,
+                        tuple(variant.download_patterns or ()),
+                        token,
+                        cache_dir,
+                        reporter,
+                        cancel_event,
                     )
-                else:
-                    downloaded = Path(
-                        downloader(
-                            repo_id,
-                            revision,
-                            tuple(patterns or ()),
-                            token,
-                            cache_dir,
-                            reporter,
-                            cancel_event,
-                        )
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelled("GGUF install cancelled.")
+                if not downloaded.exists():
+                    raise RuntimeError(f"Download of {variant.name} produced no files.")
+                self._place_copy(downloaded, destination)
+            else:
+                downloader = GgufDownloader(models_dir=folder)
+
+                def _download_progress(ratio: float, message: str, **kwargs: Any) -> None:
+                    speed = float(kwargs.get("speed_bps") or 0.0)
+                    suffix = f" [{format_size_bytes(speed)}/s]" if speed > 0 else ""
+                    reporter(
+                        min(0.97, 0.03 + max(0.0, min(1.0, float(ratio))) * 0.86),
+                        f"{message}{suffix}",
                     )
+
+                downloader.download_patterns(
+                    variant.repo_id,
+                    tuple(variant.all_download_patterns or ()),
+                    staging,
+                    revision=variant.revision,
+                    token=token,
+                    progress=_download_progress if progress is not None else None,
+                    cancel_event=cancel_event,
+                    known_sizes={
+                        Path(variant.filename).name: int(variant.size_bytes)
+                    },
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelled("GGUF install cancelled.")
+                atomic_swap_dir(staging, destination)
+        except GgufDownloadCancelled as exc:
+            lease.release(cleanup=True)
+            raise DownloadCancelled(str(exc)) from exc
         except DownloadCancelled:
-            _log.warning("Models [%s] download cancelled: %s", engine_id, name)
-            shutil.rmtree(staging, ignore_errors=True)
+            lease.release(cleanup=True)
             raise
-        except Exception as exc:
-            _log.error("Models [%s] Could not download %s: %s", engine_id, name, exc)
-            shutil.rmtree(staging, ignore_errors=True)
-            raise RuntimeError(f"Could not download {name}: {exc}") from exc
+        except Exception:
+            lease.release(cleanup=True)
+            raise
+        else:
+            lease.release(cleanup=True)
+            cache_svc.sweep_after_operation("model_install", folder)
 
-        if not downloaded.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-            raise RuntimeError(f"Download of {name} produced no files.")
-
-        extra_records = self._download_extra_repos(
-            name=name,
-            repo_ids=extra_repos,
-            primary_repo_id=repo_id,
-            downloader=downloader,
-            cache_dir=cache_dir,
-            token=token,
-            reporter=reporter,
-            cancel_event=cancel_event,
-        )
-
-        folder_root = ""
-        if target_folder is not None:
-            reporter(0.88, f"Copying {name} into {folder}")
-            downloaded = self._place_download(
-                downloaded, folder, engine_id, variant_id
-            )
-            shutil.rmtree(staging, ignore_errors=True)
-            folder_root = str(folder)
-
-        # Single-file variants (community GGUF quantizations) are recorded with
-        # their file as the root so loading can pass the exact file path.
         files = self._collect_files(
-            downloaded,
-            name,
+            destination,
+            variant.name,
             progress=reporter,
             cancel_event=cancel_event,
         )
         if not files:
-            if target_folder is not None:
-                shutil.rmtree(downloaded, ignore_errors=True)
-            raise RuntimeError(f"Download of {name} produced no files.")
+            raise RuntimeError(f"Download of {variant.name} produced no files.")
         record = InstallRecord(
-            engine_id=engine_id,
-            variant_id=variant_id,
-            installed_path=str(downloaded.resolve()),
+            engine_id=engine.id,
+            variant_id=variant.id,
+            installed_path=str(destination.resolve()),
             installed_at=self._clock(),
             verified_at=self._clock(),
             size_on_disk=int(sum(item.size for item in files)),
             files=files,
-            revision=revision or "",
-            source=source,
-            manifest_version=manifest_version,
-            storage=storage,
-            repo_id=repo_id,
-            download_patterns=list(patterns or ()),
-            extra_repos=extra_records,
-            folder_root=folder_root,
+            revision=variant.revision or "",
+            manifest_version=engine.version,
+            folder_root=str(folder),
         )
         with self._lock:
-            self._load_records()[variant_id] = record
-            self._known_roots.add(Path(folder))
+            self._load_records()[variant.id] = record
+            self._known_roots.add(folder)
             self._write_records()
-        self._invalidate_variant_cache(variant_id)
-        _log.info("Models [%s] %s is installed", engine_id, name)
-        reporter(1.0, f"{name} is installed")
+        self._invalidate_variant(variant.id)
+        reporter(1.0, f"{variant.name} is installed")
         self._emit(
             {
-                "engine_id": engine_id,
-                "variant_id": variant_id,
-                "message": f"{name} is installed",
+                "engine_id": engine.id,
+                "variant_id": variant.id,
+                "message": f"{variant.name} is installed",
                 "progress": 1.0,
             }
         )
-        return self._record_state(record)
-
-    def _install_supertonic(
-        self,
-        engine: EngineManifest,
-        variant: VariantManifest,
-        *,
-        progress: Optional[Callable[[float, str], None]],
-        cancel_event: Optional[threading.Event],
-        token: Optional[str] = None,
-        target_folder: Optional[Path] = None,
-    ) -> VariantState:
-        """Install Supertonic weights as a plain Hugging Face snapshot.
-
-        The Supertonic SDK reads a model directory with the same layout as the
-        pinned repository, so this stays independent of the SDK being present
-        in the host environment and works with Hugging Face tokens.
-        """
-        return self._install_hf(
-            engine_id=engine.id,
-            variant_id=variant.id,
-            name=variant.name,
-            repo_id=variant.repo_id,
-            revision=variant.revision,
-            patterns=variant.download_patterns,
-            storage=variant.storage,
-            source=variant.source,
-            size_bytes=variant.size_bytes,
-            manifest_version=engine.version,
-            progress=progress,
-            cancel_event=cancel_event,
-            token=token,
-            target_folder=target_folder,
-        )
-
-    def install_hf_for(
-        self,
-        engine: EngineManifest,
-        variant: VariantManifest,
-        *,
-        progress: Optional[Callable[[float, str], None]] = None,
-        cancel_event: Optional[threading.Event] = None,
-        token: Optional[str] = None,
-        target_folder: Optional[Path] = None,
-    ) -> VariantState:
-        """Install the Hugging Face snapshot of a variant regardless of source."""
-        return self.install(
-            variant.id,
-            progress=progress,
-            cancel_event=cancel_event,
-            token=token,
-            target_folder=target_folder,
-        )
+        return self.state_for_record(record)
 
     def _collect_files(
         self,
@@ -1520,14 +863,7 @@ class ModelStore:
         progress: Optional[Callable[[float, str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> VariantState:
-        """Move a verified install to another storage folder safely.
-
-        The files are copied to ``<target>/tmp/.move-<id>``, every recorded
-        size and checksum is verified there, and only then is the directory
-        placed in ``<target>/weights`` and recorded. The old record and the old
-        app-owned copy are removed last. A cancel or failure only removes the
-        staging copy; the original install is never touched.
-        """
+        """Move a verified install to another storage folder safely."""
         record = self.get_record(variant_id)
         if record is None:
             raise KeyError(f"Unknown variant: {variant_id}")
@@ -1555,9 +891,15 @@ class ModelStore:
         destination = self.weights_dir(target, record.engine_id, record.variant_id)
         if source.is_file():
             destination = destination / source.name
-        staging_root = target / "tmp" / f".move-{_safe_component(record.variant_id)}"
-        staging_root.parent.mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(staging_root, ignore_errors=True)
+        cache_svc = get_cache_temp_service()
+        lease = cache_svc.acquire_staging_dir(
+            target,
+            f"move-{_safe_component(record.variant_id)}",
+            deterministic=True,
+            owner=record.variant_id,
+            category="model_move",
+        )
+        staging_root = lease.path
 
         def _check_cancel() -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -1567,7 +909,6 @@ class ModelStore:
             reporter(0.05, "Copying model files")
             _check_cancel()
             if source.is_file():
-                staging_root.mkdir(parents=True, exist_ok=True)
                 staged = staging_root / source.name
                 shutil.copy2(source, staged)
                 stage_root = staging_root
@@ -1589,6 +930,8 @@ class ModelStore:
                 ]
             for item in expected:
                 copied = stage_root / item.path
+                if not is_path_within(copied, stage_root):
+                    raise RuntimeError(f"Unsafe file path in install record: {item.path!r}")
                 if not copied.is_file():
                     raise RuntimeError(f"Copied file {item.path} is missing.")
                 if item.size and copied.stat().st_size != item.size:
@@ -1598,13 +941,7 @@ class ModelStore:
                 _check_cancel()
 
             reporter(0.92, "Switching storage folder")
-            if destination.exists():
-                if destination.is_dir():
-                    shutil.rmtree(destination)
-                else:
-                    destination.unlink()
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged, destination)
+            atomic_swap_dir(staged, destination)
 
             new_record = replace(
                 record,
@@ -1615,7 +952,6 @@ class ModelStore:
                     record.size_on_disk
                     or sum(int(item.size or 0) for item in expected)
                 ),
-                legacy=False,
             )
             with self._lock:
                 records = self._load_records()
@@ -1623,28 +959,18 @@ class ModelStore:
                 self._known_roots.add(target)
                 self._known_roots.add(old_root)
                 self._write_records()
-            self._invalidate_variant_cache(variant_id)
+            self._invalidate_variant(variant_id)
             reporter(1.0, "Model moved")
 
-            # Old copy is removed only after the new record is verified.
-            if record.source != "local":
-                owned_roots = (
-                    old_root / "abogen",
-                    old_root / "weights",
-                )
-                if any(_path_is_inside(source, root) for root in owned_roots):
-                    if source.is_dir():
-                        shutil.rmtree(source, ignore_errors=True)
-                    else:
-                        source.unlink(missing_ok=True)
-            shutil.rmtree(staging_root, ignore_errors=True)
+            owned_roots = (old_root / "gguf", old_root / "weights")
+            if any(_path_is_inside(source, root) for root in owned_roots):
+                if source.is_dir():
+                    shutil.rmtree(source, ignore_errors=True)
+                else:
+                    source.unlink(missing_ok=True)
             return self._record_state(new_record)
-        except DownloadCancelled:
-            shutil.rmtree(staging_root, ignore_errors=True)
-            raise
-        except Exception:
-            shutil.rmtree(staging_root, ignore_errors=True)
-            raise
+        finally:
+            lease.release(cleanup=True)
 
     @staticmethod
     def _tree_size(path: Path) -> int:
@@ -1666,74 +992,27 @@ class ModelStore:
         except OSError:
             return 0
 
-    @staticmethod
-    def _snapshot_repo_root(path: Path) -> Path:
-        """Return the repository folder that owns a snapshot or weights path."""
-        root = Path(path).expanduser()
-        if "snapshots" in root.parts:
-            while root.name != "snapshots" and root.parent != root:
-                root = root.parent
-            return root.parent
-        return root
-
-    def _repo_is_shared(self, repo_root: Path, *, exclude_variant_id: str) -> bool:
-        """True when another record still points inside ``repo_root``."""
-        for other in self._load_records().values():
-            if other.variant_id == exclude_variant_id:
-                continue
-            candidates = [str(other.installed_path or "").strip()]
-            candidates.extend(
-                str(item.get("path") or "").strip() for item in other.extra_repos
-            )
-            for candidate in candidates:
-                if candidate and _path_is_inside(Path(candidate), repo_root):
-                    return True
-        return False
-
     def _removal_roots(self, record: Optional[InstallRecord]) -> List[Path]:
-        """Return every folder removal is allowed to delete from.
-
-        A record can point at the storage folder's ``huggingface/hub`` cache,
-        at an app-owned ``weights`` folder, or at a cache recorded by an older
-        release (including the standard Hugging Face home). Legacy records also
-        allow the standard Hub caches so a migrated install can actually be
-        deleted instead of resurrecting on the next catalogue refresh.
-        """
         base: List[Path] = [self.models_dir]
         if record is not None:
             base.append(self._record_root(record))
         base.extend(self._known_roots)
-        expanded: List[Path] = []
-        for root in base:
-            expanded.append(Path(root).expanduser())
-            expanded.append(Path(root).expanduser() / "huggingface" / "hub")
-        if record is None or record.legacy:
-            expanded.extend(iter_hf_hub_cache_dirs())
-            expanded.extend(standard_hf_hub_cache_dirs())
-        if record is not None and (
-            record.source == "supertonic" or record.engine_id == "supertonic"
-        ):
-            expanded.extend(iter_supertonic_cache_dirs())
+        base.extend(self.folder_roots())
         result: List[Path] = []
         seen: set[str] = set()
-        for root in expanded:
+        for root in base:
             try:
-                key = str(root.resolve())
+                key = str(root.expanduser().resolve())
             except OSError:
                 key = str(root)
             if key in seen:
                 continue
             seen.add(key)
-            result.append(root)
+            result.append(root.expanduser())
         return result
 
     @staticmethod
-    def _unload_variant_worker(record: InstallRecord) -> None:
-        """Release a resident worker so its mapped weight files can be deleted.
-
-        Best effort only: a missing residency manager or a worker that never
-        loaded these weights must not block removal.
-        """
+    def _unload_variant(record: InstallRecord) -> None:
         try:
             from abogen.application.engines.residency import get_residency_manager
 
@@ -1745,7 +1024,6 @@ class ModelStore:
 
     @staticmethod
     def _delete_install_tree(path: Path) -> Optional[str]:
-        """Delete a file or directory tree, returning an error message on failure."""
         try:
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
@@ -1756,145 +1034,43 @@ class ModelStore:
         return None
 
     def remove(self, variant_id: str) -> bool:
-        """Remove Abogen's install record and app-owned files.
-
-        Files inside the shared Hugging Face cache are deleted only when no
-        other recorded variant uses the same repository. Legacy Supertonic cache
-        directories are also removed when owned by a Supertonic variant. Local
-        user folders are never deleted, only unregistered.
-        """
+        """Remove Abogen's install record and owned GGUF files."""
         return bool(self.remove_variant(variant_id)["removed"])
 
     def remove_variant(self, variant_id: str) -> Dict[str, Any]:
-        """Remove a variant and report what was actually freed.
-
-        Returns:
-            ``{"removed": bool, "freed_bytes": int, "shared": bool}``. When two
-            variants share one snapshot repository, ``shared`` is True and no
-            files are deleted: the sibling variant must keep working. When the
-            files cannot be deleted because they sit outside every allowed
-            storage root, ``removed`` is False with a ``message`` and the
-            record is kept, so the model is never silently resurrected.
-        """
+        """Remove a variant and report what was actually freed."""
         report: Dict[str, Any] = {"removed": False, "freed_bytes": 0, "shared": False}
         record = self.get_record(variant_id)
-        pair = get_variant(variant_id)
         if record is None:
-            if pair is None:
-                return report
-            engine, variant = pair
-            existing = self.detect_existing(engine, variant)
-            if existing is None or variant.source == "local":
-                return report
-            roots = self._removal_roots(None)
-            if not any(_path_is_inside(existing, root) for root in roots):
-                report["message"] = (
-                    f"Could not remove {variant_id}: its files are outside the "
-                    "configured model storage folder."
-                )
-                return report
-            repo_root = self._snapshot_repo_root(existing)
-            report["shared"] = self._repo_is_shared(
-                repo_root, exclude_variant_id=variant_id
-            )
-            if not report["shared"]:
-                try:
-                    from abogen.application.engines.residency import (
-                        get_residency_manager,
-                    )
-
-                    get_residency_manager().unload(
-                        engine_id=engine.id, variant_id=variant_id
-                    )
-                except Exception:
-                    pass
-                report["freed_bytes"] = self._tree_size(repo_root)
-                error = self._delete_install_tree(repo_root)
-                if error:
-                    report["freed_bytes"] = 0
-                    report["message"] = (
-                        f"Could not delete {repo_root}: {error}"
-                    )
-                    return report
-            self._invalidate_variant_cache(variant_id)
-            report["removed"] = True
-            return report
-
-        if not record.installed_path.strip():
-            # Registered but never downloaded: only the registration is removed.
-            with self._lock:
-                self._load_records().pop(variant_id, None)
-                self._write_records()
-            self._invalidate_variant_cache(variant_id)
-            report["removed"] = True
             return report
         path = Path(record.installed_path).expanduser()
-        roots = self._removal_roots(record)
-        if record.source == "local":
-            with self._lock:
-                self._load_records().pop(variant_id, None)
-                self._write_records()
-            self._invalidate_variant_cache(variant_id)
-            report["removed"] = True
-            return report
-
-        repo_root = self._snapshot_repo_root(path)
-        shared = self._repo_is_shared(repo_root, exclude_variant_id=variant_id)
-        report["shared"] = shared
-        if not shared and repo_root.exists():
-            # Never touch files inside a snapshot another variant uses.
+        if record.installed_path.strip():
+            roots = self._removal_roots(record)
             if not any(_path_is_inside(path, root) for root in roots):
                 report["message"] = (
-                    f"Could not remove {record.variant_id}: its files at "
-                    f"{repo_root} are outside every allowed model storage "
-                    "folder. Move the model or delete that folder manually."
+                    f"Could not remove {record.variant_id}: its files at {path} are "
+                    "outside every allowed model storage folder. Move the model or "
+                    "delete that folder manually."
                 )
                 return report
-            # A resident worker maps these files; release it before deleting so
-            # Windows and Linux handles do not block the removal.
-            self._unload_variant_worker(record)
-            freed = self._tree_size(repo_root)
-            error = self._delete_install_tree(repo_root)
-            if error:
-                report["message"] = f"Could not delete {repo_root}: {error}"
-                return report
-            report["freed_bytes"] = freed
-        # Support repositories are only deleted when nothing else uses them.
-        for extra in record.extra_repos:
-            extra_path = Path(str(extra.get("path") or "")).expanduser()
-            if not str(extra.get("path") or "").strip():
-                continue
-            if not extra_path.exists() or not any(
-                _path_is_inside(extra_path, root) for root in roots
-            ):
-                continue
-            extra_root = self._snapshot_repo_root(extra_path)
-            if not extra_root.is_dir():
-                continue
-            extra_shared = any(
-                other.variant_id != variant_id
-                and (
-                    (
-                        str(other.installed_path or "").strip()
-                        and _path_is_inside(Path(other.installed_path), extra_root)
-                    )
-                    or any(
-                        str(item.get("path") or "").strip()
-                        and _path_is_inside(Path(str(item.get("path"))), extra_root)
-                        for item in other.extra_repos
-                    )
-                )
-                for other in self._load_records().values()
-            )
-            if extra_shared:
-                report["shared"] = True
-                continue
-            report["freed_bytes"] += self._tree_size(extra_root)
-            shutil.rmtree(extra_root, ignore_errors=True)
+            if path.exists():
+                self._unload_variant(record)
+                freed = self._tree_size(path)
+                error = self._delete_install_tree(path)
+                if error:
+                    report["message"] = f"Could not delete {path}: {error}"
+                    return report
+                report["freed_bytes"] = freed
+            # Remove the empty parent variant folder if the install was a file.
+            if path.parent.name == _safe_component(record.variant_id):
+                try:
+                    path.parent.rmdir()
+                except OSError:
+                    pass
         with self._lock:
             self._load_records().pop(variant_id, None)
             self._write_records()
-        self._invalidate_variant_cache(variant_id)
+        self._invalidate_variant(variant_id)
         report["removed"] = True
         return report
 
@@ -1932,25 +1108,3 @@ def invalidate_model_store_cache(*, reload_records: bool = False) -> None:
         store = _STORE
     if store is not None:
         store.invalidate_cache(reload_records=reload_records)
-
-
-__all__ = [
-    "BrokenVariantError",
-    "DownloadCancelled",
-    "INSTALL_STATE_BROKEN",
-    "INSTALL_STATE_DOWNLOADING",
-    "INSTALL_STATE_INSTALLED",
-    "INSTALL_STATE_NOT_INSTALLED",
-    "INSTALL_STATE_UNAVAILABLE",
-    "INSTALL_STATE_UPDATE_AVAILABLE",
-    "InstallFile",
-    "InstallRecord",
-    "ModelStore",
-    "UNAVAILABLE_FOLDER_REASON",
-    "VariantNotInstalledError",
-    "VariantState",
-    "get_model_store",
-    "invalidate_model_store_cache",
-    "reset_model_store",
-    "sha256_file",
-]

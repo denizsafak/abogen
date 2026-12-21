@@ -120,8 +120,7 @@ def test_run_conversion_srt_and_timestamp_text(tmp_path: Path) -> None:
     )
 
     with patch("abogen.domain.pipeline_factory.PipelinePool", return_value=_FakePool(backend)), \
-         patch("abogen.application.conversion_service._create_voice_resolver", return_value=_FakeResolver()), \
-         patch("abogen.application.cleanup.flush_cuda"):
+         patch("abogen.application.conversion_service._create_voice_resolver", return_value=_FakeResolver()):
         result = run_conversion(req, events)
 
     assert result.audio_path is not None and result.audio_path.exists()
@@ -142,8 +141,7 @@ def test_run_conversion_srt_and_timestamp_text(tmp_path: Path) -> None:
         subtitle_input=SubtitleInputConfig(is_timestamp_text=True),
     )
     with patch("abogen.domain.pipeline_factory.PipelinePool", return_value=_FakePool(_FakeBackend())), \
-         patch("abogen.application.conversion_service._create_voice_resolver", return_value=_FakeResolver()), \
-         patch("abogen.application.cleanup.flush_cuda"):
+         patch("abogen.application.conversion_service._create_voice_resolver", return_value=_FakeResolver()):
         res_ts = run_conversion(req_ts, _FakeEvents())
 
     assert res_ts.audio_path is not None and res_ts.audio_path.exists()
@@ -163,7 +161,6 @@ def test_run_conversion_subtitle_cancellation(tmp_path: Path) -> None:
         subtitle_input=SubtitleInputConfig(is_timestamp_text=False),
     )
     with patch("abogen.domain.pipeline_factory.PipelinePool", return_value=_FakePool(_FakeBackend())), \
-         patch("abogen.application.conversion_service._create_voice_resolver", return_value=_FakeResolver()), \
-         patch("abogen.application.cleanup.flush_cuda"):
+         patch("abogen.application.conversion_service._create_voice_resolver", return_value=_FakeResolver()):
         with pytest.raises(ConversionCancelled):
             run_conversion(req, _FakeEvents(cancel_after=1))

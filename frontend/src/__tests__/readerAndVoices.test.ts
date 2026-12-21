@@ -8,8 +8,10 @@ import {
   formatPlaybackRate,
   formatWordSpacing,
   groupCuesIntoParagraphs,
+  paceCueWords,
   splitTextHighlightSegments,
   wordSearchMatchMask,
+  wordsMatchCueText,
   type SearchableChapterGroup,
 } from "../components/reader/readerSearch.ts";
 import {
@@ -61,7 +63,7 @@ test("voiceUtils prioritizes Kokoro custom mixes, builds normalized formulas, an
       ["af_heart", 3],
       ["af_bella", 1],
     ]),
-    "af_heart*0.7500 + af_bella*0.2500"
+    "af_heart(0.75)+af_bella(0.25)"
   );
   assert.equal(buildKokoroFormula([]), "");
 
@@ -159,18 +161,38 @@ test("readerSearch formatWordSpacing and groupCuesIntoParagraphs produce clean p
   assert.equal(paras[1].length, 1);
 });
 
+test("paceCueWords highlights written words when timed token text is missing or mismatched", () => {
+  const paced = paceCueWords("Hello, world!", 2.0, 4.0);
+  assert.deepEqual(paced.map((word) => word.text), ["Hello,", "world!"]);
+  assert.equal(paced[0].spaceBefore, false);
+  assert.equal(paced[1].spaceBefore, true);
+  assert.equal(paced[0].start, 2.0);
+  assert.equal(paced[paced.length - 1].end, 4.0);
+  assert.ok(paced[0].end > paced[0].start);
+  assert.ok(paced[1].start >= paced[0].end);
+
+  // Phoneme-group tokens must not be treated as written words.
+  const broken = formatWordSpacing([
+    { text: "əl'ektuən", start: 0, end: 0.5 },
+    { text: "iz", start: 0.5, end: 1.0 },
+  ]);
+  assert.equal(wordsMatchCueText(broken, "Electron is"), false);
+  assert.equal(wordsMatchCueText(paced, "Hello, world!"), true);
+  assert.equal(wordsMatchCueText(paced, "Hello world!"), false);
+});
+
 test("isVoiceSelected matches custom Kokoro mixes across profile:, speaker:, bare name, and formula", () => {
   const mixVoice = {
     providerId: "kokoro",
     id: "profile:Night Story",
     profileName: "Night Story",
-    formula: "af_heart*0.7500 + af_bella*0.2500",
+    formula: "af_heart(0.75)+af_bella(0.25)",
   };
 
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "profile:Night Story"), true);
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "speaker:Night Story"), true);
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "Night Story"), true);
-  assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart*0.7500 + af_bella*0.2500"), true);
+  assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart(0.75)+af_bella(0.25)"), true);
   assert.equal(isVoiceSelected(mixVoice, "supertonic", "speaker:Night Story"), false);
   assert.equal(isVoiceSelected(mixVoice, "kokoro", "af_heart"), false);
 });
@@ -236,4 +258,18 @@ test("readerSearch handles multi-word phrase matches and ASCII quote/currency sp
 
   const mask = wordSearchMatchMask(words, "twenty dollars");
   assert.deepEqual(mask, [false, true, true, false, false, false, false, false]);
+});
+
+test("listen-only sentence-relative cue timing highlights single-word and multi-word cues", () => {
+  // Synthetic listen-only cues use start: 0, end: duration so sentence-relative
+  // playback time matches cue timestamps for any sentence id >= 1.
+  const cue = { start: 0, end: 0.65, text: "Indeed." };
+  const singleTimed = [{ text: "Indeed.", start: 0.05, end: 0.6 }];
+  assert.equal(singleTimed.length >= 1, true);
+  assert.equal(wordsMatchCueText(singleTimed, cue.text), true);
+
+  const paced = paceCueWords("Dr. Smith said $12.50", cue.start, cue.end);
+  assert.equal(paced.length, 4);
+  assert.equal(paced[0].start >= 0, true);
+  assert.equal(paced[paced.length - 1].end <= cue.end, true);
 });

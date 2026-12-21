@@ -158,7 +158,7 @@ def retry_activity(activity_id: str, request: Request) -> dict:
         result = runtime.engine_service.start_runtime_install(
             engine_id, repair=record.kind == "runtime_repair"
         )
-    elif record.kind in {"model_download", "huggingface"} and (
+    elif record.kind == "model_download" and (
         engine_id == "spacy"
         or variant_id.startswith("spacy:")
         or record.id.startswith("spacy:")
@@ -174,7 +174,7 @@ def retry_activity(activity_id: str, request: Request) -> dict:
                 detail="This spaCy activity does not record a model name.",
             )
         result = runtime.model_manager.start_spacy_model_install(spacy_name)
-    elif record.kind in {"model_download", "huggingface"} and variant_id:
+    elif record.kind == "model_download" and variant_id:
         result = runtime.engine_service.start_install(variant_id)
     elif record.kind == "audiobook" and metadata.get("job_id"):
         try:

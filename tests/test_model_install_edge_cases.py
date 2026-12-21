@@ -9,7 +9,6 @@ import pytest
 
 from abogen.adapters.http.routers.providers import _provider_supported_languages
 from abogen.application.activity import ActivityRegistry
-from abogen.application.engines.runtime_manager import HardwareReport, RuntimeManager
 from abogen.application.events import EventBus
 from abogen.application.model_manager import ModelManager
 from abogen.domain.engine_manifest import (
@@ -66,129 +65,10 @@ def test_language_lists_are_complete_for_every_model_family() -> None:
         assert len(languages) == expected
 
 
-def test_cosyvoice_runtime_includes_required_import_packages() -> None:
-    engine = get_engine("cosyvoice")
-    assert engine is not None
-    packages = set(engine.runtime.packages)
-    for required in (
-        "lightning==2.6.6",
-        "matplotlib==3.7.5",
-        "rich==13.7.1",
-        "gdown==6.4.0",
-        "wget==3.2",
-        "setuptools<81",
-        "openai-whisper==20250625",
-    ):
-        assert required in packages
 
 
-def test_runtime_marker_dependency_change_requires_repair(
-    tmp_path: Path,
-) -> None:
-    manager = RuntimeManager(
-        runtimes_dir=tmp_path / "runtimes",
-        models_dir=tmp_path / "models",
-        hardware=HardwareReport(
-            system="linux",
-            machine="x86_64",
-            python_version="3.12.8",
-            cpu_count=8,
-            ram_gb=32.0,
-            disk_free_bytes=10**12,
-            uv_available=True,
-        ),
-    )
-    engine = get_engine("pocket_tts")
-    assert engine is not None
-    root = manager.runtime_dir("pocket_tts")
-    python = manager._venv_python(root)
-    python.parent.mkdir(parents=True)
-    python.write_text("#!/usr/bin/env python\n", encoding="utf-8")
-    manager.marker_path("pocket_tts").write_text(
-        json.dumps(
-            {
-                "engine_id": "pocket_tts",
-                "engine_version": engine.version,
-                "python_path": str(python),
-                "python_version": "3.12",
-                "packages": ["pocket-tts==old"],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    status = manager.status("pocket_tts")
-    assert status.state == "broken"
-    assert "dependencies changed" in status.reason
 
 
-def test_runtime_pip_install_passes_build_constraints_for_legacy_builds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    engine = get_engine("cosyvoice")
-    assert engine is not None
-    manager = RuntimeManager(
-        runtimes_dir=tmp_path / "runtimes",
-        models_dir=tmp_path / "models",
-        hardware=HardwareReport(
-            system="linux",
-            machine="x86_64",
-            python_version="3.12.8",
-            cpu_count=8,
-            ram_gb=32.0,
-            disk_free_bytes=10**12,
-            uv_available=True,
-        ),
-    )
-    calls: list[list[str]] = []
-
-    def fake_run(engine_id, args, **kwargs):
-        del engine_id, kwargs
-        calls.append(list(args))
-        return 0
-
-    monkeypatch.setattr(manager, "_run", fake_run)
-    constraints = tmp_path / "build-constraints.txt"
-    constraints.write_text("setuptools<81\nwheel\n", encoding="utf-8")
-    log_path = tmp_path / "install.log"
-    with log_path.open("w", encoding="utf-8") as handle:
-        monkeypatch.setattr(manager, "_uv", lambda: "/usr/bin/uv")
-        manager._pip_install(
-            engine,
-            tmp_path / "python",
-            ["openai-whisper==20231117"],
-            index_url="",
-            constraints=None,
-            cwd=None,
-            env={},
-            log_handle=handle,
-            progress=lambda *_: None,
-            cancel_event=None,
-            start=0.0,
-            span=1.0,
-            build_constraints=constraints,
-        )
-        monkeypatch.setattr(manager, "_uv", lambda: None)
-        manager._pip_install(
-            engine,
-            tmp_path / "python",
-            ["openai-whisper==20231117"],
-            index_url="",
-            constraints=None,
-            cwd=None,
-            env={},
-            log_handle=handle,
-            progress=lambda *_: None,
-            cancel_event=None,
-            start=0.0,
-            span=1.0,
-            build_constraints=constraints,
-        )
-
-    assert "--build-constraints" in calls[0]
-    assert str(constraints) in calls[0]
-    assert "--build-constraint" in calls[1]
-    assert str(constraints) in calls[1]
 
 
 def test_spacy_install_reports_activity_progress_and_log(

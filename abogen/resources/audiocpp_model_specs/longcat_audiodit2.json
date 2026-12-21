@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "family": "longcat_audiodit2",
+  "display_name": "LongCat-AudioDiT2 NAR 3.5B DMDR",
+  "description": "Two-step non-autoregressive diffusion speech synthesis and zero-shot voice cloning with a UMT5 encoder and continuous WavVAE.",
+  "category": "tts",
+  "status": "experimental",
+  "tasks": [
+    "tts",
+    "clone"
+  ],
+  "modes": [
+    "offline"
+  ],
+  "languages": [
+    "en",
+    "zh"
+  ],
+  "options": {
+    "request": [
+      {
+        "name": "text_normalization",
+        "type": "bool",
+        "description": "Use the shared TN frontend for synthesis text and reference transcripts before upstream cleanup.",
+        "default": true,
+        "required": false
+      },
+      {
+        "name": "text_normalization_language",
+        "type": "string",
+        "description": "Text-normalization language only. Auto selects Chinese for text containing Han characters, otherwise English; synthesis text and reference transcripts are selected independently.",
+        "default": "auto",
+        "required": false
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Sampling seed.",
+        "default": 1024,
+        "min": 0,
+        "max": 4294967295,
+        "required": false
+      },
+      {
+        "name": "reference_text",
+        "type": "string",
+        "description": "Transcript matching the reference voice recording.",
+        "required": false
+      },
+      {
+        "name": "duration_sec",
+        "type": "float",
+        "description": "Optional generated duration per text chunk in seconds; otherwise estimated from text and the reference recording.",
+        "min": 0.1,
+        "max": 60,
+        "required": false
+      },
+      {
+        "name": "text_chunk_size",
+        "type": "int",
+        "description": "Maximum Unicode code points per text chunk; bounded by the remaining model context.",
+        "required": false,
+        "min": 1,
+        "default": 200
+      },
+      {
+        "name": "text_chunk_mode",
+        "type": "enum",
+        "description": "Framework text chunking policy for long-form synthesis.",
+        "preset": "text_chunk_mode_full",
+        "required": false,
+        "default": "word_budget"
+      }
+    ],
+    "session": [
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Weight storage; native preserves the GGUF precision.",
+        "preset": "weight_type_full",
+        "default": "native",
+        "required": false
+      }
+    ],
+    "load": []
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/LongCat-AudioDiT2-GGUF",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "longcat_audiodit2_nar_3_5b_dmdr_f16",
+      "display_name": "LongCat-AudioDiT2 NAR 3.5B DMDR F16",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "LongCat-AudioDiT2-GGUF",
+      "files": [
+        "longcat-audiodit2-nar-3.5b-dmdr-f16.gguf"
+      ],
+      "default": true
+    },
+    {
+      "id": "longcat_audiodit2_nar_3_5b_dmdr_q8_0",
+      "display_name": "LongCat-AudioDiT2 NAR 3.5B DMDR Q8_0",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "LongCat-AudioDiT2-GGUF",
+      "files": [
+        "longcat-audiodit2-nar-3.5b-dmdr-q8_0.gguf"
+      ]
+    }
+  ],
+  "dependencies": [],
+  "capabilities": {
+    "tts": [
+      "speaker_reference"
+    ],
+    "clone": [
+      "speaker_reference"
+    ]
+  },
+  "ui": {
+    "recommended_package": "longcat_audiodit2_nar_3_5b_dmdr_f16",
+    "tags": [
+      "TTS",
+      "Clone",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/longcat_audiodit2.md"
+    ]
+  },
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokenizer": "model:spiece.model"
+      },
+      "tensors": {
+        "weights": {
+          "source": "weights:",
+          "prefix": "model"
+        }
+      }
+    },
+    {
+      "format": "safetensors",
+      "roots": {
+        "model": "."
+      },
+      "files": {
+        "config": "model:config.json",
+        "tokenizer": "model:spiece.model"
+      },
+      "tensors": {
+        "weights": "model:model.safetensors"
+      }
+    }
+  ],
+  "runtime": {
+    "tags": [
+      "gguf",
+      "server"
+    ]
+  }
+}

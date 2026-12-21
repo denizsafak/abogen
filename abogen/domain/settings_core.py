@@ -13,6 +13,7 @@ import os
 import re
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, Tuple
 
 from abogen.constants import (
@@ -165,8 +166,8 @@ def _norm_save_mode(value: Any, default: str) -> str:
     if isinstance(value, str):
         if value in SAVE_MODE_LABELS:
             return value
-        if value in LEGACY_SAVE_MODE_MAP:
-            return LEGACY_SAVE_MODE_MAP[value]
+        if value in SAVE_MODE_LABEL_TO_KEY:
+            return SAVE_MODE_LABEL_TO_KEY[value]
     return default
 
 
@@ -205,10 +206,6 @@ def _norm_language_list(value: Any, default: list) -> list:
 
 def _norm_subtitle_format(value: Any, default: str) -> str:
     raw = str(value or "").strip().lower()
-    if raw == "ass_centered":
-        return "ass_centered_wide"
-    if raw == "ass":
-        return "ass_wide"
     if raw in {"srt", "vtt", "ass_wide", "ass_narrow", "ass_centered_wide", "ass_centered_narrow"}:
         return raw
     return default
@@ -232,15 +229,8 @@ _SUBTITLE_MODE_VALUES = (
 
 
 def _norm_subtitle_mode(value: Any, default: str) -> str:
-    """Canonical subtitle modes; legacy bare counts ("2") map to "2 words"."""
     raw = str(value or "").strip()
-    if raw in _SUBTITLE_MODE_VALUES:
-        return raw
-    if raw.isdigit():
-        count = int(raw)
-        if 1 <= count <= 10:
-            return "1 word" if count == 1 else f"{count} words"
-    return default
+    return raw if raw in _SUBTITLE_MODE_VALUES else default
 
 
 # ── Registry ─────────────────────────────────────────────────────────
@@ -264,7 +254,7 @@ SAVE_MODE_LABELS = {
     "default_output": "Use configured save location",
 }
 
-LEGACY_SAVE_MODE_MAP = {label: key for key, label in SAVE_MODE_LABELS.items()}
+SAVE_MODE_LABEL_TO_KEY = {label: key for key, label in SAVE_MODE_LABELS.items()}
 
 
 SETTINGS_REGISTRY: list[Setting] = [
@@ -424,13 +414,13 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Engine license terms accepted on first use",
             help_text="Recorded when you accept an engine's license terms (for example Supertonic's OpenRAIL-M terms) before installing or using its models and voices.",
             keywords=("license", "terms", "acceptance", "openrail", "supertonic")),
-    Setting("provider_params", dict, dict,
+    Setting("model_configs", dict, dict,
             category="voice",
             hidden_in_settings=True,
-            label="Provider Parameters",
-            description="Per-provider synthesis parameters saved for optional local engines",
-            help_text="Stores engine-specific parameters such as diffusion steps or guidance scale per local provider.",
-            keywords=("provider", "engine", "parameters", "omnivoice", "chatterbox")),
+            label="Model Configuration Overrides",
+            description="Explicit per-model request and session option overrides",
+            help_text="Stores only option values the user explicitly saved for each audio.cpp model, split into request_options and session_options so untouched defaults come from the model JSON.",
+            keywords=("model", "engine", "options", "request", "session", "override", "schema")),
     Setting("voice_directions", dict, dict,
             category="voice",
             hidden_in_settings=True,
@@ -459,15 +449,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Last result of testing the AI cleanup endpoint",
             help_text="Stores when the endpoint was last tested and whether it answered. The API key is never stored here.",
             keywords=("llm", "test", "connection", "status")),
-    Setting("supertonic_total_steps", int, 8, min_value=2, max_value=15,
-            category="voice",
-            ui_widget="slider",
-            hidden_in_settings=True,
-            step=1, unit=" steps", presets=(4, 6, 8, 12),
-            label="Quality Steps",
-            description="Supertonic denoising steps",
-            help_text="Higher step counts produce richer Supertonic 3 speech but take longer to synthesize (8 is recommended).",
-            keywords=("supertonic", "steps", "quality", "diffusion")),
+
 
     # ── Chapter handling ─────────────────────────────────────────
     Setting("silence_between_chapters", float, 2.0, min_value=0.0, max_value=10.0,
@@ -566,6 +548,71 @@ SETTINGS_REGISTRY: list[Setting] = [
             description="Free GPU and system memory when an engine is idle",
             help_text="Unloads cached models after inactivity. Set to 0 to keep models loaded until another model needs space or Abogen closes.",
             keywords=("vram", "memory", "unload", "idle", "timeout")),
+    Setting("audiocpp_backend", str, "auto",
+            category="performance",
+            valid_values=("auto", "cuda", "vulkan", "rocm", "metal", "cpu"),
+            option_labels={
+                "auto": "Auto (detect the best backend)",
+                "cuda": "NVIDIA CUDA",
+                "vulkan": "Vulkan",
+                "rocm": "AMD ROCm",
+                "metal": "Apple Metal",
+                "cpu": "CPU only",
+            },
+            label="audio.cpp Backend",
+            description="Graphics backend for the shared audio.cpp runner",
+            help_text="Auto picks Metal, CUDA, ROCm, Vulkan or CPU in that order. CUDA prebuilt packages require an RTX 20-series or newer GPU (compute capability 7.5+); older NVIDIA cards safely fall back to Vulkan or CPU.",
+            keywords=("audiocpp", "backend", "cuda", "vulkan", "rocm", "metal", "cpu", "gpu")),
+    Setting("audiocpp_binary_path", str, "",
+            normalizer=_norm_stripped_str,
+            category="performance",
+            label="Custom audio.cpp Server Binary",
+            description="Optional path to an existing audiocpp_server executable",
+            help_text="Use this to point Abogen at a system, AUR or locally built audiocpp_server (v0.9.8 or newer) instead of downloading the managed release archive. Leave blank to use the managed binary.",
+            keywords=("audiocpp", "audio.cpp", "binary", "server", "path", "custom", "aur")),
+    Setting("audiocpp_models_dir", str, "",
+            normalizer=_norm_stripped_str,
+            category="performance",
+            ui_widget="folder",
+            label="GGUF Models Folder",
+            description="One folder that stores downloaded GGUF model files",
+            help_text="All audio.cpp GGUF models are downloaded directly from Hugging Face into this folder. Leave blank to use the active model storage folder.",
+            keywords=("audiocpp", "gguf", "models", "folder", "huggingface", "storage")),
+    Setting("espeak_data_path", str, "",
+            normalizer=_norm_stripped_str,
+            category="performance",
+            label="eSpeak NG Data Path Override",
+            description="Optional espeak-ng-data folder or espeak-ng-data.bin file",
+            help_text="Abogen provisions eSpeak NG automatically from a static audio.cpp build, a system install, or the bundled espeakng-loader package. Set this only to force a custom data folder or package.",
+            keywords=("espeak", "espeak-ng", "kokoro", "kitten", "piper", "sanotts", "phonemizer", "data", "path")),
+    Setting("espeak_library_path", str, "",
+            normalizer=_norm_stripped_str,
+            category="performance",
+            label="eSpeak NG Library Path Override",
+            description="Optional path to libespeak-ng shared library",
+            help_text="Optional manual override for custom eSpeak NG installs where the shared library is not on the system loader path.",
+            keywords=("espeak", "library", "shared", "kokoro", "kitten")),
+    Setting("mecab_library_path", str, "",
+            normalizer=_norm_stripped_str,
+            category="performance",
+            label="MeCab Library Path Override",
+            description="Optional path to a standalone libmecab shared library",
+            help_text="Abogen finds system MeCab or a validated library in the fugashi wheel automatically and falls back to client-side Japanese phonemes when no dynamic library is loadable. Set this only to force a specific libmecab.",
+            keywords=("mecab", "libmecab", "japanese", "kokoro", "phonemizer", "library")),
+    Setting("unidic_data_path", str, "",
+            normalizer=_norm_stripped_str,
+            category="performance",
+            label="UniDic Dictionary Path Override",
+            description="Optional UniDic dictionary folder for client-side Japanese G2P",
+            help_text="Abogen uses unidic-lite automatically for the Japanese supplied-phoneme fallback. Set this only to point at another UniDic dictionary folder.",
+            keywords=("unidic", "unidic-lite", "japanese", "kokoro", "dictionary", "mecab")),
+    Setting("audiocpp_sequential_alignment", bool, True,
+            category="performance",
+            hidden_in_settings=True,
+            label="Sequential Alignment on Low VRAM",
+            description="Unload the TTS model before loading the forced aligner",
+            help_text="Synthesizes with the TTS model, unloads it, then loads Qwen3 Forced Aligner so both never occupy VRAM at once on 8 GB or smaller GPUs.",
+            keywords=("vram", "alignment", "aligner", "low", "memory", "sequential")),
     Setting("model_folders", list, [],
             category="performance",
             hidden_in_settings=True,
@@ -912,8 +959,8 @@ gui_only=True,
             ui_widget="slider",
             step=200, unit=" lines", presets=(500, 2000, 5000),
             label="Max Activity Log Lines",
-            description="Maximum lines kept in the legacy desktop log window",
-            help_text="Limits how many log lines stay in memory in the legacy desktop window.",
+            description="Maximum lines kept in the desktop log window",
+            help_text="Limits how many log lines stay in memory in the desktop window.",
             keywords=("logs", "history", "limit"),
             advanced=True),
     Setting("use_silent_gaps", bool, True,
@@ -1164,7 +1211,7 @@ BOOLEAN_SETTINGS: frozenset[str] = frozenset(s.key for s in SETTINGS_REGISTRY if
 FLOAT_SETTINGS: frozenset[str] = frozenset(s.key for s in SETTINGS_REGISTRY if s.type_ is float)
 INT_SETTINGS: frozenset[str] = frozenset(s.key for s in SETTINGS_REGISTRY if s.type_ is int)
 
-# Backward-compatible aliases (used by existing code)
+# Registry key subsets
 _NORMALIZATION_BOOLEAN_KEYS: frozenset[str] = frozenset(
     s.key for s in SETTINGS_REGISTRY
     if s.type_ is bool and s.key.startswith("normalization_")
@@ -1404,7 +1451,7 @@ def validate_setting(key: str, value: Any) -> tuple[bool, str]:
     return True, ""
 
 
-# ── Constants (backward-compatible) ──────────────────────────────────
+# ── Constants ────────────────────────────────────────────────────────
 
 CHUNK_LEVEL_OPTIONS = [
     {"value": "paragraph", "label": "Paragraphs"},
@@ -1416,7 +1463,7 @@ CHUNK_LEVEL_VALUES = frozenset(option["value"] for option in CHUNK_LEVEL_OPTIONS
 DEFAULT_ANALYSIS_THRESHOLD = 3
 
 
-# ── Coercion helpers (backward-compatible, delegate to Setting.coerce) ──
+# ── Coercion helpers (delegate to Setting.coerce) ───────────────────
 
 def coerce_bool(value: Any, default: bool) -> bool:
     return Setting("_", bool, default).coerce(value, default)

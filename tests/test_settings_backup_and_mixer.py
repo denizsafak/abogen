@@ -82,16 +82,23 @@ def test_settings_export_excludes_secrets_and_import_rolls_back_on_error(
             assert rt.settings_service.get_all().get("speed") == 1.15
             assert rt.settings_service.get_all().get("theme") != "dark"
 
-            # Legacy config.json format imports cleanly, migrates legacy keys, and preserves local secrets
+            # Current backup format imports cleanly and preserves local secrets
             r_ok = client.post(
                 "/api/settings/import",
-                json={"silence_duration": 3.5, "speed": 1.35, "reader_theme": "sepia"},
+                json={
+                    "format": "abogen-settings-backup",
+                    "schema_version": 2,
+                    "settings": {
+                        "silence_between_chapters": 3.5,
+                        "speed": 1.35,
+                        "reader_theme": "sepia",
+                    },
+                },
             )
             assert r_ok.status_code == 200
             body = r_ok.json()
-            assert body["migrated_from_version"] == 1
+            assert body["migrated_from_version"] == 2
             assert body["secrets_preserved"] is True
-            assert any("legacy config.json" in w for w in body["warnings"])
             assert rt.settings_service.get_all().get("silence_between_chapters") == 3.5
             assert rt.settings_service.get_all().get("speed") == 1.35
             assert rt.settings_service.get_all().get("llm_api_key") == "sk-secret-llm-key"

@@ -138,10 +138,18 @@ def speed_up_audio(
     results = [
         r for r in backend(text, voice=voice, speed=new_speed, split_pattern=None)
     ]
-    chunks = [r.audio for r in results]
+    chunks: List[np.ndarray] = []
+    for result in results:
+        chunk_audio = to_float32(getattr(result, "audio", result))
+        chunk_rate = int(getattr(result, "sample_rate", 0) or sample_rate or SAMPLE_RATE)
+        if chunk_rate > 0 and int(sample_rate) > 0 and chunk_rate != int(sample_rate):
+            from abogen.domain.audio_buffer import resample_audio_array
+
+            chunk_audio = resample_audio_array(chunk_audio, chunk_rate, int(sample_rate))
+        chunks.append(chunk_audio)
     if not chunks:
         return audio
-    return np.concatenate([to_float32(c) for c in chunks])
+    return np.concatenate(chunks)
 
 
 def process_subtitle_entries(
@@ -229,9 +237,17 @@ def process_subtitle_entries(
         if cancel_check():
             break
 
-        audio_chunks = [r.audio for r in results]
+        audio_chunks = []
+        for result in results:
+            chunk_audio = to_float32(getattr(result, "audio", result))
+            chunk_rate = int(getattr(result, "sample_rate", 0) or sample_rate or SAMPLE_RATE)
+            if chunk_rate > 0 and int(sample_rate) > 0 and chunk_rate != int(sample_rate):
+                from abogen.domain.audio_buffer import resample_audio_array
+
+                chunk_audio = resample_audio_array(chunk_audio, chunk_rate, int(sample_rate))
+            audio_chunks.append(chunk_audio)
         full_audio = (
-            np.concatenate([to_float32(a) for a in audio_chunks])
+            np.concatenate(audio_chunks)
             if audio_chunks
             else np.zeros(int((subtitle_duration or 0) * sample_rate), dtype="float32")
         )

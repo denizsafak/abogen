@@ -16,9 +16,6 @@ Run commands from the repository root unless a step changes directory.
 # Python lint (correctness rules only)
 .venv/bin/ruff check <paths>
 
-# Python plugin auto-discovery
-.venv/bin/python -m pytest tests/plugins/ -v
-
 # Frontend tests, typecheck, and build
 cd frontend
 npm ci
@@ -38,67 +35,36 @@ After editing any file under `frontend/`, always run `npm run build` in
 
 ## Backend test categories
 
-### 0. Auto-discovery plugin tests (`tests/plugins/`)
+### 0. Dynamic local engines and user plugin contracts
 
-Purpose: test every plugin under `plugins/` without hand-maintaining one
-generic test per plugin.
+Built-in local engines are synthesized dynamically from the bundled audio.cpp
+model specs and the curated GGUF/engine catalog. They are not directories under
+a shipped `plugins/` package. `tests/test_audiocpp_registry.py` verifies the
+bundled spec snapshot, dynamic voices/parameters/names, environment overrides
+and server spec refresh; `tests/test_kokoro_plugin.py` and
+`tests/test_supertonic_plugin.py` cover engine manifests, voice metadata,
+language helpers and lifecycle; `tests/test_behavioral_regression.py` covers
+public pipeline behavior.
 
-How discovery works: `tests/plugins/conftest.py` scans the shipped top-level
-`plugins/` directory for directories containing `__init__.py` and exposes
-parametrized fixtures (`plugin_ids`, `plugin_id`, `plugin_dir`,
-`loaded_plugin`, `host_context`, `engine_config`, `create_engine`). Fixture
-plugins are kept separate under `tests/fixtures/plugins/` (`fake_plugin`,
-`import_error`, `invalid_api_version`, `invalid_capabilities`,
-`missing_create_engine`, `missing_manifest`,
-`missing_model_requirements`); `tests/contracts/test_loader_contract.py`
-loads them directly to exercise loader and contract failure paths. Shipped
-plugin auto-discovery never scans the fixtures directory.
+User-installed plugins remain supported from the settings `plugins/` folder
+and `ABOGEN_PLUGINS_DIR`. Loader and contract failure fixtures live under
+`tests/fixtures/plugins/` (`fake_plugin`, `import_error`,
+`invalid_api_version`, `invalid_capabilities`, `missing_create_engine`,
+`missing_manifest`, `missing_model_requirements`), and
+`tests/contracts/test_loader_contract.py` loads them directly to exercise the
+loader contract.
 
-`tests/plugins/test_all_plugins.py` checks:
-
-- **Manifest structure**: required fields, ID matching directory name, API
-  version format and compatibility, tuple capabilities, engine manifest.
-- **Engine lifecycle**: `create_engine`, `dispose` idempotency, post-dispose
-  behavior, session creation/disposal.
-- **Capabilities**: declared capabilities are implemented (for example
-  `voice_list` and `VoiceLister`).
-
-Run:
-
-```bash
-.venv/bin/python -m pytest tests/plugins/ -v
-.venv/bin/python -m pytest tests/plugins/ -v -k "kokoro"
-.venv/bin/python -m pytest tests/plugins/ --collect-only
-```
-
-Adding a plugin:
-
-1. Create `plugins/my_plugin/`.
-2. Add `__init__.py` exporting `PLUGIN_MANIFEST`,
-   `MODEL_REQUIREMENTS`, and `create_engine`.
-3. Run `pytest tests/plugins/ -v -k my_plugin`; generic manifest, lifecycle,
-   and capability tests discover it automatically.
-
-Add plugin-specific tests in `tests/test_<plugin>_plugin.py` for real backend
-integration (for example Kokoro's `KPipeline`), specific voice IDs, or
-plugin-specific parameters. `tests/test_behavioral_regression.py` covers
-public-API behavior parametrized across plugins.
-
-### 1. Contract tests (`tests/contracts/`)
-
-Purpose: pin the TTS plugin architecture contract and host components using
-fakes, independent of any single engine.
-
-The suite contains `test_manifest_contract.py`, `test_plugin_contract.py`,
-`test_engine_contract.py`, `test_session_contract.py`,
-`test_capabilities_contract.py`, `test_loader_contract.py`,
-`test_plugin_manager_contract.py`, `test_types_contract.py`,
-`test_errors_contract.py`, `test_host_context_contract.py`, and
-`test_integration.py`, supported by `conftest.py` and `engine_contract.py`.
+The contract suite contains `test_manifest_contract.py`,
+`test_plugin_contract.py`, `test_engine_contract.py`,
+`test_session_contract.py`, `test_capabilities_contract.py`,
+`test_loader_contract.py`, `test_plugin_manager_contract.py`,
+`test_types_contract.py`, `test_errors_contract.py`,
+`test_host_context_contract.py`, and `test_integration.py`, supported by
+`conftest.py` and `engine_contract.py`.
 
 What it guarantees:
 
-- Every plugin exposes `PLUGIN_MANIFEST`, `MODEL_REQUIREMENTS`, and
+- Every user plugin exposes `PLUGIN_MANIFEST`, `MODEL_REQUIREMENTS`, and
   `create_engine`; `create_engine` is atomic and cleans up on failure.
 - `Engine.createSession()` returns a valid `EngineSession`; `Engine.dispose`
   and `EngineSession.dispose` are idempotent and never raise; post-dispose
@@ -109,16 +75,7 @@ What it guarantees:
   disposal, immutable value objects, and the error hierarchy behave as
   specified.
 
-```bash
-.venv/bin/python -m pytest tests/contracts/ -v
-.venv/bin/python -m pytest tests/contracts/test_engine_contract.py -v
-```
-
-Auto-discovery tests validate shipped plugins end to end; contract tests
-remain the place to pin host architecture internals and loader/manager edge
-cases.
-
-### 2. Behavioral regression (`tests/test_behavioral_regression.py`)
+### 1. Behavioral regression
 
 Purpose: verify user-facing behavior through the public API only
 (`create_pipeline`, `Engine`, `EngineSession`, `PluginManager`).
@@ -170,7 +127,6 @@ keep library, job, synthesis, and export paths fast and bounded.
 |---|---|
 | `tests/test_performance_caches.py` | Model store verified-state/size caches, model selection path cache per store revision, single-flight hardware detection, runtime/catalog cache reuse, settings/model-path cache invalidation on external edits, model manager status/catalog invalidation |
 | `tests/test_performance_library_jobs.py` | Library scan walk/metadata caches and changed-event invalidation, throttled compact activity persistence, slim job list payloads, cached job metadata reads, reader manifest snapshot trimming and subtitle cache, single provider payload voice loads, unchanged sidecar write skipping and cache lookup |
-| `tests/test_performance_synthesis_export.py` | EPUB3 streamed export, combined M4B mutagen finalization, batched tempo `apply_tempo_many`, worker PCM transfer and legacy file compatibility, worker session variant cache, Listen-Only pipeline reuse and lookahead joining, preview cache/normalization reuse, subtitle processor growth and log throttling, draft entity-analysis content cache, streamed draft upload helper, normalized chunking/regex cache bounds, draft chapter reuse in the conversion planner |
 
 ### 5. Unit, integration, and architecture tests (`tests/`)
 
@@ -187,9 +143,10 @@ integration. Representative examples that exist in the suite:
   `test_draft_service.py`, `test_exporters.py`, `test_epub_exporter.py`,
   `test_audio_buffer.py`, `test_domain_audio_sink.py`.
 - Engines and runtime: `test_kokoro_plugin.py`, `test_supertonic_plugin.py`,
-  `test_kokoro_batching.py`, `test_speech_queue.py`,
-  `test_model_manager.py`, `test_model_residency.py`,
-  `test_engine_runtime_architecture.py`, `test_model_storage_folders.py`.
+  `test_speech_queue.py`, `test_audio_cpp_unified.py`,
+  `test_audiocpp_engine.py`, `test_native_audiocpp_runtime.py`,
+  `test_model_residency.py`, `test_model_storage_folders.py`,
+  `test_engine_setup_system.py`.
 - HTTP, live reader, and integration clients: `test_http_api_contract.py`,
   `test_live_reader.py`, `test_listen_only_and_memory_live.py`,
   `test_api_providers.py`, `test_calibre_opds.py`,
@@ -202,8 +159,8 @@ integration. Representative examples that exist in the suite:
 
 The `tests/fixtures/` directory holds static sample assets used by parser
 tests (for example `abogen_debug_tts_samples.epub`) and `fixtures/plugins/`
-holds the loader and contract fixture plugins. The shipped plugin discovery
-tests in `tests/plugins/` scan only the repository `plugins/` directory.
+holds the loader and contract fixture plugins. Built-in engine metadata tests
+use `tests/test_audiocpp_registry.py` and the bundled audio.cpp model specs.
 
 ## Frontend tests
 
@@ -251,9 +208,6 @@ tests/
 │       ├── missing_create_engine/
 │       ├── missing_manifest/
 │       └── missing_model_requirements/
-├── plugins/                     # Auto-discovery tests for shipped plugins/ only
-│   ├── conftest.py
-│   └── test_all_plugins.py
 ├── contracts/                   # Plugin architecture contract tests
 │   ├── conftest.py
 │   ├── engine_contract.py
@@ -278,48 +232,35 @@ tests/
 ├── test_artifact_cleanup.py
 ├── test_performance_caches.py
 ├── test_performance_library_jobs.py
-├── test_performance_synthesis_export.py
 └── ...                          # Other unit, integration, and architecture tests
 
 frontend/src/__tests__/
 └── *.test.ts                    # Discovered by node --test glob
 ```
 
-## Adding tests for a new plugin
+## Adding tests for a new engine or user plugin
 
-### Auto-discovery tests (automatic)
+Built-in local engines are added through the curated GGUF/engine catalog and
+the bundled audio.cpp model spec snapshot (`abogen/resources/audiocpp_model_specs/`).
+Add dynamic registry coverage in `tests/test_audiocpp_registry.py`, engine
+behavior in `tests/test_<family>.py`, and public-API cases in
+`tests/test_behavioral_regression.py` when practical.
 
-No manual test file is required when you add a valid plugin to `plugins/`:
+User plugins placed in the settings `plugins/` folder or `ABOGEN_PLUGINS_DIR`
+must export `PLUGIN_MANIFEST`, `MODEL_REQUIREMENTS`, and `create_engine`.
+Add plugin-specific tests under `tests/test_<plugin>_plugin.py`.
 
-1. Create `plugins/my_plugin/`.
-2. Add `__init__.py` exporting `PLUGIN_MANIFEST`, `MODEL_REQUIREMENTS`, and
-   `create_engine`.
-3. Run `pytest tests/plugins/ -v -k my_plugin`.
-
-The generic tests check manifest structure, API version compatibility, engine
-creation/dispose behavior, and declared capability implementations.
-
-### Plugin-specific tests
-
-Create `tests/test_my_plugin_plugin.py` for integration with the real backend
-or model, specific voice IDs and behavior, and plugin-specific parameters.
-Add public-API cases to `tests/test_behavioral_regression.py` when practical so
-they run across all plugins.
-
-### Contract tests
-
-Auto-discovery covers shipped plugin contract validation. Add or update
-tests under `tests/contracts/` only when changing host architecture
-components such as the loader, plugin manager, engine/session base classes,
-capabilities, or value types. Loader/contract fixture plugins live under
-`tests/fixtures/plugins/`, never under `tests/plugins/` or `plugins/`.
+Add or update tests under `tests/contracts/` only when changing host
+architecture components such as the loader, plugin manager, engine/session
+base classes, capabilities, or value types. Loader/contract fixture plugins
+live under `tests/fixtures/plugins/`.
 
 ## Continuous Integration
 
 The CI workflow is `.github/workflows/test_pip.yml` (the README badge points
 to it). It triggers on pushes to `main`, pull requests, and manual
-`workflow_dispatch`, with path filters covering Python, tests, plugins,
-frontend, documentation, Docker/compose files, and workflow changes. Both
+`workflow_dispatch`, with path filters covering Python, tests, frontend,
+documentation, Docker/compose files, and workflow changes. Both
 jobs run with `permissions: contents: read` and pinned action commit SHAs.
 
 - **Backend job (`test`)**: matrix of `ubuntu-latest`, `macos-14`, and

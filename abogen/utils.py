@@ -36,9 +36,6 @@ _SENSITIVE_AUTO_ENV_PREFIXES = (
 _SENSITIVE_AUTO_ENV_KEYS = {
     "PATH",
     "HOME",
-    "HF_HOME",
-    "HF_HUB_CACHE",
-    "TRANSFORMERS_CACHE",
     "TMPDIR",
     "TEMP",
     "TMP",
@@ -423,24 +420,6 @@ def get_user_config_path():
     return os.path.join(get_user_settings_dir(), "config.json")
 
 
-def get_huggingface_home():
-    """Return the app-owned Hugging Face cache root.
-
-    Resolution order:
-    1. ``ABOGEN_HF_HOME`` (explicit app override)
-    2. ``HF_HOME`` (external override, e.g. Docker or a user export)
-    3. ``<settings dir>/huggingface``
-
-    The value is created and returned as an absolute path. Callers must set
-    ``HF_HOME``/``HF_HUB_CACHE`` before importing ``huggingface_hub`` so its
-    module-level constants use this directory.
-    """
-    from abogen.domain.model_paths import resolve_hf_home
-
-    resolved = resolve_hf_home()
-    return ensure_directory(str(resolved))
-
-
 def get_user_log_path():
     return os.path.join(get_user_settings_dir(), "logs", "abogen.log")
 
@@ -488,21 +467,6 @@ def get_user_cache_root():
             cache_base = ensure_directory(os.path.join(home_dir, ".cache"))
             os.environ["XDG_CACHE_HOME"] = cache_base
 
-        hf_cache = os.environ.get("HF_HOME")
-        if hf_cache:
-            hf_cache = ensure_directory(hf_cache)
-        elif temp_root:
-            hf_cache = ensure_directory(os.path.join(temp_root, "huggingface"))
-            os.environ["HF_HOME"] = hf_cache
-            os.environ["ABOGEN_HF_HOME_AUTO"] = hf_cache
-        else:
-            hf_cache = ensure_directory(os.path.join(cache_base, "huggingface"))
-            os.environ["HF_HOME"] = hf_cache
-            os.environ["ABOGEN_HF_HOME_AUTO"] = hf_cache
-
-        for env_var in ("HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
-            os.environ.setdefault(env_var, hf_cache)
-
         os.environ.setdefault("ABOGEN_INTERNAL_CACHE_ROOT", cache_base)
 
     cache_root: Optional[str] = None
@@ -519,7 +483,7 @@ def get_user_cache_root():
 
         default_cache = user_cache_dir("abogen", appauthor=False, opinion=True)
 
-        data_root = os.environ.get("ABOGEN_DATA") or os.environ.get("ABOGEN_DATA_DIR")
+        data_root = os.environ.get("ABOGEN_DATA")
         fallback_paths = [
             default_cache,
             os.path.join(data_root, "cache") if data_root else None,
@@ -780,37 +744,34 @@ def save_config(config):
 
 
 def get_gpu_acceleration(enabled):
+    """Report the audio.cpp backend availability for PyQt startup logs."""
+    if not enabled:
+        return "GPU acceleration disabled; using CPU.", False
     try:
-        import torch  # type: ignore[import-not-found]
-        from torch.cuda import is_available as cuda_available  # type: ignore[import-not-found]
+        from abogen.application.engines.audiocpp_manager import get_audiocpp_manager
 
-        if not enabled:
-            return "GPU available but using CPU.", False
-
-        # Check for Apple Silicon MPS
-        if platform.system() == "Darwin" and platform.processor() == "arm":
-            if torch.backends.mps.is_available():
-                return "MPS GPU available and enabled.", True
-            else:
-                return "MPS GPU not available on Apple Silicon. Using CPU.", False
-
-        # Check for CUDA
-        if cuda_available():
-            return "CUDA GPU available and enabled.", True
-
-        # Gather CUDA diagnostic info if not available
-        try:
-            cuda_devices = torch.cuda.device_count()
-            cuda_error = (
-                torch.cuda.get_device_name(0)
-                if cuda_devices > 0
-                else "No devices found"
-            )
-        except Exception as e:
-            cuda_error = str(e)
-        return f"CUDA GPU is not available. Using CPU. ({cuda_error})", False
-    except Exception as e:
-        return f"Error checking GPU: {e}", False
+        manager = get_audiocpp_manager()
+        hardware = manager.hardware()
+        selection = manager.select_backend(hardware)
+        backend = str(selection.backend or "cpu").lower()
+        if backend == "cpu":
+            return "No compatible GPU detected. Using CPU.", False
+        label = {
+            "cuda": "CUDA",
+            "hip": "ROCm",
+            "rocm": "ROCm",
+            "metal": "Metal",
+            "vulkan": "Vulkan",
+        }.get(backend, backend.upper())
+        device = (
+            hardware.cuda_device_name
+            or hardware.rocm_device_name
+            or ("Apple Silicon" if hardware.apple_silicon else "")
+        )
+        suffix = f" ({device})" if device else ""
+        return f"{label} GPU available and enabled.{suffix}", True
+    except Exception as exc:
+        return f"Error checking GPU: {exc}", False
 
 
 def prevent_sleep_start():

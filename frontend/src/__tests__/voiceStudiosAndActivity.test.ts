@@ -487,7 +487,6 @@ function hardware(overrides: Partial<HardwareReport> = {}): HardwareReport {
     cuda_device_name: "",
     cuda_vram_gb: 0,
     ram_gb: 32,
-    uv_available: true,
     disk_free_bytes: 500 * 1024 ** 3,
     ...overrides,
   };
@@ -587,10 +586,6 @@ function variant(overrides: Partial<EngineVariantEntry> = {}): EngineVariantEntr
     quality_notes: "",
     supports_cloning: false,
     installed: false,
-    dependency_installed: false,
-    install_extra: "",
-    pip_packages: [],
-    is_core: false,
     capabilities: [],
     state: "not_installed",
     size_on_disk: 0,
@@ -736,19 +731,21 @@ test("engines load on demand and are never warmed while browsing", () => {
   );
 });
 
-test("model settings hide model-wide directions and preset voices edit their own", () => {
-  const providerModal = readSrc("components/voices/ProviderSettingsModal.tsx");
+test("dynamic model configuration is schema-driven and preset voices edit their own direction", () => {
+  const providerModal = readSrc("components/models/DynamicModelConfigModal.tsx");
   assert.ok(
-    providerModal.includes('const PER_VOICE_DIRECTION_PARAMS = new Set(["instruct", "emo_text"])'),
-    "direction parameters are identified once",
+    !providerModal.includes("PER_VOICE_DIRECTION_PARAMS"),
+    "legacy hardcoded direction parameter filtering is gone",
   );
   assert.ok(
-    providerModal.includes("modelLevelParams(provider)"),
-    "both seeding and saving use the filtered model-level parameter list",
+    providerModal.includes("Model default") &&
+      providerModal.includes("Applies on model reload"),
+    "the popup shows model defaults and session reload indicators",
   );
   assert.ok(
-    providerModal.includes("Voice direction is set per voice"),
-    "the popup explains where direction is edited",
+    providerModal.includes("Reset All to Defaults") &&
+      providerModal.includes("Reset"),
+    "the popup offers per-field and popup-wide default resets",
   );
 
   const catalog = readSrc("components/voices/VoiceCatalog.tsx");

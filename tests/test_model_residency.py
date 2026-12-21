@@ -498,7 +498,7 @@ def test_loading_entry_with_a_dead_worker_is_stale_immediately() -> None:
     entry.engine = dead_engine
     manager._entries[key] = entry
 
-    assert manager._entry_is_stale(entry) == "its worker process died while loading"
+    assert manager._entry_is_stale(entry) == "its engine process died while loading"
 
 
 # ---------------------------------------------------------------------------
@@ -739,7 +739,7 @@ def test_busy_gpu_names_the_holder_and_recovers_after_release() -> None:
                 with _lease(manager, _BASE_17, priority="preview"):
                     pass
             message = str(excinfo.value)
-            assert "Preset Voices (1.7B)" in message
+            assert "Qwen3-TTS CustomVoice 1.7B (Q8_0)" in message
             assert "GPU is busy" in message
 
             holders = manager.status()["gpu_holders"]

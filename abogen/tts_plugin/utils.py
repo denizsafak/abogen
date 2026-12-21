@@ -1,7 +1,7 @@
-"""TTS Plugin Architecture - direct utility functions.
+"""TTS Plugin Architecture utility helpers.
 
-Provides helpers that replace the former compatibility adapter by
-calling the Plugin Manager directly.
+Thin helpers over the Plugin Manager, WAV decoding/encoding and the callable
+``Pipeline`` adapter used by conversion hosts.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import io
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, NoReturn, Optional
+from typing import Any, Callable, Dict, Iterable, Iterator, Mapping, Optional
 
 import numpy as np
 
@@ -246,11 +246,6 @@ def decode_wav_file(
     )
 
 
-def packages_installed(check: Callable[[str], bool], *module_names: str) -> bool:
-    """Return True when every module name in ``module_names`` passes ``check``."""
-    return all(check(name) for name in module_names)
-
-
 def accepts_keyword(
     func: Any,
     name: str,
@@ -276,140 +271,36 @@ def accepts_keyword(
     )
 
 
-def declares_keyword(func: Any, name: str) -> bool:
-    """Return True only when ``func`` declares ``name`` explicitly."""
-    return accepts_keyword(func, name, include_var_keyword=False, on_error=False)
-
-
-def supported_kwargs(func: Any, kwargs: Mapping[str, Any]) -> Dict[str, Any]:
-    """Drop keyword arguments a callable does not declare."""
+def encode_wav_and_segment(
+    samples: Any,
+    sample_rate: int,
+    text: str,
+) -> tuple[bytes, AudioSegment, float]:
+    """Package mono float32 ``samples`` into WAV bytes + AudioSegment + duration."""
+    pcm = to_float32_audio(samples).reshape(-1)
+    if pcm.size == 0:
+        raise ModelLoadError("Engine produced empty audio")
+    buf = io.BytesIO()
     try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return dict(kwargs)
-    if any(
-        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
-    ):
-        return dict(kwargs)
-    return {key: value for key, value in kwargs.items() if key in parameters}
+        import soundfile as sf
 
-
-def require_runtime_available(available: bool, message: str) -> None:
-    """Raise ``ModelNotFoundError`` with ``message`` unless ``available``."""
-    if not available:
-        raise ModelNotFoundError(message)
-
-
-def require_weights_or_offline(
-    model_path: Any,
-    message: str,
-    *,
-    is_offline: Callable[[], bool],
-) -> None:
-    """Raise when weights are missing and Strict Offline Mode blocks downloads."""
-    if model_path is None and is_offline():
-        raise ModelNotFoundError(message)
-
-
-def existing_local_path(path: Any) -> bool:
-    """Return True when ``path`` points to an existing local filesystem entry."""
-    if path is None:
-        return False
-    try:
-        return Path(path).expanduser().exists()
-    except (TypeError, ValueError, OSError):
-        return False
-
-
-def resolve_configured_model(
-    model_path: Any,
-    config: Any,
-    default_model: str,
-) -> str:
-    """Pick a local weights directory, configured model name, or default."""
-    if model_path is not None:
-        return str(model_path)
-    for attribute in ("model", "model_id"):
-        value = getattr(config, attribute, None)
-        if value:
-            return str(value).strip()
-    if isinstance(config, str) and config.strip():
-        return config.strip()
-    return default_model
-
-
-def raise_model_load_error(
-    label: str,
-    exc: BaseException,
-    *,
-    target: Any = None,
-) -> NoReturn:
-    """Raise ``ModelLoadError`` with the shared load-failure message."""
-    if target is None:
-        message = f"Failed to load {label}: {exc}"
-    else:
-        message = f"Failed to load {label} '{target}': {exc}"
-    raise ModelLoadError(message) from exc
-
-
-def find_gguf_weight(
-    model_path: Any,
-    preferences: Iterable[str],
-    *,
-    label: str,
-) -> Path:
-    """Return the preferred GGUF weight inside ``model_path`` (file or folder)."""
-    path = Path(model_path).expanduser()
-    if path.is_file():
-        if path.suffix.lower() != ".gguf":
-            raise ModelNotFoundError(
-                f"{label} expects a .gguf weight file, got: {path.name}"
-            )
-        return path
-    if not path.is_dir():
-        raise ModelNotFoundError(
-            f"{label} weights were not found: {path}. Install the model from Models."
-        )
-    candidates = [item for item in path.rglob("*.gguf") if item.is_file()]
-    if not candidates:
-        raise ModelNotFoundError(
-            f"No .gguf weights were found in {path}. Install the model from Models."
-        )
-    preference_list = tuple(preferences)
-
-    def _rank(item: Path) -> tuple[int, str]:
-        name = item.name.lower()
-        for index, preferred in enumerate(preference_list):
-            if name == preferred:
-                return index, name
-        return len(preference_list), name
-
-    return sorted(candidates, key=_rank)[0]
-
-
-def resolve_gguf_model_path(
-    model_id: str,
-    model_path: Any,
-    *,
-    default_model: str,
-    label: str,
-) -> Path:
-    """Return a local GGUF file or weights folder for the runtime."""
-    if model_path is not None:
-        candidate = Path(model_path).expanduser()
-        if candidate.exists():
-            return candidate
-        raise ModelNotFoundError(
-            f"{label} weights were not found: {candidate}. Install the model from Models."
-        )
-    target = (model_id or default_model).partition("::")[0].strip()
-    candidate = Path(target).expanduser()
-    if candidate.exists():
-        return candidate
-    raise ModelNotFoundError(
-        f"{label} weights are not installed. Install a GGUF variant from "
-        "Models before selecting this engine."
+        sf.write(buf, pcm, int(sample_rate), format="WAV", subtype="PCM_16")
+    except ImportError:
+        pcm_i16 = np.clip(np.round(pcm * 32767.0), -32768, 32767).astype("<i2")
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(int(sample_rate))
+            wav.writeframes(pcm_i16.tobytes())
+    wav_bytes = buf.getvalue()
+    duration = float(pcm.shape[0]) / float(sample_rate)
+    segment = AudioSegment(
+        graphemes=text,
+        audio=pcm.tobytes(),
+        sample_rate=int(sample_rate),
+        tokens=(),
     )
+    return wav_bytes, segment, duration
 
 
 def get_voices(plugin_id: str) -> tuple[str, ...]:
@@ -484,7 +375,7 @@ def resolve_voice_to_plugin(spec: str, fallback: str = "kokoro") -> str:
 
     Resolution rules:
     1. Empty spec -> fallback
-    2. Kokoro formula (contains '*' or '+') -> "kokoro"
+    2. Kokoro mix expression (contains '(' or '+') -> "kokoro"
     3. Exact voice-id match against loaded plugins -> plugin id
     4. Unknown voice -> fallback
     """
@@ -492,7 +383,7 @@ def resolve_voice_to_plugin(spec: str, fallback: str = "kokoro") -> str:
     if not raw:
         return fallback
 
-    if "*" in raw or "+" in raw:
+    if "(" in raw or "+" in raw:
         return "kokoro"
 
     upper = raw.upper()
@@ -636,35 +527,14 @@ class Pipeline:
                 audio = np.frombuffer(result.data, dtype=np.float32)
                 yield index, Segment(graphemes=call["text"], audio=audio)
 
-    def resolve_voice(self, voice_spec: str, use_gpu: bool = False) -> Any:
-        """Resolve a voice spec for this engine.
-
-        An engine that owns the resolution (a worker engine resolves inside
-        its own process) is asked first. Otherwise a formula is loaded from
-        the engine's own pipeline when it exposes ``load_single_voice``, and
-        everything else is returned unchanged so the engine receives a plain
-        catalog name.
-
-        Args:
-            voice_spec: Voice name, ``*`` formula, or an already-resolved key.
-            use_gpu: Whether formula loading may use the GPU.
-
-        Returns:
-            A voice tensor for formulas resolved in this process, or the
-            original spec when resolution is delegated or unnecessary.
-        """
+    def resolve_voice(self, voice_spec: Any, use_gpu: bool = False) -> Any:
+        """Ask the engine to normalize a native voice specification."""
+        del use_gpu
         if not isinstance(voice_spec, str):
             return voice_spec
-        engine_pipeline = getattr(self._engine, "_pipeline", None)
-        engine_resolver = getattr(self._engine, "resolve_voice", None)
-        if callable(engine_resolver) and not engine_pipeline:
-            return engine_resolver(voice_spec)
-        if engine_pipeline is not None and hasattr(engine_pipeline, "load_single_voice"):
-            if "*" in voice_spec:
-                from abogen.domain.voice_formulas import get_new_voice
-
-                return get_new_voice(engine_pipeline, voice_spec, use_gpu)
-            return voice_spec
+        resolver = getattr(self._engine, "resolve_voice", None)
+        if callable(resolver):
+            return resolver(voice_spec)
         return voice_spec
 
     def dispose(self) -> None:
@@ -719,44 +589,6 @@ def create_pipeline(
 
     manager = get_plugin_manager()
 
-    # Prefer the isolated runtime whenever one is installed. The worker
-    # imports engine packages itself; this process stays free of them. A native
-    # runtime has no Python interpreter, so its plugin runs in this process.
-    try:
-        from abogen.domain.engine_manifest import get_engine
-        from abogen.application.engines.runtime_manager import get_runtime_manager
-
-        manifest = get_engine(plugin_id)
-        native_runtime = (
-            str(getattr(manifest.runtime, "native_runtime", "") or "").strip()
-            if manifest is not None
-            else ""
-        )
-        if (
-            manifest is not None
-            and not native_runtime
-            and get_runtime_manager().status(plugin_id).installed
-        ):
-            from abogen.tts_plugin.worker_client import WorkerEngine
-
-            return Pipeline(
-                WorkerEngine(
-                    plugin_id,
-                    device=device,
-                    default_language=language.value if hasattr(language, "value") else str(language),
-                ),
-                owns_engine=True,
-            )
-    except Exception as exc:
-        # A broken runtime should surface on first use with a repair action,
-        # not silently fall back to importing packages in the main process.
-        from abogen.tts_plugin.errors import ModelLoadError
-
-        if isinstance(exc, ModelLoadError):
-            raise
-        logging.getLogger("abogen.pipeline").debug(
-            "Isolated runtime unavailable for %s: %s", plugin_id, exc
-        )
 
     effective_model_id = (model or "").strip()
     if not effective_model_id:
@@ -776,21 +608,10 @@ def create_pipeline(
 
     effective_model_id = validate_model_selector(plugin_id, effective_model_id)
 
-    from abogen.application.model_manager import resolve_model_target
-
-    if manifest_engine is not None:
-        resolved_model, resolved_path = resolve_model_target(
-            plugin_id, effective_model_id or None
-        )
-    else:
-        # API providers and user plugins receive a model identifier, never a
-        # host filesystem path.
-        resolved_model = effective_model_id or None
-        resolved_path = None
+    resolved_model = effective_model_id or None
+    resolved_path: Optional[Path] = None
     variant_id = ""
-    # Manifest engines must only receive a verified local path. This is the
-    # guard that stops from_pretrained() from downloading weights at load time.
-    try:
+    if manifest_engine is not None:
         from abogen.application.engines.selection import (
             ensure_local_weights,
             preferred_variant_for_engine,
@@ -801,43 +622,40 @@ def create_pipeline(
         )
 
         local = ensure_local_weights(plugin_id, effective_model_id or "")
-        if local:
-            resolved_model = local
-            resolved_path = Path(local)
-        engine = manifest_engine
-        if engine is not None:
-            if resolved_path is None or not Path(resolved_path).expanduser().exists():
-                from abogen.tts_plugin.errors import ModelNotFoundError
+        if not local:
+            raise ModelNotFoundError(
+                f"{manifest_engine.name} weights are not installed. Install them from Models. "
+                "Abogen never downloads weights while loading."
+            )
+        resolved_path = Path(local)
+        resolved_model = local
+        pair = get_variant(effective_model_id) if effective_model_id else None
+        if pair is not None and pair[0].id == plugin_id:
+            variant_id = pair[1].id
+        else:
+            from abogen.application.engines.model_store import get_model_store
 
-                raise ModelNotFoundError(
-                    f"{engine.name} weights are not installed. Install them from Models. "
-                    "Abogen never downloads weights while loading."
-                )
-            pair = get_variant(effective_model_id) if effective_model_id else None
-            if pair is not None and pair[0].id == plugin_id:
-                variant_id = pair[1].id
+            record = (
+                get_model_store().get_record(effective_model_id)
+                if effective_model_id
+                else None
+            )
+            if record is not None and record.engine_id == plugin_id:
+                variant_id = record.variant_id
             else:
-                from abogen.application.engines.model_store import get_model_store
+                from abogen.domain.gguf_registry import spec_for_path
 
-                record = (
-                    get_model_store().get_record(effective_model_id)
-                    if effective_model_id
-                    else None
-                )
-                if record is not None and record.engine_id == plugin_id:
-                    variant_id = record.variant_id
-                else:
-                    variant_id = (
+                path_spec = spec_for_path(str(resolved_path), plugin_id)
+                variant_id = (
+                    path_spec.id
+                    if path_spec is not None
+                    else (
                         preferred_variant_for_engine(
                             plugin_id, CAPABILITY_PRESET_VOICES
                         )
                         or ""
                     )
-    except Exception:
-        # Engines with no manifest (API providers, user plugins) keep the old
-        # resolution. Manifest engines re-raise the structured install error.
-        if manifest_engine is not None:
-            raise
+                )
 
     ctx = HostContext(
         config_dir=Path(tempfile.gettempdir()),

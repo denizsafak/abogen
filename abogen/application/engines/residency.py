@@ -10,27 +10,28 @@ second preview never pays the load cost again. An explicit
 ``max_loaded_models`` above one opts back into keeping several warm models.
 
 The module is deliberately engine agnostic. The default engine factory builds
-a :class:`~abogen.tts_plugin.worker_client.WorkerEngine`, but tests (and any
-future in-process engine) can inject their own factory, clock and memory
-probe.
+the unified audio.cpp engine, but tests (and any future in-process engine)
+can inject their own factory, clock and memory probe.
 """
 
 from __future__ import annotations
 
 import inspect
-import json
 import logging
 import os
-import re
-import shutil
-import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from abogen.application.engines.hardware import (
+    device_family as _device_family,
+    is_gpu_device as _is_gpu_device,
+    is_mps_device as _is_mps_device,
+    read_gpu_memory as _read_gpu_shared,
+    read_ram as _read_ram,
+)
 from abogen.application.engines.memory_budget import estimate_working_set_bytes
 from abogen.domain.engine_manifest import get_variant
 from abogen.tts_plugin.errors import (
@@ -142,219 +143,14 @@ def _visible_cuda_index() -> Optional[str]:
     return first if first.isdigit() else None
 
 
-def _run_gpu_query(cmd: List[str], *, timeout: float = 3.0) -> str:
-    """Run a GPU tool and return stdout, or an empty string on any failure."""
-    try:
-        completed = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except Exception:
-        return ""
-    if completed.returncode != 0:
-        return ""
-    return completed.stdout or ""
-
-
-def _read_nvidia_gpu() -> Tuple[bool, str, int, int, int]:
-    """Read one NVIDIA GPU through ``nvidia-smi``."""
-    cmd = [
-        "nvidia-smi",
-        "--query-gpu=name,memory.total,memory.free,memory.used",
-        "--format=csv,noheader,nounits",
-    ]
-    index = _visible_cuda_index()
-    if index is not None:
-        cmd[1:1] = ["-i", index]
-    output = _run_gpu_query(cmd)
-    if not output.strip():
-        return False, "", 0, 0, 0
-    parts = [part.strip() for part in output.strip().splitlines()[0].split(",")]
-    if len(parts) < 4:
-        return False, "", 0, 0, 0
-    name = parts[0]
-    try:
-        total = int(float(parts[1]) * _MIB)
-        free = int(float(parts[2]) * _MIB)
-        used = int(float(parts[3]) * _MIB)
-    except (TypeError, ValueError):
-        return False, "", 0, 0, 0
-    return True, name, total, free, used
-
-
-def _rocm_device_name() -> str:
-    """Return the first AMD GPU name from ``rocm-smi`` (best effort)."""
-    output = _run_gpu_query(["rocm-smi", "--showproductname"])
-    for line in output.splitlines():
-        if ":" not in line:
-            continue
-        key, _, value = line.partition(":")
-        lowered = key.strip().lower()
-        if "card" in lowered and ("series" in lowered or "model" in lowered):
-            value = value.strip()
-            if value:
-                return value
-    return ""
-
-
-def _parse_rocm_json(output: str) -> Optional[Tuple[int, int, int]]:
-    """Parse ``rocm-smi --showmeminfo vram --json`` into byte counts."""
-    try:
-        payload = json.loads(output)
-    except Exception:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    for record in payload.values():
-        if not isinstance(record, dict):
-            continue
-        total = 0
-        used = 0
-        for key, value in record.items():
-            lowered = str(key).strip().lower()
-            if "vram" not in lowered or "memory" not in lowered:
-                continue
-            if "used" in lowered:
-                used = _coerce_bytes(value)
-            elif "total" in lowered:
-                total = _coerce_bytes(value)
-        if total > 0:
-            used = min(max(0, used), total)
-            return total, max(0, total - used), used
-    return None
-
-
-def _coerce_bytes(value: Any) -> int:
-    try:
-        return max(0, int(float(str(value).strip())))
-    except (TypeError, ValueError):
-        return 0
-
-
-_ROCM_TOTAL_RE = re.compile(r"VRAM Total Memory \(B\)\s*[:|]?\s*(\d+)", re.IGNORECASE)
-_ROCM_USED_RE = re.compile(
-    r"VRAM Total Used Memory \(B\)\s*[:|]?\s*(\d+)", re.IGNORECASE
-)
-
-
-def _parse_rocm_text(output: str) -> Optional[Tuple[int, int, int]]:
-    """Parse the plain ``rocm-smi --showmeminfo vram`` text output."""
-    total_match = _ROCM_TOTAL_RE.search(output or "")
-    used_match = _ROCM_USED_RE.search(output or "")
-    if total_match is None:
-        return None
-    total = _coerce_bytes(total_match.group(1))
-    used = _coerce_bytes(used_match.group(1)) if used_match is not None else 0
-    if total <= 0:
-        return None
-    used = min(used, total)
-    return total, max(0, total - used), used
-
-
-def _read_rocm_gpu() -> Tuple[bool, str, int, int, int]:
-    """Read AMD GPU memory through ``rocm-smi`` when NVIDIA is absent."""
-    if shutil.which("rocm-smi") is None:
-        return False, "", 0, 0, 0
-    parsed = _parse_rocm_json(_run_gpu_query(["rocm-smi", "--showmeminfo", "vram", "--json"]))
-    if parsed is None:
-        parsed = _parse_rocm_text(_run_gpu_query(["rocm-smi", "--showmeminfo", "vram"]))
-    if parsed is None:
-        return False, "", 0, 0, 0
-    total, free, used = parsed
-    return True, _rocm_device_name() or "AMD GPU", total, free, used
-
-
-_XPU_TOTAL_RE = re.compile(
-    r"GPU Memory Total\s*\(MiB\)\s*[|:]?\s*([\d.]+)", re.IGNORECASE
-)
-_XPU_USED_RE = re.compile(
-    r"GPU Memory Used\s*\(MiB\)\s*[|:]?\s*([\d.]+)", re.IGNORECASE
-)
-
-
-def _read_xpu_gpu() -> Tuple[bool, str, int, int, int]:
-    """Read Intel GPU memory through ``xpu-smi`` (best effort)."""
-    if shutil.which("xpu-smi") is None:
-        return False, "", 0, 0, 0
-    output = _run_gpu_query(["xpu-smi", "stats", "-d", "0"])
-    total_match = _XPU_TOTAL_RE.search(output or "")
-    if total_match is None:
-        return False, "", 0, 0, 0
-    total = _coerce_bytes(float(total_match.group(1)) * _MIB)
-    used_match = _XPU_USED_RE.search(output or "")
-    used = _coerce_bytes(float(used_match.group(1)) * _MIB) if used_match else 0
-    if total <= 0:
-        return False, "", 0, 0, 0
-    used = min(max(0, used), total)
-    return True, "Intel GPU", total, max(0, total - used), used
-
-
 def _read_gpu() -> Tuple[bool, str, int, int, int]:
-    """Read the primary GPU on NVIDIA, AMD ROCm and Intel XPU systems.
-
-    Returns ``(available, name, total_bytes, free_bytes, used_bytes)``. The
-    probe order matches driver prevalence: ``nvidia-smi`` first, then
-    ``rocm-smi`` (AMD), then ``xpu-smi`` (Intel). Any failure reports
-    unavailable so the next probe can answer.
-    """
-    for reader in (_read_nvidia_gpu, _read_rocm_gpu, _read_xpu_gpu):
-        reading = reader()
-        if reading[0]:
-            return reading
-    return False, "", 0, 0, 0
-
-
-def _read_ram() -> Tuple[int, int, int]:
-    """Return ``(total_bytes, free_bytes, used_bytes)`` for system memory."""
-    try:
-        import psutil  # type: ignore[import-not-found]
-
-        memory = psutil.virtual_memory()
-        total = int(memory.total)
-        available = int(getattr(memory, "available", memory.free))
-        used = max(0, total - available)
-        return total, available, used
-    except Exception:
-        pass
-
-    try:
-        values: Dict[str, int] = {}
-        with open("/proc/meminfo", "r", encoding="ascii") as handle:
-            for line in handle:
-                key, _, rest = line.partition(":")
-                field_name = key.strip()
-                value = rest.strip().split(" ")[0] if rest.strip() else "0"
-                try:
-                    values[field_name] = int(value)
-                except ValueError:
-                    continue
-        total = int(values.get("MemTotal", 0)) * 1024
-        # MemAvailable is the closest match to psutil's "available"; fall back
-        # to MemFree on very old kernels.
-        available = int(
-            values.get("MemAvailable", values.get("MemFree", 0))
-        ) * 1024
-        return total, available, max(0, total - available)
-    except Exception:
-        return 0, 0, 0
+    """Read primary GPU memory via the shared hardware module."""
+    return _read_gpu_shared()
 
 
 def memory_probe() -> MemorySnapshot:
-    """Default memory probe: NVIDIA GPU through nvidia-smi, RAM through psutil.
-
-    ``nvidia-smi`` only exists for NVIDIA drivers. AMD ROCm and some container
-    images expose a usable CUDA device without it, so a torch reading that is
-    already available (torch lives in the worker, never imported here) is used
-    as a fallback instead of reporting the GPU as missing.
-    """
+    """Default memory probe: GPU via shared hardware module, RAM via psutil."""
     available, name, total, free, used = _read_gpu()
-    if not available:
-        torch_reading = _read_torch_gpu()
-        if torch_reading is not None:
-            available = True
-            name, total, free, used = torch_reading
     ram_total, ram_free, ram_used = _read_ram()
     return MemorySnapshot(
         gpu_total_bytes=total,
@@ -368,62 +164,9 @@ def memory_probe() -> MemorySnapshot:
     )
 
 
-def _read_torch_gpu() -> Optional[Tuple[str, int, int, int]]:
-    """Read the current CUDA device through torch when it is already loaded.
-
-    Never imports torch: the host process must stay light, and the worker owns
-    the engine packages. Returns ``(name, total, free, used)`` or ``None``.
-    """
-    torch = sys.modules.get("torch")
-    if torch is None:
-        return None
-    try:
-        cuda = getattr(torch, "cuda", None)
-        if cuda is None or not cuda.is_available():
-            return None
-        free, total = cuda.mem_get_info()
-        free = int(free)
-        total = int(total)
-        name = ""
-        try:
-            name = str(cuda.get_device_name(0) or "")
-        except Exception:
-            name = ""
-    except Exception:
-        return None
-    return name, total, free, max(0, total - free)
-
-
-def _torch_gpu_free_bytes() -> Optional[int]:
-    """Free bytes reported by torch, or ``None`` when torch cannot tell."""
-    reading = _read_torch_gpu()
-    if reading is None:
-        return None
-    return int(reading[2])
-
-
 #: Bound at import time so a constructor parameter named ``memory_probe``
 #: cannot shadow the module-level probe.
 _DEFAULT_MEMORY_PROBE = memory_probe
-
-
-def _is_gpu_device(device: str) -> bool:
-    target = (device or "cpu").strip().lower()
-    return target.startswith(("cuda", "gpu", "mps", "xpu"))
-
-
-def _is_mps_device(device: str) -> bool:
-    """True for Apple Silicon Metal, which shares system RAM as its VRAM."""
-    return (device or "").strip().lower().startswith("mps")
-
-
-def _device_family(device: str) -> str:
-    target = (device or "cpu").strip().lower()
-    if target.startswith("cuda"):
-        return "cuda"
-    if target.startswith(("gpu", "xpu", "mps")):
-        return "gpu"
-    return "cpu"
 
 
 def _cancel_requested(cancel_event: Any) -> bool:
@@ -456,7 +199,6 @@ class LoadedModelEntry:
     last_used_at: float = 0.0
     active_leases: int = 0
     priority: int = 0
-    worker_pid: int = 0
     engine: Any = None
     state: str = "loading"
     loading_since: float = 0.0
@@ -486,7 +228,6 @@ class LoadedModelEntry:
             "last_used_at": float(self.last_used_at),
             "active_leases": int(self.active_leases),
             "priority": int(self.priority),
-            "worker_pid": int(self.worker_pid),
             "state": self.state,
             "language": self.language,
         }
@@ -521,7 +262,7 @@ class ModelResidencyManager:
         self._measured_ram: Dict[Tuple[str, str], int] = {}
         self._snapshot_cache: Optional[MemorySnapshot] = None
         self._snapshot_at = 0.0
-        self._snapshot_ttl = 2.0
+        self._snapshot_ttl = 5.0
         self._closed = False
         self._reaper_interval = max(1.0, float(reaper_interval))
         self._reaper_stop = threading.Event()
@@ -543,12 +284,7 @@ class ModelResidencyManager:
         from abogen.domain.engine_manifest import get_engine
 
         manifest = get_engine(engine_id)
-        native_runtime = (
-            str(getattr(manifest.runtime, "native_runtime", "") or "").strip()
-            if manifest is not None
-            else ""
-        )
-        if manifest is not None and native_runtime:
+        if manifest is not None:
             return ModelResidencyManager._create_native_engine(
                 engine_id,
                 device=device,
@@ -556,9 +292,9 @@ class ModelResidencyManager:
                 variant_id=variant_id,
                 model_path=model_path,
             )
-        from abogen.tts_plugin.worker_client import WorkerEngine
+        from abogen.tts_plugin.plugin_manager import get_plugin_manager
 
-        return WorkerEngine(engine_id, device=device, default_language=language)
+        return get_plugin_manager().create_engine(engine_id)
 
     @staticmethod
     def _create_native_engine(
@@ -569,51 +305,29 @@ class ModelResidencyManager:
         variant_id: str = "",
         model_path: Any = None,
     ) -> Any:
-        """Create an in-process plugin for an engine with no Python runtime."""
-        import logging
-        import tempfile
+        """Create the unified audio.cpp engine for one installed variant."""
         from pathlib import Path
 
-        from abogen.application.engines.selection import ensure_local_weights
-        from abogen.application.model_manager import resolve_model_target
-        from abogen.tts_plugin.host_context import HostContext
-        from abogen.tts_plugin.plugin_manager import get_plugin_manager
+        from abogen.tts_plugin.audiocpp_engine import AudioCppEngine
         from abogen.tts_plugin.types import EngineConfig
 
-        resolved_model, resolved_path = resolve_model_target(engine_id, None)
-        try:
-            local = ensure_local_weights(engine_id, variant_id or "")
-        except Exception:
-            local = None
-        if local:
-            resolved_model = local
-            resolved_path = Path(local)
+        resolved_path = None
         if model_path is not None and str(model_path).strip():
             candidate_path = Path(str(model_path)).expanduser()
             if candidate_path.exists():
                 resolved_path = candidate_path
-                resolved_model = str(candidate_path)
-        ctx = HostContext(
-            config_dir=Path(tempfile.gettempdir()),
-            logger=logging.getLogger(f"abogen.residency.{engine_id}"),
-            http_client=type(
-                "_StubHttpClient",
-                (),
-                {
-                    "get": staticmethod(lambda url, **kw: None),
-                    "post": staticmethod(lambda url, **kw: None),
-                },
-            )(),
-        )
         config = EngineConfig(
             device=device,
             language=language,
-            model=resolved_model,
+            model=str(model_path) if model_path is not None else None,
+            variant_id=variant_id or "",
         )
-        return get_plugin_manager().create_engine(
+        return AudioCppEngine(
             engine_id,
-            context=ctx,
             model_path=resolved_path,
+            variant_id=variant_id or "",
+            device=device,
+            language=language,
             config=config,
         )
 
@@ -719,16 +433,11 @@ class ModelResidencyManager:
             )
             return available >= max(0, int(needed))
         if _is_gpu_device(device):
-            free = int(reading.gpu_free_bytes)
             if not reading.gpu_available:
-                # nvidia-smi is absent on AMD ROCm and in some containers while
-                # CUDA itself still works. Ask torch when it is already loaded;
-                # with no reading at all, admit and let the engine report the
-                # real allocation failure instead of refusing a usable device.
-                torch_free = _torch_gpu_free_bytes()
-                if torch_free is None:
-                    return True
-                free = int(torch_free)
+                # No GPU telemetry available: admit and let the runtime report
+                # the real allocation failure instead of refusing a usable device.
+                return True
+            free = int(reading.gpu_free_bytes)
             available = free - margin - self._reserved_bytes_locked(device)
             return available >= max(0, int(needed))
         if int(reading.ram_total_bytes) <= 0:
@@ -771,13 +480,9 @@ class ModelResidencyManager:
             return False
         if needed <= 0:
             return True
-        if reading.gpu_available:
-            free = int(reading.gpu_free_bytes)
-        else:
-            torch_free = _torch_gpu_free_bytes()
-            if torch_free is None:
-                return False
-            free = int(torch_free)
+        if not reading.gpu_available:
+            return False
+        free = int(reading.gpu_free_bytes)
         if free < GPU_SAFETY_MARGIN_BYTES:
             return False
         # Require at least 2 GB free or half of the estimate, whichever is
@@ -904,11 +609,8 @@ class ModelResidencyManager:
     def _entry_is_stale(self, entry: LoadedModelEntry) -> str:
         """Return a short reason when an entry no longer owns real memory."""
         if entry.state == "loading":
-            # A load can attach its engine before worker.start() spawns the
-            # child process. Only drop a loading reservation when a spawned
-            # worker actually exited (has_exited is True), never pre-spawn.
             if entry.engine is not None and self._engine_died_while_loading(entry.engine):
-                return "its worker process died while loading"
+                return "its engine process died while loading"
             since = entry.loading_since or 0.0
             if since > 0 and (time.monotonic() - since) > STALE_LOADING_SECONDS:
                 return "it stayed in the loading state for too long"
@@ -917,32 +619,24 @@ class ModelResidencyManager:
         if engine is None:
             return "its engine is gone"
         if self._engine_alive_state(engine) is False:
-            return "its worker process is gone"
+            return "its engine process is gone"
         return ""
 
     @classmethod
     def _engine_died_while_loading(cls, engine: Any) -> bool:
-        """True when a loading engine's spawned worker process actually exited."""
-        worker = getattr(engine, "worker", None)
-        exited = getattr(worker, "has_exited", None)
-        if exited is None:
-            exited = getattr(engine, "has_exited", None)
+        """True when a loading engine process actually exited."""
+        exited = getattr(engine, "has_exited", None)
         if exited is not None:
             try:
                 return bool(exited() if callable(exited) else exited)
             except Exception:
                 return False
-        # Fallback for test doubles that only expose ``alive``: treat False as dead.
         return cls._engine_alive_state(engine) is False
 
     @staticmethod
     def _engine_alive_state(engine: Any) -> Optional[bool]:
         """Return the engine's liveness, or None when it cannot report it."""
         alive = getattr(engine, "alive", None)
-        if alive is None:
-            # WorkerEngine exposes the process through its worker.
-            worker = getattr(engine, "worker", None)
-            alive = getattr(worker, "alive", None)
         if alive is None:
             return None
         try:
@@ -1080,7 +774,7 @@ class ModelResidencyManager:
     # -- entry lifecycle ------------------------------------------------
 
     def _dispose_engine(self, engine: Any, *, soft_unload: bool = True) -> None:
-        """Release one engine (and its worker) without touching the registry."""
+        """Release one engine without touching the registry."""
         if engine is None:
             return
         unload = getattr(engine, "unload", None)
@@ -1101,10 +795,9 @@ class ModelResidencyManager:
     ) -> None:
         """Stop one engine and drop it from the registry (lock held).
 
-        ``soft_unload=False`` skips the polite "release weights" RPC and goes
-        straight to ``dispose()``. A wedged worker would never answer that RPC,
-        so only a dispose (which terminates or kills the subprocess) frees its
-        VRAM.
+        ``soft_unload=False`` skips the polite "release weights" call and goes
+        straight to ``dispose()``. A wedged runtime would never answer that
+        call, so only dispose frees its VRAM.
         """
         self._entries.pop(entry.key, None)
         engine = entry.engine
@@ -1137,17 +830,6 @@ class ModelResidencyManager:
         if removed:
             self._invalidate_snapshot()
         return removed
-
-    def _flush_cuda_locked(self) -> None:
-        """Ask every remaining worker to drop its CUDA cache."""
-        for entry in list(self._entries.values()):
-            engine = entry.engine
-            flusher = getattr(engine, "flush_cuda", None)
-            if callable(flusher):
-                try:
-                    flusher()
-                except Exception:
-                    pass
 
     # -- admission ------------------------------------------------------
 
@@ -1553,11 +1235,6 @@ class ModelResidencyManager:
             engine, entry.variant_id, model_path, capability, language
         )
         entry.language = str(language or "")
-        pid = getattr(engine, "pid", 0)
-        try:
-            entry.worker_pid = int(pid or 0)
-        except (TypeError, ValueError):
-            entry.worker_pid = 0
 
     def _refine_measurement(
         self,
@@ -1840,7 +1517,6 @@ class ModelResidencyManager:
                 if is_oom_error(exc):
                     with self._condition:
                         self._evict_all_idle_except_locked(key)
-                        self._flush_cuda_locked()
                         self._invalidate_snapshot()
                         # The failed worker still owns its (partial) VRAM. Stop
                         # it BEFORE the retry allocates again, otherwise two
@@ -1944,10 +1620,8 @@ class ModelResidencyManager:
 
         By default only idle models are unloaded (never a model with an active
         lease). ``force=True`` also takes entries that are still leased or
-        loading, cancels their in-flight worker request and disposes the
-        engine, which terminates the worker subprocess and frees its VRAM
-        immediately. That is the only way to release memory held by a wedged
-        or timed-out worker.
+        loading, cancels their in-flight request and disposes the engine,
+        which frees its VRAM immediately.
         """
         removed = 0
         with self._condition:
@@ -2125,7 +1799,6 @@ class _ResidencyLease:
                                 self._manager._dispose_entry_locked(
                                     entry, soft_unload=False
                                 )
-                        self._manager._flush_cuda_locked()
                         self._manager._invalidate_snapshot()
                 except Exception:
                     pass

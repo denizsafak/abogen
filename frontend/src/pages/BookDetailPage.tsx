@@ -580,6 +580,20 @@ export function BookDetailPage() {
                       Download Subtitles
                     </a>
                   )}
+                  {job.result.artifacts?.words && (
+                    <a
+                      href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/words`}
+                      download
+                      className={EXPORT_ITEM_CLASS}
+                      onClick={() => setExportOpen(false)}
+                    >
+                      <Download
+                        className="h-3.5 w-3.5 text-[var(--c-ink-2)]"
+                        aria-hidden="true"
+                      />
+                      Download Word Timestamps (JSON)
+                    </a>
+                  )}
                   {(job.result.epub_path || job.result.artifacts.epub3) && (
                     <a
                       href={`/api/jobs/${encodeURIComponent(job.id)}/artifacts/epub3`}

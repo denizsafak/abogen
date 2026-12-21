@@ -12,7 +12,7 @@ def infer_provider_from_spec(value: Any, fallback: str = "kokoro") -> str:
         return fallback
     if raw.upper() == raw and raw.replace("_", "").isalnum():
         return "supertonic"
-    if raw == "__custom_mix" or "*" in raw or "+" in raw:
+    if raw == "__custom_mix" or "*" in raw or "+" in raw or "(" in raw:
         return "kokoro"
     if raw in get_voices("kokoro"):
         return "kokoro"
@@ -60,11 +60,10 @@ def split_speaker_reference(value: Any) -> Tuple[Optional[str], str]:
 
 
 def formula_from_kokoro_entry(entry: Mapping[str, Any]) -> str:
-    """Build voice formula string from kokoro entry."""
+    """Build native ``voice(weight)+voice(weight)`` formula string from kokoro entry."""
     voices = entry.get("voices") or []
     if not voices:
         return ""
-    total = 0.0
     parts: list[tuple[str, float]] = []
     for item in voices:
         if not isinstance(item, (list, tuple)) or len(item) < 2:
@@ -76,13 +75,14 @@ def formula_from_kokoro_entry(entry: Mapping[str, Any]) -> str:
             continue
         if name and weight > 0:
             parts.append((name, weight))
-            total += weight
 
     if not parts:
         return ""
 
-    normalized = [(name, weight / total) for name, weight in parts]
-    return " + ".join(f"{name}*{weight:.6f}" for name, weight in normalized)
+    total = sum(weight for _, weight in parts)
+    if total <= 0:
+        return ""
+    return "+".join(f"{name}({weight / total:.6f})" for name, weight in parts)
 
 
 def coerce_truthy(value: Any, default: bool = True) -> bool:

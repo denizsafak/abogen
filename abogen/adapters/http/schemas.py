@@ -361,10 +361,6 @@ class LLMPreviewRequest(BaseModel):
     timeout: Optional[float] = None
 
 
-class ModelDownloadRequest(BaseModel):
-    categories: Optional[List[str]] = None
-
-
 class SetActiveEngineModelRequest(BaseModel):
     model_id: str
 

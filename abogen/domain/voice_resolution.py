@@ -13,7 +13,6 @@ from typing import Any, Dict, Mapping, Optional, Set, Tuple
 
 from abogen.tts_plugin.utils import get_voices, get_default_voice
 from abogen.domain.voice_formulas import extract_voice_ids, pairs_to_formula
-from abogen.domain.voice_cache import ensure_voice_assets
 
 
 def spec_to_voice_ids(spec: Any) -> Set[str]:
@@ -22,7 +21,7 @@ def spec_to_voice_ids(spec: Any) -> Set[str]:
         return set()
     if text == "__custom_mix":
         return set()
-    if "*" in text:
+    if "+" in text or "(" in text:
         try:
             return set(extract_voice_ids(text))
         except ValueError:
@@ -110,35 +109,6 @@ def collect_required_voice_ids(request: Any) -> Set[str]:
     return voices
 
 
-def initialize_voice_cache(request: Any, events: Any = None) -> None:
-    """Initialize voice cache by downloading required voice assets.
-
-    Args:
-        request: ConversionRequest with voice/chapter/chunk/speaker info.
-        events: ConversionEvents for logging (optional, for backward compat).
-    """
-    log = (lambda msg, level="info": events.log(msg, level=level)) if events else (lambda msg, level="info": None)
-
-    try:
-        targets = collect_required_voice_ids(request)
-        downloaded, errors = ensure_voice_assets(
-            targets,
-            on_progress=lambda message: log(message, level="debug"),
-        )
-    except RuntimeError as exc:
-        log(f"Voice cache unavailable: {exc}", level="warning")
-        return
-
-    if downloaded:
-        log(
-            f"Cached {len(downloaded)} voice asset{'s' if len(downloaded) != 1 else ''} locally.",
-            level="info",
-        )
-
-    for voice_id, error in errors.items():
-        log(f"Failed to cache voice '{voice_id}': {error}", level="warning")
-
-
 def chapter_voice_spec(request: Any, override: Optional[Dict[str, Any]]) -> str:
     if not override:
         return job_voice_fallback(request)
@@ -200,7 +170,7 @@ def resolve_fallback_voice_spec(
 ) -> str:
     """Resolve the voice spec for intro/outro with a priority fallback chain.
 
-    Priority: base_spec → job_voice → first voice_cache key → default voice.
+    Priority: base_spec → job_voice → first cached voice spec → default voice.
     ``"__custom_mix"`` is treated as empty (it is not a usable voice spec).
     """
     spec = base_spec or job_voice

@@ -92,6 +92,9 @@ def execute_subtitle_conversion(
             request.use_gpu,
         )
         effective_speed = resolved_voice.speed or request.speed
+        from abogen.domain.gguf_registry import sample_rate_for_engine
+
+        output_sample_rate = sample_rate_for_engine(resolved_voice.provider) or SAMPLE_RATE
 
         def _is_cancelled() -> bool:
             try:
@@ -124,6 +127,7 @@ def execute_subtitle_conversion(
             use_gaps=sub_input.use_silent_gaps,
             is_timestamp_text=sub_input.is_timestamp_text,
             subtitle_speed_method=sub_input.subtitle_speed_method,
+            sample_rate=output_sample_rate,
         )
 
         check_conversion_control(events)
@@ -135,6 +139,7 @@ def execute_subtitle_conversion(
             request.output_format,
             metadata=metadata,
             cancel_check=events.check_cancelled,
+            sample_rate=output_sample_rate,
         ) as audio_sink:
             audio_sink.write(to_float32(audio_buffer))
 
@@ -161,7 +166,7 @@ def execute_subtitle_conversion(
         if subtitle_writer is not None:
             if not subtitle_writer.path.exists():
                 created_subtitle_paths.append(subtitle_writer.path)
-            total_duration = len(audio_buffer) / float(SAMPLE_RATE)
+            total_duration = len(audio_buffer) / float(output_sample_rate)
             fmt_str = (
                 sub_config.format.value
                 if hasattr(sub_config.format, "value")

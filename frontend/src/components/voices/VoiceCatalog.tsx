@@ -73,6 +73,7 @@ import {
   isVoiceSelected,
   makeVoiceKey,
   providerSupportsVoiceDirection,
+  providerSupportsVoiceMixer,
   providerVoiceNotice,
   type EnrichedVoiceItem,
   type KokoroProfileEntry,
@@ -97,7 +98,7 @@ export interface VoiceCatalogProps {
   selectedVoiceId?: string;
   favoriteVoices?: string[];
   sampleText?: string;
-  supertonicSteps?: number;
+
   /** The one global speech speed, used for every engine preview. */
   speechSpeed?: number;
   mode?: "picker" | "page";
@@ -157,7 +158,6 @@ export function VoiceCatalog({
   selectedVoiceId,
   favoriteVoices = [],
   sampleText = "Hello! This is a quick sample of my narrator voice.",
-  supertonicSteps = 8,
   speechSpeed = 1.0,
   mode = "picker",
   showFilters = true,
@@ -894,7 +894,7 @@ export function VoiceCatalog({
             const pid = group.provider.id;
             const isExpanded = isFiltering ? true : Boolean(expandedMap[pid]);
             const isApi = group.kind === "openai-compatible";
-            const isKokoro = pid === "kokoro";
+            const supportsMixer = providerSupportsVoiceMixer(group.provider);
             const notice = providerVoiceNotice(group.provider);
             const supportsCloning = notice.canClone;
             const supportsDesign = notice.canDesign;
@@ -960,7 +960,7 @@ export function VoiceCatalog({
                   </button>
 
                   <div className="flex min-w-0 flex-1 items-center justify-end gap-1 sm:flex-none">
-                    {isKokoro && onOpenVoiceMixer && (
+                    {supportsMixer && onOpenVoiceMixer && (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -1128,7 +1128,6 @@ export function VoiceCatalog({
                           tts_provider: v.providerId,
                           tts_model: v.modelId,
                           variant_id: v.variantId,
-                          supertonic_total_steps: supertonicSteps,
                         });
                       };
                       const cleanAccent = formatLanguageBadgeLabel(

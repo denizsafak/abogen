@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import tee
@@ -189,6 +190,7 @@ def _prepare_chapter(
     voice_resolver: VoiceResolver,
     tts_context: TTSContext,
     use_spacy: bool,
+    align_words: bool = False,
 ) -> _ChapterWork:
     """Resolve voices and normalize text, without synthesizing anything."""
 
@@ -203,6 +205,8 @@ def _prepare_chapter(
             request.language,
             request.use_gpu,
             getattr(request, "tts_model", "") or None,
+            voice=voice_spec,
+            request=request,
         )
         return provider, backend, voice, speed or request.speed, steps
 
@@ -219,6 +223,7 @@ def _prepare_chapter(
             voice=voice,
             speed=speed,
             split_pattern=tts_context.split_pattern,
+            align_words=align_words,
         )
 
     # Heading dedup: check if first line of body matches heading
@@ -277,6 +282,7 @@ def _prepare_chapter(
                     speed=seg_speed,
                     split_pattern=active_split or tts_context.split_pattern,
                     total_steps=seg_steps,
+                    align_words=align_words,
                 )
                 for sentence in sentences
                 if sentence.strip()
@@ -313,6 +319,7 @@ def execute_conversion(
     """
     request = plan.request
     result = ConversionResult(metadata=plan.metadata)
+    all_word_tokens: List[Dict[str, Any]] = []
     collector = MarkerCollector()
 
     logging.debug(
@@ -367,9 +374,12 @@ def execute_conversion(
     )
     logging.debug("[executor] Base voice resolved: provider=%s voice=%s speed=%s", base_provider, base_voice_choice, base_speed)
 
-    from abogen.domain.audio_buffer import SAMPLE_RATE as _DEFAULT_SAMPLE_RATE
+    from abogen.domain.gguf_registry import sample_rate_for_engine
 
-    target_sample_rate = 44100 if base_provider == "supertonic" else _DEFAULT_SAMPLE_RATE
+    target_sample_rate = (
+        sample_rate_for_engine(base_provider, getattr(request, "tts_model", "") or "")
+        or 24000
+    )
 
     # Use ExitStack for resource management
     with ExitStack() as stack:
@@ -402,7 +412,22 @@ def execute_conversion(
                 stack.callback(subtitle_writer.close)
                 result.subtitle_paths.append(subtitle_writer.path)
 
-        effective_subtitle_mode = request.subtitle.mode if subtitle_writer else SubtitleMode.DISABLED
+        effective_subtitle_mode = (
+            request.subtitle.mode
+            if (subtitle_writer or (request.save.save_chapters_separately and len(plan.chapters) > 1))
+            else SubtitleMode.DISABLED
+        )
+        # Only request forced word alignment when word-level subtitles are active;
+        # plain sentence mode gets exact timings from each sentence's audio duration.
+        # Kokoro reports native phoneme timestamps with zero extra model load.
+        word_alignment_needed = effective_subtitle_mode in (
+            SubtitleMode.SENTENCE_HIGHLIGHT,
+            SubtitleMode.SENTENCE_COMMA,
+            SubtitleMode.LINE,
+        ) or (
+            effective_subtitle_mode != SubtitleMode.DISABLED
+            and base_provider == "kokoro"
+        )
 
         synth = SynthParams(
             tts_context=tts_context,
@@ -415,6 +440,7 @@ def execute_conversion(
             language=request.language,
             use_spacy_segmentation=use_spacy,
             sample_rate=target_sample_rate,
+            align_words=word_alignment_needed,
         )
 
         # Chapter directory
@@ -437,8 +463,10 @@ def execute_conversion(
                 request.language,
                 request.use_gpu,
                 getattr(request, "tts_model", "") or None,
+                voice=plan.intro.voice_spec,
+                request=request,
             )
-            synthesize_text(
+            _intro_segments, intro_tokens = synthesize_text(
                 text=plan.intro.text,
                 params=synth,
                 backend=intro_backend,
@@ -448,6 +476,7 @@ def execute_conversion(
                 chapter_sink=None,
                 preview_callback=lambda text: events.log(f"  {text[:80]}"),
             )
+            all_word_tokens.extend(intro_tokens or [])
             intro_emitted = True
             events.log("Intro synthesized.")
 
@@ -460,6 +489,7 @@ def execute_conversion(
                 yield _prepare_chapter(
                     chapter, idx, request, events,
                     pipeline_provider, voice_resolver, tts_context, use_spacy,
+                    align_words=word_alignment_needed,
                 )
 
         chapter_works, upcoming = tee(prepare_chapters())
@@ -643,10 +673,11 @@ def execute_conversion(
                     accumulated_tokens.extend(
                         speak(job, "", chapter_sink, live_chapter_idx=chapter_idx - 1)
                     )
+                all_word_tokens.extend(accumulated_tokens)
 
-                # Process subtitles
-                if audio_sink and accumulated_tokens:
-                    if subtitle_writer:
+                # Process subtitles (for merged and/or per-chapter writers)
+                if accumulated_tokens and (audio_sink or chapter_subtitle_writer):
+                    if subtitle_writer and audio_sink:
                         process_and_write_subtitles(
                             accumulated_tokens,
                             subtitle_writer,
@@ -724,6 +755,8 @@ def execute_conversion(
                 request.language,
                 request.use_gpu,
                 getattr(request, "tts_model", "") or None,
+                voice=plan.outro.voice_spec,
+                request=request,
             )
 
             # Silence before outro
@@ -737,7 +770,7 @@ def execute_conversion(
                 )
 
             outro_start = stats.current_time
-            synthesize_text(
+            _outro_segments, outro_tokens = synthesize_text(
                 text=plan.outro.text,
                 params=synth,
                 backend=outro_backend,
@@ -747,9 +780,31 @@ def execute_conversion(
                 chapter_sink=None,
                 preview_callback=lambda text: events.log(f"  {text[:80]}"),
             )
+            all_word_tokens.extend(outro_tokens or [])
             # Record outro marker
             collector.on_outro(outro_start, stats.current_time, outro_provider, plan.outro.voice_spec)
             events.log("Outro synthesized.")
+
+    # Export word-level timestamps as a portable JSON artifact when subtitles
+    # or forced alignment produced token timings.
+    if all_word_tokens:
+        from abogen.domain.word_timestamps import write_word_timestamps_json
+
+        base_audio = result.audio_path or (result.subtitle_paths[0] if result.subtitle_paths else None)
+        if base_audio is not None:
+            words_path = Path(base_audio).with_name(Path(base_audio).stem + ".words.json")
+            try:
+                write_word_timestamps_json(
+                    words_path,
+                    all_word_tokens,
+                    language=str(getattr(request.language, "value", request.language) or ""),
+                    duration_seconds=stats.current_time,
+                    sample_rate=target_sample_rate,
+                )
+                result.artifacts["words"] = str(words_path)
+                events.log("Word-level timestamps saved.")
+            except Exception as exc:
+                logging.warning("[executor] Could not write word timestamps JSON: %s", exc)
 
     # Set result metadata
     result.chapter_markers = collector.chapter_markers
@@ -773,8 +828,23 @@ def _get_pipeline(
     language: Any,
     use_gpu: bool,
     model: Optional[str] = None,
+    *,
+    voice: str = "",
+    request: Any = None,
 ) -> Any:
-    """Call pipeline_provider.get with optional model kwarg, preserving mock compatibility."""
+    """Call pipeline_provider.get with optional model/voice/request kwargs, preserving mock compatibility."""
+    kwargs: Dict[str, Any] = {}
+    if model:
+        kwargs["model"] = model
+    if voice:
+        kwargs["voice"] = voice
+    if request is not None:
+        kwargs["request"] = request
+    if kwargs:
+        try:
+            return pipeline_provider.get(provider, language, use_gpu, **kwargs)
+        except TypeError:
+            pass
     if model:
         try:
             return pipeline_provider.get(provider, language, use_gpu, model=model)

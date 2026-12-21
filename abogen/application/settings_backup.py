@@ -90,59 +90,30 @@ def export_settings_backup(settings_service: SettingsService) -> Dict[str, Any]:
     }
 
 
-def _migrate_legacy_settings_dict(
+def _normalize_backup_settings(
     raw: Mapping[str, Any],
     source_version: int,
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """Translate older schema/config keys into current canonical setting keys."""
+    """Normalize and validate settings from a backup payload."""
     warnings: List[str] = []
-    out = dict(raw)
-
-    aliases = {
-        "save_option": "save_mode",
-        "selected_output_folder": "output_folder",
-        "default_output_folder": "output_folder",
-        "default_tts_provider": "tts_provider",
-        "default_tts_model": "tts_model",
-        "default_language": "language",
-        "default_speaker": "speaker_preset",
-        "default_voice": "voice",
-        "silence_duration": "silence_between_chapters",
-        "selected_voice": "voice",
-        "selected_format": "output_format",
-    }
-    for old_key, new_key in aliases.items():
-        if old_key in out:
-            if new_key not in out:
-                out[new_key] = out[old_key]
-            out.pop(old_key, None)
-
-    if out.get("subtitle_format") == "ass_centered":
-        out["subtitle_format"] = "ass_centered_wide"
-        warnings.append("Updated legacy 'ass_centered' subtitle format to 'ass_centered_wide'.")
-
-    # Strip any legacy metadata keys or unknown settings with a warning rather than failing
     cleaned: Dict[str, Any] = {}
-    for key, value in out.items():
+    for key, value in dict(raw).items():
         if key == "integrations":
             if isinstance(value, Mapping):
                 cleaned["integrations"] = copy.deepcopy(dict(value))
             continue
-        if key in {"llm_api_key_set"}:
+        if key in {"llm_api_key", "llm_api_key_set"}:
             continue
         if get_setting(key) is None:
-            warnings.append(f"Ignored unrecognized setting '{key}' from version {source_version}.")
-            continue
-        if key == "llm_api_key":
-            # Never overwrite local secret with empty or masked exported key
+            warnings.append(
+                f"Ignored unrecognized setting '{key}' from version {source_version}."
+            )
             continue
         cleaned[key] = value
 
     if isinstance(cleaned.get("integrations"), dict):
         abs_cfg = cleaned["integrations"].get("audiobookshelf")
         if isinstance(abs_cfg, dict):
-            if "auto_upload" in abs_cfg and "auto_send" not in abs_cfg:
-                abs_cfg["auto_send"] = bool(abs_cfg.pop("auto_upload"))
             abs_cfg.pop("api_token", None)
             abs_cfg.pop("api_token_set", None)
         cal_cfg = cleaned["integrations"].get("calibre_opds")
@@ -163,48 +134,34 @@ def _validate_backup_payload(
     warnings: List[str] = []
     source_version = 1
 
-    if "format" in payload:
-        if payload.get("format") != BACKUP_FORMAT:
-            raise ValueError(
-                f"Unsupported backup format '{payload.get('format')}'. Expected '{BACKUP_FORMAT}'."
-            )
-        raw_ver = payload.get("schema_version", 1)
-        try:
-            source_version = int(raw_ver)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid backup schema_version: {raw_ver!r}") from exc
-        if source_version < 1 or source_version > BACKUP_SCHEMA_VERSION:
-            raise ValueError(
-                f"Unsupported backup version {source_version}. Supported versions: 1-{BACKUP_SCHEMA_VERSION}."
-            )
-        raw_settings = payload.get("settings")
-        if raw_settings is not None and not isinstance(raw_settings, Mapping):
-            raise ValueError("'settings' section must be an object.")
-    elif "settings" in payload:
-        raw_settings = payload.get("settings")
-        if raw_settings is not None and not isinstance(raw_settings, Mapping):
-            raise ValueError("'settings' section must be an object.")
-    else:
-        # Legacy raw config.json export (top-level keys)
-        known = [k for k in payload.keys() if get_setting(str(k)) is not None or str(k) in {
-            "save_option", "selected_output_folder", "silence_duration", "selected_voice", "selected_format", "integrations",
-            "default_voice", "default_language", "default_tts_provider", "default_tts_model",
-            "default_output_folder", "default_speaker",
-        }]
-        if not known:
-            raise ValueError("File does not look like an Abogen settings backup.")
-        raw_settings = payload
-        source_version = 1
-        warnings.append("Imported legacy config.json format and migrated settings keys.")
+    if "format" not in payload:
+        raise ValueError(
+            f"Unsupported backup format. Expected '{BACKUP_FORMAT}'."
+        )
+    if payload.get("format") != BACKUP_FORMAT:
+        raise ValueError(
+            f"Unsupported backup format '{payload.get('format')}'. Expected '{BACKUP_FORMAT}'."
+        )
+    raw_ver = payload.get("schema_version", 1)
+    try:
+        source_version = int(raw_ver)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid backup schema_version: {raw_ver!r}") from exc
+    if source_version < 1 or source_version > BACKUP_SCHEMA_VERSION:
+        raise ValueError(
+            f"Unsupported backup version {source_version}. Supported versions: 1-{BACKUP_SCHEMA_VERSION}."
+        )
+    raw_settings = payload.get("settings")
+    if raw_settings is not None and not isinstance(raw_settings, Mapping):
+        raise ValueError("'settings' section must be an object.")
 
     normalized: Dict[str, Any] = {}
     if isinstance(raw_settings, Mapping):
-        migrated_settings, mig_warnings = _migrate_legacy_settings_dict(raw_settings, source_version)
-        warnings.extend(mig_warnings)
+        clean_settings, setting_warnings = _normalize_backup_settings(raw_settings, source_version)
+        warnings.extend(setting_warnings)
 
-        # Validate every setting against registry BEFORE mutating anything
         errors: Dict[str, str] = {}
-        for key, value in migrated_settings.items():
+        for key, value in clean_settings.items():
             if key == "integrations":
                 continue
             ok, msg = validate_setting(key, value)
@@ -212,7 +169,7 @@ def _validate_backup_payload(
                 errors[key] = msg
         if errors:
             raise SettingsValidationError(errors)
-        normalized["settings"] = migrated_settings
+        normalized["settings"] = clean_settings
 
     if "voice_profiles" in payload:
         vp = payload["voice_profiles"]

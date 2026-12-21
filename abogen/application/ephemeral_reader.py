@@ -259,6 +259,50 @@ def _build_session_runtime(
     split_pattern = get_split_pattern(lang, "Disabled")
     lang_value = lang.value if hasattr(lang, "value") else str(lang)
 
+    manifest_engine = get_engine(provider)
+    if manifest_engine is not None:
+        device = _select_device() if use_gpu else "cpu"
+        voice_choice: Any = voice_spec
+        if provider == "kokoro" and voice_spec and ("(" in voice_spec or "+" in voice_spec or "*" in voice_spec):
+            try:
+                from abogen.domain.voice_mixer import (
+                    coerce_legacy_mix_expression,
+                    serialize_mix_expression,
+                )
+
+                voice_choice = serialize_mix_expression(
+                    coerce_legacy_mix_expression(voice_spec)
+                )
+            except Exception:
+                voice_choice = voice_spec
+        try:
+            selection = resolve_variant_for_voice(
+                provider, str(voice_choice), tts_model, language=lang
+            )
+            from abogen.application.engines.audiocpp_manager import (
+                get_audiocpp_manager,
+            )
+
+            if get_audiocpp_manager().status(provider).installed:
+                return _SessionRuntime(
+                    signature=signature,
+                    provider=provider,
+                    voice_spec=voice_spec,
+                    voice_choice=voice_choice,
+                    lang=lang,
+                    lang_value=lang_value,
+                    speed=speed,
+                    steps=steps,
+                    tts_model=tts_model,
+                    split_pattern=split_pattern,
+                    device=device,
+                    kind="resident",
+                    selection=selection,
+                    resident=True,
+                )
+        except Exception:
+            pass
+
     if provider == "kokoro":
         from abogen.application.voice_preview import get_preview_pipeline
 
@@ -272,7 +316,7 @@ def _build_session_runtime(
             uses_gpu = False
             device = "cpu"
         voice_choice: Any = voice_spec
-        if voice_spec and "*" in voice_spec:
+        if voice_spec and ("(" in voice_spec or "+" in voice_spec):
             from abogen.domain.voice_loader import resolve_voice
 
             voice_choice = resolve_voice(voice_spec, pipeline, uses_gpu)
@@ -319,38 +363,6 @@ def _build_session_runtime(
             device = _select_device()
         except Exception:
             device = "cpu"
-
-    selection = None
-    resident = False
-    if get_engine(provider) is not None:
-        try:
-            selection = resolve_variant_for_voice(provider, voice_spec, tts_model)
-            from abogen.application.engines.runtime_manager import (
-                get_runtime_manager,
-            )
-
-            resident = bool(get_runtime_manager().status(provider).installed)
-        except Exception:
-            selection = None
-            resident = False
-
-    if resident and selection is not None:
-        return _SessionRuntime(
-            signature=signature,
-            provider=provider,
-            voice_spec=voice_spec,
-            voice_choice=voice_spec,
-            lang=lang,
-            lang_value=lang_value,
-            speed=speed,
-            steps=steps,
-            tts_model=tts_model,
-            split_pattern=split_pattern,
-            device=device,
-            kind="resident",
-            selection=selection,
-            resident=True,
-        )
 
     from abogen.tts_plugin.utils import create_pipeline
 
@@ -432,6 +444,8 @@ def _call_payload(runtime: _SessionRuntime, text: str) -> Dict[str, Any]:
     }
     if runtime.provider == "supertonic":
         payload["total_steps"] = runtime.steps
+    if runtime.provider == "kokoro":
+        payload["align_words"] = True
     return payload
 
 
@@ -514,11 +528,17 @@ def _execute_runtime_calls(
 
 
 def _segments_to_result(
-    segments: List[Any], provider: str, cancel_event: threading.Event
+    segments: List[Any],
+    provider: str,
+    cancel_event: threading.Event,
+    *,
+    display_text: str = "",
 ) -> Tuple[bytes, float, Optional[List[Dict[str, Any]]]]:
     audio_parts: List[np.ndarray] = []
     words_out: List[Dict[str, Any]] = []
-    sample_rate = 44100 if provider == "supertonic" else 24000
+    from abogen.domain.gguf_registry import sample_rate_for_engine
+
+    sample_rate = sample_rate_for_engine(provider) or 24000
     cursor_time = 0.0
 
     for seg in segments:
@@ -530,32 +550,48 @@ def _segments_to_result(
         seg_rate = int(getattr(seg, "sample_rate", 0) or sample_rate)
         if not audio_parts and seg_rate > 0:
             sample_rate = seg_rate
+        elif audio_parts and seg_rate > 0 and seg_rate != sample_rate:
+            from abogen.domain.audio_buffer import resample_audio_array
+
+            seg_audio = resample_audio_array(seg_audio, seg_rate, sample_rate)
         seg_dur = seg_audio.shape[0] / float(sample_rate)
         seg_tokens = list(getattr(seg, "tokens", []) or [])
         if seg_tokens:
-            extracted = _extract_words(
-                [
-                    {
-                        "text": getattr(t, "text", ""),
-                        "start": (
-                            cursor_time + float(t.start_ts)
-                            if getattr(t, "start_ts", None) is not None
-                            else cursor_time
-                        ),
-                        "end": (
-                            cursor_time + float(t.end_ts)
-                            if getattr(t, "end_ts", None) is not None
-                            else cursor_time + seg_dur
-                        ),
-                        "whitespace": getattr(t, "whitespace", None),
-                    }
-                    for t in seg_tokens
-                ],
-                global_start=cursor_time,
-                global_end=cursor_time + seg_dur,
-            )
-            if extracted:
-                words_out.extend(extracted)
+            raw_tokens = [
+                {
+                    "text": getattr(t, "text", ""),
+                    "start": (
+                        cursor_time + float(t.start_ts)
+                        if getattr(t, "start_ts", None) is not None
+                        else cursor_time
+                    ),
+                    "end": (
+                        cursor_time + float(t.end_ts)
+                        if getattr(t, "end_ts", None) is not None
+                        else cursor_time + seg_dur
+                    ),
+                    "whitespace": getattr(t, "whitespace", None),
+                }
+                for t in seg_tokens
+            ]
+            if len(raw_tokens) == 1:
+                only_text = str(raw_tokens[0]["text"] or "").strip()
+                if only_text:
+                    words_out.append(
+                        {
+                            "text": only_text,
+                            "start": round(float(raw_tokens[0]["start"]), 3),
+                            "end": round(max(float(raw_tokens[0]["start"]), float(raw_tokens[0]["end"])), 3),
+                        }
+                    )
+            else:
+                extracted = _extract_words(
+                    raw_tokens,
+                    global_start=cursor_time,
+                    global_end=cursor_time + seg_dur,
+                )
+                if extracted:
+                    words_out.extend(extracted)
         audio_parts.append(seg_audio)
         cursor_time += seg_dur
 
@@ -567,6 +603,21 @@ def _segments_to_result(
     merged = audio_parts[0] if len(audio_parts) == 1 else np.concatenate(audio_parts)
     wav_bytes = encode_pcm_to_wav_bytes(merged, sample_rate)
     duration = round(merged.shape[0] / float(sample_rate), 3)
+    if display_text and display_text.strip():
+        try:
+            from abogen.application.engines.forced_alignment import (
+                project_tokens_to_display_text,
+            )
+
+            projected = project_tokens_to_display_text(
+                words_out,
+                display_text,
+                total_duration=duration,
+            )
+            if projected:
+                words_out = projected
+        except Exception:
+            pass
     return wav_bytes, duration, (words_out or None)
 
 
@@ -585,7 +636,10 @@ def _synthesize_single_runtime(
         batch=False,
     )
     return _segments_to_result(
-        grouped.get(0, []), runtime.provider, cancel_event
+        grouped.get(0, []),
+        runtime.provider,
+        cancel_event,
+        display_text=sentence.text,
     )
 
 
@@ -616,11 +670,14 @@ def _synthesize_sentences_default(
                 runtime, calls, session, cancel_event, batch=True
             )
             outcomes: List[Any] = []
-            for index in range(len(sentences)):
+            for index, sent in enumerate(sentences):
                 try:
                     outcomes.append(
                         _segments_to_result(
-                            grouped.get(index, []), runtime.provider, cancel_event
+                            grouped.get(index, []),
+                            runtime.provider,
+                            cancel_event,
+                            display_text=sent.text,
                         )
                     )
                 except InterruptedError:
@@ -850,9 +907,12 @@ class EphemeralReaderManager:
             if sent.id < keep_start or sent.id >= keep_end:
                 if sent.audio_bytes is not None or sent.status in {"ready", "generating", "error"}:
                     sent.audio_bytes = None
+                    sent.duration = None
+                    sent.words = None
                     if sent.status != "pending":
                         sent.status = "pending"
                         sent.error = None
+                    self._emit_sentence_state(session.session_id, sent)
 
     def _bump_epoch_locked(self, session: EphemeralSession) -> threading.Event:
         session.generation_epoch += 1

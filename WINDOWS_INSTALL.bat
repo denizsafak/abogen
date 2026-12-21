@@ -6,7 +6,6 @@ cd /d "%~dp0"
 :: English: "en"
 :: Chinese: "zh"
 :: Japanese: "ja"
-set MISAKI_LANG=en
 
 :::
 :::      _    ____   ___   ____  _____ _   _ 
@@ -304,65 +303,6 @@ if "%INSTALL_SOURCE%"=="pypi" (
     ) else (
         echo Warning: pyproject.toml not found in current directory.
         pause
-    )
-)
-
-:: Install misaki again if MISAKI_LANG is not set to "en" via uv
-if "%MISAKI_LANG%" NEQ "en" (
-    echo Configuring language pack: %MISAKI_LANG%
-    %PYTHON_CONSOLE_PATH% -m uv pip install --system misaki[%MISAKI_LANG%] --upgrade
-    if errorlevel 1 (
-        echo Failed to install misaki language pack.
-        pause
-        exit /b
-    )
-)
-
-:: Check for NVIDIA GPU via is_nvidia()
-for /f %%i in ('%PYTHON_CONSOLE_PATH% -c "from abogen.is_nvidia import check; print(check())"') do set IS_NVIDIA=%%i
-
-:: Check if torch is installed with CUDA support
-echo.
-echo Checking CUDA availability...
-if /I "%IS_NVIDIA%"=="true" (
-    for /f %%i in ('%PYTHON_CONSOLE_PATH% %PROJECTFOLDER%\check_cuda.py') do set cuda_available=%%i
-
-    if "%cuda_available%"=="False" (
-        echo "Installing PyTorch with CUDA (12.8) support..."
-        :: We need to use an older version of PyTorch (2.8.0) until this issue is fixed: https://github.com/pytorch/pytorch/issues/166628
-        :: Solution mentioned by @mazenemam19 in #99:
-        %PYTHON_CONSOLE_PATH% -m uv pip install --system torch==2.8.0+cu128 torchvision==0.23.0+cu128 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
-        echo.
-        if errorlevel 1 (
-            echo Failed to install PyTorch.
-            pause
-            exit /b
-        )
-    ) else (
-        echo CUDA is available on NVIDIA GPU.
-    )
-) else (
-    echo.
-    echo Unable to detect an NVIDIA GPU in your system.
-    echo.
-    echo Do you want to install PyTorch anyway?
-    echo.
-    echo If you DO have an NVIDIA GPU, please press Y.
-    echo If you DO NOT have an NVIDIA GPU, please press N.
-    echo.
-    choice /C YN /M "Y=Yes, N=No"
-    if errorlevel 2 (
-        echo Skipping PyTorch installation.
-    ) else (
-        echo "Installing PyTorch with CUDA (12.8) support..."
-        :: We need to use an older version of PyTorch (2.8.0) until this issue is fixed: https://github.com/pytorch/pytorch/issues/166628
-        :: Solution mentioned by @mazenemam19 in #99:
-        %PYTHON_CONSOLE_PATH% -m uv pip install --system torch==2.8.0+cu128 torchvision==0.23.0+cu128 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
-        if errorlevel 1 (
-            echo Failed to install PyTorch.
-            pause
-            exit /b
-        )
     )
 )
 

@@ -5,7 +5,7 @@ as drafts, opens the launch URL in the user's default web browser, and
 blocks until shutdown (Ctrl+C, or the Jobs "Quit Server" action via the
 runtime shutdown callback). There is no app-window/desktop host: the two
 Abogen hosts are this web server (``abogen`` / ``abogen-server``) and the
-legacy PyQt GUI (``abogen-gui``).
+optional PyQt6 desktop GUI (``abogen-gui``).
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from urllib.parse import quote
 
 import abogen.shutdown as abogen_shutdown
 from abogen.adapters.http.auth_token import (
-    load_or_create_auth_token,
     resolve_auth_token,
     resolve_loopback_auto_login,
 )
@@ -73,11 +72,6 @@ def wait_for_server_ready(
             pass
         time.sleep(interval)
     return False
-
-
-# load_or_create_auth_token / resolve_auth_token live in
-# abogen.adapters.http.auth_token and are re-exported here for
-# backward compatibility (tests import them from this module).
 
 
 def build_launch_url(
@@ -272,7 +266,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "Other commands:\n"
             "  abogen-server            Start standalone HTTP server (Docker/LAN)\n"
             "  abogen-cli convert book.epub   Convert headless in terminal\n"
-            "  abogen-gui                 Launch legacy PyQt6 GUI (abogen[pyqt])"
+            "  abogen-gui                 Launch the optional PyQt6 desktop GUI (abogen[pyqt])"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -349,10 +343,7 @@ __all__ = [
     "build_launch_url",
     "find_free_port",
     "launch_local_server",
-    "load_or_create_auth_token",
     "main",
     "register_initial_files",
-    "resolve_auth_token",
-    "resolve_loopback_auto_login",
     "wait_for_server_ready",
 ]

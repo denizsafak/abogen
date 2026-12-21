@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AudioLines,
@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Settings as SettingsIcon,
   SlidersHorizontal,
-  Square,
   Trash2,
 } from "lucide-react";
 import {
@@ -29,7 +28,6 @@ import {
   type ProviderDescriptor,
   type SpacyModelCatalogEntry,
 } from "../api/client";
-import type { ModelDownloadNotice } from "../api/sse";
 import { ApiProviderModal } from "../components/models/ApiProviderModal";
 import {
   CAPABILITY_ORDER,
@@ -40,14 +38,24 @@ import { DeviceChip } from "../components/models/DeviceChip";
 import { formatHardwareLabel, formatHardwareTitle } from "../components/models/hardwareLabel";
 import { EngineAboutModal } from "../components/models/EngineAboutModal";
 import { EngineDialog } from "../components/models/EngineDialog";
+import { LanguageBadgeList } from "../components/models/LanguageBadgeList";
 import { ModelFoldersControl } from "../components/models/ModelFoldersControl";
+import { LanguageFlagIcon } from "../components/voices/VoiceIcons";
+import {
+  compareLanguagesByPopularity,
+  languageBaseKey,
+  languageEquivalenceKey,
+  languageSearchText,
+  matchesLanguageQuery,
+  resolveModelLanguages,
+} from "../lib/languageSystem";
 import {
   findEngineActivityProgress,
   findSpacyActivityProgress,
+  findVariantActivityProgress,
 } from "../components/models/setupSteps";
 import {
   Alert,
-  Badge,
   Button,
   Dropdown,
   EmptyState,
@@ -65,11 +73,12 @@ import {
   useDialog,
 } from "../components/ui";
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
-import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
+import { DynamicModelConfigModal } from "../components/models/DynamicModelConfigModal";
 import { formatProviderName } from "../components/voices/voiceUtils";
 import { compareAlphabetical } from "../lib/alphabetic";
 import {
   acceptedLicenseKeys,
+  licenseFallbackForVariant,
   licenseInfoForEngine,
   type EngineLicenseInfo,
 } from "../lib/engineLicenses";
@@ -100,44 +109,6 @@ const CAPABILITY_FILTERS = [
     return { value: visual.key, label: visual.label };
   }),
 ];
-
-const NOTICE_STATUS_LABELS: Record<string, string> = {
-  starting: "Starting",
-  preparing: "Preparing",
-  downloading: "Downloading",
-  installing: "Installing",
-  extracting: "Extracting",
-  verifying: "Verifying",
-  downloaded: "Downloaded",
-  completed: "Completed",
-  installed: "Installed",
-  cancelled: "Cancelled",
-  canceled: "Cancelled",
-  failed: "Failed",
-  warning: "Warning",
-};
-
-function humanizeNoticeStatus(status: string): string {
-  const key = status.trim().toLowerCase();
-  if (!key) return "Model update";
-  if (NOTICE_STATUS_LABELS[key]) return NOTICE_STATUS_LABELS[key];
-  return key
-    .replace(/[_-]+/g, " ")
-    .replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
-}
-
-function noticeBadgeTone(
-  status: string,
-): "neutral" | "accent" | "success" | "warning" | "danger" {
-  const key = status.trim().toLowerCase();
-  if (["completed", "downloaded", "installed"].includes(key)) return "success";
-  if (key === "failed") return "danger";
-  if (["warning", "cancelled", "canceled"].includes(key)) return "warning";
-  if (["downloading", "installing", "extracting", "verifying"].includes(key)) {
-    return "accent";
-  }
-  return "neutral";
-}
 
 /** Quiet pill used for the header's storage and Hugging Face controls. */
 const chipTriggerClass =
@@ -176,11 +147,7 @@ function patchSpacyInstalled(
  * - Cloud APIs: external & self-hosted server connections
  * - Text Segmentation (spaCy): built-in spaCy runtime with manual per-language model management
  */
-export function ModelsPage({
-  modelNotice = null,
-}: {
-  modelNotice?: ModelDownloadNotice | null;
-}) {
+export function ModelsPage() {
   const queryClient = useQueryClient();
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
@@ -191,8 +158,10 @@ export function ModelsPage({
   const [search, setSearch] = useState("");
   const [installFilter, setInstallFilter] = useState<InstallFilter>("all");
   const [capabilityFilter, setCapabilityFilter] = useState("all");
+  const [languageFilter, setLanguageFilter] = useState("all");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
+  const [alignerStarting, setAlignerStarting] = useState(false);
 
   // License gate modal before installing restricted models
   const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
@@ -217,7 +186,6 @@ export function ModelsPage({
   const [hfOpen, setHfOpen] = useState(false);
   const [hfTokenDraft, setHfTokenDraft] = useState("");
   const [hfBusy, setHfBusy] = useState(false);
-  const [noticeBusy, setNoticeBusy] = useState(false);
   const [unloading, setUnloading] = useState<string | null>(null);
   const [verifyingVariantId, setVerifyingVariantId] = useState<string | null>(
     null,
@@ -232,6 +200,7 @@ export function ModelsPage({
   } = useQuery({
     queryKey: ["providers"],
     queryFn: api.getProviders,
+    staleTime: 60_000,
   });
 
   const {
@@ -243,20 +212,21 @@ export function ModelsPage({
   } = useQuery({
     queryKey: ["models-catalog"],
     queryFn: api.getModelsCatalog,
+    staleTime: 30_000,
   });
 
   // Shared with ModelFoldersControl; carries the active folder's real free space.
   const { data: storageData } = useQuery({
     queryKey: ["model-storage"],
     queryFn: api.getModelStorage,
-    staleTime: 10_000,
+    staleTime: 15_000,
   });
 
+  // Shared query key with AppShell, which already polls every 10s.
   const { data: memoryData } = useQuery({
     queryKey: ["models-memory"],
     queryFn: api.getMemoryStatus,
     staleTime: 5_000,
-    refetchInterval: 15_000,
   });
 
   const { data: activityData } = useQuery({
@@ -264,15 +234,32 @@ export function ModelsPage({
     queryFn: () => api.getActivity({ limit: 60 }),
     staleTime: 2_000,
     // SSE invalidation already refreshes this, and a short poll keeps the
-    // inline progress smooth while an install is running.
-    refetchInterval:
-      catalogData?.downloading ||
-      catalogData?.installing ||
-      (catalogData?.engines ?? []).some((engine) => engine.busy)
-        ? 2_000
-        : false,
+    // inline progress smooth while an engine or shared model install runs.
+    refetchInterval: (query) => {
+      if ((catalogData?.engines ?? []).some((engine) => engine.busy)) {
+        return 2_000;
+      }
+      const items = query.state.data?.items ?? [];
+      return items.some((item) => item.active) ? 2_000 : false;
+    },
   });
   const activityItems = activityData?.items ?? [];
+  const alignerVariantId = catalogData?.aligner?.variant_id ?? "";
+  const alignerLive = useMemo(
+    () =>
+      findVariantActivityProgress({
+        variantId: alignerVariantId,
+        engineId: catalogData?.aligner?.engine_id,
+        activityItems,
+      }),
+    [alignerVariantId, catalogData?.aligner?.engine_id, activityItems],
+  );
+  const alignerBusy = Boolean(alignerLive || alignerStarting);
+  useEffect(() => {
+    if (alignerLive || catalogData?.aligner?.installed) {
+      setAlignerStarting(false);
+    }
+  }, [alignerLive, catalogData?.aligner?.installed]);
 
   const providers = providersData?.providers ?? [];
   const presets = providersData?.presets ?? [];
@@ -327,6 +314,70 @@ export function ModelsPage({
   // The API providers tab lists configured providers plus unconfigured presets.
   const totalApiProviderCount = providerListItems.length;
 
+  const resolvedLanguagesByEngine = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveModelLanguages>>();
+    for (const engine of catalogData?.engines ?? []) {
+      map.set(engine.id, resolveModelLanguages(engine.languages, engine.language_items));
+    }
+    return map;
+  }, [catalogData?.engines]);
+
+  const languageFilterOptions = useMemo(() => {
+    const byKey = new Map<
+      string,
+      { value: string; label: string; searchText: string; icon: ReactElement }
+    >();
+    for (const items of resolvedLanguagesByEngine.values()) {
+      for (const item of items) {
+        if (item.multilingual) {
+          if (!byKey.has("na")) {
+            byKey.set("na", {
+              value: "na",
+              label: "Multilingual",
+              searchText: "Multilingual na auto 646 languages",
+              icon: <LanguageFlagIcon code="na" label="Multilingual" decorative />,
+            });
+          }
+          continue;
+        }
+        const key = languageBaseKey(item.code) || item.code.toLowerCase();
+        if (!key || byKey.has(key)) continue;
+        const cleanLabel = item.label.replace(/^American |^British |^Brazilian |^Mandarin /, "");
+        byKey.set(key, {
+          value: key,
+          label: cleanLabel,
+          searchText: languageSearchText(item.code, `${cleanLabel} ${item.label}`, item.nativeName),
+          icon: <LanguageFlagIcon code={item.country || item.code} label={item.label} decorative />,
+        });
+      }
+    }
+    // Include OmniVoice's full 646-language catalog so users can filter Models
+    // by any language OmniVoice speaks (e.g. Kabyle, Yoruba, Asturian, etc.).
+    for (const lang of localProvidersById.get("omnivoice")?.supported_languages ?? []) {
+      const rawCode = String(lang.code ?? "").trim().toLowerCase();
+      const label = String(lang.label ?? "").trim();
+      if (!rawCode || !label) continue;
+      const equivKey = languageEquivalenceKey(rawCode);
+      if (byKey.has(equivKey)) continue;
+      byKey.set(rawCode, {
+        value: rawCode,
+        label,
+        searchText: languageSearchText(rawCode, label, lang.native_name),
+        icon: <LanguageFlagIcon code={rawCode} label={label} decorative />,
+      });
+    }
+    const sorted = Array.from(byKey.values()).sort((a, b) =>
+      compareLanguagesByPopularity(
+        { code: a.value, label: a.label },
+        { code: b.value, label: b.label },
+      ),
+    );
+    return [
+      { value: "all", label: "All languages", searchText: "All languages" },
+      ...sorted,
+    ];
+  }, [resolvedLanguagesByEngine, localProvidersById]);
+
   const q = search.trim().toLowerCase();
   const engineGroups = useMemo<EngineCatalogEntry[]>(() => {
     let engines = catalogData?.engines ?? [];
@@ -340,12 +391,48 @@ export function ModelsPage({
         engine.capabilities.includes(capabilityFilter),
       );
     }
+    if (languageFilter !== "all") {
+      const filterEquiv = languageEquivalenceKey(languageFilter);
+      engines = engines.filter((engine) => {
+        const items = resolvedLanguagesByEngine.get(engine.id) ?? [];
+        const providerLangs = localProvidersById.get(engine.id)?.supported_languages ?? [];
+        if (languageFilter === "na") {
+          return (
+            items.some((item) => item.multilingual) ||
+            (engine.language_count ?? Math.max(items.length, providerLangs.length)) >= 20
+          );
+        }
+        if (
+          providerLangs.some((lang) => {
+            const c = String(lang.code ?? "").trim().toLowerCase();
+            if (!c) return false;
+            return (
+              c === languageFilter ||
+              languageBaseKey(c) === languageFilter ||
+              languageEquivalenceKey(c) === filterEquiv
+            );
+          })
+        ) {
+          return true;
+        }
+        return items.some((item) => {
+          if (item.multilingual) return true;
+          const base = languageBaseKey(item.code) || item.code.toLowerCase();
+          return base === languageFilter || languageEquivalenceKey(item.code) === filterEquiv;
+        });
+      });
+    }
     if (q) {
+      const langMatches = (raw: string[], items?: EngineCatalogEntry["language_items"]) =>
+        raw.some((code) => code.toLowerCase().includes(q)) ||
+        resolveModelLanguages(raw, items).some((item) =>
+          matchesLanguageQuery(q, item.code, item.label, item.nativeName),
+        );
       const variantMatches = (variant: EngineVariantEntry) =>
         variant.name.toLowerCase().includes(q) ||
         (variant.description ?? "").toLowerCase().includes(q) ||
         (variant.quality_notes ?? "").toLowerCase().includes(q) ||
-        variant.languages.some((language) => language.toLowerCase().includes(q)) ||
+        langMatches(variant.languages, variant.language_items) ||
         (variant.capability_labels ?? []).some((label) =>
           label.toLowerCase().includes(q),
         ) ||
@@ -355,7 +442,11 @@ export function ModelsPage({
           if (
             engine.name.toLowerCase().includes(q) ||
             engine.description.toLowerCase().includes(q) ||
-            engine.id.toLowerCase().includes(q)
+            engine.id.toLowerCase().includes(q) ||
+            langMatches(engine.languages, engine.language_items) ||
+            (localProvidersById.get(engine.id)?.supported_languages ?? []).some(
+              (lang) => matchesLanguageQuery(q, lang.code, lang.label, lang.native_name),
+            )
           ) {
             return engine;
           }
@@ -378,6 +469,8 @@ export function ModelsPage({
     q,
     installFilter,
     capabilityFilter,
+    languageFilter,
+    resolvedLanguagesByEngine,
     localProvidersById,
   ]);
 
@@ -451,16 +544,27 @@ export function ModelsPage({
           !accepted.includes(model.acceptance_key),
       );
     if (blocked) {
-      const info: EngineLicenseInfo = licenseInfoForEngine(blocked.engine_id) ?? {
-        engineId: blocked.engine_id,
-        engineName: blocked.name,
-        licenseName: blocked.license_name,
-        licenseUrl: blocked.license_url,
-        requiresAcceptance: true,
-        acceptanceKey: blocked.acceptance_key,
-        summary: blocked.quality_notes,
-        restrictions: [],
-      };
+      const catalogEngine = (catalogData?.engines ?? []).find(
+        (item) => item.id === blocked.engine_id,
+      );
+      const info: EngineLicenseInfo =
+        licenseInfoForEngine(
+          blocked.engine_id,
+          licenseFallbackForVariant(
+            catalogEngine?.license_info,
+            blocked,
+            catalogEngine?.name,
+          ),
+        ) ?? {
+          engineId: blocked.engine_id,
+          engineName: catalogEngine?.name || blocked.name,
+          licenseName: blocked.license_name,
+          licenseUrl: blocked.license_url,
+          requiresAcceptance: true,
+          acceptanceKey: blocked.acceptance_key,
+          summary: catalogEngine?.license_info?.summary || blocked.quality_notes,
+          restrictions: catalogEngine?.license_info?.restrictions ?? [],
+        };
       setPendingInstallBatch({ ids: variantIds });
       setReviewLicense(info);
       return;
@@ -490,9 +594,8 @@ export function ModelsPage({
   }, [catalogData?.spacy_models, q]);
 
   const anyTaskRunning = Boolean(
-    catalogData?.downloading || catalogData?.installing || busyId !== null,
+    (catalogData?.engines ?? []).some((engine) => engine.busy) || busyId !== null,
   );
-  const activeModelId = catalogData?.active_model_id || null;
 
   const handleRuntimeAction = async (
     engine: EngineCatalogEntry,
@@ -511,7 +614,7 @@ export function ModelsPage({
         const ok = await confirm({
           title: `Remove the ${engine.name} runtime?`,
           description:
-            "This deletes only the isolated Python environment. Installed weights and saved voices stay untouched.",
+            "This removes only the shared audio.cpp runtime binary. Downloaded GGUF models and saved voices stay untouched.",
           confirmLabel: "Remove Runtime",
           destructive: true,
         });
@@ -529,6 +632,17 @@ export function ModelsPage({
     }
   };
 
+  const handleDownloadAligner = async () => {
+    const variantId = catalogData?.aligner?.variant_id;
+    if (!variantId) return;
+    setAlignerStarting(true);
+    try {
+      await runInstallBatch([variantId]);
+    } finally {
+      setAlignerStarting(false);
+    }
+  };
+
   const handleCancelEngine = async (engine: EngineCatalogEntry) => {
     try {
       await api.cancelEngineOperation(engine.id);
@@ -538,26 +652,6 @@ export function ModelsPage({
       toastError(
         err instanceof Error ? err.message : `Could not cancel ${engine.name}.`,
       );
-    }
-  };
-
-  const handleCancelModelDownload = async () => {
-    if (noticeBusy) return;
-    setNoticeBusy(true);
-    try {
-      const res = await api.cancelModelDownload();
-      if (res && res.cancelled === false) {
-        toastError("There is no active model download to cancel.");
-        return;
-      }
-      success("Model download cancelled.");
-      await refreshModels();
-    } catch (err) {
-      toastError(
-        err instanceof Error ? err.message : "Could not cancel the model download.",
-      );
-    } finally {
-      setNoticeBusy(false);
     }
   };
 
@@ -836,7 +930,7 @@ export function ModelsPage({
   const localInstalledCount = useMemo(() => {
     const readyEngines = new Set<string>();
     for (const m of catalogData?.models ?? []) {
-      if (m.installed && m.dependency_installed) {
+      if (m.installed) {
         readyEngines.add(m.engine_id);
       }
     }
@@ -949,13 +1043,18 @@ export function ModelsPage({
   const hardwareTitle = hardware ? formatHardwareTitle(hardware) : "";
 
   const activeFilterCount =
-    (installFilter === "all" ? 0 : 1) + (capabilityFilter === "all" ? 0 : 1);
+    (installFilter === "all" ? 0 : 1) +
+    (capabilityFilter === "all" ? 0 : 1) +
+    (languageFilter === "all" ? 0 : 1);
   const installFilterLabel =
     INSTALL_FILTERS.find((option) => option.value === installFilter)?.label ??
     "Filtered";
   const capabilityFilterLabel =
     CAPABILITY_FILTERS.find((option) => option.value === capabilityFilter)?.label ??
     "Filtered";
+  const languageFilterLabel =
+    languageFilterOptions.find((option) => option.value === languageFilter)?.label ??
+    languageFilter;
 
   return (
     <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
@@ -1232,43 +1331,6 @@ export function ModelsPage({
         }
       />
 
-      {modelNotice && !modelNotice.category.startsWith("spacy") && (catalogData?.downloading || catalogData?.installing || modelNotice.status !== "installed") && (
-        <div
-          role="status"
-          className="space-y-2 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="min-w-0 font-medium text-[var(--c-ink)]">
-              {modelNotice.message || "Model download update"}
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <Badge tone={noticeBadgeTone(modelNotice.status)}>
-                {humanizeNoticeStatus(modelNotice.status)}
-              </Badge>
-              {(catalogData?.downloading || catalogData?.installing) && (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  className="min-h-[44px] sm:min-h-0"
-                  disabled={noticeBusy}
-                  onClick={() => void handleCancelModelDownload()}
-                >
-                  <Square className="h-3 w-3" aria-hidden="true" />
-                  {noticeBusy ? "Cancelling..." : "Cancel"}
-                </Button>
-              )}
-            </div>
-          </div>
-          {modelNotice.progress !== null && (
-            <ProgressBar
-              value={modelNotice.progress}
-              accent
-              label="Model download progress"
-            />
-          )}
-        </div>
-      )}
-
       {(catalogError || providersError) && (
         <div className="space-y-2">
           {catalogError && (
@@ -1414,6 +1476,17 @@ export function ModelsPage({
                     options={CAPABILITY_FILTERS}
                   />
                 </div>
+                <div className="space-y-1">
+                  <div className={kickerClass}>Language</div>
+                  <Dropdown
+                    ariaLabel="Filter engines by language"
+                    searchable
+                    searchPlaceholder="Search 646 languages..."
+                    value={languageFilter}
+                    onValueChange={setLanguageFilter}
+                    options={languageFilterOptions}
+                  />
+                </div>
                 {activeFilterCount > 0 && (
                   <Button
                     size="sm"
@@ -1422,6 +1495,7 @@ export function ModelsPage({
                     onClick={() => {
                       setInstallFilter("all");
                       setCapabilityFilter("all");
+                      setLanguageFilter("all");
                     }}
                   >
                     Clear filters
@@ -1449,6 +1523,19 @@ export function ModelsPage({
                     type="button"
                     className={inlineActionClass}
                     onClick={() => setCapabilityFilter("all")}
+                  >
+                    Clear
+                  </button>
+                </span>
+              )}
+
+              {languageFilter !== "all" && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-[var(--c-ink-3)]">
+                  {languageFilterLabel}
+                  <button
+                    type="button"
+                    className={inlineActionClass}
+                    onClick={() => setLanguageFilter("all")}
                   >
                     Clear
                   </button>
@@ -1500,6 +1587,77 @@ export function ModelsPage({
         </div>
       )}
 
+      {catalogData?.audiocpp?.espeak?.available && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
+          <span>
+            Phonemizers: eSpeak NG ({catalogData.audiocpp.espeak.source || catalogData.audiocpp.espeak.mode})
+          </span>
+          {catalogData.audiocpp.japanese?.backend && (
+            <span>
+              - Japanese Kokoro ({catalogData.audiocpp.japanese.backend})
+            </span>
+          )}
+        </div>
+      )}
+      {catalogData?.audiocpp?.espeak && !catalogData.audiocpp.espeak.available && (
+        <Alert tone="warning" title="eSpeak NG is needed for some local engines">
+          <p>{catalogData.audiocpp.espeak.reason}</p>
+          <p className="mt-1">{catalogData.audiocpp.espeak.setup_instructions}</p>
+          <p className="mt-1 text-[11px]">
+            Engines that do not use eSpeak NG and the shared forced aligner work without it.
+          </p>
+        </Alert>
+      )}
+
+      {catalogData?.aligner && !catalogData.aligner.installed && (
+        <Alert tone="warning" title="Shared word-level aligner not downloaded yet">
+          <p>
+            Download {catalogData.aligner.name} ({catalogData.aligner.size_label}) to get
+            exact word-level subtitles and Reader highlighting across every TTS
+            engine. Without it, subtitles fall back to sentence or chunk timing.
+          </p>
+          {alignerBusy ? (
+            <div className="mt-2 space-y-1.5" role="status" aria-live="polite">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--c-ink-2)]">
+                  <Loader2
+                    className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate font-medium text-[var(--c-ink)]">
+                    {alignerLive
+                      ? alignerLive.label
+                      : "Starting the aligner download..."}
+                  </span>
+                </span>
+                {alignerLive && (
+                  <span className="shrink-0 rounded-full bg-[var(--c-surface)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
+                    {alignerLive.percent}%
+                  </span>
+                )}
+              </div>
+              <ProgressBar
+                value={alignerLive?.progress ?? 0}
+                accent
+                label={`${catalogData.aligner.name} download progress`}
+                className="h-1"
+              />
+            </div>
+          ) : (
+            <div className="mt-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void handleDownloadAligner()}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Download Qwen3 Forced Aligner 0.6B
+              </Button>
+            </div>
+          )}
+        </Alert>
+      )}
+
       {/* Tab 1: Local engines. One flat list row per engine; details and model
           choice live in the engine dialog. */}
       {tab === "local" && (
@@ -1510,8 +1668,9 @@ export function ModelsPage({
                 Start with Kokoro 82M
               </div>
               <p className="text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
-                About 420 MB, 54 preset voices, fast on a CPU. It is the smallest
-                engine and a good first install; you can add others later.
+                About 180 MB for the Q8_0 model, 54 preset voices, fast on a CPU.
+                It is the smallest engine and a good first install; add the
+                larger multilingual model for Japanese or other engines later.
               </p>
               <Button
                 size="sm"
@@ -1599,6 +1758,14 @@ export function ModelsPage({
                     />
                     {engine.routing && <DeviceChip routing={engine.routing} />}
                   </div>
+                  <LanguageBadgeList
+                    languages={engine.languages}
+                    languageItems={engine.language_items}
+                    allLanguages={provider?.supported_languages}
+                    totalCount={engine.language_count}
+                    mode="compact"
+                    maxVisible={4}
+                  />
                   {rowBusy && (
                     <div className="max-w-md space-y-1 pt-0.5">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1692,6 +1859,7 @@ export function ModelsPage({
                           onClick={() => {
                             setInstallFilter("all");
                             setCapabilityFilter("all");
+                            setLanguageFilter("all");
                           }}
                         >
                           Clear filters
@@ -1721,7 +1889,7 @@ export function ModelsPage({
                 modelId: entry.id,
                 activityItems,
               });
-              const isRowActive = Boolean(live) || activeModelId === taskId;
+              const isRowActive = Boolean(live);
               const isRemoving = busyId === taskId;
               return (
                 <ListSectionRow key={entry.id}>
@@ -1993,6 +2161,9 @@ export function ModelsPage({
       <EngineDialog
         open={engineDialogId !== null}
         engine={dialogEngine}
+        allLanguages={
+          dialogEngine ? localProvidersById.get(dialogEngine.id)?.supported_languages : undefined
+        }
         mode="setup"
         runtimeBusy={runtimeBusy === dialogEngine?.id}
         acceptedLicenses={acceptedLicenseKeys(settingValues.accepted_engine_licenses)}
@@ -2006,16 +2177,26 @@ export function ModelsPage({
         onInstall={(variantIds) => void handleInstallMany(variantIds)}
         onInstallOne={(variantId) => void handleInstallMany([variantId])}
         onLicenseRequired={(variant) => {
+          const catalogEngine = (catalogData?.engines ?? []).find(
+            (item) => item.id === variant.engine_id,
+          );
           const info: EngineLicenseInfo =
-            licenseInfoForEngine(variant.engine_id) ?? {
+            licenseInfoForEngine(
+              variant.engine_id,
+              licenseFallbackForVariant(
+                catalogEngine?.license_info,
+                variant,
+                catalogEngine?.name,
+              ),
+            ) ?? {
               engineId: variant.engine_id,
-              engineName: variant.name,
+              engineName: catalogEngine?.name || variant.name,
               licenseName: variant.license_name,
               licenseUrl: variant.license_url,
               requiresAcceptance: true,
               acceptanceKey: variant.acceptance_key,
-              summary: variant.quality_notes,
-              restrictions: [],
+              summary: catalogEngine?.license_info?.summary || variant.quality_notes,
+              restrictions: catalogEngine?.license_info?.restrictions ?? [],
             };
           setPendingInstallBatch({ ids: [variant.id] });
           setReviewLicense(info);
@@ -2037,6 +2218,9 @@ export function ModelsPage({
       <EngineAboutModal
         open={aboutEngine !== null}
         engine={aboutEngine}
+        allLanguages={
+          aboutEngine ? localProvidersById.get(aboutEngine.id)?.supported_languages : undefined
+        }
         onClose={() => setAboutEngine(null)}
         onSetup={(engine) => openEngineDialog(engine)}
       />
@@ -2078,7 +2262,7 @@ export function ModelsPage({
         }}
       />
 
-      <ProviderSettingsModal
+      <DynamicModelConfigModal
         open={settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}

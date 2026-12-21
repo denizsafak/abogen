@@ -103,6 +103,15 @@ def run_tts_segment_loop(
         current_time=params.stats.current_time,
         total_steps=total_steps,
         target_sample_rate=params.sample_rate,
+        align_words=bool(getattr(params, "align_words", False))
+        or (
+            (
+                params.subtitle_mode.value
+                if isinstance(params.subtitle_mode, SubtitleMode)
+                else str(params.subtitle_mode)
+            )
+            not in ("Disabled", SubtitleMode.DISABLED.value)
+        ),
     ):
         if params.check_cancel():
             break
@@ -159,8 +168,8 @@ def run_tts_segment_loop(
         if not on_segment and params.subtitle_mode != SubtitleMode.DISABLED and seg.tokens:
             accumulated_tokens.extend(seg.tokens)
 
-        # Update timing
-        if params.audio_sink:
+        # Update timing when either merged or per-chapter output is active
+        if params.audio_sink or chapter_sink:
             params.stats.current_time += seg.duration
 
     return local_segments, accumulated_tokens
@@ -223,6 +232,7 @@ class SynthParams:
     language: Language = Language.EN_US
     use_spacy_segmentation: bool = False
     sample_rate: int = 24000
+    align_words: bool = False
 
 
 def synthesize_text(

@@ -17,7 +17,7 @@ import {
   GlobalNarratorSettingsModal,
 } from "./GlobalNarratorSettingsModal";
 import { KokoroVoiceMixerModal } from "./KokoroVoiceMixerModal";
-import { ProviderSettingsModal } from "./ProviderSettingsModal";
+import { DynamicModelConfigModal } from "../models/DynamicModelConfigModal";
 import { EngineLicenseAcceptanceModal } from "./EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "./VoiceCatalog";
 import { ModelVoiceClonerModal } from "./ModelVoiceClonerModal";
@@ -104,10 +104,6 @@ export function VoicePickerModal({
     setPendingSelection(null);
   }, [open]);
 
-  const supertonicSteps =
-    typeof settingValues.supertonic_total_steps === "number"
-      ? settingValues.supertonic_total_steps
-      : 8;
   const speechSpeed =
     typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
 
@@ -130,9 +126,11 @@ export function VoicePickerModal({
     };
     // First use of an engine with use-based license restrictions stops
     // for acceptance; the choice is stored once in the shared settings.
+    const provider = providers.find((item) => item.id === voice.providerId);
     const info = requiresLicenseAcceptance(
       voice.providerId,
       settingValues.accepted_engine_licenses,
+      provider?.license_info,
     );
     if (info) {
       setPendingLicense(info);
@@ -180,7 +178,6 @@ export function VoicePickerModal({
           selectedProviderId={selectedProviderId}
           selectedVoiceId={selectedVoiceId}
           favoriteVoices={favoriteVoices}
-          supertonicSteps={supertonicSteps}
           speechSpeed={speechSpeed}
           mode="picker"
           onSelectVoice={handleSelect}
@@ -241,7 +238,7 @@ export function VoicePickerModal({
         }}
       />
 
-      <ProviderSettingsModal
+      <DynamicModelConfigModal
         open={open && settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}

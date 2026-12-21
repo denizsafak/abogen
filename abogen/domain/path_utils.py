@@ -11,11 +11,15 @@ temp file in the target directory, apply the final mode before ``os.replace``
 
 from __future__ import annotations
 
+import hashlib
 import os
+import shutil
 import stat
 import tempfile
+import threading
+import uuid
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Union
+from typing import Any, Callable, Iterable, List, Optional, Union
 
 PathLike = Union[str, os.PathLike[str]]
 
@@ -153,10 +157,9 @@ def resolve_settings_dir() -> Path:
 
     Resolution order:
     1. ``ABOGEN_SETTINGS_DIR``
-    2. ``<ABOGEN_DATA or ABOGEN_DATA_DIR>/settings``
+    2. ``<ABOGEN_DATA>/settings``
     3. ``/data/settings`` when ``/data`` exists
-    4. legacy ``~/.config/abogen`` on non-Windows when it already exists
-    5. platformdirs user config directory (``%APPDATA%/abogen`` fallback)
+    4. platformdirs user config directory (``%APPDATA%/abogen`` fallback)
 
     The directory is created when possible and the resolved absolute Path is
     returned. This is the single source used by both ``abogen.utils`` and
@@ -166,34 +169,28 @@ def resolve_settings_dir() -> Path:
     if override:
         path = Path(override).expanduser()
     else:
-        data_root = (
-            os.environ.get("ABOGEN_DATA") or os.environ.get("ABOGEN_DATA_DIR") or ""
-        ).strip()
+        data_root = os.environ.get("ABOGEN_DATA", "").strip()
         if data_root:
             path = Path(data_root).expanduser() / "settings"
         elif os.path.isdir("/data"):
             path = Path("/data/settings")
         else:
-            legacy = Path.home() / ".config" / "abogen"
-            if os.name != "nt" and legacy.exists():
-                path = legacy
-            else:
-                try:
-                    from platformdirs import user_config_dir
+            try:
+                from platformdirs import user_config_dir
 
-                    path = Path(
-                        user_config_dir(
-                            "abogen", appauthor=False, roaming=True, ensure_exists=True
-                        )
+                path = Path(
+                    user_config_dir(
+                        "abogen", appauthor=False, roaming=True, ensure_exists=True
                     )
-                except Exception:
-                    if os.name == "nt":
-                        path = Path(
-                            os.environ.get("APPDATA")
-                            or (Path.home() / "AppData" / "Roaming")
-                        ) / "abogen"
-                    else:
-                        path = legacy
+                )
+            except Exception:
+                if os.name == "nt":
+                    path = Path(
+                        os.environ.get("APPDATA")
+                        or (Path.home() / "AppData" / "Roaming")
+                    ) / "abogen"
+                else:
+                    path = Path.home() / ".config" / "abogen"
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -284,36 +281,115 @@ def atomic_write_text(
 
 
 def cleanup_temp_files(target: PathLike) -> None:
-    """Remove leftover atomic temp files for ``target`` (legacy and current)."""
+    """Remove leftover atomic temp files for ``target``."""
     path = Path(target)
-    legacy_name = f".{path.name}{_TEMP_SUFFIX}"
     prefix = f".{path.name}."
     try:
         with os.scandir(path.parent) as entries:
             for entry in entries:
                 name = entry.name
-                if name == legacy_name or (
-                    name.startswith(prefix) and name.endswith(_TEMP_SUFFIX)
-                ):
+                if name.startswith(prefix) and name.endswith(_TEMP_SUFFIX):
                     try:
                         os.unlink(entry.path)
                     except OSError:
                         pass
-        return
     except OSError:
         pass
+
+
+def sha256_file(
+    path: PathLike,
+    *,
+    cancel_event: Optional[threading.Event] = None,
+    cancel_error: Optional[Callable[[], Exception]] = None,
+    chunk_size: int = 1024 * 1024,
+) -> str:
+    """Compute the SHA-256 hex digest of ``path`` with optional cancellation."""
+    digest = hashlib.sha256()
+    with open(Path(path), "rb") as handle:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                if cancel_error is not None:
+                    raise cancel_error()
+                raise RuntimeError("Hashing cancelled.")
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def disk_free_bytes(path: PathLike) -> int:
+    """Return free bytes on the filesystem containing ``path`` (0 on error)."""
+    probe = expand_user_path(path)
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
     try:
-        (path.parent / legacy_name).unlink(missing_ok=True)
+        return int(shutil.disk_usage(probe).free)
     except OSError:
-        pass
+        return 0
+
+
+def atomic_swap_dir(
+    staging: PathLike,
+    destination: PathLike,
+    *,
+    backup_prefix: str = ".old-",
+) -> None:
+    """Transactionally publish ``staging`` to ``destination`` with rollback.
+
+    If ``destination`` already exists it is moved to a sibling backup before
+    replacing it with ``staging``. On any error, the previous destination is
+    restored before re-raising so a failed install or move never destroys an
+    existing working directory.
+    """
+    src = Path(staging)
+    dst = Path(destination)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    backup: Optional[Path] = None
+    if dst.exists() or dst.is_symlink():
+        backup = dst.parent / f".{dst.name}{backup_prefix}{uuid.uuid4().hex[:8]}"
+        os.replace(dst, backup)
+    try:
+        try:
+            os.replace(src, dst)
+        except OSError:
+            shutil.copytree(src, dst, symlinks=True)
+            shutil.rmtree(src, ignore_errors=True)
+    except BaseException:
+        if dst.exists() or dst.is_symlink():
+            if dst.is_dir() and not dst.is_symlink():
+                shutil.rmtree(dst, ignore_errors=True)
+            else:
+                try:
+                    dst.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if backup is not None and (backup.exists() or backup.is_symlink()):
+            try:
+                os.replace(backup, dst)
+            except OSError:
+                pass
+        raise
+    else:
+        if backup is not None and (backup.exists() or backup.is_symlink()):
+            if backup.is_dir() and not backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
+            else:
+                try:
+                    backup.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 __all__ = [
     "DEFAULT_PRIVATE_FILE_MODE",
+    "atomic_swap_dir",
     "atomic_write_bytes",
     "atomic_write_text",
     "cleanup_temp_files",
     "dedupe_paths",
+    "disk_free_bytes",
     "expand_user_path",
     "is_path_within",
     "is_path_within_any",
@@ -323,4 +399,5 @@ __all__ = [
     "resolve_settings_dir",
     "safe_resolve",
     "same_path",
+    "sha256_file",
 ]

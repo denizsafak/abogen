@@ -192,6 +192,61 @@ export function formatWordSpacing(
 }
 
 /**
+ * Split original cue text into word tokens with smooth timing paced across the
+ * cue. Used when reliable written-word timings are unavailable (for example
+ * chunk-level aligner fallback) and to recover from non-word token text.
+ */
+export function paceCueWords(
+  text: string,
+  start: number,
+  end: number,
+): FormattedWordToken[] {
+  const matches: { text: string; index: number }[] = [];
+  const re = /\S+/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    matches.push({ text: match[0], index: match.index });
+  }
+  if (matches.length === 0) return [];
+  const weights = matches.map((item) => Math.max(1, item.text.length));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const duration = Math.max(0, Number.isFinite(end - start) ? end - start : 0);
+  const out: FormattedWordToken[] = [];
+  let cursor = 0;
+  for (let i = 0; i < matches.length; i += 1) {
+    const weight = weights[i];
+    const next = cursor + weight;
+    const tokenStart = duration > 0 ? start + duration * (cursor / totalWeight) : start;
+    const tokenEnd = duration > 0 ? start + duration * (next / totalWeight) : end;
+    out.push({
+      text: matches[i].text,
+      start: tokenStart,
+      end: Math.max(tokenStart, tokenEnd),
+      spaceBefore: i > 0,
+    });
+    cursor = next;
+  }
+  return out;
+}
+
+/**
+ * True when word tokens reproduce the cue text (ignoring whitespace). Returns
+ * false for mismatched token payloads so broken timing data cannot replace
+ * the visible prose.
+ */
+export function wordsMatchCueText(
+  words: { text: string }[],
+  cueText: string,
+): boolean {
+  const joined = words
+    .map((word) => String(word.text || ""))
+    .join("")
+    .replace(/\s+/g, "");
+  const expected = String(cueText || "").replace(/\s+/g, "");
+  return joined.length > 0 && joined === expected;
+}
+
+/**
  * Compute per-word search match mask supporting multi-word phrases even when
  * a cue is split into individual word tokens.
  */

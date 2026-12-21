@@ -32,7 +32,7 @@ LANGUAGE_DESCRIPTIONS = {
 }
 
 # Display-only mapping for kokoro codes → labels.
-# Used by voice catalog and PyQt (legacy) where kokoro codes are still present.
+# Used by the voice catalog and PyQt where Kokoro codes are still present.
 KOKORO_CODE_LABELS = {
     "a": "American English",
     "b": "British English",
@@ -101,6 +101,22 @@ LANGUAGE_LABELS: dict[str, str] = {
     "tl": "Tagalog",
     "sw": "Swahili",
     "yue": "Cantonese",
+    "be": "Belarusian",
+    "ka": "Georgian",
+    "mk": "Macedonian",
+    "ne": "Nepali",
+    "pa": "Punjabi",
+    "ar-AE": "Arabic (UAE)",
+    "ar-SA": "Arabic (Saudi Arabia)",
+    "ar-MSA": "Modern Standard Arabic",
+    "zh-CN": "Mandarin Chinese",
+    "zh-TW": "Traditional Chinese",
+    "zh-HK": "Cantonese",
+    "zh-Sichuan": "Sichuanese Chinese",
+    "es-ES": "Spanish (Spain)",
+    "es-MX": "Spanish (Mexico)",
+    "fr-FR": "French",
+    "pt-PT": "Portuguese",
 }
 
 # Supported sound formats

@@ -26,16 +26,30 @@ class EngineError(Exception):
 class ModelNotFoundError(EngineError):
     """Raised when a required model is not found."""
 
-    pass
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        engine_id: Optional[str] = None,
+        variant_id: Optional[str] = None,
+        fix_action: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if engine_id is not None or not hasattr(self, "engine_id"):
+            self.engine_id = engine_id or ""
+        if variant_id is not None or not hasattr(self, "variant_id"):
+            self.variant_id = variant_id or ""
+        if fix_action is not None:
+            self.fix_action = fix_action
+        super().__init__(message or "A required model was not found.")
 
 
 class ModelLoadError(EngineError):
     """Raised when a model fails to load.
 
-    ``fix_action`` may name a repair step (for example ``repair_runtime`` when
-    torch and torchaudio do not match). Subclasses that set their own attributes
-    before calling ``super().__init__`` keep them, because the defaults here are
-    placeholders rather than resets.
+    ``fix_action`` may name a repair step such as ``repair_runtime``.
+    Subclasses that set their own attributes before calling
+    ``super().__init__`` keep them, because the defaults here are placeholders
+    rather than resets.
     """
 
     def __init__(

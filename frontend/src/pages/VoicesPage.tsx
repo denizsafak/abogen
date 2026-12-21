@@ -34,7 +34,7 @@ import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { ModelVoiceClonerModal } from "../components/voices/ModelVoiceClonerModal";
 import { ModelVoiceDesignerModal } from "../components/voices/ModelVoiceDesignerModal";
 import { NoPresetVoicesNotice } from "../components/voices/NoPresetVoicesNotice";
-import { ProviderSettingsModal } from "../components/voices/ProviderSettingsModal";
+import { DynamicModelConfigModal } from "../components/models/DynamicModelConfigModal";
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "../components/voices/VoiceCatalog";
 import { useVoiceCatalogData } from "../components/voices/useVoiceCatalogData";
@@ -135,6 +135,8 @@ export function VoicesPage() {
   } = useQuery({
     queryKey: ["speaker-configs"],
     queryFn: api.getSpeakerConfigs,
+    enabled: tab === "cast",
+    staleTime: 60_000,
   });
 
   const {
@@ -146,6 +148,7 @@ export function VoicesPage() {
   } = useQuery({
     queryKey: ["cloned-voices"],
     queryFn: api.getClonedVoices,
+    staleTime: 30_000,
   });
 
   // Engine-management surfaces (cloning/clone names) read the raw provider
@@ -159,10 +162,6 @@ export function VoicesPage() {
     schemaByKey.get("language")?.option_labels ?? {},
   ).map(([code, label]) => ({ code, label }));
 
-  const supertonicSteps =
-    typeof settingValues.supertonic_total_steps === "number"
-      ? settingValues.supertonic_total_steps
-      : 8;
   const speechSpeed =
     typeof settingValues.speed === "number" ? settingValues.speed : 1.0;
 
@@ -177,9 +176,11 @@ export function VoicesPage() {
   };
 
   const handleUseAsCurrent = async (voice: EnrichedVoiceItem) => {
+    const provider = providers.find((item) => item.id === voice.providerId);
     const info = requiresLicenseAcceptance(
       voice.providerId,
       settingValues.accepted_engine_licenses,
+      provider?.license_info,
     );
     if (info) {
       setPendingLicense(info);
@@ -499,7 +500,6 @@ export function VoicesPage() {
             selectedVoiceId={providersLoaded ? defaultVoiceId : undefined}
             favoriteVoices={favoriteVoices}
             sampleText={sampleText}
-            supertonicSteps={supertonicSteps}
             speechSpeed={speechSpeed}
             mode="page"
             onSelectVoice={(v) => void handleUseAsCurrent(v)}
@@ -838,7 +838,7 @@ export function VoicesPage() {
         }}
       />
 
-      <ProviderSettingsModal
+      <DynamicModelConfigModal
         open={settingsProvider !== null}
         provider={settingsProvider}
         onClose={() => setSettingsProvider(null)}

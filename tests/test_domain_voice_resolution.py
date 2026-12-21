@@ -285,7 +285,7 @@ class TestResolveVoiceChoice:
 class TestBuildVoiceCatalog:
     """Tests for build_voice_catalog()."""
 
-    @patch("plugins.kokoro.engine.language_for_voice_id")
+    @patch("abogen.domain.kokoro_voices.language_for_voice_id")
     @patch("abogen.domain.voice_catalog.get_voices")
     def test_builds_catalog_with_metadata(self, mock_voices, mock_lang):
         from abogen.domain.voice_catalog import build_voice_catalog
@@ -306,7 +306,7 @@ class TestBuildVoiceCatalog:
         assert catalog[1]["gender"] == "Male"
         assert catalog[1]["gender_code"] == "m"
 
-    @patch("plugins.kokoro.engine.language_for_voice_id")
+    @patch("abogen.domain.kokoro_voices.language_for_voice_id")
     @patch("abogen.domain.voice_catalog.get_voices")
     def test_empty_voices(self, mock_voices, mock_lang):
         from abogen.domain.voice_catalog import build_voice_catalog
@@ -316,7 +316,7 @@ class TestBuildVoiceCatalog:
         catalog = build_voice_catalog()
         assert catalog == []
 
-    @patch("plugins.kokoro.engine.language_for_voice_id")
+    @patch("abogen.domain.kokoro_voices.language_for_voice_id")
     @patch("abogen.domain.voice_catalog.get_voices")
     def test_display_name_formatting(self, mock_voices, mock_lang):
         from abogen.domain.voice_catalog import build_voice_catalog

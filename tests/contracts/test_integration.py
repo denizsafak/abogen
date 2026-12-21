@@ -367,16 +367,12 @@ class TestPluginManagerIntegration:
         assert manager1 is not manager3
     
     def test_plugin_manager_discover_plugins(self):
-        """Plugin manager can discover plugins from directory."""
+        """Plugin manager discovers the dynamically generated built-in engines."""
         manager = PluginManager()
-        
-        # Discover from test plugins directory
-        manager.discover("tests/plugins")
-        
-        # Should find valid_plugin
-        # (This depends on test plugins existing)
+        manager.discover()
         plugins = manager.list_plugins()
         assert isinstance(plugins, list)
+        assert {"kokoro", "supertonic"}.issubset({item.id for item in plugins})
     
     def test_plugin_manager_dispose_all(self):
         """Plugin manager can dispose all cached engines."""
@@ -413,9 +409,9 @@ class TestNoCompatLayer:
 
     def test_consumers_use_plugin_architecture_directly(self):
         """Key consumers import from abogen.tts_plugin.utils, not compat."""
-        import inspect, abogen.domain.voice_profiles, abogen.domain.voice_formulas, abogen.domain.voice_cache
+        import inspect, abogen.domain.voice_profiles, abogen.domain.voice_formulas
 
-        for mod in (abogen.domain.voice_profiles, abogen.domain.voice_formulas, abogen.domain.voice_cache):
+        for mod in (abogen.domain.voice_profiles, abogen.domain.voice_formulas):
             source = inspect.getsource(mod)
             assert "tts_plugin.compat" not in source, (
                 f"{mod.__name__} still references tts_plugin.compat"

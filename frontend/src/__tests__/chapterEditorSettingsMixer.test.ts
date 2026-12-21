@@ -146,8 +146,8 @@ test("book settings render through the shared SettingsField with no duplicated o
   assert.ok(panel.includes("SettingsGroupHeading"), "book panel groups use the shared heading");
   // GPU acceleration is one global setting: no per-book or per-provider copy.
   assert.ok(!panel.includes('"use_gpu"'), "GPU is not a per-book override");
-  const providerModal = readSrc("../components/voices/ProviderSettingsModal.tsx");
-  assert.ok(!providerModal.includes("Use GPU Acceleration"), "GPU switch removed from Kokoro settings");
+  const providerModal = readSrc("../components/models/DynamicModelConfigModal.tsx");
+  assert.ok(!providerModal.includes("Use GPU Acceleration"), "GPU switch removed from model configuration");
   // Parent/child visibility comes from the shared visible_when rule, not
   // hand-rolled conditionals in the panel.
   assert.ok(!panel.includes('options.subtitle_mode !== "Disabled"'), "subtitle format visibility is rule-driven");

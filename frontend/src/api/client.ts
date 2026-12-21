@@ -2,6 +2,7 @@ import { apiBlob, apiFetch, keepaliveApiFetch } from "./http";
 import type {
   ActivityResponse,
   ApiProviderTestResponse,
+  AudioCppStatus,
   BookFolderInfo,
   Capabilities,
   ClonedVoiceAnalysis,
@@ -22,10 +23,13 @@ import type {
   JobEventDTO,
   LibraryBooksResponse,
   MemoryStatusResponse,
+  ModelConfigSchemaResponse,
   ModelStorageChangeResponse,
   ModelStorageResponse,
   ModelsCatalogResponse,
   ModelsStatusResponse,
+  SaveModelConfigRequest,
+  SaveModelConfigResponse,
   PlaybackProgressItem,
   PlaybackProgressResponse,
   ProcessedChapterPreview,
@@ -367,7 +371,6 @@ export const api = {
       speed?: number;
       tts_provider?: string;
       tts_model?: string;
-      supertonic_total_steps?: number;
       max_seconds?: number;
       instruct?: string;
       seed?: number | null;
@@ -537,24 +540,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload ?? {}),
     }),
-  startModelDownload: (categories?: string[]) =>
-    apiFetch<{ started: boolean; downloading: boolean }>("/api/models/download", {
-      method: "POST",
-      body: JSON.stringify({ categories: categories ?? null }),
-    }),
-  installModelById: (modelId: string) =>
-    apiFetch<{
-      ok: boolean;
-      started: boolean;
-      model_id: string;
-      downloading: boolean;
-      installing?: boolean;
-      active_model_id?: string | null;
-      message: string;
-    }>(
-      `/api/models/${encodeURIComponent(modelId)}/install`,
-      { method: "POST" }
-    ),
   installSpacyModel: (modelName: string) =>
     apiFetch<{
       ok: boolean;
@@ -570,27 +555,6 @@ export const api = {
     apiFetch<{ deleted: boolean; model_id: string }>(
       `/api/models/spacy/${encodeURIComponent(modelName)}`,
       { method: "DELETE" }
-    ),
-  downloadModelById: (modelId: string) =>
-    apiFetch<{ started: boolean; model_id: string; downloading: boolean }>(
-      `/api/models/${encodeURIComponent(modelId)}/download`,
-      { method: "POST" }
-    ),
-  deleteModelById: (modelId: string) =>
-    apiFetch<{ deleted: boolean; model_id: string }>(
-      `/api/models/${encodeURIComponent(modelId)}`,
-      { method: "DELETE" }
-    ),
-  installEngineRuntime: (engineId: string) =>
-    apiFetch<{
-      ok: boolean;
-      started?: boolean;
-      installing?: boolean;
-      engine_id: string;
-      message: string;
-    }>(
-      `/api/models/engines/${encodeURIComponent(engineId)}/install`,
-      { method: "POST" }
     ),
   installVariant: (variantId: string) =>
     apiFetch<{
@@ -647,6 +611,42 @@ export const api = {
       `/api/models/engines/${encodeURIComponent(engineId)}/preferences`,
       { method: "PUT", body: JSON.stringify({ capability, model_id: modelId }) }
     ),
+  getAudioCppStatus: () =>
+    apiFetch<AudioCppStatus>("/api/models/audiocpp"),
+  checkPhonemizers: () =>
+    apiFetch<{
+      espeak?: import("./types").EspeakStatus;
+      japanese?: import("./types").JapaneseBackendStatus;
+    }>("/api/models/audiocpp/phonemizers/check", { method: "POST" }),
+  syncAudioCppSpecs: () =>
+    apiFetch<{ ok: boolean; sync: Record<string, unknown>; runtime: Record<string, unknown> }>(
+      "/api/models/audiocpp/sync-specs",
+      { method: "POST" },
+    ),
+  getModelConfigSchema: (
+    modelId: string,
+    variantId = "",
+    refresh = false,
+  ) => {
+    const qs = new URLSearchParams();
+    if (variantId) qs.set("variant_id", variantId);
+    if (refresh) qs.set("refresh", "true");
+    const query = qs.toString();
+    return apiFetch<ModelConfigSchemaResponse>(
+      `/api/models/config-schema/${encodeURIComponent(modelId)}${query ? `?${query}` : ""}`,
+    );
+  },
+  saveModelConfig: (
+    modelId: string,
+    payload: SaveModelConfigRequest,
+  ) =>
+    apiFetch<SaveModelConfigResponse>(
+      `/api/models/config/${encodeURIComponent(modelId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      },
+    ),
   getHfToken: () => apiFetch<HfTokenStatus>("/api/models/hf-token"),
   saveHfToken: (token: string) =>
     apiFetch<HfTokenStatus>("/api/models/hf-token", {
@@ -660,8 +660,6 @@ export const api = {
       "/api/models/hf-token/test",
       { method: "POST", body: JSON.stringify({ token: token ?? "" }) },
     ),
-  cancelModelDownload: () =>
-    apiFetch<{ cancelled: boolean }>("/api/models/download/cancel", { method: "POST" }),
   setActiveEngineModel: (engineId: string, modelId: string) =>
     apiFetch<{
       ok: boolean;
@@ -813,11 +811,6 @@ export const api = {
     apiFetch<{ voice: DesignedVoiceRecord }>(
       `/api/voices/designed/${encodeURIComponent(voiceId)}/upgrade-anchor`,
       { method: "POST", body: JSON.stringify(payload ?? {}) }
-    ),
-  repairDesignedVoice: (voiceId: string) =>
-    apiFetch<{ changed: boolean; voice: DesignedVoiceRecord; voices: DesignedVoiceRecord[] }>(
-      `/api/voices/designed/${encodeURIComponent(voiceId)}/repair`,
-      { method: "POST" }
     ),
   saveDesignedVoice: (payload: {
     provider_id: string;

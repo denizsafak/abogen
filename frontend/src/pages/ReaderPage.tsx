@@ -241,8 +241,8 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     const cues = listenSession.sentences.map((s) => ({
       id: s.id,
       chapter_index: s.chapter_index,
-      start: s.id,
-      end: s.id + 1,
+      start: 0,
+      end: typeof s.duration === "number" && s.duration > 0 ? s.duration : 0,
       text: s.text,
       words: s.words ?? null,
       status: s.status,

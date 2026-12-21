@@ -1,0 +1,647 @@
+language_id	language_name	iso_639_3_id	train_data_duration	native_name
+aae	Arbëreshë Albanian	aae	6.11	Arbëreshë Albanian
+aal	Afade	aal	10.19	Afade
+aao	Algerian Saharan Arabic	aao	2.02	Algerian Saharan Arabic
+ab	Abkhazian	abk	57.27	Аԥсшәа
+abb	Bankon	abb	11.2	Bankon
+abn	Abua	abn	10.27	Abua
+abr	Abron	abr	9.22	Abron
+abs	Ambonese Malay	abs	10.03	Ambonese Malay
+abv	Baharna Arabic	abv	10.41	Baharna Arabic
+acm	Mesopotamian Arabic	acm	3.78	عراقي
+acw	Hijazi Arabic	acw	22.32	حجازي
+acx	Omani Arabic	acx	22.03	Omani Arabic
+adf	Dhofari Arabic	adf	0.31	Dhofari Arabic
+adx	Amdo Tibetan	adx	56.94	ཨ་མདོ
+ady	Adyghe	ady	32.6	Адыгабзэ
+aeb	Tunisian Arabic	aeb	21.63	تونسي
+aec	Saidi Arabic	aec	9.28	Saidi Arabic
+af	Afrikaans	afr	4.4	Afrikaans
+afb	Gulf Arabic	afb	98.55	خليجي
+afo	Eloyi	afo	11.21	Eloyi
+ahl	Igo	ahl	9.22	Igo
+ahs	Ashe	ahs	10.62	Ashe
+ajg	Aja (Benin)	ajg	5.63	Aja (Benin)
+aju	Judeo-Moroccan Arabic	aju	7.21	Judeo-Arabic
+ala	Alago	ala	11.04	Alago
+aln	Gheg Albanian	aln	3.92	Gheg Albanian
+alo	Larike-Wakasihu	alo	9.97	Larike-Wakasihu
+am	Amharic	amh	12.83	አማርኛ
+amu	Guerrero Amuzgo	amu	10.1	Guerrero Amuzgo
+an	Aragonese	arg	16.4	Aragonés
+anc	Ngas	anc	10.14	Ngas
+ank	Goemai	ank	10.0	Goemai
+anp	Angika	anp	10.65	Angika
+anw	Anaang	anw	9.65	Anaang
+aom	Ömie	aom	8.19	Ömie
+apc	Levantine Arabic	apc	15.65	شامي
+apd	Sudanese Arabic	apd	9.93	سوداني
+arb	Standard Arabic	arb	1483.53	العربية الفصحى
+arq	Algerian Arabic	arq	9.64	جزائري
+ars	Najdi Arabic	ars	203.54	نجدي
+ary	Moroccan Arabic	ary	104.67	الدارجة المغربية
+arz	Egyptian Arabic	arz	23.23	مصري
+as	Assamese	asm	270.85	অসমীয়া
+ast	Asturian	ast	8.48	Asturianu
+avl	Eastern Egyptian Bedawi Arabic	avl	1.86	Eastern Egyptian Bedawi Arabic
+awo	Awak	awo	10.22	Awak
+ayl	Libyan Arabic	ayl	20.13	ليبي
+ayp	North Mesopotamian Arabic	ayp	10.92	North Mesopotamian Arabic
+az	Azerbaijani	aze	9.84	Azərbaycan
+ba	Bashkir	bak	249.1	Башҡортса
+bag	Tuki	bag	10.97	Tuki
+bas	Basa (Cameroon)	bas	10.66	Ɓàsàa
+bax	Bamun	bax	10.24	Bamun
+bba	Baatonum	bba	10.53	Baatonum
+bbj	Ghomálá'	bbj	7.32	Ghomálá'
+bbl	Bats	bbl	11.22	Bats
+bbu	Kulung (Nigeria)	bbu	10.39	Kulung (Nigeria)
+bce	Bamenyam	bce	9.9	Bamenyam
+bci	Baoulé	bci	10.21	Baoulé
+bcs	Kohumono	bcs	10.45	Kohumono
+bcy	Bacama	bcy	9.94	Bacama
+bda	Bayot	bda	9.47	Bayot
+bde	Bade	bde	9.89	Bade
+bdm	Buduma	bdm	10.17	Buduma
+be	Belarusian	bel	1809.43	Беларуская
+beb	Bebele	beb	7.52	Bebele
+bew	Betawi	bew	11.15	Betawi
+bfd	Bafut	bfd	9.03	Bafut
+bft	Balti	bft	16.28	Balti
+bg	Bulgarian	bul	2190.76	Български
+bgp	Eastern Balochi	bgp	10.98	Eastern Balochi
+bhb	Bhili	bhb	9.98	Bhili
+bhh	Bukharic	bhh	11.38	Bukharic
+bho	Bhojpuri	bho	10.05	भोजपुरी
+bhp	Bima	bhp	10.67	Bima
+bhr	Bara Malagasy	bhr	12.14	Bara Malagasy
+bjj	Kanauji	bjj	11.01	Kanauji
+bjk	Barok	bjk	10.16	Barok
+bjn	Banjar	bjn	11.68	Banjar
+bjt	Balanta-Ganja	bjt	9.41	Balanta-Ganja
+bkh	Bakoko	bkh	6.0	Bakoko
+bkm	Kom (Cameroon)	bkm	10.76	Kom (Cameroon)
+bky	Bokyi	bky	9.85	Bokyi
+bmm	Northern Betsimisaraka Malagasy	bmm	19.12	Northern Betsimisaraka Malagasy
+bmq	Bomu	bmq	10.68	Bomu
+bn	Bengali	ben	271.76	বাংলা
+bnm	Batanga	bnm	15.01	Batanga
+bnn	Bunun	bnn	9.26	Bunun
+bns	Bundeli	bns	10.88	Bundeli
+bo	Tibetan	bod	82.27	བོད་སྐད
+bou	Bondei	bou	9.98	Bondei
+bqg	Bago-Kusuntu	bqg	8.86	Bago-Kusuntu
+br	Breton	bre	25.48	Brezhoneg
+bra	Braj	bra	10.68	Braj
+brh	Brahui	brh	19.89	Brahui
+bri	Mokpwe	bri	7.53	Mokpwe
+brx	Bodo	brx	231.57	बर’
+bs	Bosnian	bos	690.73	Bosanski
+bsh	Kati	bsh	8.77	Kati
+bsj	Bangwinji	bsj	10.0	Bangwinji
+bsk	Burushaski	bsk	9.14	Burushaski
+btm	Batak Mandailing	btm	11.09	Batak Mandailing
+btv	Bateri	btv	9.8	Bateri
+bug	Buginese	bug	11.09	Buginese
+bum	Bulu (Cameroon)	bum	9.06	Bulu (Cameroon)
+buo	Terei	buo	9.48	Terei
+bux	Boghom	bux	10.48	Boghom
+bwr	Bura-Pabir	bwr	10.4	Bura-Pabir
+bxf	Bilur	bxf	10.84	Bilur
+byc	Ubaghara	byc	11.11	Ubaghara
+bys	Burak	bys	9.92	Burak
+byv	Medumba	byv	10.95	Medumba
+byx	Qaqet	byx	9.79	Qaqet
+bzc	Southern Betsimisaraka Malagasy	bzc	17.45	Southern Betsimisaraka Malagasy
+bzw	Basa (Nigeria)	bzw	10.27	Basa (Nigeria)
+ca	Catalan	cat	3358.6	Català
+ccg	Samba Daka	ccg	10.11	Samba Daka
+ceb	Cebuano	ceb	12.17	Cebuano
+cen	Cen	cen	9.85	Cen
+cfa	Dijim-Bwilim	cfa	10.32	Dijim-Bwilim
+cgg	Chiga	cgg	10.84	Rukiga
+chq	Quiotepec Chinantec	chq	9.76	Quiotepec Chinantec
+cjk	Chokwe	cjk	11.01	Chokwe
+ckb	Central Kurdish	ckb	137.52	کوردیی ناوەندی
+ckl	Cibak	ckl	10.91	Cibak
+ckr	Kairak	ckr	10.51	Kairak
+cky	Cakfem-Mushere	cky	8.96	Cakfem-Mushere
+cnh	Hakha Chin	cnh	2.24	Hakha Chin
+cpy	South Ucayali Ashéninka	cpy	9.15	South Ucayali Ashéninka
+cs	Czech	ces	148.13	Čeština
+cte	Tepinapa Chinantec	cte	9.54	Tepinapa Chinantec
+ctl	Tlacoatzintepec Chinantec	ctl	10.04	Tlacoatzintepec Chinantec
+cut	Teutila Cuicatec	cut	8.04	Teutila Cuicatec
+cux	Tepeuxila Cuicatec	cux	7.83	Tepeuxila Cuicatec
+cv	Chuvash	chv	23.96	Чӑвашла
+cy	Welsh	cym	131.21	Cymraeg
+da	Danish	dan	1665.98	Dansk
+dag	Dagbani	dag	10.14	Dagbani
+dar	Dargwa	dar	1.22	Дарган
+dav	Taita	dav	9.12	Kitaita
+dbd	Dadiya	dbd	9.61	Dadiya
+dcc	Deccan	dcc	10.38	Deccan
+de	German	deu	21927.13	Deutsch
+deg	Degema	deg	11.07	Degema
+dgh	Dghwede	dgh	9.95	Dghwede
+dgo	Dogri	dgo	117.04	डोगरी
+dje	Zarma	dje	10.72	Zarmaciine
+dmk	Domaaki	dmk	6.38	Domaaki
+dml	Dameli	dml	9.18	Dameli
+dru	Rukai	dru	9.26	Rukai
+dty	Dotyali	dty	10.85	Dotyali
+dua	Duala	dua	12.13	duálá
+dv	Dhivehi	div	38.61	ދިވެހި
+dyu	Dyula	dyu	0.34	Julakan
+dzg	Dazaga	dzg	9.96	Dazaga
+ebr	Ebrié	ebr	1.5	Ebrié
+ebu	Embu	ebu	9.81	Kĩembu
+ego	Eggon	ego	9.95	Eggon
+eiv	Askopan	eiv	10.44	Askopan
+eko	Koti	eko	8.15	Koti
+ekr	Yace	ekr	10.76	Yace
+el	Greek	ell	2412.54	Ελληνικά
+elm	Eleme	elm	11.27	Eleme
+en	English	eng	206061.1	English
+eo	Esperanto	epo	1396.64	Esperanto
+es	Spanish	spa	27559.74	Español
+esu	Central Yupik	esu	2.18	Central Yupik
+et	Estonian	est	960.37	Eesti
+eto	Eton (Cameroon)	eto	7.43	Eton (Cameroon)
+ets	Yekhee	ets	10.11	Yekhee
+etu	Ejagham	etu	10.3	Ejagham
+eu	Basque	eus	479.86	Euskara
+ewo	Ewondo	ewo	12.71	Ewondo
+ext	Extremaduran	ext	13.59	Extremaduran
+eyo	Keiyo	eyo	9.24	Keiyo
+fa	Persian	fas	366.07	فارسی
+fan	Fang (Equatorial Guinea)	fan	3.51	Fang (Equatorial Guinea)
+fat	Fanti	fat	11.38	Akan
+ff	Fulah	ful	13.84	Fulfulde
+ffm	Maasina Fulfulde	ffm	10.46	Maasina Fulfulde
+fi	Finnish	fin	468.62	Suomi
+fia	Nobiin	fia	9.96	Nobiin
+fil	Filipino	fil	7.71	Filipino
+fip	Fipa	fip	10.55	Fipa
+fkk	Kirya-Konzəl	fkk	9.98	Kirya-Konzəl
+fmp	Fe'fe'	fmp	9.86	Fe'fe'
+fr	French	fra	23675.32	Français
+fub	Adamawa Fulfulde	fub	13.12	Adamawa Fulfulde
+fuc	Pulaar	fuc	14.77	Pulaar
+fue	Borgu Fulfulde	fue	20.1	Borgu Fulfulde
+fuf	Pular	fuf	13.77	Pular
+fuh	Western Niger Fulfulde	fuh	9.69	Western Niger Fulfulde
+fui	Bagirmi Fulfulde	fui	15.04	Bagirmi Fulfulde
+fuq	Central-Eastern Niger Fulfulde	fuq	9.28	Central-Eastern Niger Fulfulde
+fuv	Nigerian Fulfulde	fuv	9.97	Nigerian Fulfulde
+fy	Western Frisian	fry	70.41	Frysk
+ga	Irish	gle	21.4	Gaeilge
+gbm	Garhwali	gbm	19.14	गढ़वाळी
+gbr	Gbagyi	gbr	12.12	Gbagyi
+gby	Gbari	gby	12.59	Gbari
+gcc	Mali	gcc	9.87	Mali
+gdf	Guduf-Gava	gdf	12.21	Guduf-Gava
+gej	Gen	gej	5.39	Gen
+ges	Geser-Gorom	ges	10.08	Geser-Gorom
+ggg	Gurgula	ggg	7.12	Gurgula
+gid	Gidar	gid	10.06	Gidar
+gig	Goaria	gig	9.41	Goaria
+giz	South Giziga	giz	10.03	South Giziga
+gjk	Kachi Koli	gjk	20.83	Kachi Koli
+gju	Gujari	gju	8.66	Gujari
+gl	Galician	glg	208.81	Galego
+glw	Glavda	glw	10.51	Glavda
+gn	Guarani	grn	4.06	Avañe'ẽ
+gol	Gola	gol	9.26	Gola
+gom	Goan Konkani	gom	9.82	Goan Konkani
+gsl	Gusilay	gsl	10.0	Gusilay
+gu	Gujarati	guj	91.18	ગુજરાતી
+gui	Eastern Bolivian Guaraní	gui	22.72	Eastern Bolivian Guaraní
+gur	Farefare	gur	9.24	Farefare
+guz	Gusii	guz	9.5	Ekegusii
+gv	Manx	glv	10.07	Gaelg
+gwc	Gawri	gwc	10.83	Gawri
+gwe	Gweno	gwe	8.87	Gweno
+gwt	Gawar-Bati	gwt	12.16	Gawar-Bati
+gya	Northwest Gbaya	gya	8.45	Gbaya
+gyz	Geji	gyz	10.49	Geji
+ha	Hausa	hau	17.75	Hausa
+hah	Hahon	hah	9.64	Hahon
+hao	Hakö	hao	8.56	Hakö
+haw	Hawaiian	haw	11.79	ʻŌlelo Hawaiʻi
+haz	Hazaragi	haz	9.69	Hazaragi
+hbb	Huba	hbb	10.7	Huba
+he	Hebrew	heb	13.4	עברית
+hem	Hemba	hem	9.53	Hemba
+hi	Hindi	hin	117.17	हिन्दी
+hia	Lamang	hia	11.07	Lamang
+hkk	Hunjara-Kaina Ke	hkk	8.69	Hunjara-Kaina Ke
+hla	Halia	hla	9.86	Halia
+hno	Northern Hindko	hno	20.04	Northern Hindko
+hoj	Hadothi	hoj	10.08	Hadothi
+hr	Croatian	hrv	2795.31	Hrvatski
+hsb	Upper Sorbian	hsb	2.71	Hornjoserbšćina
+ht	Haitian	hat	0.04	Kreyòl ayisyen
+hu	Hungarian	hun	255.83	Magyar
+hue	San Francisco Del Mar Huave	hue	9.45	San Francisco Del Mar Huave
+hul	Hula	hul	10.33	Hula
+hux	Nüpode Huitoto	hux	9.04	Nüpode Huitoto
+hwo	Hwana	hwo	11.23	Hwana
+hy	Armenian	hye	42.15	Հայերեն
+hz	Herero	her	9.59	Herero
+ia	Interlingua (International Auxiliary Language Association)	ina	13.48	Interlingua (International Auxiliary Language Association)
+ibb	Ibibio	ibb	7.38	Ibibio
+id	Indonesian	ind	6327.87	Bahasa Indonesia
+ida	Idakho-Isukha-Tiriki	ida	9.31	Idakho-Isukha-Tiriki
+idu	Idoma	idu	11.16	Idoma
+ig	Igbo	ibo	13.69	Asụsụ Igbo
+ijc	Izon	ijc	9.95	Izon
+ijn	Kalabari	ijn	11.04	Kalabari
+ik	Inupiaq	ipk	2.11	Inupiaq
+ikw	Ikwere	ikw	10.0	Ikwere
+is	Icelandic	isl	647.29	Íslenska
+ish	Esan	ish	10.05	Esan
+iso	Isoko	iso	10.33	Isoko
+it	Italian	ita	9402.46	Italiano
+its	Isekiri	its	11.85	Isekiri
+itw	Ito	itw	9.19	Ito
+itz	Itzá	itz	7.08	Itzá
+ja	Japanese	jpn	36914.4	日本語
+jal	Yalahatan	jal	11.18	Yalahatan
+jax	Jambi Malay	jax	10.29	Jambi Malay
+jgo	Ngomba	jgo	10.15	Ndaꞌa
+jmx	Western Juxtlahuaca Mixtec	jmx	10.01	Western Juxtlahuaca Mixtec
+jns	Jaunsari	jns	11.25	Jaunsari
+jqr	Jaqaru	jqr	9.32	Jaqaru
+juk	Wapan	juk	10.22	Wapan
+juo	Jiba	juo	10.43	Jiba
+jv	Javanese	jav	11.19	Basa Jawa
+ka	Georgian	kat	156.96	ქართული
+kab	Kabyle	kab	529.52	Taqbaylit
+kai	Karekare	kai	10.52	Karekare
+kaj	Jju	kaj	10.16	Kaje
+kam	Kamba	kam	14.72	Kikamba
+kbd	Kabardian	kbd	108.35	Адыгэбзэ
+kbl	Kanembu	kbl	10.19	Kanembu
+kbt	Abadi	kbt	9.73	Abadi
+kcq	Kamo	kcq	10.49	Kamo
+kdh	Tem	kdh	4.07	Tem
+kea	Kabuverdianu	kea	10.51	Kabuverdianu
+keu	Akebu	keu	9.1	Akebu
+kfe	Kota (India)	kfe	10.25	Kota (India)
+kfk	Kinnauri	kfk	10.32	Kinnauri
+kfp	Korwa	kfp	11.87	Korwa
+khg	Khams Tibetan	khg	6.38	ཁམས
+khw	Khowar	khw	15.55	Khowar
+kj	Kuanyama	kua	9.88	Kuanyama
+kjc	Coastal Konjo	kjc	10.18	Coastal Konjo
+kjk	Highland Konjo	kjk	10.21	Highland Konjo
+kk	Kazakh	kaz	1537.29	Қазақша
+kln	Kalenjin	kln	40.42	Kalenjin
+kls	Kalasha	kls	9.11	Kalasha
+km	Khmer	khm	7.1	ភាសាខ្មែរ
+kmr	Northern Kurdish	kmr	69.59	Kurmancî
+kmy	Koma	kmy	10.28	Koma
+kn	Kannada	kan	128.06	ಕನ್ನಡ
+kna	Dera (Nigeria)	kna	11.91	Dera (Nigeria)
+knn	Konkani	knn	112.83	कोंकणी
+ko	Korean	kor	8609.28	한국어
+kol	Kol (Papua New Guinea)	kol	9.95	Kol (Papua New Guinea)
+koo	Konzo	koo	13.23	Konzo
+kpo	Ikposo	kpo	7.83	Ikposo
+kqo	Eastern Krahn	kqo	9.28	Eastern Krahn
+ks	Kashmiri	kas	110.42	کٲشُر
+ksd	Kuanua	ksd	9.91	Kuanua
+ksf	Bafia	ksf	16.43	rikpa
+kto	Kuot	kto	9.77	Kuot
+kuh	Kushi	kuh	10.35	Kushi
+kvx	Parkari Koli	kvx	11.04	Parkari Koli
+kw	Cornish	cor	12.15	Kernewek
+kwm	Kwambi	kwm	9.9	Kwambi
+kxp	Wadiyara Koli	kxp	20.0	Wadiyara Koli
+ky	Kirghiz	kir	46.63	Кыргызча
+kyx	Rapoisi	kyx	9.17	Rapoisi
+lag	Rangi	lag	9.47	Kɨlaangi
+lb	Luxembourgish	ltz	8.46	Lëtzebuergesch
+lcm	Tungag	lcm	9.77	Tungag
+ldb	Dũya	ldb	11.31	Dũya
+lg	Ganda	lug	447.82	Luganda
+lij	Ligurian	lij	15.97	Ligure
+lir	Liberian English	lir	10.26	Liberian English
+lkb	Kabras	lkb	9.99	Kabras
+lla	Lala-Roba	lla	10.38	Lala-Roba
+ln	Lingala	lin	17.99	Lingála
+lnu	Longuda	lnu	10.46	Longuda
+lo	Lao	lao	7.63	ລາວ
+loa	Loloda	loa	9.31	Loloda
+lrk	Loarki	lrk	10.5	Loarki
+lss	Lasi	lss	6.53	Lasi
+lt	Lithuanian	lit	2629.45	Lietuvių
+ltg	Latgalian	ltg	27.23	Latgalian
+lto	Tsotso	lto	9.77	Tsotso
+lua	Luba-Lulua	lua	8.47	Luba-Lulua
+luo	Luo	luo	36.17	Dholuo
+lus	Lushai	lus	20.24	Lushai
+lv	Latvian	lav	1441.58	Latviešu
+lwg	Wanga	lwg	9.36	Wanga
+mab	Yutanduchi Mixtec	mab	9.26	Yutanduchi Mixtec
+maf	Mafa	maf	9.97	Mafa
+mai	Maithili	mai	131.37	मैथिली
+mau	Huautla Mazatec	mau	6.39	Huautla Mazatec
+max	North Moluccan Malay	max	9.43	North Moluccan Malay
+mbo	Mbo (Cameroon)	mbo	9.51	Mbo (Cameroon)
+mcf	Matsés	mcf	9.61	Matsés
+mcn	Masana	mcn	10.09	Masana
+mcx	Mpiemo	mcx	9.88	Mpiemo
+mdd	Mbum	mdd	9.82	Mbum
+mde	Maba (Chad)	mde	9.5	Maba (Chad)
+mdf	Moksha	mdf	0.47	Мокшень
+mek	Mekeo	mek	9.18	Mekeo
+mer	Meru	mer	9.89	Kĩmĩrũ
+meu	Motu	meu	9.88	Motu
+mfm	Marghi South	mfm	10.05	Marghi South
+mfn	Cross River Mbembe	mfn	10.03	Cross River Mbembe
+mfo	Mbe	mfo	10.24	Mbe
+mfv	Mandjak	mfv	9.55	Mandjak
+mgg	Mpumpong	mgg	4.94	Mpumpong
+mgi	Lijili	mgi	10.89	Lijili
+mhk	Mungaka	mhk	7.53	Mungaka
+mhr	Eastern Mari	mhr	272.31	Олык марий
+mi	Maori	mri	18.02	Te Reo Māori
+mig	San Miguel El Grande Mixtec	mig	9.66	San Miguel El Grande Mixtec
+miu	Cacaloxtepec Mixtec	miu	9.18	Cacaloxtepec Mixtec
+mk	Macedonian	mkd	27.21	Македонски
+mkf	Miya	mkf	10.16	Miya
+mki	Dhatki	mki	8.83	Dhatki
+ml	Malayalam	mal	166.57	മലയാളം
+mlq	Western Maninkakan	mlq	9.83	Western Maninkakan
+mn	Mongolian	mon	269.08	Монгол
+mne	Naba	mne	10.37	Naba
+mni	Manipuri	mni	44.46	মৈতৈলোন্
+mqy	Manggarai	mqy	10.5	Manggarai
+mr	Marathi	mar	156.71	मराठी
+mrj	Western Mari	mrj	32.26	Кырык мары
+mrr	Maria (India)	mrr	11.0	Maria (India)
+mrt	Marghi Central	mrt	10.36	Marghi Central
+ms	Malay	msa	9.57	Bahasa Melayu
+mse	Musey	mse	7.21	Musey
+msh	Masikoro Malagasy	msh	14.16	Masikoro Malagasy
+msw	Mansoanka	msw	9.32	Mansoanka
+mt	Maltese	mlt	630.29	Malti
+mtr	Mewari	mtr	10.58	Mewari
+mtu	Tututepec Mixtec	mtu	10.13	Tututepec Mixtec
+mtx	Tidaá Mixtec	mtx	9.09	Tidaá Mixtec
+mua	Mundang	mua	9.2	MUNDAŊ
+mug	Musgu	mug	4.74	Musgu
+mui	Musi	mui	10.52	Musi
+mve	Marwari (Pakistan)	mve	9.96	Marwari (Pakistan)
+mvy	Indus Kohistani	mvy	21.64	Indus Kohistani
+mxs	Huitepec Mixtec	mxs	9.64	Huitepec Mixtec
+mxu	Mada (Cameroon)	mxu	12.0	Mada (Cameroon)
+mxy	Southeastern Nochixtlán Mixtec	mxy	9.48	Southeastern Nochixtlán Mixtec
+my	Burmese	mya	12.14	မြန်မာဘာသာ
+myv	Erzya	myv	3.1	Эрзянь
+mzl	Mazatlán Mixe	mzl	10.05	Mazatlán Mixe
+nal	Nalik	nal	10.33	Nalik
+nan	Min Nan Chinese	nan	17.55	閩南語
+nap	Neapolitan	nap	9.97	Napulitano
+nb	Norwegian Bokmål	nob	12.7	Norsk bokmål
+nbh	Ngamo	nbh	10.04	Ngamo
+ncf	Notsi	ncf	9.84	Notsi
+nco	Sibe	nco	9.96	Sibe
+ncx	Central Puebla Nahuatl	ncx	9.86	Central Puebla Nahuatl
+ndi	Samba Leko	ndi	11.27	Samba Leko
+ng	Ndonga	ndo	9.08	Ndonga
+ngi	Ngizim	ngi	10.06	Ngizim
+nhg	Tetelcingo Nahuatl	nhg	8.92	Tetelcingo Nahuatl
+nhi	Zacatlán-Ahuacatlán-Tepetzintla Nahuatl	nhi	0.05	Nāhuatl Zacatlán-Ahuacatlán-Tepetzintla
+nhn	Central Nahuatl	nhn	9.51	Central Nahuatl
+nhq	Huaxcaleca Nahuatl	nhq	5.07	Huaxcaleca Nahuatl
+nja	Nzanyi	nja	10.02	Nzanyi
+nl	Dutch	nld	2264.13	Nederlands
+nla	Ngombale	nla	8.79	Ngombale
+nlv	Orizaba Nahuatl	nlv	11.42	Orizaba Nahuatl
+nmg	Kwasio	nmg	10.39	Kwasio
+nmz	Nawdm	nmz	6.3	Nawdm
+nn	Norwegian Nynorsk	nno	1.54	Norsk nynorsk
+nnh	Ngiemboon	nnh	16.15	Shwóŋò ngiembɔɔn
+no	Norwegian	nor	3849.8	Norsk
+noe	Nimadi	noe	11.12	Nimadi
+npi	Nepali	npi	171.5	नेपाली
+nso	Pedi	nso	12.64	Sesotho sa Leboa
+ny	Chichewa	nya	10.8	Chichewa
+nyu	Nyungwe	nyu	8.98	Nyungwe
+oc	Occitan	oci	16.8	Occitan
+odk	Od	odk	20.26	Od
+odu	Odual	odu	10.57	Odual
+ogo	Khana	ogo	10.51	Khana
+om	Oromo	orm	6.6	Afaan Oromoo
+orc	Orma	orc	22.01	Orma
+oru	Ormuri	oru	16.74	Ormuri
+ory	Odia	ory	144.81	ଓଡ଼ିଆ
+os	Iron Ossetic	oss	1.38	Ирон
+pa	Panjabi	pan	147.37	ਪੰਜਾਬੀ
+pbs	Central Pame	pbs	9.69	Central Pame
+pbt	Southern Pashto	pbt	11.6	Southern Pashto
+pbu	Northern Pashto	pbu	11.03	پښتو
+pcm	Nigerian Pidgin	pcm	11.04	Naijá
+pex	Petats	pex	10.2	Petats
+phl	Phalura	phl	20.69	Phalura
+phr	Pahari-Potwari	phr	24.03	Pahari-Potwari
+pip	Pero	pip	9.85	Pero
+piy	Piya-Kwonci	piy	10.38	Piya-Kwonci
+pko	Pökoot	pko	10.4	Pökoot
+pl	Polish	pol	911.68	Polski
+plk	Kohistani Shina	plk	12.75	Kohistani Shina
+plt	Plateau Malagasy	plt	19.39	Malagasy
+pmq	Northern Pame	pmq	10.24	Northern Pame
+pms	Piemontese	pms	16.01	Piemontèis
+pmy	Papuan Malay	pmy	10.17	Papuan Malay
+pnb	Western Panjabi	pnb	10.0	لہندا پنجابی
+poc	Poqomam	poc	9.63	Poqomam
+poe	San Juan Atzingo Popoloca	poe	10.01	San Juan Atzingo Popoloca
+pow	San Felipe Otlaltepec Popoloca	pow	8.84	San Felipe Otlaltepec Popoloca
+prq	Ashéninka Perené	prq	7.16	Ashéninka Perené
+ps	Pushto	pus	88.62	پښتو
+pst	Central Pashto	pst	11.4	Central Pashto
+pt	Portuguese	por	16855.05	Português
+pua	Western Highland Purepecha	pua	10.17	Western Highland Purepecha
+pwn	Paiwan	pwn	13.76	Paiwan
+qug	Chimborazo Highland Quichua	qug	10.12	Chimborazo Highland Quichua
+qum	Sipacapense	qum	9.37	Sipacapense
+qup	Southern Pastaza Quechua	qup	11.13	Southern Pastaza Quechua
+qur	Yanahuanca Pasco Quechua	qur	9.95	Yanahuanca Pasco Quechua
+qus	Santiago del Estero Quichua	qus	9.55	Santiago del Estero Quichua
+quv	Sacapulteco	quv	8.9	Sacapulteco
+qux	Yauyos Quechua	qux	9.35	Yauyos Quechua
+quy	Ayacucho Quechua	quy	0.05	Runasimi
+qva	Ambo-Pasco Quechua	qva	9.59	Ambo-Pasco Quechua
+qvi	Imbabura Highland Quichua	qvi	11.0	Imbabura Highland Quichua
+qvj	Loja Highland Quichua	qvj	10.59	Loja Highland Quichua
+qvl	Cajatambo North Lima Quechua	qvl	9.95	Cajatambo North Lima Quechua
+qwa	Corongo Ancash Quechua	qwa	9.72	Corongo Ancash Quechua
+qws	Sihuas Ancash Quechua	qws	10.18	Sihuas Ancash Quechua
+qxa	Chiquián Ancash Quechua	qxa	9.99	Chiquián Ancash Quechua
+qxp	Puno Quechua	qxp	9.81	Puno Quechua
+qxt	Santa Ana de Tusi Pasco Quechua	qxt	10.05	Santa Ana de Tusi Pasco Quechua
+qxu	Arequipa-La Unión Quechua	qxu	10.12	Arequipa-La Unión Quechua
+qxw	Jauja Wanca Quechua	qxw	11.42	Jauja Wanca Quechua
+rag	Logooli	rag	9.39	Logooli
+rm	Romansh	roh	9.21	Rumantsch
+ro	Romanian	ron	70.23	Română
+rob	Tae'	rob	9.02	Tae'
+rof	Rombo	rof	18.9	Kihorombo
+roo	Rotokas	roo	9.07	Rotokas
+rth	Ratahan	rth	9.34	Ratahan
+ru	Russian	rus	20338.5	Русский
+rup	Macedo-Romanian	rup	0.02	armãneashti
+rw	Kinyarwanda	kin	2021.66	Kinyarwanda
+sa	Sanskrit	san	84.44	संस्कृतम्
+sah	Yakut	sah	16.08	Саха тыла
+sat	Santali	sat	98.37	ᱥᱟᱱᱛᱟᱲᱤ
+sau	Saleman	sau	10.53	Saleman
+say	Saya	say	10.02	Saya
+sbn	Sindhi Bhil	sbn	10.53	Sindhi Bhil
+sc	Sardinian	srd	2.77	Sardu
+scl	Shina	scl	9.84	Shina
+scn	Sicilian	scn	13.35	Sicilianu
+sd	Sindhi	snd	46.27	سنڌي
+sei	Seri	sei	9.81	Seri
+shu	Chadian Arabic	shu	2.29	Chadian Arabic
+si	Sinhala	sin	11.98	සිංහල
+sip	Sikkimese	sip	10.07	Sikkimese
+siw	Siwai	siw	10.47	Siwai
+sjr	Siar-Lak	sjr	9.87	Siar-Lak
+sk	Slovak	slk	2478.46	Slovenčina
+skg	Sakalava Malagasy	skg	9.02	Sakalava Malagasy
+skr	Saraiki	skr	4.13	سرائیکی
+sl	Slovenian	slv	1172.61	Slovenščina
+sn	Shona	sna	9.96	chiShona
+snc	Sinaugoro	snc	10.38	Sinaugoro
+snk	Soninke	snk	10.04	Soninke
+so	Somali	som	13.22	Soomaali
+sol	Solos	sol	9.95	Solos
+sps	Saposa	sps	9.81	Saposa
+sq	Albanian	sqi	8.59	Shqip
+sr	Serbian	srp	1855.33	Српски
+src	Logudorese Sardinian	src	10.67	sardu
+sro	Campidanese Sardinian	sro	10.16	Campidanese Sardinian
+ssi	Sansi	ssi	10.47	Sansi
+ste	Liana-Seti	ste	10.43	Liana-Seti
+sua	Sulka	sua	10.12	Sulka
+sv	Swedish	swe	2453.14	Svenska
+sva	Svan	sva	15.11	ლუშნუ ნინ
+sw	Swahili	swa	418.41	Kiswahili
+szy	Sakizaya	szy	11.47	Sakizaya
+ta	Tamil	tam	423.09	தமிழ்
+tan	Tangale	tan	10.14	Tangale
+tar	Central Tarahumara	tar	9.73	Central Tarahumara
+tay	Atayal	tay	7.02	Atayal
+tbf	Mandara	tbf	10.01	Mandara
+tcf	Malinaltepec Me'phaa	tcf	9.04	Malinaltepec Me'phaa
+tcy	Tulu	tcy	11.72	Tulu
+tdn	Tondano	tdn	9.14	Tondano
+tdx	Tandroy-Mahafaly Malagasy	tdx	3.81	Tandroy-Mahafaly Malagasy
+te	Telugu	tel	230.21	తెలుగు
+tg	Tajik	tgk	9.23	Тоҷикӣ
+tgc	Tigak	tgc	9.71	Tigak
+th	Thai	tha	10499.77	ไทย
+the	Chitwania Tharu	the	10.06	Chitwania Tharu
+thq	Kochila Tharu	thq	10.28	Kochila Tharu
+thr	Rana Tharu	thr	9.99	Rana Tharu
+thv	Tahaggart Tamahaq	thv	4.25	Tahaggart Tamahaq
+ti	Tigrinya	tir	0.08	ትግርኛ
+tig	Tigre	tig	7.49	Tigre
+tio	Teop	tio	9.85	Teop
+tk	Turkmen	tuk	2.86	Türkmençe
+tkg	Tesaka Malagasy	tkg	17.86	Tesaka Malagasy
+tkt	Kathoriya Tharu	tkt	10.64	Kathoriya Tharu
+tli	Tlingit	tli	0.41	Tlingit
+tlp	Filomena Mata-Coahuitlán Totonac	tlp	11.35	Filomena Mata-Coahuitlán Totonac
+tn	Tswana	tsn	4.24	Setswana
+tok	Toki Pona	tok	13.51	Toki Pona
+tpl	Tlacoapa Me'phaa	tpl	9.28	Tlacoapa Me'phaa
+tpz	Tinputz	tpz	9.33	Tinputz
+tqp	Tomoip	tqp	10.1	Tomoip
+tr	Turkish	tur	125.36	Türkçe
+trp	Kok Borok	trp	10.74	Kok Borok
+trq	San Martín Itunyoso Triqui	trq	8.29	San Martín Itunyoso Triqui
+trv	Sediq	trv	7.77	patas Taroko
+trw	Torwali	trw	14.98	توروالی
+tt	Tatar	tat	30.03	Татарча
+ttj	Tooro	ttj	10.31	Tooro
+ttr	Tera	ttr	9.89	Tera
+ttu	Torau	ttu	9.87	Torau
+tui	Tupuri	tui	9.26	Tupuri
+tul	Tula	tul	9.79	Tula
+tuq	Tedaga	tuq	10.0	Tedaga
+tuv	Turkana	tuv	10.17	Turkana
+tuy	Tugen	tuy	8.79	Tugen
+tvo	Tidore	tvo	10.31	Tidore
+tvu	Tunen	tvu	9.85	Tunen
+tw	Twi	twi	0.25	Twi
+twu	Termanu	twu	11.45	Termanu
+txs	Tonsea	txs	9.32	Tonsea
+txy	Tanosy Malagasy	txy	12.07	Tanosy Malagasy
+udl	Wuzlam	udl	9.23	Wuzlam
+ug	Uighur	uig	428.77	ئۇيغۇرچە
+uk	Ukrainian	ukr	1851.97	Українська
+uki	Kui (India)	uki	10.77	Kui (India)
+umb	Umbundu	umb	10.59	Umbundu
+ur	Urdu	urd	211.27	اردو
+ush	Ushojo	ush	6.36	Ushojo
+uz	Uzbek	uzb	115.28	Oʻzbek
+uzn	Northern Uzbek	uzn	15.23	o‘zbek
+vai	Vai	vai	8.76	ꕙꔤ
+var	Huarijio	var	9.28	Huarijio
+ver	Mom Jango	ver	10.93	Mom Jango
+vi	Vietnamese	vie	8481.98	Tiếng Việt
+vmc	Juxtlahuaca Mixtec	vmc	9.43	Juxtlahuaca Mixtec
+vmj	Ixtayutla Mixtec	vmj	10.17	Ixtayutla Mixtec
+vmm	Mitlatongo Mixtec	vmm	9.95	Mitlatongo Mixtec
+vmp	Soyaltepec Mazatec	vmp	10.17	Soyaltepec Mazatec
+vmz	Mazatlán Mazatec	vmz	9.82	Mazatlán Mazatec
+vot	Votic	vot	0.1	Votic
+vro	Võro	vro	15.66	Võro
+wbl	Wakhi	wbl	11.67	Wakhi
+wci	Waci Gbe	wci	8.02	Waci Gbe
+weo	Wemale	weo	9.09	Wemale
+wes	Cameroon Pidgin	wes	10.06	Cameroon Pidgin
+wja	Waja	wja	10.22	Waja
+wji	Warji	wji	11.39	Warji
+wo	Wolof	wol	8.71	Wolof
+wof	Gambian Wolof	wof	9.46	Gambian Wolof
+xh	Xhosa	xho	13.35	isiXhosa
+xhe	Khetrani	xhe	9.4	Khetrani
+xka	Kalkoti	xka	8.0	Kalkoti
+xmf	Mingrelian	xmf	11.47	მარგალური
+xmv	Antankarana Malagasy	xmv	17.9	Antankarana Malagasy
+xmw	Tsimihety Malagasy	xmw	11.53	Tsimihety Malagasy
+xpe	Liberia Kpelle	xpe	9.5	Kpɛlɛɛ
+xti	Sinicahua Mixtec	xti	9.5	Sinicahua Mixtec
+xtu	Cuyamecalco Mixtec	xtu	9.4	Cuyamecalco Mixtec
+yaq	Yaqui	yaq	9.93	Yaqui
+yav	Yangben	yav	8.7	nuasue
+yay	Agwagwune	yay	8.26	Agwagwune
+ydd	Eastern Yiddish	ydd	18.43	ייִדיש
+ydg	Yidgha	ydg	9.89	Yidgha
+yer	Tarok	yer	10.08	Tarok
+yes	Nyankpa	yes	10.26	Nyankpa
+yi	Yiddish	yid	1.81	ייִדיש
+yo	Yoruba	yor	15.66	Yorùbá
+yue	Cantonese	yue	13302.38	粵語
+zga	Kinga	zga	9.5	Kinga
+zgh	Standard Moroccan Tamazight	zgh	1.19	ⵜⴰⵎⴰⵣⵉⵖⵜ
+zh	Chinese	cmn	111343.3	中文
+zoc	Copainalá Zoque	zoc	10.07	Copainalá Zoque
+zoh	Chimalapa Zoque	zoh	9.35	Chimalapa Zoque
+zor	Rayón Zoque	zor	9.04	Rayón Zoque
+zpv	Chichicapan Zapotec	zpv	9.85	Chichicapan Zapotec
+zpy	Mazaltepec Zapotec	zpy	9.47	Mazaltepec Zapotec
+ztg	Xanaguía Zapotec	ztg	9.86	Xanaguía Zapotec
+ztn	Santa Catarina Albarradas Zapotec	ztn	10.02	Santa Catarina Albarradas Zapotec
+ztp	Loxicha Zapotec	ztp	9.62	Loxicha Zapotec
+zts	Tilquiapan Zapotec	zts	9.33	Tilquiapan Zapotec
+ztu	Güilá Zapotec	ztu	9.17	Güilá Zapotec
+zu	Zulu	zul	14.83	isiZulu
+zza	Zaza	zza	1.52	Zazaki

@@ -71,18 +71,18 @@ class TestSpecToVoiceIds:
         with patch("abogen.domain.voice_resolution.get_voices", return_value=set()):
             assert spec_to_voice_ids("nonexistent") == set()
 
-    def test_formula_with_star(self):
+    def test_formula_with_native_expression(self):
         from abogen.domain.voice_resolution import spec_to_voice_ids
 
         with patch("abogen.domain.voice_resolution.extract_voice_ids", return_value=["v1", "v2"]):
-            result = spec_to_voice_ids("v1*v2")
+            result = spec_to_voice_ids("v1(1)+v2(1)")
             assert result == {"v1", "v2"}
 
     def test_formula_value_error_returns_empty(self):
         from abogen.domain.voice_resolution import spec_to_voice_ids
 
         with patch("abogen.domain.voice_resolution.extract_voice_ids", side_effect=ValueError("bad")):
-            assert spec_to_voice_ids("bad*spec") == set()
+            assert spec_to_voice_ids("bad(1)+spec(1)") == set()
 
     def test_whitespace_stripped(self):
         from abogen.domain.voice_resolution import spec_to_voice_ids

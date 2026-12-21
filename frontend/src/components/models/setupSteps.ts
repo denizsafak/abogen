@@ -43,8 +43,8 @@ export interface SetupPlan {
   isResume: boolean;
 }
 
-/** Rough runtime (isolated Python environment) download estimate. */
-export const RUNTIME_ESTIMATE_BYTES = Math.round(2.5 * 1024 ** 3);
+/** Rough shared audio.cpp native runtime download estimate (about 90 MB). */
+export const RUNTIME_ESTIMATE_BYTES = Math.round(90 * 1024 ** 2);
 
 /** Extra disk headroom while a download is extracted into place. */
 export const DISK_HEADROOM = 1.15;
@@ -139,6 +139,49 @@ export function findEngineActivityProgress(params: {
   const { engine, activityItems, variantId } = params;
   const activities = engineActivities(engine, activityItems);
   const live = latestActivity(activities, INSTALL_ACTIVITY_KINDS, variantId);
+  if (!live || !live.active) return null;
+  const progress = Math.max(0, Math.min(1, live.progress ?? 0));
+  const label = (live.subtitle || live.title || "Installing").trim();
+  return {
+    activity: live,
+    progress,
+    percent: Math.round(progress * 100),
+    label,
+  };
+}
+
+/**
+ * Live install activity for one variant id (used by shared models such as the
+ * forced aligner that are not listed as TTS engine rows).
+ */
+export function findVariantActivityProgress(params: {
+  variantId: string;
+  engineId?: string;
+  activityItems?: ActivityItem[];
+}): EngineActivityProgress | null {
+  const { variantId, engineId, activityItems } = params;
+  const target = variantId.trim();
+  if (!target) return null;
+  const matches = (activityItems ?? []).filter((item) => {
+    if (!INSTALL_ACTIVITY_KINDS.includes(item.kind)) return false;
+    const meta = (item.metadata ?? {}) as Record<string, unknown>;
+    const rawVariant = meta.variant_id ?? meta.model_id;
+    const variant = rawVariant === undefined || rawVariant === null ? "" : String(rawVariant);
+    const itemEngine = String(meta.engine_id ?? "");
+    const suffix = item.id.includes(":") ? item.id.slice(item.id.indexOf(":") + 1) : item.id;
+    const idMatches =
+      item.id === `model_download:${target}` ||
+      item.id === `runtime_install:${target}` ||
+      suffix === target;
+    if (variant === target || idMatches) {
+      return !engineId || !itemEngine || itemEngine === engineId;
+    }
+    return false;
+  });
+  const live = [...matches].sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return b.updated_at - a.updated_at;
+  })[0];
   if (!live || !live.active) return null;
   const progress = Math.max(0, Math.min(1, live.progress ?? 0));
   const label = (live.subtitle || live.title || "Installing").trim();
@@ -254,14 +297,14 @@ function classifyInstallFailure(message: string): FailureClassification {
     };
   }
   if (
-    /(runtime|python|pip|torch|venv|virtualenv|module not found|import error)/.test(
+    /(runtime|audio\.cpp|audiocpp|binary|espeak|module not found|import error)/.test(
       text,
     )
   ) {
     return {
       category: "runtime",
       remediation:
-        "Repair the isolated runtime, then retry the setup.",
+        "Repair the audio.cpp runtime, then retry the setup.",
       actionHint: "repair",
     };
   }
@@ -443,7 +486,20 @@ export function pickDefaultSetupVariant(
     (variant) => variant.ready || variant.installed,
   );
   if (installed) return installed;
-  return engine.variants.find((variant) => variant.is_default) ?? engine.variants[0];
+  return (
+    engine.variants.find((variant) => variant.is_recommended) ??
+    engine.variants.find((variant) => variant.is_default) ??
+    engine.variants[0]
+  );
+}
+
+/** Strip legacy raw "(recommended)" text from display names; the badge carries it. */
+export function cleanVariantDisplayName(name: string): string {
+  const cleaned = String(name || "")
+    .replace(/\s*\(\s*recommended\s*\)\s*/gi, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned || String(name || "");
 }
 
 /**
@@ -532,7 +588,7 @@ export function computeSetupPlan(params: {
     });
   }
 
-  // 2) Runtime (isolated Python environment), only when the engine needs one.
+  // 2) Shared audio.cpp runtime, only when the engine needs it.
   const runtimeActivity = latestActivity(activities, RUNTIME_ACTIVITY_KINDS);
   const runtimeInstalled = Boolean(engine.runtime.installed);
   const runtimeFailed = !runtimeInstalled
@@ -551,14 +607,14 @@ export function computeSetupPlan(params: {
     let runtimeDetail: string;
     let runtimeProgress: number | undefined;
     if (runtimeInstalled) {
-      runtimeDetail = engine.runtime.python_version
-        ? `Isolated Python ${engine.runtime.python_version} is ready.`
-        : "The isolated runtime is ready.";
+      runtimeDetail = engine.runtime.version
+        ? `audio.cpp ${engine.runtime.version} is ready.`
+        : "The shared audio.cpp runtime is ready.";
     } else if (runtimeFailed) {
       runtimeDetail = runtimeError;
     } else if (runtimeRunning) {
       const percent = formatActivityProgress(runtimeActivity);
-      runtimeDetail = `${runtimeActivity?.subtitle || "Setting up the isolated runtime."}${
+      runtimeDetail = `${runtimeActivity?.subtitle || "Setting up the shared audio.cpp runtime."}${
         percent ? ` ${percent}` : ""
       }`;
       runtimeProgress = runtimeActivity?.progress ?? undefined;

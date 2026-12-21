@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useAbogenEvents, type ModelDownloadNotice } from "../../api/sse";
+import { useAbogenEvents } from "../../api/sse";
 import {
   isNonHttpOrigin,
   probeBackend,
@@ -38,7 +38,6 @@ type GatePhase = "connecting" | "ready" | "unauthorized" | "lost";
 
 export interface ConnectionState {
   connected: boolean;
-  modelNotice: ModelDownloadNotice | null;
 }
 
 const READY_MIN_MS = 700;
@@ -54,7 +53,7 @@ export function ConnectionGate({
 }) {
   const queryClient = useQueryClient();
   const { prompt } = useDialog();
-  const { connected, modelNotice } = useAbogenEvents(queryClient);
+  const { connected } = useAbogenEvents(queryClient);
 
   const [phase, setPhase] = useState<GatePhase>("connecting");
   const [detail, setDetail] = useState<string | null>(null);
@@ -248,7 +247,7 @@ export function ConnectionGate({
   }, [prompt]);
 
   if (phase === "ready") {
-    return <>{children({ connected, modelNotice })}</>;
+    return <>{children({ connected })}</>;
   }
   if (phase === "unauthorized") {
     return (

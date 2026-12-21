@@ -629,23 +629,13 @@ ADAPTER_IDS = (
     "breeze-api",
 )
 
-#: Legacy preset ids that resolve to a current preset key.
-_PRESET_ALIASES = {"custom_api": "custom"}
-
-
 def resolve_preset_id(preset: str) -> str:
-    """Normalize a preset id to its dictionary key (legacy ids included)."""
-    key = (preset or "").strip().lower()
-    return _PRESET_ALIASES.get(key, key)
+    """Normalize a preset id to its dictionary key."""
+    return (preset or "").strip().lower()
 
 
 def get_api_provider_preset(preset: str) -> Optional[Dict[str, Any]]:
-    """Return the preset entry for ``preset``, resolving legacy ids.
-
-    Presets are keyed by their own id. Older saved providers used
-    ``custom_api`` for the entry keyed ``custom``; that lookup still
-    resolves so the metadata is never lost.
-    """
+    """Return the preset entry for ``preset``."""
     entry = API_PROVIDER_PRESETS.get(resolve_preset_id(preset))
     return entry if isinstance(entry, dict) else None
 
@@ -2888,25 +2878,8 @@ class ApiProviderSession(EngineSession):
 
     @staticmethod
     def _load_provider_params(config: ApiProviderConfig) -> Dict[str, Any]:
-        """Merge saved provider parameters with those stored on the config.
-
-        ``provider_params`` is the shared per-provider settings map
-        (``provider_params[provider_id]`` in config.json). Request
-        parameters are layered on top in :meth:`synthesize`.
-        """
-        merged: Dict[str, Any] = {}
-        try:
-            from abogen.utils import load_config
-
-            saved_all = (load_config() or {}).get("provider_params")
-            if isinstance(saved_all, Mapping):
-                saved_engine = saved_all.get(config.id)
-                if isinstance(saved_engine, Mapping):
-                    merged.update(saved_engine)
-        except Exception:
-            pass
-        merged.update(dict(config.provider_params or {}))
-        return merged
+        """Return provider-specific request parameters stored on the config."""
+        return dict(config.provider_params or {})
 
     def _synthesize_segments(
         self, request: SynthesisRequest
@@ -3042,17 +3015,6 @@ class ApiProviderSession(EngineSession):
             pass
 
 
-class OpenAICompatibleSession(ApiProviderSession):
-    """Backwards-compatible name for the OpenAI-compatible adapter session."""
-
-    def __init__(self, config: ApiProviderConfig, *, default_model: Optional[str] = None) -> None:
-        super().__init__(
-            config,
-            default_model=default_model,
-            adapter=OpenAICompatibleAdapter(),
-        )
-
-
 class ApiProviderEngine(Engine):
     """TTS Engine backed by a configured API provider (adapter chosen by config)."""
 
@@ -3072,13 +3034,6 @@ class ApiProviderEngine(Engine):
 
     def dispose(self) -> None:
         return None
-
-
-class OpenAICompatibleTTSEngine(ApiProviderEngine):
-    """Backwards-compatible name for the OpenAI-compatible API engine."""
-
-    def createSession(self) -> EngineSession:
-        return OpenAICompatibleSession(self._config, default_model=self._default_model)
 
 
 _GROQ_ENGLISH_VOICES = frozenset({"austin", "autumn", "daniel", "diana", "hannah", "troy"})
@@ -3273,8 +3228,6 @@ __all__ = [
     "GoogleAiStudioAdapter",
     "GoogleCloudAdapter",
     "OpenAICompatibleAdapter",
-    "OpenAICompatibleSession",
-    "OpenAICompatibleTTSEngine",
     "build_api_provider_factory",
     "build_api_provider_manifest",
     "get_adapter",

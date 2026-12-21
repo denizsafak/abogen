@@ -260,6 +260,135 @@ export interface ProviderParameterSchema {
   group?: string | null;
 }
 
+export type ModelOptionScope = "request" | "session" | "load" | string;
+export type ModelOptionType =
+  | "bool"
+  | "int"
+  | "float"
+  | "string"
+  | "enum"
+  | "json"
+  | "path"
+  | "audio_path"
+  | string;
+
+export interface ModelOptionDescriptor {
+  key: string;
+  name: string;
+  scope: ModelOptionScope;
+  label: string;
+  type: ModelOptionType;
+  raw_type?: string;
+  is_list?: boolean;
+  default: unknown;
+  has_default?: boolean;
+  nullable?: boolean;
+  allow_model_default?: boolean;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  choices?: string[];
+  enum_values?: string[];
+  preset?: string;
+  description: string;
+  required?: boolean;
+  category?: "generation" | "session_advanced" | string;
+  wire_scope?: string;
+  wire_key?: string;
+  aliases?: string[];
+  family?: string;
+  multiline?: boolean;
+  json?: boolean;
+}
+
+export interface ModelPackageDescriptor {
+  id: string;
+  display_name: string;
+  raw_display_name?: string;
+  description?: string;
+  is_recommended?: boolean;
+  is_default?: boolean;
+  format?: string;
+  precision?: string;
+  quantization?: string;
+  files?: string[];
+  size_bytes?: number;
+  estimated_vram_bytes?: number;
+  license?: Record<string, unknown>;
+}
+
+export interface ModelConfigSchema {
+  schema_version?: number;
+  family: string;
+  model_id: string;
+  variant_id?: string;
+  engine_id?: string;
+  display_name: string;
+  description?: string;
+  category?: string;
+  status?: string;
+  tasks: string[];
+  modes: string[];
+  languages: string[];
+  default_language?: string;
+  capabilities: Record<string, unknown>;
+  capabilities_summary?: Record<string, unknown>;
+  builtin_voices: string[];
+  default_voice?: string;
+  direction_key?: string;
+  reference_text_key?: string;
+  request_options: ModelOptionDescriptor[];
+  session_options: ModelOptionDescriptor[];
+  load_options: ModelOptionDescriptor[];
+  packages: ModelPackageDescriptor[];
+  recommended_package?: string;
+  license?: Record<string, unknown>;
+  sample_rate?: number;
+  repo_id?: string;
+  filename?: string;
+  size_bytes?: number;
+  vram_gb_estimate?: number;
+  is_recommended?: boolean;
+  is_default?: boolean;
+  voices?: string[];
+}
+
+export interface ModelConfigSchemaResponse {
+  model_id: string;
+  schema: ModelConfigSchema;
+  schema_model_id: string;
+  config: {
+    request_options: Record<string, unknown>;
+    session_options: Record<string, unknown>;
+    load_options?: Record<string, unknown>;
+  };
+  saved: boolean;
+}
+
+export interface SaveModelConfigRequest {
+  variant_id?: string;
+  request_options: Record<string, unknown>;
+  session_options: Record<string, unknown>;
+  load_options?: Record<string, unknown>;
+}
+
+export interface SaveModelConfigResponse {
+  saved: boolean;
+  model_id: string;
+  variant_id: string;
+  config: {
+    request_options: Record<string, unknown>;
+    session_options: Record<string, unknown>;
+    load_options?: Record<string, unknown>;
+  };
+  request_options: Record<string, unknown>;
+  session_options: Record<string, unknown>;
+  load_options?: Record<string, unknown>;
+  session_reload_required: boolean;
+  reloaded: boolean;
+  reload?: Record<string, unknown>;
+}
+
 export interface ProviderModelItem {
   id: string;
   name: string;
@@ -297,8 +426,32 @@ export interface ProviderVariantItem {
   state: InstallState;
   size_label: string;
   is_default: boolean;
+  is_recommended?: boolean;
+  description?: string;
+  repo_id?: string;
+  filename?: string;
+  quant?: string;
+  quant_label?: string;
+  size_bytes?: number;
+  license_name?: string;
+  license_url?: string;
+  license_commercial?: boolean;
+  vram_gb_estimate?: number;
+  supports_voice_mixer?: boolean;
+  supports_streaming?: boolean;
   /** True when this variant accepts a per-voice direction prompt. */
   supports_clone_direction?: boolean;
+}
+
+export interface EngineCatalogLicenseInfo {
+  engine_id: string;
+  engine_name: string;
+  license_name: string;
+  license_url: string;
+  acceptance_key: string;
+  requires_acceptance: boolean;
+  summary: string;
+  restrictions: string[];
 }
 
 export interface ProviderDescriptor {
@@ -327,11 +480,35 @@ export interface ProviderDescriptor {
   parameters: ProviderParameterSchema[];
   /** True when the local engine takes a per-voice direction prompt. */
   supports_voice_direction?: boolean;
+  supports_cloning?: boolean;
+  supports_voice_design?: boolean;
+  supports_voice_mixer?: boolean;
+  supports_streaming?: boolean;
+  supports_builtin_voices?: boolean;
+  requires_ref_transcript?: boolean;
+  default_language?: string;
+  direction_key?: string;
+  reference_text_key?: string;
+  model_schema_summary?: {
+    model_id: string;
+    family: string;
+    tasks: string[];
+    modes: string[];
+    languages: string[];
+    default_language: string;
+    default_voice: string;
+    direction_key: string;
+    reference_text_key: string;
+    capabilities: Record<string, unknown>;
+    request_option_keys: string[];
+    session_option_keys: string[];
+    recommended_package: string;
+  };
   models?: ProviderModelItem[];
   default_model?: string;
   voices: VoiceCatalogItem[];
   default_voice: string;
-  supported_languages?: { code: string; label: string }[];
+  supported_languages?: { code: string; label: string; native_name?: string }[];
   base_url?: string;
   has_api_key?: boolean;
   api_key_masked?: string;
@@ -341,6 +518,8 @@ export interface ProviderDescriptor {
   preset?: string;
   adapter?: string;
   max_chars?: number;
+  /** License/acceptance metadata from the local engine catalog. */
+  license_info?: EngineCatalogLicenseInfo;
 }
 
 export interface ProvidersResponse {
@@ -424,10 +603,9 @@ export interface ModelItemStatus {
 
 export interface ModelsStatusResponse {
   all_installed: boolean;
-  downloading: boolean;
-  kokoro_model: ModelItemStatus[];
-  kokoro_voices: ModelItemStatus[];
   spacy_models: ModelItemStatus[];
+  active_models?: Record<string, string>;
+  busy_engines?: string[];
 }
 
 export interface ReaderWordTiming {
@@ -529,8 +707,18 @@ export type InstallState =
   | "broken"
   | "unavailable";
 
+export interface LanguageItem {
+  code: string;
+  label: string;
+  country?: string;
+  multilingual?: boolean;
+  dialects_count?: number;
+  native_name?: string;
+}
+
 export interface EngineVariantEntry extends ModelCatalogEntry {
   description?: string;
+  language_items?: LanguageItem[];
   capabilities: string[];
   capability_labels?: string[];
   state: InstallState;
@@ -543,7 +731,6 @@ export interface EngineVariantEntry extends ModelCatalogEntry {
   runtime_required: boolean;
   runtime_installed: boolean;
   runtime_state: string;
-  dependency_required?: boolean;
   compatible?: boolean;
   compatibility_reasons?: string[];
   compatibility_warnings?: string[];
@@ -566,6 +753,22 @@ export interface EngineVariantEntry extends ModelCatalogEntry {
   watermark_note?: string;
   /** True when this variant accepts a per-voice direction prompt. */
   supports_clone_direction?: boolean;
+  is_recommended?: boolean;
+  /** Capability-driven audio.cpp controls from the GGUF registry. */
+  family?: string;
+  gguf?: string;
+  quant?: string;
+  quant_label?: string;
+  requires_ref_transcript?: boolean;
+  supports_voice_design?: boolean;
+  supports_voice_mixer?: boolean;
+  supports_emotion_tags?: boolean;
+  supports_streaming?: boolean;
+  requires_espeak?: boolean;
+  license_type?: string;
+  vram_gb_estimate?: number;
+  espeak_blocked?: boolean;
+  extra_quants?: { id: string; label: string; filename: string; size_bytes: number; notes?: string }[];
 }
 
 export interface ModelCatalogEntry {
@@ -584,13 +787,10 @@ export interface ModelCatalogEntry {
   supports_cloning: boolean;
   installed: boolean;
   ready?: boolean;
-  dependency_installed: boolean;
-  install_extra: string;
-  pip_packages: string[];
-  is_core: boolean;
   is_default?: boolean;
+  is_recommended?: boolean;
   is_manifest?: boolean;
-  source?: "huggingface" | "local" | string;
+  source?: string;
   local_path?: string;
   files?: string[];
   capabilities?: string[];
@@ -614,13 +814,90 @@ export interface EngineRuntimeStatus {
   engine_id: string;
   state: "not_installed" | "installing" | "installed" | "broken";
   installed: boolean;
-  python_path: string;
+  binary_path?: string;
   source_dir: string;
   version: string;
-  python_version: string;
   log_path: string;
   self_test: Record<string, unknown>;
   reason: string;
+  backend?: string;
+  espeak_required?: boolean;
+  espeak_available?: boolean;
+  espeak_reason?: string;
+}
+
+export interface EspeakStatus {
+  available: boolean;
+  source?: string;
+  library_path: string;
+  data_path: string;
+  mode: string;
+  reason: string;
+  setup_instructions: string;
+  required_engines: string[];
+}
+
+export interface JapaneseBackendStatus {
+  backend:
+    | "native-libmecab+embedded-unidic"
+    | "native-libmecab+unidic-lite"
+    | "client-phonemes-fallback"
+    | "unavailable"
+    | string;
+  available: boolean;
+  mecab_available?: boolean;
+  mecab_library_path?: string;
+  mecab_source?: string;
+  unidic_available?: boolean;
+  unidic_data_path?: string;
+  unidic_source?: string;
+  model_embedded_unidic?: boolean;
+  client_g2p_available?: boolean;
+  external_unidic_supported?: boolean;
+  reason?: string;
+}
+
+export interface AudioCppBackendSelection {
+  requested: string;
+  backend: string;
+  device: number;
+  device_name: string;
+  reason: string;
+  fallback: boolean;
+  asset_filename: string;
+}
+
+export interface AudioCppStatus {
+  hardware?: HardwareReport;
+  requested?: string;
+  selection?: AudioCppBackendSelection;
+  available_backends?: string[];
+  binary_path: string;
+  custom_binary_path: string;
+  version: string;
+  min_version: string;
+  models_dir: string;
+  espeak: EspeakStatus;
+  japanese?: JapaneseBackendStatus;
+  phonemizers?: {
+    espeak?: EspeakStatus;
+    japanese?: JapaneseBackendStatus;
+  };
+  supported_families: string[];
+  aligner?: {
+    variant_id: string;
+    engine_id: string;
+    name: string;
+    family: string;
+    repo_id: string;
+    filename: string;
+    size_bytes: number;
+    size_label: string;
+    license_name: string;
+    installed: boolean;
+    installed_path: string;
+    action?: { type: string; variant_id: string; label: string };
+  };
 }
 
 export interface EngineCompatibility {
@@ -629,7 +906,6 @@ export interface EngineCompatibility {
   reasons: string[];
   warnings: string[];
   hardware: Record<string, unknown>;
-  preferred_torch_index: string;
 }
 
 /** Hardware route the backend picked for an engine (GPU, Apple Silicon, CPU). */
@@ -668,11 +944,15 @@ export interface EngineCatalogEntry {
   author: string;
   license_name: string;
   license_url: string;
+  /** Structured license metadata for the first-use acceptance dialog. */
+  license_info?: EngineCatalogLicenseInfo;
   /** Official model card, source repository and documentation links. */
   model_card_url?: string;
   source_url?: string;
   docs_url?: string;
   languages: string[];
+  language_items?: LanguageItem[];
+  language_count?: number;
   capabilities: string[];
   capability_labels: string[];
   variants: EngineVariantEntry[];
@@ -682,6 +962,9 @@ export interface EngineCatalogEntry {
   runtime: EngineRuntimeStatus;
   runtime_required: boolean;
   compatibility: EngineCompatibility;
+  family?: string;
+  espeak_required?: boolean;
+  espeak?: EspeakStatus | null;
   installed_size_bytes: number;
   installed_size_label: string;
   total_size_bytes: number;
@@ -716,7 +999,6 @@ export interface LoadedModelStatus {
   last_used_at: number;
   active_leases: number;
   priority: string;
-  worker_pid: number | null;
   state: string;
 }
 
@@ -875,7 +1157,6 @@ export interface HardwareReport {
   vulkan_available?: boolean;
   apple_silicon?: boolean;
   ram_gb: number;
-  uv_available: boolean;
   disk_free_bytes: number;
 }
 
@@ -883,10 +1164,6 @@ export interface ModelsCatalogResponse {
   models_dir: string;
   disk_free_bytes: number;
   disk_free_label: string;
-  downloading: boolean;
-  installing?: boolean;
-  active_model_id?: string | null;
-  installing_engine_id?: string | null;
   active_models?: Record<string, string>;
   models: ModelCatalogEntry[];
   engines?: EngineCatalogEntry[];
@@ -902,6 +1179,18 @@ export interface ModelsCatalogResponse {
   memory?: MemoryStatusResponse;
   preferences?: Record<string, Record<string, string>>;
   spacy_models?: SpacyModelCatalogEntry[];
+  audiocpp?: {
+    min_version?: string;
+    backend?: AudioCppBackendSelection;
+    espeak?: EspeakStatus;
+    japanese?: JapaneseBackendStatus;
+    phonemizers?: {
+      espeak?: EspeakStatus;
+      japanese?: JapaneseBackendStatus;
+    };
+    binary_path?: string;
+  };
+  aligner?: AudioCppStatus["aligner"];
 }
 
 export interface ClonedVoiceRecord {

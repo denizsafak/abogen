@@ -2,7 +2,7 @@
 
 Fake engines cover the deterministic contracts: seed reproducibility, anchor
 locking and routing, the seed fallback and anchor upgrade, OmniVoice validation
-and non-destructive legacy repair, and cloned voice analyze/process/replace.
+and cloned voice analyze/process/replace.
 One optional test speaks through a real installed engine twice and compares the
 two recordings.
 """
@@ -41,7 +41,6 @@ from abogen.domain.designed_voices import (
     delete_designed_voice,
     get_designed_voice,
     get_designed_voice_anchor_path,
-    repair_designed_voice,
     resolve_designed_voices_path,
     save_designed_voice,
     validate_omnivoice_instruct,
@@ -79,31 +78,15 @@ def _tone_wav(
 
 
 _CACHE_ENV_VARS = (
-    "HF_HOME",
-    "HF_HUB_CACHE",
-    "HUGGINGFACE_HUB_CACHE",
-    "TRANSFORMERS_CACHE",
-    "HF_XET_CACHE",
-    "SUPERTONIC_CACHE_DIR",
+    "ABOGEN_AUDIOCPP_MODELS_DIR",
+    "ABOGEN_RUNTIMES_DIR",
 )
 
 
-def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
-    """Keep legacy weight discovery out of the host's real caches.
-
-    ``abogen.bootstrap`` (imported through ``abogen.infrastructure.huggingface``) writes
-    ``HF_HOME``, ``HF_HUB_CACHE`` and ``SUPERTONIC_CACHE_DIR`` into
-    ``os.environ`` at import time. In a full session that happens before the
-    settings isolation fixture exists, so the real user cache stays visible and
-    ``ModelStore.detect_existing`` can find host weights (for example a real
-    Qwen3-TTS CustomVoice snapshot). Point every variable that
-    ``abogen.domain.model_paths`` consults at ``tmp_path`` so discovery only
-    ever sees this test's own directories.
-    """
+def _isolate_model_caches(tmp_path: Path, monkeypatch) -> None:
+    """Keep model discovery inside the test sandbox."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(tmp_path / "settings"))
-    monkeypatch.setenv("ABOGEN_HF_HOME", str(tmp_path / "hf"))
-    monkeypatch.setenv("ABOGEN_HF_HOME_AUTO", str(tmp_path / "hf_auto"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
     monkeypatch.setenv("ABOGEN_TEMP_DIR", str(tmp_path / "temp"))
     for name in _CACHE_ENV_VARS:
@@ -111,18 +94,10 @@ def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
 
     from abogen.domain import model_paths
 
-    consulted = [
-        model_paths.resolve_hf_home(),
-        model_paths.resolve_hf_hub_cache(),
-        model_paths.resolve_models_dir(),
-        model_paths.resolve_supertonic_cache_dir(),
-        *model_paths.iter_hf_hub_cache_dirs(),
-        *model_paths.iter_supertonic_cache_dirs(),
-    ]
     root = str(tmp_path)
-    for candidate in consulted:
+    for candidate in (model_paths.resolve_models_dir(), model_paths.resolve_runtimes_dir()):
         assert str(candidate).startswith(root), (
-            f"legacy model discovery escaped the test sandbox: {candidate}"
+            f"model discovery escaped the test sandbox: {candidate}"
         )
 
 
@@ -130,22 +105,41 @@ def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
 def model_store(tmp_path: Path, monkeypatch):
     import abogen.application.engines.model_store as store_module
 
-    _isolate_legacy_model_caches(tmp_path, monkeypatch)
+    _isolate_model_caches(tmp_path, monkeypatch)
     store = ModelStore(models_dir=tmp_path / "models")
-    # Records come from the test-owned index, never the host's installs.json.
     assert store.list_records() == []
     monkeypatch.setattr(store_module, "_STORE", store)
     return store
 
 
 def _install_variant(store: ModelStore, tmp_path: Path, variant_id: str) -> Path:
+    from abogen.application.engines.model_store import InstallFile, InstallRecord, sha256_file
+
     pair = get_variant(variant_id)
     assert pair is not None
     engine, variant = pair
+    from abogen.domain import gguf_registry
+
+    spec = gguf_registry.get_model(variant_id)
+    filename = Path(spec.filename).name if spec is not None else "model.gguf"
     path = tmp_path / "weights" / variant_id
     path.mkdir(parents=True, exist_ok=True)
-    (path / "model.safetensors").write_bytes(b"weights")
-    store._record_legacy(engine, variant, path)
+    target = path / filename
+    target.write_bytes(b"weights")
+    record = InstallRecord(
+        engine_id=engine.id,
+        variant_id=variant.id,
+        installed_path=str(path),
+        installed_at=1.0,
+        verified_at=1.0,
+        size_on_disk=target.stat().st_size,
+        files=[InstallFile(path=target.name, size=target.stat().st_size, sha256=sha256_file(target))],
+        manifest_version=engine.version,
+        folder_root=str(store.models_dir),
+    )
+    store._load_records()[variant.id] = record
+    store._write_records()
+    store.invalidate_variant(variant.id)
     return path
 
 
@@ -314,7 +308,7 @@ def test_missing_cloning_variant_falls_back_to_seed_then_upgrades(
         # Install the cloning variant and upgrade the anchor in place.
         base_path = tmp_path / "weights" / _QWEN_BASE
         base_path.mkdir(parents=True, exist_ok=True)
-        (base_path / "model.safetensors").write_bytes(b"weights")
+        (base_path / "qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf").write_bytes(b"weights")
         installed[_QWEN_BASE] = str(base_path)
 
         upgraded = upgrade_designed_voice_anchor(voice_id, use_gpu=False)
@@ -328,7 +322,7 @@ def test_missing_cloning_variant_falls_back_to_seed_then_upgrades(
 
 
 # ---------------------------------------------------------------------------
-# OmniVoice validation and legacy repair
+# OmniVoice validation and audit
 # ---------------------------------------------------------------------------
 
 
@@ -352,8 +346,8 @@ def test_omnivoice_rejects_free_text_mixed_language_and_conflicts() -> None:
         )
 
 
-def test_legacy_voice_audit_flags_and_repair_keeps_the_voice(tmp_path: Path) -> None:
-    legacy = DesignedVoiceRecord(
+def test_voice_audit_flags_invalid_omnivoice_records(tmp_path: Path) -> None:
+    invalid = DesignedVoiceRecord(
         id="legacy_narrator",
         provider_id="omnivoice",
         name="Legacy Narrator",
@@ -362,7 +356,7 @@ def test_legacy_voice_audit_flags_and_repair_keeps_the_voice(tmp_path: Path) -> 
         attributes={"gender": "female"},
     )
 
-    audit = audit_designed_voice(legacy)
+    audit = audit_designed_voice(invalid)
     assert audit["valid"] is False
     assert audit["issues"]
     assert audit["repaired_instruct"] == "male"
@@ -379,21 +373,6 @@ def test_legacy_voice_audit_flags_and_repair_keeps_the_voice(tmp_path: Path) -> 
     assert prose_audit["valid"] is False
     assert "unsupported" in " ".join(prose_audit["issues"]).lower()
 
-    path = resolve_designed_voices_path(tmp_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"version": 1, "voices": [legacy.to_dict()]}, indent=2),
-        encoding="utf-8",
-    )
-
-    assert get_designed_voice("design:legacy_narrator", base_dir=tmp_path) is not None
-    repaired = repair_designed_voice("legacy_narrator", base_dir=tmp_path)
-    assert repaired is not None
-    assert repaired.id == "legacy_narrator"
-    assert repaired.instruct == "male"
-    assert repaired.attributes == {"gender": "male"}
-    stored = get_designed_voice("design:legacy_narrator", base_dir=tmp_path)
-    assert stored is not None, "repair must never delete a saved voice"
 
 
 # ---------------------------------------------------------------------------
@@ -485,13 +464,10 @@ def _real_engine_available() -> bool:
     }:
         return False
     try:
-        from abogen.application.engines.runtime_manager import get_runtime_manager
         from abogen.application.engines.selection import (
             resolve_variant_for_capability,
         )
 
-        if not get_runtime_manager().status("qwen3_tts").installed:
-            return False
         selection = resolve_variant_for_capability("qwen3_tts", "voice_design")
         return selection.path.exists()
     except Exception:
@@ -622,217 +598,3 @@ def test_real_engine_repeats_a_locked_voice_across_processes(tmp_path: Path) -> 
 # ---------------------------------------------------------------------------
 # saved designed voice generation (seed + anchor) across preview/worker paths
 # ---------------------------------------------------------------------------
-
-
-class _RecordingDesignEngine:
-    """Minimal optional-engine double recording synthesize_with_runtime calls."""
-
-    plugin_id = "qwen3_tts"
-    default_voice = "Vivian"
-    default_language = "en-US"
-    speed_range = None
-    device = "cpu"
-    _disposed = False
-
-    def __init__(self) -> None:
-        self.calls: list[dict] = []
-
-    def ensure_runtime_for_voice(self, voice_key: str):
-        return object()
-
-    def synthesize_with_runtime(
-        self,
-        runtime,
-        *,
-        text,
-        voice_key,
-        language,
-        speed,
-        clone_wav,
-        clone_transcript,
-        parameters,
-    ):
-        self.calls.append(
-            {
-                "text": text,
-                "voice_key": voice_key,
-                "clone_wav": clone_wav,
-                "clone_transcript": clone_transcript,
-                "parameters": dict(parameters),
-            }
-        )
-        return np.zeros(240, dtype=np.float32), 24000
-
-
-def test_optional_session_uses_saved_design_seed_and_anchor() -> None:
-    from abogen.tts_plugin.optional_engine import OptionalLocalSession
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-    from abogen.domain.designed_voices import (
-        ANCHOR_AUDIO_FILENAME,
-        save_designed_voice_anchor,
-    )
-
-    voice_id = "seed_route_test"
-    delete_designed_voice(voice_id)
-    try:
-        save_designed_voice(
-            provider_id="qwen3_tts",
-            name="Seed Route Test",
-            instruct="Warm, steady audiobook narrator.",
-            voice_id=voice_id,
-            variant_id=_QWEN_DESIGN,
-            seed=4242,
-            locked=True,
-            consistency_method="seed",
-        )
-        engine = _RecordingDesignEngine()
-        session = OptionalLocalSession(engine)  # type: ignore[arg-type]
-
-        def _request() -> SynthesisRequest:
-            return SynthesisRequest(
-                text="A short line.",
-                voice=VoiceSelection(source="builtin", key=f"design:{voice_id}"),
-                parameters=ParameterValues(values={}),
-                format=AudioFormat(mime="audio/wav", extension="wav"),
-            )
-
-        session.synthesize(_request())
-        call = engine.calls[-1]
-        assert call["parameters"]["seed"] == 4242
-        assert call["parameters"]["instruct"] == "Warm, steady audiobook narrator."
-        assert call["clone_wav"] is None
-
-        save_designed_voice_anchor(
-            voice_id,
-            _tone_wav(6.0),
-            "Anchor passage.",
-            _QWEN_BASE,
-            6.0,
-        )
-        save_designed_voice(
-            provider_id="qwen3_tts",
-            name="Seed Route Test",
-            instruct="Warm, steady audiobook narrator.",
-            voice_id=voice_id,
-            variant_id=_QWEN_DESIGN,
-            seed=4242,
-            locked=True,
-            consistency_method="anchor",
-            anchor_audio_filename=ANCHOR_AUDIO_FILENAME,
-            anchor_transcript="Anchor passage.",
-            anchor_variant_id=_QWEN_BASE,
-        )
-        session.synthesize(_request())
-        call = engine.calls[-1]
-        assert call["clone_wav"] == get_designed_voice_anchor_path(voice_id)
-        assert call["clone_transcript"] == "Anchor passage."
-        assert call["voice_key"].startswith("clone:")
-        assert call["parameters"]["seed"] == 4242
-    finally:
-        delete_designed_voice(voice_id)
-
-
-def test_worker_session_forwards_saved_design_seed_and_anchor(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from abogen.application.engines import selection as selection_module
-    from abogen.domain.designed_voices import (
-        ANCHOR_AUDIO_FILENAME,
-        save_designed_voice_anchor,
-    )
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-    from abogen.tts_plugin.worker_client import WorkerEngineSession
-
-    monkeypatch.setattr(
-        selection_module,
-        "resolve_variant_for_voice",
-        lambda *args, **kwargs: SimpleNamespace(
-            variant=SimpleNamespace(id=_QWEN_DESIGN),
-            path=Path("."),
-            capability="voice_design",
-        ),
-    )
-
-    payloads: list[dict] = []
-
-    class _Request:
-        def request(self, payload, timeout=None):
-            payloads.append(payload)
-            return {"duration": 0.0, "segments": [], "result_skipped": True}
-
-    engine = SimpleNamespace(
-        engine_id="qwen3_tts",
-        device="cpu",
-        default_language="en-US",
-        worker_tag="qwen3",
-        ensure_loaded=lambda *args, **kwargs: None,
-        worker=_Request(),
-    )
-    session = WorkerEngineSession(engine)  # type: ignore[arg-type]
-    voice_id = "worker_route_test"
-    delete_designed_voice(voice_id)
-    try:
-        save_designed_voice(
-            provider_id="qwen3_tts",
-            name="Worker Route Test",
-            instruct="Bright, clear narrator.",
-            voice_id=voice_id,
-            variant_id=_QWEN_DESIGN,
-            seed=9876,
-            locked=True,
-            consistency_method="seed",
-        )
-
-        def _request() -> SynthesisRequest:
-            return SynthesisRequest(
-                text="Worker line.",
-                voice=VoiceSelection(source="builtin", key=f"design:{voice_id}"),
-                parameters=ParameterValues(values={}),
-                format=AudioFormat(mime="audio/wav", extension="wav"),
-            )
-
-        session.synthesize(_request())
-        seed_payload = payloads[-1]
-        assert seed_payload["voice"] == f"design:{voice_id}"
-        assert seed_payload["parameters"]["seed"] == 9876
-        assert seed_payload["instruct"] == "Bright, clear narrator."
-
-        save_designed_voice_anchor(
-            voice_id,
-            _tone_wav(6.0),
-            "Worker anchor.",
-            _QWEN_BASE,
-            6.0,
-        )
-        save_designed_voice(
-            provider_id="qwen3_tts",
-            name="Worker Route Test",
-            instruct="Bright, clear narrator.",
-            voice_id=voice_id,
-            variant_id=_QWEN_DESIGN,
-            seed=9876,
-            locked=True,
-            consistency_method="anchor",
-            anchor_audio_filename=ANCHOR_AUDIO_FILENAME,
-            anchor_transcript="Worker anchor.",
-            anchor_variant_id=_QWEN_BASE,
-        )
-        session.synthesize(_request())
-        anchor_payload = payloads[-1]
-        assert anchor_payload["voice"] == "clone:__anchor__"
-        assert anchor_payload["clone_audio"] == str(get_designed_voice_anchor_path(voice_id))
-        assert anchor_payload["clone_transcript"] == "Worker anchor."
-        assert anchor_payload["instruct"] == ""
-        assert anchor_payload["parameters"]["seed"] == 9876
-    finally:
-        delete_designed_voice(voice_id)

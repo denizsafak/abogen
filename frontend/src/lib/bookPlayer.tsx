@@ -482,7 +482,20 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
         void el.play().catch(() => {});
       })
       .catch(() => {
-        // aborted or missing
+        if (ctrl.signal.aborted) return;
+        // Reset loaded ref so a re-synthesized sentence after eviction can replay.
+        if (loadedSentenceIdRef.current === activeListenSentence.id) {
+          loadedSentenceIdRef.current = null;
+        }
+        void api
+          .updateListenOnlyCursor(sid, {
+            sentence_id: activeListenSentence.id,
+            paused: false,
+          })
+          .then((next) => {
+            if (!ctrl.signal.aborted) setListenSession(next);
+          })
+          .catch(() => {});
       });
   }, [
     isListenOnly,

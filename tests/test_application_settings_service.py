@@ -124,20 +124,3 @@ def test_visible_when_dependency_rules_are_in_shared_schema() -> None:
     assert is_setting_visible("subtitle_format", {"subtitle_mode": "Disabled"}) is False
     assert is_setting_visible("subtitle_format", {"subtitle_mode": "Sentence + Comma"}) is True
     assert is_setting_visible("output_format", {}) is True
-
-
-def test_legacy_kokoro_gpu_key_migrates_to_global_use_gpu_once() -> None:
-    backing: dict = {"kokoro_use_gpu": False}
-    svc = SettingsService(
-        load_fn=lambda: dict(backing),
-        save_fn=lambda cfg: backing.clear() or backing.update(cfg),
-    )
-    assert svc.get_all()["use_gpu"] is False
-
-    # An explicitly saved global value always wins over the legacy key.
-    backing2: dict = {"kokoro_use_gpu": False, "use_gpu": True}
-    svc2 = SettingsService(
-        load_fn=lambda: dict(backing2),
-        save_fn=lambda cfg: backing2.clear() or backing2.update(cfg),
-    )
-    assert svc2.get_all()["use_gpu"] is True

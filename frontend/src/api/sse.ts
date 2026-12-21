@@ -7,13 +7,6 @@ import {
 } from "../lib/queryInvalidation";
 import type { JobDTO, JobEventDTO, ReaderCue, ReaderLiveChunk, ReaderManifest } from "./types";
 
-export interface ModelDownloadNotice {
-  category: string;
-  status: string;
-  message: string;
-  progress: number | null;
-}
-
 interface SseEnvelope {
   seq: number;
   type: string;
@@ -24,7 +17,6 @@ interface SseEnvelope {
 
 export function useAbogenEvents(queryClient: QueryClient) {
   const [connected, setConnected] = useState(false);
-  const [modelNotice, setModelNotice] = useState<ModelDownloadNotice | null>(null);
 
   useEffect(() => {
     const es = new EventSource("/api/events");
@@ -305,34 +297,6 @@ export function useAbogenEvents(queryClient: QueryClient) {
       }
     };
 
-    const handleModelProgress = (raw: MessageEvent) => {
-      try {
-        const env = JSON.parse(raw.data) as SseEnvelope;
-        const notice: ModelDownloadNotice = {
-          category: String(env.data.category ?? "all"),
-          status: String(env.data.status ?? ""),
-          message: String(env.data.message ?? ""),
-          progress: typeof env.data.progress === "number" ? env.data.progress : null,
-        };
-        // spaCy language models show progress inline in their own list section
-        // through the shared activity registry; skip the legacy page-top banner.
-        if (!notice.category.startsWith("spacy")) {
-          setModelNotice(notice);
-        }
-        if (
-          notice.status === "completed" ||
-          notice.status === "cancelled" ||
-          notice.status === "downloaded" ||
-          notice.status === "warning" ||
-          notice.status === "failed"
-        ) {
-          scheduleHeavyCatalogRefresh();
-        }
-      } catch {
-        // ignore
-      }
-    };
-
     const lastStateByActivityId = new Map<string, string>();
 
     const handleActivityChanged = (raw: MessageEvent) => {
@@ -377,7 +341,6 @@ export function useAbogenEvents(queryClient: QueryClient) {
     es.addEventListener("job.log", handleLog);
     es.addEventListener("job.artifact", handleArtifact);
     es.addEventListener("job.live_chunk", handleLiveChunk);
-    es.addEventListener("model.progress", handleModelProgress);
     es.addEventListener("library.changed", handleLibraryChanged);
     es.addEventListener("ephemeral.sentence_state", handleEphemeralSentence);
     es.addEventListener("activity.changed", handleActivityChanged);
@@ -391,5 +354,5 @@ export function useAbogenEvents(queryClient: QueryClient) {
     };
   }, [queryClient]);
 
-  return { connected, modelNotice };
+  return { connected };
 }

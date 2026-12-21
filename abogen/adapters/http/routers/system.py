@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import fnmatch
 import os
 import platform
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -294,71 +292,17 @@ def open_path(payload: OpenPathRequest, request: Request) -> dict:
     return {"opened": str(reveal_target)}
 
 
-#: Only these app-owned ephemeral directories may be cleared. User outputs
-#: (``outputs/``), downloaded models (``huggingface/``), uploads (``web/``)
-#: and any other folder in the cache root are deliberately preserved.
-_CLEARABLE_CACHE_DIRS = frozenset(
-    {
-        "preview_cache",
-        "tts_preview_cache",
-        "voice_previews",
-        "ephemeral",
-        "ephemeral_cache",
-        "tmp",
-        "temp",
-    }
-)
-_CLEARABLE_CACHE_FILE_PATTERNS = (
-    "*.tmp",
-    "*.part",
-    "cover_*.jpg",
-    "cover_*.jpeg",
-    "cover_*.png",
-    "cover_*.webp",
-)
-
-
-def _is_clearable_cache_entry(entry: Path) -> bool:
-    if entry.name in _CLEARABLE_CACHE_DIRS:
-        return True
-    if entry.is_symlink() or entry.is_file():
-        return any(
-            fnmatch.fnmatch(entry.name, pattern)
-            for pattern in _CLEARABLE_CACHE_FILE_PATTERNS
-        )
-    return False
-
-
 @router.post("/api/system/clear-cache")
 def clear_cache(request: Request) -> dict:
     runtime = get_runtime(request)
     if not runtime.local_machine:
         raise HTTPException(status_code=403, detail="Host-local action disabled in remote mode")
-    cache_dir = Path(get_user_cache_path(""))
-    cleared: List[str] = []
-    if cache_dir.exists():
-        for entry in sorted(cache_dir.iterdir(), key=lambda p: p.name):
-            if not _is_clearable_cache_entry(entry):
-                continue
-            try:
-                if entry.is_symlink() or entry.is_file():
-                    entry.unlink(missing_ok=True)
-                else:
-                    shutil.rmtree(entry, ignore_errors=True)
-                cleared.append(entry.name)
-            except OSError:
-                pass
-    try:
-        from abogen.application.voice_preview import clear_preview_cache
+    from abogen.application.cache_temp_service import get_cache_temp_service
 
-        clear_preview_cache()
-    except Exception:
-        pass
-    return {
-        "cleared_entries": len(cleared),
-        "cleared": cleared,
-        "cleared_paths": list(cleared),
-    }
+    service = getattr(runtime, "cache_temp_service", None) or get_cache_temp_service()
+    cache_dir = Path(get_user_cache_path(""))
+    report = service.clear_caches(cache_dir=cache_dir)
+    return report.to_dict()
 
 
 @router.post("/api/system/shortcut")

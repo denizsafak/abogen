@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
+from abogen.domain.languages import language_base_key
 from abogen.domain.path_utils import is_path_within
 from abogen.domain.engine_manifest import (
     CAPABILITY_PRESET_VOICES,
@@ -43,22 +44,100 @@ class CapabilityUnavailableError(RuntimeError):
         capability: str,
         required_variants: Iterable[VariantManifest] = (),
         installed: bool = False,
+        language: str = "",
     ) -> None:
         self.engine_id = engine_id
         self.engine_name = engine_name
         self.capability = capability
+        self.language = language
         self.required_variant_ids = [v.id for v in required_variants]
         readable = capability.replace("_", " ")
         if self.required_variant_ids:
             names = ", ".join(self.required_variant_ids)
-            message = (
-                f"{engine_name} cannot {readable} with the installed weights. "
-                f"Install {names} from Models to use this feature."
-            )
+            if language:
+                message = (
+                    f"{engine_name} cannot speak {_language_label(language)} "
+                    "with the installed weights. "
+                    f"Install {names} from Models to use this feature."
+                )
+            else:
+                message = (
+                    f"{engine_name} cannot {readable} with the installed weights. "
+                    f"Install {names} from Models to use this feature."
+                )
         else:
-            message = f"{engine_name} does not support {readable}."
+            if language:
+                message = (
+                    f"{engine_name} does not support "
+                    f"{_language_label(language)}."
+                )
+            else:
+                message = f"{engine_name} does not support {readable}."
         self.installed_any = installed
         super().__init__(message)
+
+
+def _language_label(code: str) -> str:
+    raw = str(code or "").strip()
+    if not raw:
+        return ""
+    try:
+        from abogen.domain.enums import Language
+
+        return Language.from_str(raw).display_name
+    except Exception:
+        return raw
+
+
+def _normalized_language_key(language: Any) -> str:
+    """Return the base language key for a Language value or code string."""
+    if language is None:
+        return ""
+    raw = getattr(language, "value", language)
+    key = language_base_key(raw)
+    return "" if key == "na" else key
+
+
+def variant_supports_language(variant: VariantManifest, language: Any) -> bool:
+    """True when a variant advertises ``language`` or has no language metadata."""
+    key = _normalized_language_key(language)
+    if not key:
+        return True
+    declared = {
+        language_base_key(getattr(code, "value", code))
+        for code in (variant.languages or ())
+    }
+    declared.discard("")
+    declared.discard("na")
+    if not declared:
+        return True
+    return key in declared
+
+
+def _language_aware_candidates(
+    candidates: Tuple[VariantManifest, ...],
+    language: Any,
+) -> Tuple[Tuple[VariantManifest, ...], str]:
+    key = _normalized_language_key(language)
+    if not key or not candidates:
+        return candidates, ""
+    matching = tuple(
+        variant for variant in candidates if variant_supports_language(variant, key)
+    )
+    if matching:
+        return matching, key
+    # Kokoro Japanese has a guaranteed client-side supplied-phoneme fallback
+    # when neither the multilingual package nor a native UniDic build is
+    # available, so any installed Kokoro preset/clone weights can still run.
+    if key == "ja" and any(
+        str(getattr(variant, "family", "") or "") == "kokoro_tts"
+        for variant in candidates
+    ):
+        return candidates, key
+    # The engine family does not declare this language at all. Leave the
+    # capability decision to the normal path so the engine reports its own
+    # unsupported-language error instead of asking for unrelated weights.
+    return candidates, ""
 
 
 @dataclass(frozen=True)
@@ -92,7 +171,7 @@ def voice_capability(voice_key: str) -> str:
         return CAPABILITY_VOICE_CLONING
     if raw.startswith("design:"):
         return CAPABILITY_VOICE_DESIGN
-    if "*" in raw or "+" in raw:
+    if "(" in raw or "+" in raw:
         return CAPABILITY_VOICE_BLEND
     return CAPABILITY_PRESET_VOICES
 
@@ -116,19 +195,8 @@ def _preferences_from(settings: Mapping[str, Any]) -> Mapping[str, Any]:
     return prefs if isinstance(prefs, Mapping) else {}
 
 
-def _legacy_from(settings: Mapping[str, Any], engine_id: str) -> str:
-    active = settings.get("engine_models")
-    if isinstance(active, Mapping):
-        return str(active.get(engine_id) or "").strip()
-    return ""
-
-
 def _settings_preferences() -> Mapping[str, Any]:
     return _preferences_from(_load_runtime_settings())
-
-
-def _legacy_active_variant(engine_id: str) -> str:
-    return _legacy_from(_load_runtime_settings(), engine_id)
 
 
 def _record_path(variant_id: str) -> Optional[Path]:
@@ -197,6 +265,7 @@ def resolve_variant_for_capability(
     *,
     preferences: Optional[Mapping[str, Any]] = None,
     allow_any_installed: bool = True,
+    language: Any = None,
 ) -> VariantSelection:
     """Select installed weights that provide ``capability``.
 
@@ -220,6 +289,7 @@ def resolve_variant_for_capability(
             engine_name=engine.name,
             capability=capability,
         )
+    candidates, language_key = _language_aware_candidates(candidates, language)
 
     settings = _load_runtime_settings()
     prefs = (
@@ -238,13 +308,8 @@ def resolve_variant_for_capability(
         match = next((v for v in candidates if v.id == preferred), None)
         if match is not None:
             ordered.append(match)
-    legacy = _legacy_from(settings, engine.id)
-    if legacy:
-        match = next((v for v in candidates if v.id == legacy), None)
-        if match is not None and match not in ordered:
-            ordered.append(match)
     default = default_variant(engine.id)
-    if default is not None and variant_supports(default, capability) and default not in ordered:
+    if default is not None and default in candidates and default not in ordered:
         ordered.append(default)
     for variant in candidates:
         if variant not in ordered:
@@ -271,6 +336,7 @@ def resolve_variant_for_capability(
         capability=capability,
         required_variants=candidates,
         installed=installed_any,
+        language=language_key,
     )
 
 
@@ -344,6 +410,23 @@ def _anchor_audio_available(record: Any) -> bool:
     return False
 
 
+def _infer_kokoro_voice_language(
+    voice_spec: str,
+    capability: str,
+) -> str:
+    if capability not in {CAPABILITY_PRESET_VOICES, CAPABILITY_VOICE_BLEND}:
+        return ""
+    raw = str(voice_spec or "").strip()
+    if not raw or raw.lower().startswith(("design:", "clone:", "profile:")):
+        return ""
+    try:
+        from abogen.domain.voice_mixer import expression_language
+
+        return _normalized_language_key(expression_language(raw))
+    except Exception:
+        return ""
+
+
 def resolve_variant_for_voice(
     engine_id: str,
     voice_spec: str,
@@ -352,18 +435,23 @@ def resolve_variant_for_voice(
     clone_audio_path: str = "",
     design_prompt: str = "",
     preferences: Optional[Mapping[str, Any]] = None,
+    language: Any = None,
 ) -> VariantSelection:
     """Select installed weights for the voice a feature is about to use.
 
     Preset speakers always resolve to preset-capable weights. A clone request
     resolves to cloning weights. A designed voice resolves to its locked
     anchor's cloning weights when that voice is anchored, otherwise to design
-    weights.
+    weights. When ``language`` is supplied, weights that do not advertise that
+    language are skipped; for Kokoro this routes Japanese voices to the
+    multilingual package with bundled UniDic instead of a compact package that
+    cannot phonemize them.
 
     ``explicit_model`` is only honoured when those exact weights support the
-    required capability and are installed. A stale ``engine_models`` entry
-    (for example the VoiceDesign checkpoint saved for preset narration) can
-    therefore never load weights that cannot speak the requested voice.
+    required capability and language and are installed. A stale
+    ``engine_models`` entry (for example the VoiceDesign checkpoint saved for
+    preset narration) can therefore never load weights that cannot speak the
+    requested voice.
     """
     raw_voice = str(voice_spec or "").strip()
     lowered = raw_voice.lower()
@@ -418,25 +506,64 @@ def resolve_variant_for_voice(
         # No manifest: keep the capability contract and let the shared
         # resolver raise the structured unavailable error.
         return resolve_variant_for_capability(
-            engine_id, capability, preferences=preferences
+            engine_id,
+            capability,
+            preferences=preferences,
+            language=language,
         )
+
+    language_key = _normalized_language_key(language)
+    if not language_key and str(engine.id or "").lower() == "kokoro":
+        language_key = _infer_kokoro_voice_language(raw_voice, capability)
+
+    def _compact_kokoro_fallback_allowed() -> bool:
+        # When the multilingual Kokoro package is installed, prefer it for
+        # native Japanese. Only fall back to client-side phonemes with a
+        # compact package when no native Japanese-capable variant exists.
+        for item in engine.variants:
+            if str(getattr(item, "family", "") or "") != "kokoro_tts":
+                continue
+            if variant_supports_language(item, "ja"):
+                if _installed_selection(engine, item, capability) is not None:
+                    return False
+        return True
+
+    def _language_allowed(candidate: VariantManifest) -> bool:
+        if variant_supports_language(candidate, language_key):
+            return True
+        if language_key != "ja":
+            return False
+        if str(getattr(candidate, "family", "") or "") != "kokoro_tts":
+            return False
+        return _compact_kokoro_fallback_allowed()
 
     if explicit:
         candidate = _installed_variant_by_id(engine, explicit)
-        if candidate is not None and variant_supports(candidate, capability):
+        if (
+            candidate is not None
+            and variant_supports(candidate, capability)
+            and _language_allowed(candidate)
+        ):
             selection = _installed_selection(engine, candidate, capability)
             if selection is not None:
                 return selection
 
     if preferred_variant:
         candidate = _installed_variant_by_id(engine, preferred_variant)
-        if candidate is not None and variant_supports(candidate, capability):
+        if (
+            candidate is not None
+            and variant_supports(candidate, capability)
+            and _language_allowed(candidate)
+        ):
             selection = _installed_selection(engine, candidate, capability)
             if selection is not None:
                 return selection
 
     return resolve_variant_for_capability(
-        engine_id, capability, preferences=preferences
+        engine_id,
+        capability,
+        preferences=preferences,
+        language=language_key or None,
     )
 
 
@@ -445,21 +572,15 @@ def _allowed_model_roots() -> Tuple[Path, ...]:
     roots: list[Path] = []
     try:
         from abogen.domain.model_paths import (
-            iter_hf_hub_cache_dirs,
-            iter_supertonic_cache_dirs,
             load_configured_model_folders,
             resolve_active_model_folder,
-            resolve_hf_home,
             resolve_models_dir,
         )
 
         candidates: list[Any] = [
             resolve_models_dir(),
-            resolve_hf_home(),
             resolve_active_model_folder(),
             *load_configured_model_folders(),
-            *iter_hf_hub_cache_dirs(),
-            *iter_supertonic_cache_dirs(),
         ]
         for item in candidates:
             try:
@@ -559,9 +680,6 @@ def validate_model_selector(engine_id: str, model: Optional[str]) -> str:
     pair = get_variant(raw)
     if pair is not None and pair[0].id == engine.id:
         return raw
-    if raw.startswith("hf:") or "/" in raw:
-        if any(v.repo_id and v.repo_id == raw for v in engine.variants):
-            return raw
     candidate = Path(raw).expanduser()
     try:
         exists = candidate.exists()
@@ -613,21 +731,6 @@ def ensure_local_weights(
                     required_variants=(pair[1],),
                 )
             return str(path)
-        if raw.startswith("hf:") or "/" in raw:
-            match = next(
-                (v for v in engine.variants if v.repo_id and v.repo_id == raw),
-                None,
-            )
-            if match is not None:
-                path = resolve_variant_path(engine.id, match.id)
-                if path is None:
-                    raise CapabilityUnavailableError(
-                        engine_id=engine.id,
-                        engine_name=engine.name,
-                        capability=capability or "",
-                        required_variants=(match,),
-                    )
-                return str(path)
         candidate = Path(raw).expanduser()
         try:
             exists = candidate.exists()
@@ -657,9 +760,6 @@ def ensure_local_weights(
         path = _record_path(variant.id) or _installed_variant(engine, variant)
         if path is not None:
             return str(path)
-    # No explicit model was requested and nothing is recorded yet. Returning
-    # None keeps the caller's legacy resolution for already-present caches;
-    # explicit ids and capability requests still raise above.
     return None
 
 
@@ -752,5 +852,6 @@ __all__ = [
     "resolve_variant_for_voice",
     "resolve_variant_path",
     "validate_model_selector",
+    "variant_supports_language",
     "voice_capability",
 ]

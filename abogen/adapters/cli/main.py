@@ -15,7 +15,7 @@ from abogen.application.conversion_ports import ConversionCancelled
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_result import ConversionResult
 from abogen.application.conversion_service import run_conversion
-from abogen.application.events import EventBus, EventEnvelope, ModelDownloadEvent
+from abogen.application.events import EventBus
 from abogen.application.model_manager import ModelManager
 from abogen.bootstrap import bootstrap_process
 from abogen.domain.config_types import SubtitleConfig
@@ -23,17 +23,6 @@ from abogen.domain.enums import Language, OutputFormat, SaveMode, SubtitleFormat
 from abogen.utils import setup_console_logging
 
 _SUBCOMMANDS = frozenset({"local", "convert", "models"})
-_LEGACY_LANG_ALIASES = {
-    "a": "en-US",
-    "b": "en-GB",
-    "e": "es",
-    "f": "fr",
-    "h": "hi",
-    "i": "it",
-    "j": "ja",
-    "p": "pt-BR",
-    "z": "zh",
-}
 
 
 class _ConsoleConversionEvents:
@@ -63,9 +52,7 @@ class _ConsoleConversionEvents:
 
 
 def _parse_language(raw: str) -> Language:
-    cleaned = raw.strip()
-    mapped = _LEGACY_LANG_ALIASES.get(cleaned.lower(), cleaned)
-    return Language.from_str(mapped)
+    return Language.from_str(raw.strip())
 
 
 def _run_convert_command(
@@ -152,36 +139,9 @@ def _run_models_command(
         if args.json:
             print(json.dumps(summary.to_dict(), indent=2))
         else:
-            def _count(items):
-                done = sum(1 for i in items if i.installed)
-                return f"{done}/{len(items)} installed"
-
+            done = sum(1 for item in summary.spacy_models if item.installed)
             print(f"All installed: {'yes' if summary.all_installed else 'no'}")
-            print(f"Kokoro model:  {_count(summary.kokoro_model)}")
-            print(f"Kokoro voices: {_count(summary.kokoro_voices)}")
-            print(f"spaCy models:  {_count(summary.spacy_models)}")
-        return 0
-
-    if action == "download":
-        def _on_event(env: EventEnvelope) -> None:
-            ev = env.event
-            if isinstance(ev, ModelDownloadEvent):
-                pct = f" ({int(ev.progress * 100)}%)" if ev.progress is not None else ""
-                print(f"[{ev.category}:{ev.status}]{pct} {ev.message}", flush=True)
-
-        unsubscribe = bus.subscribe(_on_event)
-        try:
-            categories = args.categories or ["model", "voices", "spacy"]
-            if not manager.start_download(categories=categories):
-                print("Model download already in progress.", file=sys.stderr)
-                return 1
-            manager.wait()
-        except KeyboardInterrupt:
-            manager.cancel()
-            manager.wait(timeout=5.0)
-            return 130
-        finally:
-            unsubscribe()
+            print(f"spaCy models:  {done}/{len(summary.spacy_models)} installed")
         return 0
 
     print(f"Unknown models action: {action}", file=sys.stderr)
@@ -197,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  abogen-cli                          Start the local server and open the browser\n"
             "  abogen-cli book.epub                Open a book directly in Studio\n"
             "  abogen-cli convert book.epub        Convert headlessly in terminal\n"
-            "  abogen-cli models status            Inspect cached voices & models\n"
+            "  abogen-cli models status            Inspect installed spaCy models\n"
             "  abogen-server --host 0.0.0.0        Run standalone server for LAN/Docker (separate command)"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -247,15 +207,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument("--epub3", action="store_true", help="Also generate synchronized EPUB3 archive")
 
     # models
-    p_models = sub.add_parser("models", help="Inspect or download offline TTS and spaCy models")
-    p_models.add_argument("models_action", nargs="?", choices=("status", "download"), default="status")
-    p_models.add_argument(
-        "--categories",
-        nargs="*",
-        choices=("model", "voices", "spacy"),
-        default=None,
-        help="Categories to download (default: all)",
-    )
+    p_models = sub.add_parser("models", help="Inspect installed spaCy language models")
+    p_models.add_argument("models_action", nargs="?", choices=("status",), default="status")
     p_models.add_argument("--json", action="store_true", help="Print model status as JSON")
 
     return parser

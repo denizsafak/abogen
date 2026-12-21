@@ -57,7 +57,11 @@ import {
 } from "./GlobalNarratorSettingsModal";
 import { confirmCpuFallback, extractGpuFallback } from "./gpuFallback";
 import { GenderIcon, LanguageFlagIcon } from "./VoiceIcons";
-import { buildKokoroFormula, type KokoroProfileEntry } from "./voiceUtils";
+import {
+  buildKokoroFormula,
+  kokoroMixLanguageWarning,
+  type KokoroProfileEntry,
+} from "./voiceUtils";
 
 const MIX_NAME_RE = /^[\w\- ]+$/;
 
@@ -381,6 +385,10 @@ export function KokoroVoiceMixerModal({
     [activePairs]
   );
   const formula = useMemo(() => buildKokoroFormula(activePairs), [activePairs]);
+  const languageWarning = useMemo(
+    () => kokoroMixLanguageWarning(activePairs, appLanguage),
+    [activePairs, appLanguage],
+  );
 
   const filteredVoices = useMemo(() => {
     const q = voiceFilter.trim().toLowerCase();
@@ -1457,7 +1465,21 @@ export function KokoroVoiceMixerModal({
     );
 
   const footerContent = (
-    <ModalFooter start={<div className="text-xs text-[var(--c-ink-3)]">{footerStart}</div>}>
+    <ModalFooter
+      start={
+        <div className="min-w-0 space-y-1.5">
+          <div className="text-xs text-[var(--c-ink-3)]">{footerStart}</div>
+          {languageWarning && (
+            <div
+              role="alert"
+              className="max-w-md rounded-md border border-[var(--c-warning)] px-2.5 py-1.5 text-[11.5px] leading-relaxed text-[var(--c-warning)]"
+            >
+              {languageWarning}
+            </div>
+          )}
+        </div>
+      }
+    >
       <Button variant="ghost" onClick={() => void requestClose()}>
         Cancel
       </Button>

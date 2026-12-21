@@ -1,10 +1,4 @@
-"""Unified model cache path resolution shared by legacy PyQt, Web/Desktop, and CLI.
-
-All entry points (including legacy PyQt) resolve Hugging Face Hub, Supertonic,
-and legacy cache directories through this module so models installed in either
-the canonical app-owned cache or standard Hugging Face / Supertonic user cache
-folders are detected without re-downloading.
-"""
+"""Unified model, storage and runtime path resolution for every host."""
 
 from __future__ import annotations
 
@@ -26,14 +20,6 @@ from abogen.domain.path_utils import (
 )
 
 
-# Pinned Kokoro weights revision (hexgrad/Kokoro-82M main as of
-# 2025-04-10). Abogen's own downloads always pass this revision so a
-# later upstream change cannot silently swap model/config/voice files
-# for existing installs. Bump deliberately, with a changelog note.
-KOKORO_REPO_ID = "hexgrad/Kokoro-82M"
-KOKORO_REPO_REVISION = "f3ff3571791e39611d31c381e3a41a3af07b4987"
-
-
 def _user_home_dir() -> Path:
     home = os.environ.get("HOME")
     if home:
@@ -46,22 +32,12 @@ def _dedupe_paths(paths: Iterable[Path]) -> List[Path]:
 
 
 def resolve_settings_dir() -> Path:
-    """Return Abogen's settings directory without importing app dependencies.
-
-    The shared resolver in ``abogen.domain.path_utils`` uses only the standard
-    library and ``platformdirs`` when installed, so isolated engine workers
-    and the app agree on the settings directory.
-    """
+    """Return Abogen's settings directory without importing app dependencies."""
     return _resolve_settings_dir()
 
 
 def _cache_data_dir() -> Path:
-    """Return a cache/data root for models, never a settings/config folder.
-
-    Model weights and engine runtimes are large, rebuildable payloads. When the
-    user has not chosen a storage folder they belong in the user cache area,
-    not in ``~/.config/abogen`` where settings live.
-    """
+    """Return a cache/data root for models, never a settings/config folder."""
     try:
         from platformdirs import user_cache_dir
 
@@ -73,327 +49,41 @@ def _cache_data_dir() -> Path:
         return _user_home_dir() / ".cache" / "abogen"
 
 
-def _explicit_hf_home_override() -> Optional[Path]:
-    """Return a user-set Hugging Face home override, if one exists.
-
-    ``ABOGEN_HF_HOME_AUTO`` records the value Abogen itself wrote. A matching
-    ``HF_HOME`` is therefore an automatic choice, not a user override, and may
-    be moved when the models folder changes.
-    """
-    explicit_app = os.environ.get("ABOGEN_HF_HOME", "").strip()
-    if explicit_app:
-        try:
-            return Path(explicit_app).expanduser()
-        except (OSError, ValueError):
-            return None
-    env_hf = os.environ.get("HF_HOME", "").strip()
-    auto_hf = os.environ.get("ABOGEN_HF_HOME_AUTO", "").strip()
-    if env_hf and env_hf != auto_hf:
-        try:
-            return Path(env_hf).expanduser()
-        except (OSError, ValueError):
-            return None
-    return None
-
-
-def resolve_hf_home(settings_dir: Optional[Path] = None) -> Path:
-    """Return the canonical Hugging Face home directory for Abogen.
-
-    A configured models folder (including a persisted ``active_model_folder``)
-    always wins when no explicit Hugging Face override is present, so downloads
-    and caches land on the drive the user chose. Without a chosen folder the
-    cache area is used, never ``~/.config/abogen``: model weights are
-    rebuildable data, not settings. Passing ``settings_dir`` explicitly keeps
-    the historical ``<settings>/huggingface`` location for callers that need
-    the settings-local cache.
-    """
-    override = _explicit_hf_home_override()
-    if override is not None:
-        return override
-
-    if settings_dir is not None:
-        return Path(settings_dir).expanduser() / "huggingface"
-
-    folder = configured_model_folder()
-    if folder is not None:
-        return folder / "huggingface"
-
-    env_settings = os.environ.get("ABOGEN_SETTINGS_DIR", "").strip()
-    if env_settings:
-        return Path(env_settings).expanduser() / "huggingface"
-
-    data_root = (
-        os.environ.get("ABOGEN_DATA")
-        or os.environ.get("ABOGEN_DATA_DIR")
-        or ""
-    ).strip()
-    if data_root:
-        return Path(data_root).expanduser() / "settings" / "huggingface"
-
-    return _cache_data_dir() / "huggingface"
-
-
-def resolve_hf_hub_cache(settings_dir: Optional[Path] = None) -> Path:
-    """Return the canonical Hugging Face Hub cache directory (``.../hub``)."""
-    explicit_hub = (
-        os.environ.get("HF_HUB_CACHE")
-        or os.environ.get("HUGGINGFACE_HUB_CACHE")
-        or ""
-    ).strip()
-    if explicit_hub:
-        return Path(explicit_hub).expanduser()
-    return resolve_hf_home(settings_dir) / "hub"
-
-
-def _standard_user_hf_hub_dirs() -> List[Path]:
-    """Return standard Hugging Face Hub cache directories used by legacy PyQt / HF defaults."""
-    candidates: List[Path] = []
-    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
-    if xdg_cache:
-        candidates.append(Path(xdg_cache).expanduser() / "huggingface" / "hub")
-    candidates.append(_user_home_dir() / ".cache" / "huggingface" / "hub")
-    # Legacy _configure_cache_env() sometimes wrote directly to ~/.cache/abogen/huggingface
-    app_temp = os.environ.get("ABOGEN_TEMP_DIR", "").strip()
-    if app_temp:
-        candidates.append(Path(app_temp).expanduser() / "huggingface" / "hub")
-        candidates.append(Path(app_temp).expanduser() / "huggingface")
-    candidates.append(_user_home_dir() / ".cache" / "abogen" / "huggingface" / "hub")
-    candidates.append(_user_home_dir() / ".cache" / "abogen" / "huggingface")
-    return candidates
-
-
-def standard_hf_hub_cache_dirs() -> List[Path]:
-    """Return the standard user Hugging Face cache dirs (never ``.config``)."""
-    return _dedupe_paths(_standard_user_hf_hub_dirs())
-
-
-def iter_hf_hub_cache_dirs(settings_dir: Optional[Path] = None) -> List[Path]:
-    """Return ordered candidate Hugging Face Hub cache directories (canonical + legacy).
-
-    When the user configured a models folder, only that folder's
-    ``huggingface/hub`` is scanned. Caches elsewhere (the standard Hugging Face
-    home, ``~/.cache/abogen``, ``~/.config/abogen``) must never resurface a
-    model as installed in the user's chosen folder. Without a configured folder
-    the canonical cache directory and the standard legacy user caches are
-    scanned so existing installs keep loading.
-    """
-    folder = configured_model_folder()
-    if folder is not None:
-        return _dedupe_paths([folder / "huggingface" / "hub"])
-
-    canonical_hub = resolve_hf_hub_cache(settings_dir)
-    hf_home = resolve_hf_home(settings_dir)
-    candidates = [
-        canonical_hub,
-        hf_home / "hub",
-        *_standard_user_hf_hub_dirs(),
-    ]
-    # Also include <settings_dir>/huggingface/hub explicitly even when HF_HOME was overridden
-    if settings_dir is not None:
-        candidates.append(Path(settings_dir).expanduser() / "huggingface" / "hub")
-    return _dedupe_paths(candidates)
-
-
-def _repo_cache_folder_name(repo_id: str) -> str:
-    return f"models--{repo_id.replace('/', '--')}"
-
-
-def _direct_hf_snapshot_lookup(
-    cache_dir: Path,
-    repo_id: str,
-    filename: str,
-    revision: Optional[str] = None,
-) -> Optional[Path]:
-    """Fallback lookup inside a Hugging Face ``models--...`` directory."""
-    repo_dir = cache_dir / _repo_cache_folder_name(repo_id)
-    if not repo_dir.is_dir():
-        return None
-    snapshots_dir = repo_dir / "snapshots"
-    if not snapshots_dir.is_dir():
-        return None
-
-    rel = Path(*[p for p in filename.replace("\\", "/").split("/") if p])
-    if revision:
-        rev_path = snapshots_dir / revision / rel
-        if rev_path.is_file():
-            return rev_path
-
-    refs_main = repo_dir / "refs" / "main"
-    if refs_main.is_file():
-        try:
-            rev = refs_main.read_text(encoding="utf-8").strip()
-            if rev:
-                ref_path = snapshots_dir / rev / rel
-                if ref_path.is_file():
-                    return ref_path
-        except OSError:
-            pass
-
-    try:
-        for snap in sorted(snapshots_dir.iterdir(), reverse=True):
-            if not snap.is_dir():
-                continue
-            candidate = snap / rel
-            if candidate.is_file():
-                return candidate
-    except OSError:
-        pass
-    return None
-
-
-def find_cached_hf_file(
-    repo_id: str,
-    filename: str,
-    *,
-    revision: Optional[str] = None,
-    cache_dirs: Optional[Iterable[Path]] = None,
-    settings_dir: Optional[Path] = None,
-) -> Optional[Path]:
-    """Search all canonical and legacy Hugging Face caches for a cached file.
-
-    Safely handles ``huggingface_hub._CACHED_NO_EXIST`` sentinel objects by
-    requiring a real ``str`` path pointing to an existing file.
-    """
-    dirs = list(cache_dirs) if cache_dirs is not None else iter_hf_hub_cache_dirs(settings_dir)
-    try:
-        from huggingface_hub import try_to_load_from_cache
-    except Exception:
-        try_to_load_from_cache = None
-
-    for cache_dir in dirs:
-        if not cache_dir.is_dir():
-            continue
-        if try_to_load_from_cache is not None:
-            try:
-                hit = try_to_load_from_cache(
-                    repo_id=repo_id,
-                    filename=filename,
-                    cache_dir=str(cache_dir),
-                    revision=revision,
-                )
-                if isinstance(hit, str):
-                    hit_path = Path(hit)
-                    if hit_path.is_file():
-                        return hit_path
-            except Exception:
-                pass
-        direct = _direct_hf_snapshot_lookup(cache_dir, repo_id, filename, revision=revision)
-        if direct is not None:
-            return direct
-    return None
-
-
-def is_supertonic_dir_populated(path: Path) -> bool:
-    """Return True if ``path`` appears to hold a downloaded Supertonic model."""
-    p = Path(path).expanduser()
-    if not p.is_dir():
-        return False
-    onnx_dir = p / "onnx"
-    if onnx_dir.is_dir() and any(onnx_dir.glob("*.onnx")):
-        return True
-    if any(p.glob("*.onnx")):
-        return True
-    styles_dir = p / "voice_styles"
-    if styles_dir.is_dir() and any(styles_dir.glob("*.json")):
-        return True
-    return False
-
-
-def iter_supertonic_cache_dirs(settings_dir: Optional[Path] = None) -> List[Path]:
-    """Return ordered candidate directories for Supertonic models (canonical + legacy)."""
-    candidates: List[Path] = []
-    folder = configured_model_folder()
-    if folder is not None:
-        candidates.append(folder / "huggingface" / "supertonic")
-    env_dir = os.environ.get("SUPERTONIC_CACHE_DIR", "").strip()
-    if env_dir:
-        candidates.append(Path(env_dir).expanduser())
-    hf_home = resolve_hf_home(settings_dir)
-    candidates.append(hf_home / "supertonic")
-    if settings_dir is not None:
-        candidates.append(Path(settings_dir).expanduser() / "huggingface" / "supertonic")
-    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
-    if xdg_cache:
-        candidates.append(Path(xdg_cache).expanduser() / "supertonic3")
-    candidates.append(_user_home_dir() / ".cache" / "supertonic3")
-    candidates.append(_user_home_dir() / ".cache" / "abogen" / "supertonic3")
-    return _dedupe_paths(candidates)
-
-
-def find_cached_supertonic_dir(
-    *,
-    cache_dirs: Optional[Iterable[Path]] = None,
-    settings_dir: Optional[Path] = None,
-) -> Optional[Path]:
-    """Return the first populated Supertonic cache directory, if any exists."""
-    dirs = list(cache_dirs) if cache_dirs is not None else iter_supertonic_cache_dirs(settings_dir)
-    for candidate in dirs:
-        if is_supertonic_dir_populated(candidate):
-            return candidate
-    return None
-
-
-def resolve_supertonic_cache_dir(settings_dir: Optional[Path] = None) -> Path:
-    """Resolve the Supertonic cache directory without losing existing installs.
-
-    If ``SUPERTONIC_CACHE_DIR`` is explicitly set, honours it. Otherwise, uses an
-    already-populated legacy directory if the canonical directory is empty, or
-    returns the canonical ``<hf_home>/supertonic`` directory for fresh installs.
-    """
-    explicit = os.environ.get("SUPERTONIC_CACHE_DIR", "").strip()
-    if explicit:
-        return Path(explicit).expanduser()
-
-    canonical = resolve_hf_home(settings_dir) / "supertonic"
-    if is_supertonic_dir_populated(canonical):
-        return canonical
-
-    existing = find_cached_supertonic_dir(settings_dir=settings_dir)
-    if existing is not None:
-        return existing
-    return canonical
-
-
 def resolve_models_dir(settings_dir: Optional[Path] = None) -> Path:
-    """Return the unified models root shared by Web UI, CLI, and legacy PyQt.
+    """Return the default models root for the current host configuration.
 
-    The configured model folder and an explicit Hugging Face home win. Without
-    either, the cache/data home is used (``<cache>/abogen/models``), never
-    ``~/.config/abogen``. An explicit settings directory keeps the historical
-    ``<settings>/huggingface`` root so existing settings-local installs keep
-    loading.
+    A configured model storage folder wins. Without one, model data lives
+    under the user cache area (or the ABOGEN_DATA data root) rather than beside
+    settings.
     """
-    if settings_dir is None:
-        folder = configured_model_folder()
-        if folder is not None:
-            return folder
-    resolved = resolve_hf_home(settings_dir)
-    if settings_dir is None and _explicit_hf_home_override() is None:
-        cache_root = _cache_data_dir()
-        if resolved == cache_root / "huggingface":
-            return cache_root / "models"
-    return resolved
+    folder = configured_model_folder()
+    if settings_dir is None and folder is not None:
+        return folder
+    if settings_dir is not None:
+        return Path(settings_dir).expanduser() / "models"
+    data_root = os.environ.get("ABOGEN_DATA", "").strip()
+    if data_root:
+        return Path(data_root).expanduser() / "settings" / "models"
+    return _cache_data_dir() / "models"
 
 
-def sync_hf_env_for_active_folder() -> Path:
-    """Point Hugging Face environment variables at the active models folder.
+def resolve_gguf_models_dir() -> Path:
+    """Return the one folder that stores downloaded GGUF model files.
 
-    Automatic values Abogen wrote itself (``ABOGEN_HF_HOME_AUTO``) may be
-    replaced when the models folder changes. An explicit ``ABOGEN_HF_HOME`` or
-    an external non-automatic ``HF_HOME`` is always respected and returned
-    unchanged.
+    Honours ``ABOGEN_AUDIOCPP_MODELS_DIR``, then the ``audiocpp_models_dir``
+    setting in ``config.json``, and finally the active model storage folder.
     """
-    hf_home = resolve_hf_home()
-    override = _explicit_hf_home_override()
-    if override is not None:
-        return override
-    hub_cache = hf_home / "hub"
-    os.environ["HF_HOME"] = str(hf_home)
-    os.environ["HF_HUB_CACHE"] = str(hub_cache)
-    os.environ["HUGGINGFACE_HUB_CACHE"] = str(hub_cache)
-    os.environ["TRANSFORMERS_CACHE"] = str(hub_cache)
-    os.environ["ABOGEN_HF_HOME_AUTO"] = str(hf_home)
-    return hf_home
+    env_value = os.environ.get("ABOGEN_AUDIOCPP_MODELS_DIR", "").strip()
+    if env_value:
+        return Path(env_value).expanduser()
+    raw_config = _read_model_storage_config()
+    configured = str(raw_config.get("audiocpp_models_dir") or "").strip()
+    if configured:
+        try:
+            return Path(configured).expanduser()
+        except (OSError, ValueError):
+            pass
+    return resolve_active_model_folder()
 
 
 # -- Configurable model storage folders -------------------------------
@@ -450,11 +140,11 @@ def _storage_config_stamp(path: Path) -> Tuple[Any, ...]:
 def _read_model_storage_config() -> Dict[str, Any]:
     """Read ``config.json`` without importing the app or its dependencies.
 
-    Workers and legacy PyQt/CLI entry points call the storage resolvers, so
-    this helper must never import ``abogen.utils`` (which imports
-    ``python-dotenv``) and must never raise on a missing or corrupt file. The
-    parsed document is cached by file revision so repeated path resolution in
-    previews and sentence loops does not hit disk every time.
+    Entry points call the storage resolvers, so this helper must never import
+    ``abogen.utils`` (which imports ``python-dotenv``) and must never raise on
+    a missing or corrupt file. The parsed document is cached by file revision
+    so repeated path resolution in previews and sentence loops does not hit
+    disk every time.
     """
     path = resolve_settings_dir() / "config.json"
     stamp = _storage_config_stamp(path)
@@ -523,23 +213,19 @@ def _configured_model_folder(config: Dict[str, Any]) -> Optional[Path]:
 
 
 def load_configured_model_folders() -> List[Path]:
-    """Return every configured model storage folder.
-
-    Falls back to the canonical Hugging Face home so callers that never
-    configured a folder keep their legacy layout exactly as before.
-    """
+    """Return every configured model storage folder, or the default root."""
     folders = _configured_folder_paths(_read_model_storage_config())
     if folders:
         return folders
-    return [resolve_hf_home()]
+    return [resolve_models_dir()]
 
 
 def resolve_active_model_folder() -> Path:
-    """Return the folder new model and runtime installs should go to."""
+    """Return the folder new model installs should go to."""
     folder = configured_model_folder()
     if folder is not None:
         return folder
-    return resolve_hf_home()
+    return resolve_models_dir()
 
 
 def resolve_runtimes_dir() -> Path:
@@ -561,11 +247,7 @@ def resolve_runtimes_dir() -> Path:
     env_settings = os.environ.get("ABOGEN_SETTINGS_DIR", "").strip()
     if env_settings:
         return Path(env_settings).expanduser() / "runtimes"
-    data_root = (
-        os.environ.get("ABOGEN_DATA")
-        or os.environ.get("ABOGEN_DATA_DIR")
-        or ""
-    ).strip()
+    data_root = os.environ.get("ABOGEN_DATA", "").strip()
     if data_root:
         return Path(data_root).expanduser() / "settings" / "runtimes"
     return _cache_data_dir() / "runtimes"
@@ -838,27 +520,17 @@ def storage_usage_by_category(
 
 __all__ = [
     "ACTIVE_MODEL_FOLDER_KEY",
-    "KOKORO_REPO_ID",
-    "KOKORO_REPO_REVISION",
     "MODEL_FOLDERS_KEY",
     "clear_model_storage_cache",
     "configured_model_folder",
-    "find_cached_hf_file",
-    "find_cached_supertonic_dir",
     "format_size_bytes",
     "has_configured_model_folder",
-    "is_supertonic_dir_populated",
-    "iter_hf_hub_cache_dirs",
-    "iter_supertonic_cache_dirs",
     "load_configured_model_folders",
     "resolve_active_model_folder",
-    "resolve_hf_home",
-    "resolve_hf_hub_cache",
+    "resolve_gguf_models_dir",
     "resolve_models_dir",
     "resolve_runtimes_dir",
-    "resolve_supertonic_cache_dir",
-    "standard_hf_hub_cache_dirs",
+    "resolve_settings_dir",
     "storage_usage_by_category",
-    "sync_hf_env_for_active_folder",
     "validate_model_folder",
 ]

@@ -30,7 +30,6 @@ ACTIVITY_KINDS = (
     "model_download",
     "runtime_install",
     "runtime_repair",
-    "huggingface",
     "voice_clone",
     "voice_design",
     "import_export",

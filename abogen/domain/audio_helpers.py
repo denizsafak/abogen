@@ -51,12 +51,28 @@ def build_ffmpeg_command(
         "pipe:0",
     ]
     if fmt == "mp3":
-        base += ["-c:a", "libmp3lame", "-qscale:a", "2"]
+        base += ["-c:a", "libmp3lame", "-qscale:a", "2", "-f", "mp3"]
     elif fmt == "opus":
-        base += ["-c:a", "libopus", "-b:a", "128000"]
+        # libopus only accepts 8/12/16/24/48 kHz; resample 44.1/22.05 kHz engines cleanly.
+        opus_args = ["-c:a", "libopus", "-b:a", "128000"]
+        if rate not in (8000, 12000, 16000, 24000, 48000):
+            opus_args += ["-ar", "48000"]
+        opus_args += ["-f", "opus"]
+        base += opus_args
     elif fmt == "m4b":
         # The default coder is 3x slower, and then limits the whole conversion.
-        base += ["-c:a", "aac", "-aac_coder", "fast", "-q:a", "2", "-movflags", "+faststart+use_metadata_tags"]
+        base += [
+            "-c:a",
+            "aac",
+            "-aac_coder",
+            "fast",
+            "-q:a",
+            "2",
+            "-movflags",
+            "+faststart+use_metadata_tags",
+            "-f",
+            "ipod",
+        ]
     else:
         base += ["-c:a", "copy"]
 

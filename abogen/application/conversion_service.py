@@ -366,8 +366,6 @@ def run_conversion(
     finally:
         pool.dispose_all()
         voice_cache.clear()
-        from abogen.application.cleanup import flush_cuda
-        flush_cuda()
 
 
 def _create_voice_resolver(
@@ -556,7 +554,15 @@ def _finalize(
                     except Exception:
                         pass
 
-            sample_rate = 44100 if (request.tts_provider or "").strip().lower() == "supertonic" else 24000
+            from abogen.domain.gguf_registry import sample_rate_for_engine
+
+            sample_rate = (
+                sample_rate_for_engine(
+                    (request.tts_provider or "").strip().lower(),
+                    getattr(request, "tts_model", "") or "",
+                )
+                or 24000
+            )
             sub_path = result.subtitle_paths[0] if result.subtitle_paths else None
             sidecar_path = write_book_sidecar(
                 audio_file,

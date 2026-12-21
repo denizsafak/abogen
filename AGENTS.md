@@ -147,8 +147,7 @@ when it contains multiple sentences.
 1. `Pipeline.__call__` (`abogen/tts_plugin/utils.py`) must yield ONE `Segment`
    per engine segment (with tokens) - never merge segments back into the
    whole text. `SynthesizedAudio.segments` carries the per-segment data;
-   engines expose it in `plugins/kokoro/engine.py` and
-   `plugins/supertonic/engine.py`.
+   the shared engine exposes it in `abogen/tts_plugin/audiocpp_engine.py`.
 2. `tts_segments` (`abogen/domain/conversion_pipeline.py`) restores trailing
    whitespace on segment-boundary tokens ONLY for real per-word tokens, never
    for FakeToken fallbacks.
@@ -162,8 +161,9 @@ when it contains multiple sentences.
 Segmentation decides *what* a segment is; batching only decides which segments
 share a GPU pass. It must never change segment boundaries, order or tokens.
 
-- `plugins/kokoro/batching.py` runs many segments per forward pass on CUDA.
-  Segments still come from the stock `KPipeline`. CPU/MPS use the stock model.
+- Batched local synthesis runs through the shared audio.cpp session in
+  `abogen/tts_plugin/audiocpp_engine.py`; segments still preserve their
+  individual boundaries and tokens.
 - Padding must not affect shorter items. Any layer with a bias (or a kernel
   wider than 1) makes padding non-zero, so clear it again before the next
   convolution. Check changes in float64: float32 phase drift hides such leaks.

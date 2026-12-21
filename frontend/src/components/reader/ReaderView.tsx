@@ -61,8 +61,10 @@ import {
   formatPlaybackRate,
   formatWordSpacing,
   groupCuesIntoParagraphs,
+  paceCueWords,
   splitTextHighlightSegments,
   wordSearchMatchMask,
+  wordsMatchCueText,
   type FormattedWordToken,
 } from "./readerSearch";
 
@@ -261,13 +263,17 @@ const CueSegment = memo(function CueSegment({
   onOpenFixModal,
   onRegisterCue,
 }: CueSegmentProps) {
-  const formattedWords = useMemo(
-    () =>
-      wordHighlight && cue.words && cue.words.length > 0
-        ? formatWordSpacing(cue.words)
-        : null,
-    [wordHighlight, cue.words],
-  );
+  const formattedWords = useMemo(() => {
+    if (!wordHighlight) return null;
+    const timed =
+      cue.words && cue.words.length > 0 ? formatWordSpacing(cue.words) : null;
+    if (timed && timed.length >= 1 && wordsMatchCueText(timed, cue.text)) {
+      return timed;
+    }
+    const paced = paceCueWords(cue.text, cue.start, cue.end);
+    if (paced.length > 0) return paced;
+    return timed;
+  }, [wordHighlight, cue.words, cue.text, cue.start, cue.end]);
   const wordSearchMask = useMemo(
     () =>
       formattedWords && normalizedSearch

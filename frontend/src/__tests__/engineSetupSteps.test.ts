@@ -14,10 +14,14 @@ import {
   extractInstallFailure,
   findEngineActivityProgress,
   findSpacyActivityProgress,
+  findVariantActivityProgress,
   pickDefaultSetupVariant,
   RUNTIME_ESTIMATE_BYTES,
 } from "../components/models/setupSteps.ts";
-import { licenseInfoForEngine } from "../lib/engineLicenses.ts";
+import {
+  licenseFallbackForVariant,
+  licenseInfoForEngine,
+} from "../lib/engineLicenses.ts";
 
 function readSrc(rel: string): string {
   return readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -45,10 +49,6 @@ function variant(
     supports_cloning: false,
     installed: false,
     ready: false,
-    dependency_installed: false,
-    install_extra: "",
-    pip_packages: [],
-    is_core: true,
     is_default: true,
     capabilities: ["preset_voices"],
     capability_labels: ["Preset voices"],
@@ -66,10 +66,8 @@ const RUNTIME_IDLE: EngineRuntimeStatus = {
   engine_id: "demo",
   state: "not_installed",
   installed: false,
-  python_path: "",
   source_dir: "",
   version: "",
-  python_version: "",
   log_path: "",
   self_test: {},
   reason: "",
@@ -100,7 +98,6 @@ function engine(overrides: Partial<EngineCatalogEntry> = {}): EngineCatalogEntry
       reasons: [],
       warnings: [],
       hardware: {},
-      preferred_torch_index: "",
     },
     installed_size_bytes: 0,
     installed_size_label: "0 MB",
@@ -142,7 +139,6 @@ const RUNTIME_READY: EngineRuntimeStatus = {
   ...RUNTIME_IDLE,
   state: "installed",
   installed: true,
-  python_version: "3.12.4",
 };
 
 test("fresh state: Install, every step waiting, download estimate", () => {
@@ -163,7 +159,7 @@ test("fresh state: Install, every step waiting, download estimate", () => {
   );
   assert.equal(plan.downloadBytes, RUNTIME_ESTIMATE_BYTES + 400 * MB);
   assert.equal(plan.diskNeededBytes, Math.round(plan.downloadBytes * 1.15));
-  assert.equal(plan.estimatedTimeLabel, "2-4 min");
+  assert.equal(plan.estimatedTimeLabel, "< 1 min");
 });
 
 test("fresh state: incompatible hardware disables Install", () => {
@@ -175,7 +171,6 @@ test("fresh state: incompatible hardware disables Install", () => {
         reasons: ["No CUDA device."],
         warnings: [],
         hardware: {},
-        preferred_torch_index: "cpu",
       },
     }),
   });
@@ -545,6 +540,19 @@ test("permissive MIT Chatterbox needs no acceptance, restrictive models still do
       `${gated} must keep its acceptance step`,
     );
   }
+  const dynamic = licenseInfoForEngine("piper_tts", {
+    engine_id: "piper_tts",
+    engine_name: "Piper TTS",
+    license_name: "MIT",
+    license_url: "https://huggingface.co/rhasspy/piper-voices",
+    acceptance_key: "piper_tts:mit-2026",
+    requires_acceptance: true,
+    summary: "Piper TTS voice dataset terms are unclear; review before use.",
+    restrictions: ["Commercial use: Unclear."],
+  });
+  assert.equal(dynamic?.requiresAcceptance, true);
+  assert.equal(dynamic?.acceptanceKey, "piper_tts:mit-2026");
+  assert.deepEqual(dynamic?.restrictions, ["Commercial use: Unclear."]);
 });
 
 test("spaCy language install progress comes from the activity registry", () => {
@@ -787,7 +795,7 @@ test("install failure falls back to a plain classifier", () => {
 
   assert.equal(failure?.category, "runtime");
   assert.equal(failure?.actionHint, "repair");
-  assert.match(failure?.remediation ?? "", /Repair the isolated runtime/);
+  assert.match(failure?.remediation ?? "", /Repair the audio.cpp runtime/);
 });
 
 test("install failure is null when nothing failed or the model is ready", () => {
@@ -919,7 +927,7 @@ test("engine setup keeps one badge, one action per row and no step checklist", (
   assert.ok(dialog.includes("Use for:"), "the optional role selector is present");
   assert.ok(dialog.includes("Choose..."), "the one-time folder bar offers a picker");
   assert.ok(dialog.includes("Use this folder"), "the one-time folder bar confirms the choice");
-  assert.ok(dialog.includes("Runtime: Python"), "the utility row names the runtime");
+  assert.ok(dialog.includes("audio.cpp runtime:"), "the utility row names the runtime");
   assert.ok(
     dialog.includes("{engine.runtime_required && (runtime.installed || runtime.state === \"broken\") && ("),
     "the runtime bar only renders when the runtime is installed or broken",
@@ -951,7 +959,7 @@ test("engine setup keeps one badge, one action per row and no step checklist", (
   assert.ok(dialog.includes("https://huggingface.co/${variant.repo_id}"));
   assert.ok(dialog.includes("huggingface.co/{variant.repo_id}"));
   // All languages are listed without truncation.
-  assert.ok(dialog.includes("languages.join(\", \")"));
+  assert.ok(dialog.includes("<LanguageBadgeList"));
   assert.ok(!dialog.includes('<span className="truncate">{languages}</span>'));
   // The runtime row icon is plain, with no background or outline box.
   assert.ok(dialog.includes('<Wrench className="h-3.5 w-3.5 shrink-0"'));
@@ -1009,4 +1017,92 @@ test("folder availability warns only when the backend says it is unavailable", (
     "the warning requires an explicit false",
   );
   assert.ok(control.includes("Drive unavailable"), "the warning still renders when false");
+});
+
+
+test("shared model download progress matches by variant id", () => {
+  const alignerId = "qwen3-forced-aligner-0.6b";
+  const live = findVariantActivityProgress({
+    variantId: alignerId,
+    engineId: "qwen3_forced_aligner",
+    activityItems: [
+      activity({
+        id: `model_download:${alignerId}`,
+        kind: "model_download",
+        title: "Installing Qwen3 Forced Aligner 0.6B (Q8_0)",
+        subtitle: "Downloading qwen3-forced-aligner-0.6b-q8_0.gguf (34%)",
+        progress: 0.34,
+        metadata: {
+          engine_id: "qwen3_forced_aligner",
+          variant_id: alignerId,
+        },
+      }),
+    ],
+  });
+  assert.equal(live?.percent, 34);
+  assert.equal(live?.progress, 0.34);
+  assert.equal(live?.label, "Downloading qwen3-forced-aligner-0.6b-q8_0.gguf (34%)");
+
+  assert.equal(
+    findVariantActivityProgress({
+      variantId: "another-model",
+      activityItems: [activity({ metadata: { variant_id: alignerId } })],
+    }),
+    null,
+  );
+  assert.equal(
+    findVariantActivityProgress({
+      variantId: alignerId,
+      activityItems: [
+        activity({
+          metadata: { engine_id: "qwen3_forced_aligner", variant_id: alignerId },
+          state: "completed",
+          active: false,
+        }),
+      ],
+    }),
+    null,
+  );
+});
+
+test("aligner download surfaces inline progress in Models and Settings", () => {
+  const page = readSrc("../pages/ModelsPage.tsx");
+  const settings = readSrc("../pages/settings/SystemCategory.tsx");
+  assert.ok(page.includes("findVariantActivityProgress"));
+  assert.ok(page.includes("handleDownloadAligner"));
+  const alignerStart = page.indexOf("Shared word-level aligner not downloaded yet");
+  const alignerEnd = page.indexOf("</Alert>", alignerStart);
+  const section = page.slice(alignerStart, alignerEnd);
+  assert.ok(section.includes("<ProgressBar"), "Models aligner shows a progress bar");
+  assert.ok(section.includes("Starting the aligner download..."));
+  assert.ok(settings.includes("findVariantActivityProgress"));
+  assert.ok(settings.includes("download progress"), "Settings aligner shows live progress");
+});
+
+test("dynamic license fallback uses the catalog license summary", () => {
+  const fallback = licenseFallbackForVariant(
+    {
+      engine_id: "sanotts",
+      engine_name: "sanoTTS Nano",
+      license_name: "GPL-3.0",
+      license_url: "https://huggingface.co/ampixa/sanoTTS",
+      acceptance_key: "",
+      requires_acceptance: false,
+      summary: "sanoTTS Nano: GPL-3.0. Commercial use: Yes. Copyleft.",
+      restrictions: ["Copyleft."],
+    },
+    {
+      engine_id: "sanotts",
+      name: "sanoTTS tr 1.56M FP32 GGUF (Turkish, piperlite)",
+      license_name: "GPL-3.0",
+      license_url: "https://huggingface.co/ampixa/sanoTTS",
+      acceptance_key: "",
+      quality_notes: "Community audio.cpp model. Copyleft.",
+    },
+    "sanoTTS Nano",
+  );
+  assert.equal(fallback.engine_id, "sanotts");
+  assert.equal(fallback.engine_name, "sanoTTS Nano");
+  assert.equal(fallback.summary, "sanoTTS Nano: GPL-3.0. Commercial use: Yes. Copyleft.");
+  assert.deepEqual(fallback.restrictions, ["Copyleft."]);
 });

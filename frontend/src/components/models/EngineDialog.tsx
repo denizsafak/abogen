@@ -34,10 +34,12 @@ import {
 import { FileBrowserModal } from "../FileBrowserModal";
 import { capabilityVisual, orderedCapabilityPairs } from "./CapabilityList";
 import { DeviceChip } from "./DeviceChip";
+import { LanguageBadgeList } from "./LanguageBadgeList";
 import { formatBytes } from "../../lib/format";
 import { invalidateModels } from "../../lib/queryInvalidation";
 import { useToast } from "../../lib/toast";
 import {
+  cleanVariantDisplayName,
   extractInstallFailure,
   findEngineActivityProgress,
   pickDefaultSetupVariant,
@@ -49,6 +51,7 @@ export type EngineDialogMode = "setup";
 export interface EngineDialogProps {
   open: boolean;
   engine: EngineCatalogEntry | null;
+  allLanguages?: { code: string; label: string }[] | null;
   /** Callers may pass the explicit setup layout name. */
   mode?: EngineDialogMode;
   runtimeBusy?: boolean;
@@ -141,6 +144,7 @@ function variantBadge(
 export function EngineDialog({
   open,
   engine: engineProp,
+  allLanguages,
   runtimeBusy,
   acceptedLicenses,
   activityItems,
@@ -365,10 +369,13 @@ export function EngineDialog({
 
   const runtime = engine.runtime;
   const runtimeStatus = runtime.installed
-    ? runtime.python_version
-      ? `Runtime: Python ${runtime.python_version}`
-      : "Runtime: ready"
-    : `Runtime: ${runtime.reason || "repair required"}`;
+    ? `audio.cpp runtime: ${
+        runtime.version ? `v${String(runtime.version).replace(/^v/, "")}` : "ready"
+      }${runtime.backend ? ` (${String(runtime.backend).toUpperCase()})` : ""}`
+    : `audio.cpp runtime: ${runtime.reason || "install required"}`;
+  const espeakBlocked = Boolean(
+    engine.espeak_required && engine.espeak && !engine.espeak.available,
+  );
 
   const title = allReady ? `Manage ${engine.name}` : `Set up ${engine.name}`;
   const compatibilityWarnings = engine.compatibility.compatible
@@ -431,6 +438,22 @@ export function EngineDialog({
             <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--c-ink-3)]">
               <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{compatibilityWarnings.join(" ")}</span>
+            </p>
+          )}
+          {espeakBlocked && engine.espeak && (
+            <Alert tone="warning" title="eSpeak NG is required for this engine">
+              <p>{engine.espeak.reason}</p>
+              <p className="mt-1">{engine.espeak.setup_instructions}</p>
+              <p className="mt-1 text-[11px]">
+                This engine needs eSpeak NG; engines that do not use eSpeak NG
+                and the forced aligner run without it.
+              </p>
+            </Alert>
+          )}
+          {espeakBlocked && engine.compatibility.compatible === false && (
+            <p className="text-[11px] leading-relaxed text-[var(--c-warning)]">
+              Install eSpeak NG, or set espeak_data_path in System &amp; Performance
+              settings, then retry. Other engines are unaffected.
             </p>
           )}
         </div>
@@ -638,8 +661,23 @@ export function EngineDialog({
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[13px] font-medium text-[var(--c-ink)]">
-                        {variant.name}
+                        {cleanVariantDisplayName(variant.name)}
                       </span>
+                      {variant.is_recommended && (
+                        <Badge tone="accent">Recommended</Badge>
+                      )}
+                      {(variant.quant_label || variant.quant) && (
+                        <span title="Quantization">
+                          <Badge tone="neutral">
+                            {variant.quant_label || variant.quant}
+                          </Badge>
+                        </span>
+                      )}
+                      {variant.license_name && (
+                        <span title="License">
+                          <Badge tone="neutral">{variant.license_name}</Badge>
+                        </span>
+                      )}
                       {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
                     </div>
                     {variant.description && (
@@ -661,10 +699,16 @@ export function EngineDialog({
                       </div>
                     )}
                     {languages.length > 0 && (
-                      <p className="break-words text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-                        <span className="text-[var(--c-ink-2)]">Languages:</span>{" "}
-                        {languages.join(", ")}
-                      </p>
+                      <div className="pt-0.5">
+                        <LanguageBadgeList
+                          languages={languages}
+                          languageItems={variant.language_items}
+                          allLanguages={allLanguages}
+                          totalCount={engine.language_count}
+                          mode="compact"
+                          maxVisible={5}
+                        />
+                      </div>
                     )}
                     {repoUrl && (
                       <a

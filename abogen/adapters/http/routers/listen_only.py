@@ -104,6 +104,7 @@ def create_listen_only_session(payload: CreateListenOnlyRequest, request: Reques
             speed=payload.speed,
             supertonic_total_steps=payload.supertonic_total_steps,
             auto_start=payload.auto_start,
+            use_gpu=bool(settings.get("use_gpu", True)),
         )
     except ListenOnlyLimitError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

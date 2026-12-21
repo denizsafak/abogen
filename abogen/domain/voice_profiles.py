@@ -256,7 +256,7 @@ def resolve_profile_language(entry: Any) -> Language:
     try:
         return Language.from_str(text)
     except ValueError:
-        from plugins.kokoro.engine import language_for_code
+        from abogen.domain.kokoro_voices import language_for_code
 
         return language_for_code(text)
 

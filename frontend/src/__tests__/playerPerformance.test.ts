@@ -189,7 +189,6 @@ test("SSE events coalesce invalidations and keep event contracts", () => {
     "job.log",
     "job.artifact",
     "job.live_chunk",
-    "model.progress",
     "library.changed",
     "ephemeral.sentence_state",
     "activity.changed",

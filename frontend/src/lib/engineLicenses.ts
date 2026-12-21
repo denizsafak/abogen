@@ -216,8 +216,80 @@ export const API_PROVIDER_TERMS: { name: string; terms: string; url: string }[] 
   { name: "BreezeBlue API", terms: "BreezeBlue Terms of Service (paid subscription required for commercial outputs)", url: "https://breezeblue.ai" },
 ];
 
-export function licenseInfoForEngine(providerId: string): EngineLicenseInfo | undefined {
-  return ENGINE_LICENSES.find((info) => info.engineId === providerId);
+export function licenseInfoForEngine(
+  providerId: string,
+  fallback?: {
+    engine_id?: string;
+    engine_name?: string;
+    license_name?: string;
+    license_url?: string;
+    acceptance_key?: string;
+    requires_acceptance?: boolean;
+    summary?: string;
+    restrictions?: string[];
+  } | null,
+): EngineLicenseInfo | undefined {
+  const known = ENGINE_LICENSES.find((info) => info.engineId === providerId);
+  if (known) return known;
+  if (!fallback) return undefined;
+  const licenseName = String(fallback.license_name || "");
+  const requiresAcceptance = Boolean(fallback.requires_acceptance);
+  if (!licenseName && !requiresAcceptance) return undefined;
+  return {
+    engineId: providerId,
+    engineName: String(fallback.engine_name || providerId),
+    licenseName,
+    licenseUrl: String(fallback.license_url || ""),
+    acceptanceKey: String(fallback.acceptance_key || ""),
+    requiresAcceptance,
+    summary: String(fallback.summary || licenseName),
+    restrictions: Array.isArray(fallback.restrictions)
+      ? fallback.restrictions.filter((item): item is string => typeof item === "string")
+      : [],
+  };
+}
+
+export function licenseFallbackForVariant(
+  engineInfo?: {
+    engine_id?: string;
+    engine_name?: string;
+    license_name?: string;
+    license_url?: string;
+    acceptance_key?: string;
+    requires_acceptance?: boolean;
+    summary?: string;
+    restrictions?: string[];
+  } | null,
+  variant?: {
+    engine_id?: string;
+    name?: string;
+    description?: string;
+    quality_notes?: string;
+    license_name?: string;
+    license_url?: string;
+    acceptance_key?: string;
+  } | null,
+  engineName?: string,
+) {
+  return {
+    engine_id: variant?.engine_id || engineInfo?.engine_id || "",
+    engine_name:
+      engineName || engineInfo?.engine_name || variant?.name || "",
+    license_name: variant?.license_name || engineInfo?.license_name || "",
+    license_url: variant?.license_url || engineInfo?.license_url || "",
+    acceptance_key:
+      variant?.acceptance_key || engineInfo?.acceptance_key || "",
+    requires_acceptance: true,
+    summary:
+      engineInfo?.summary ||
+      variant?.description ||
+      variant?.quality_notes ||
+      variant?.license_name ||
+      "",
+    restrictions: Array.isArray(engineInfo?.restrictions)
+      ? engineInfo.restrictions
+      : [],
+  };
 }
 
 /** Accepted acceptance keys from the shared settings store value. */
@@ -229,8 +301,18 @@ export function acceptedLicenseKeys(value: unknown): string[] {
 export function requiresLicenseAcceptance(
   providerId: string,
   acceptedValue: unknown,
+  fallback?: {
+    engine_id?: string;
+    engine_name?: string;
+    license_name?: string;
+    license_url?: string;
+    acceptance_key?: string;
+    requires_acceptance?: boolean;
+    summary?: string;
+    restrictions?: string[];
+  } | null,
 ): EngineLicenseInfo | null {
-  const info = licenseInfoForEngine(providerId);
+  const info = licenseInfoForEngine(providerId, fallback);
   if (!info || !info.requiresAcceptance) return null;
   return acceptedLicenseKeys(acceptedValue).includes(info.acceptanceKey) ? null : info;
 }

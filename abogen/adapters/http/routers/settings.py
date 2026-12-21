@@ -24,15 +24,35 @@ def get_settings(request: Request) -> dict:
     return {"settings": get_runtime(request).settings_service.get_public_all()}
 
 
-def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -> None:
-    """Remote mode: path settings must stay inside the operator jail.
+_REMOTE_BLOCKED_EXEC_SETTINGS = frozenset(
+    {
+        "audiocpp_binary_path",
+        "mecab_library_path",
+        "espeak_library_path",
+    }
+)
+_REMOTE_JAILED_DIR_SETTINGS = (
+    "audiocpp_models_dir",
+    "espeak_data_path",
+    "unidic_data_path",
+)
 
-    ``book_folders`` and ``output_folder`` are settings data an
-    API caller controls; without this check, PATCHing them would let a
-    remote caller expand the filesystem jail to arbitrary directories.
-    """
+
+def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -> None:
+    """Remote mode: block exec/library overrides and jail all path settings."""
     if runtime.local_machine:
         return
+    current_settings = runtime.settings_service.get_all()
+    for key in _REMOTE_BLOCKED_EXEC_SETTINGS:
+        if key not in values:
+            continue
+        incoming = str(values.get(key) or "").strip()
+        existing = str(current_settings.get(key) or "").strip()
+        if incoming != existing:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Setting '{key}' cannot be modified in remote mode.",
+            )
     folders = values.get("book_folders")
     if isinstance(folders, list):
         for folder in folders:
@@ -51,6 +71,10 @@ def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -
     default_output = values.get("output_folder")
     if isinstance(default_output, str) and default_output.strip():
         resolve_allowed_path(default_output, runtime)
+    for key in _REMOTE_JAILED_DIR_SETTINGS:
+        raw_path = values.get(key)
+        if isinstance(raw_path, str) and raw_path.strip():
+            resolve_allowed_path(raw_path, runtime)
 
 
 @router.patch("")
@@ -63,16 +87,6 @@ def patch_settings(payload: SettingsPatchRequest, request: Request) -> dict:
         svc.update(values)
     except SettingsValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors) from exc
-    if "active_model_folder" in values or "model_folders" in values:
-        # A folder patched here must retarget the Hugging Face cache in this
-        # process too; otherwise an already imported huggingface_hub keeps
-        # serving the old location.
-        try:
-            from abogen.domain.model_paths import sync_hf_env_for_active_folder
-
-            sync_hf_env_for_active_folder()
-        except Exception:
-            pass
     return {"settings": svc.get_public_all()}
 
 

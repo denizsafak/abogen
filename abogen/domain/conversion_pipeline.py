@@ -145,6 +145,7 @@ def tts_segments(
     current_time: float = 0.0,
     total_steps: Optional[int] = None,
     target_sample_rate: Optional[int] = None,
+    align_words: bool = False,
 ) -> Iterator[SegmentResult]:
     """Invoke TTS backend on (already normalized) text and yield SegmentResults.
 
@@ -170,6 +171,20 @@ def tts_segments(
     )
     if total_steps is not None:
         kwargs["total_steps"] = total_steps
+    if align_words:
+        # Only pass the opt-in keyword to backends that accept **kwargs (the
+        # unified audio.cpp Pipeline does); older test doubles do not.
+        try:
+            import inspect
+
+            parameters = inspect.signature(backend).parameters
+            accepts = "align_words" in parameters or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+            )
+        except Exception:
+            accepts = False
+        if accepts:
+            kwargs["align_words"] = True
 
     segment_iter = backend(text, **kwargs)
 
@@ -274,6 +289,7 @@ def emit_text_segments(
     current_time: float = 0.0,
     total_steps: Optional[int] = None,
     target_sample_rate: Optional[int] = None,
+    align_words: bool = False,
     # normalization
     heteronym_rules: Any = None,
     pronunciation_rules: Any = None,
@@ -326,6 +342,7 @@ def emit_text_segments(
         current_time=current_time,
         total_steps=total_steps,
         target_sample_rate=target_sample_rate,
+        align_words=align_words,
     )
 
 

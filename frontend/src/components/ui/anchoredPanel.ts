@@ -167,13 +167,29 @@ export function useAnchoredPanelPosition<P>({
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
-    const onScrollOrResize = () => update(true);
-    window.addEventListener("resize", onScrollOrResize);
-    window.addEventListener("scroll", onScrollOrResize, true);
+    const onResize = () => update(true);
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      const trigger = triggerRef.current;
+      // Ignore scrolling inside the panel itself or unrelated containers;
+      // only scrolling an ancestor of the trigger can move the anchor.
+      if (
+        trigger &&
+        target instanceof Node &&
+        target !== document &&
+        target !== document.documentElement &&
+        !target.contains(trigger)
+      ) {
+        return;
+      }
+      update(true);
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onScrollOrResize);
-      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
     // The caller passes the content values that should retrigger measurement.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -191,17 +207,27 @@ export function useOutsideClick(
   open: boolean,
   insideRefs: ReadonlyArray<RefObject<HTMLElement | null>>,
   onOutside: () => void,
+  ignoreSelector?: string,
 ): void {
   const refsRef = useRef(insideRefs);
   refsRef.current = insideRefs;
   const onOutsideRef = useRef(onOutside);
   onOutsideRef.current = onOutside;
+  const ignoreSelectorRef = useRef(ignoreSelector);
+  ignoreSelectorRef.current = ignoreSelector;
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent | TouchEvent) => {
       const target = event.target as Node;
       if (refsRef.current.some((ref) => ref.current?.contains(target))) {
+        return;
+      }
+      if (
+        ignoreSelectorRef.current &&
+        target instanceof Element &&
+        target.closest(ignoreSelectorRef.current)
+      ) {
         return;
       }
       onOutsideRef.current();

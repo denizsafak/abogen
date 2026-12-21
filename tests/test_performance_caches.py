@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from abogen.application.engines import model_store as model_store_module
-from abogen.application.engines import runtime_manager as runtime_module
+from abogen.application.engines import audiocpp_manager as runtime_module
 from abogen.application.engines.model_store import (
     INSTALL_STATE_BROKEN,
     INSTALL_STATE_INSTALLED,
@@ -19,7 +19,7 @@ from abogen.application.engines.model_store import (
     BrokenVariantError,
     ModelStore,
 )
-from abogen.application.engines.runtime_manager import HardwareReport, RuntimeManager
+from abogen.application.engines.audiocpp_manager import AudioCppEngineManager, HardwareReport
 from abogen.application.engines.service import EngineService
 from abogen.application.events import EventBus
 from abogen.application.model_manager import ModelManager
@@ -41,15 +41,11 @@ def _isolated_performance_caches(
     monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hf" / "hub"))
-    monkeypatch.setenv("ABOGEN_HF_HOME_AUTO", str(tmp_path / "hf"))
     for key in (
-        "ABOGEN_HF_HOME",
         "ABOGEN_TEMP_DIR",
         "ABOGEN_RUNTIMES_DIR",
         "ABOGEN_DATA",
-        "ABOGEN_DATA_DIR",
         "XDG_CACHE_HOME",
-        "SUPERTONIC_CACHE_DIR",
     ):
         monkeypatch.delenv(key, raising=False)
     model_paths.clear_model_storage_cache()
@@ -57,25 +53,23 @@ def _isolated_performance_caches(
     normalization_settings.clear_cached_settings()
     runtime_module.reset_hardware_cache()
     model_store_module.reset_model_store()
-    runtime_module.reset_runtime_manager()
+    runtime_module.reset_audiocpp_manager()
     yield
     model_paths.clear_model_storage_cache()
     settings_core.clear_settings_cache()
     normalization_settings.clear_cached_settings()
     runtime_module.reset_hardware_cache()
     model_store_module.reset_model_store()
-    runtime_module.reset_runtime_manager()
+    runtime_module.reset_audiocpp_manager()
 
 
 def _hardware(tmp_path: Path) -> HardwareReport:
     return HardwareReport(
         system="linux",
         machine="x86_64",
-        python_version="3.12.8",
         cpu_count=8,
         ram_gb=32.0,
         disk_free_bytes=10**12,
-        uv_available=True,
     )
 
 
@@ -154,7 +148,8 @@ def test_model_store_caches_verified_state_size_and_invalidation(
     assert iter_calls == 0
 
     # Explicit verification always runs and invalidates the cached state.
-    (downloaded / "model.safetensors").write_bytes(b"tampered")
+    installed = Path(store.get_record(variant_id).installed_path)
+    (installed / "model.safetensors").write_bytes(b"tampered")
     broken = store.verify(variant_id, full_hash=True)
     assert broken.state == INSTALL_STATE_BROKEN
     assert verify_calls == 1
@@ -182,7 +177,23 @@ def test_selection_caches_resolved_paths_per_store_revision(
     engine = get_engine("qwen3_tts")
     variant = get_variant("qwen3-tts-1.7b-base")[1]
     assert engine is not None and variant is not None
-    store._record_legacy(engine, variant, weights)
+    from abogen.application.engines.model_store import InstallFile, InstallRecord, sha256_file
+
+    target = weights / "model.safetensors"
+    record = InstallRecord(
+        engine_id=engine.id,
+        variant_id=variant.id,
+        installed_path=str(weights),
+        installed_at=1.0,
+        verified_at=1.0,
+        size_on_disk=target.stat().st_size,
+        files=[InstallFile(path=target.name, size=target.stat().st_size, sha256=sha256_file(target))],
+        manifest_version=engine.version,
+        folder_root=str(store.models_dir),
+    )
+    store._load_records()[variant.id] = record
+    store._write_records()
+    store.invalidate_variant(variant.id)
     monkeypatch.setattr(settings_core, "load_settings", lambda: {})
 
     state_calls = 0
@@ -206,160 +217,8 @@ def test_selection_caches_resolved_paths_per_store_revision(
     assert state_calls == 2
 
 
-def test_hardware_detection_is_single_flight_and_globally_cached(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[str] = []
-    disk_holder = {"free": 123_456}
-
-    def fake_probe() -> HardwareReport:
-        calls.append("probe")
-        report = _hardware(tmp_path)
-        return HardwareReport(**{**report.to_dict(), "disk_free_bytes": 0})
-
-    monkeypatch.setattr(runtime_module, "_probe_hardware_base", fake_probe)
-    monkeypatch.setattr(
-        runtime_module, "_probe_disk_free", lambda path: disk_holder["free"]
-    )
-    runtime_module.reset_hardware_cache()
-
-    first = runtime_module.detect_hardware(disk_probe=tmp_path)
-    second = runtime_module.detect_hardware(disk_probe=tmp_path)
-    assert calls == ["probe"]
-    assert first.disk_free_bytes == second.disk_free_bytes == 123_456
-    assert first == second
-
-    disk_holder["free"] = 999
-    live = runtime_module.detect_hardware(disk_probe=tmp_path)
-    assert live.disk_free_bytes == 999
-    assert calls == ["probe"]
-
-    runtime_module.detect_hardware(disk_probe=tmp_path, refresh=True)
-    assert calls == ["probe", "probe"]
-
-    # Concurrent cold calls share one probe.
-    runtime_module.reset_hardware_cache()
-    calls.clear()
-    entered = threading.Event()
-    release = threading.Event()
-    original_probe = fake_probe
-
-    def slow_probe() -> HardwareReport:
-        calls.append("slow")
-        entered.set()
-        release.wait(2)
-        return original_probe()
-
-    monkeypatch.setattr(runtime_module, "_probe_hardware_base", slow_probe)
-    results: list[HardwareReport] = []
-    threads = [
-        threading.Thread(
-            target=lambda: results.append(
-                runtime_module.detect_hardware(disk_probe=tmp_path)
-            )
-        )
-        for _ in range(4)
-    ]
-    for thread in threads:
-        thread.start()
-    assert entered.wait(2)
-    time.sleep(0.05)
-    release.set()
-    for thread in threads:
-        thread.join(2)
-    assert len(results) == 4
-    # One slow probe plus the initial uncached probe by slow_probe itself
-    # (which calls fake_probe internally): the accelerator work was not
-    # duplicated across threads.
-    assert calls.count("slow") == 1
 
 
-def test_runtime_compatibility_and_catalog_do_not_reprobe_per_engine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    hardware = _hardware(tmp_path)
-    runtime = RuntimeManager(
-        runtimes_dir=tmp_path / "runtimes",
-        models_dir=tmp_path / "models",
-        hardware=hardware,
-    )
-    refresh_calls: list[bool] = []
-    original_hardware = runtime.hardware
-
-    def spy_hardware(*, refresh: bool = False):
-        refresh_calls.append(refresh)
-        return original_hardware(refresh=refresh)
-
-    monkeypatch.setattr(runtime, "hardware", spy_hardware)
-    previous_probe = runtime_module._probe_hardware_base
-    probe_calls = 0
-
-    def counting_probe() -> HardwareReport:
-        nonlocal probe_calls
-        probe_calls += 1
-        return _hardware(tmp_path)
-
-    monkeypatch.setattr(runtime_module, "_probe_hardware_base", counting_probe)
-    runtime_module.reset_hardware_cache()
-    try:
-        for engine_id in ("kokoro", "qwen3_tts", "pocket_tts"):
-            runtime.compatibility(engine_id)
-        assert all(refresh is False for refresh in refresh_calls)
-        assert probe_calls == 0  # injected hardware is reused, no subprocess probe
-    finally:
-        monkeypatch.setattr(runtime_module, "_probe_hardware_base", previous_probe)
-
-    store = ModelStore(models_dir=tmp_path / "models")
-    values: dict[str, Any] = {
-        "engine_models": {"kokoro": "kokoro-82m"},
-        "engine_variant_preferences": {},
-    }
-    service = EngineService(
-        model_store=store,
-        runtime_manager=runtime,
-        settings_provider=lambda: dict(values),
-        settings_updater=lambda patch: values.update(patch),
-        compatibility_ttl=30.0,
-    )
-    state_calls = 0
-    original_state_for = store.state_for
-
-    def counting_state_for(engine, variant):
-        nonlocal state_calls
-        state_calls += 1
-        return original_state_for(engine, variant)
-
-    compat_calls = 0
-    original_compat = runtime.compatibility
-
-    def counting_compat(engine_id, *, refresh: bool = False):
-        nonlocal compat_calls
-        compat_calls += 1
-        return original_compat(engine_id, refresh=refresh)
-
-    monkeypatch.setattr(store, "state_for", counting_state_for)
-    monkeypatch.setattr(runtime, "compatibility", counting_compat)
-
-    first = service.catalog()
-    first_state_calls = state_calls
-    first_compat_calls = compat_calls
-    assert first_state_calls > 0 and first_compat_calls > 0
-
-    second = service.catalog()
-    assert state_calls == first_state_calls
-    assert compat_calls == first_compat_calls
-    assert second["active_models"] == {"kokoro": "kokoro-82m"}
-
-    # A settings change invalidates the catalogue immediately.
-    values["engine_models"] = {"kokoro": "kokoro-82m", "pocket_tts": "pocket-tts-b6369a24"}
-    third = service.catalog()
-    assert third["active_models"] == values["engine_models"]
-    assert state_calls > first_state_calls
-
-    # Explicit refresh rebuilds even without a settings change.
-    before_refresh_states = state_calls
-    service.catalog(refresh=True)
-    assert state_calls > before_refresh_states
 
 
 def test_settings_service_caches_and_invalidates_on_update_reset(
@@ -480,79 +339,31 @@ def test_normalization_settings_update_after_save_config(
     assert normalization_settings.get_runtime_settings()["normalization_numbers"] is True
 
 
-def test_model_manager_status_and_catalog_caches_invalidate_live(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_model_manager_status_cache_and_ttl_refresh(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bus = EventBus(max_progress_hz=0)
-    hf_calls: list[str] = []
     spacy_calls: list[str] = []
-    downloaded: list[str] = []
-
-    def cache_check(repo: str, fname: str) -> bool:
-        hf_calls.append(fname)
-        return fname in downloaded
-
-    def download(repo: str, fname: str) -> None:
-        downloaded.append(fname)
+    clock = {"now": 100.0}
 
     def spacy_check(name: str) -> bool:
         spacy_calls.append(name)
         return True
 
-    manager = ModelManager(
-        bus,
-        hf_cache_check=cache_check,
-        hf_download=download,
-        spacy_installed_check=spacy_check,
-        voices_provider=lambda: ["af_heart"],
-    )
-    first = manager.get_status()
-    first_hf = len(hf_calls)
-    first_spacy = len(spacy_calls)
-    second = manager.get_status()
-    assert first == second
-    assert len(hf_calls) == first_hf
-    assert len(spacy_calls) == first_spacy
-
-    catalog_first = manager.list_catalog(active_models={"kokoro": "kokoro-82m"})
-    catalog_hf = len(hf_calls)
-    catalog_spacy = len(spacy_calls)
-    catalog_second = manager.list_catalog(active_models={"kokoro": "other"})
-    assert len(hf_calls) == catalog_hf
-    assert len(spacy_calls) == catalog_spacy
-    assert catalog_second["active_models"] == {"kokoro": "other"}
-    catalog_first["models"][0]["name"] = "mutated"
-    assert manager.list_catalog()["models"][0]["name"] != "mutated"
-
-    # Starting a download invalidates the cache, and live flags stay current.
-    assert manager.start_download(categories=["voices"]) is True
-    assert manager.is_downloading is True
-    manager.wait(timeout=5.0)
-    assert manager.is_downloading is False
-    live = manager.get_status()
-    assert live.kokoro_voices[0].installed is True
-    assert len(hf_calls) > catalog_hf
-
-    # Short TTL expiry refreshes the status probe.
-    clock = {"now": 100.0}
     monkeypatch.setattr(
         "abogen.application.model_manager.time.monotonic",
         lambda: clock["now"],
     )
-    ttl_manager = ModelManager(
+    manager = ModelManager(
         bus,
-        hf_cache_check=cache_check,
         spacy_installed_check=spacy_check,
-        voices_provider=lambda: ["af_heart"],
         cache_ttl=1.0,
     )
-    hf_calls.clear()
-    ttl_manager.get_status()
-    assert len(hf_calls) > 0
-    calls_before = len(hf_calls)
-    clock["now"] += 0.5
-    ttl_manager.get_status()
-    assert len(hf_calls) == calls_before
-    clock["now"] += 1.0
-    ttl_manager.get_status()
-    assert len(hf_calls) > calls_before
+    first = manager.get_status()
+    assert first.all_installed is True
+    calls_before = len(spacy_calls)
+    assert manager.get_status() == first
+    assert len(spacy_calls) == calls_before
+    clock["now"] += 1.5
+    manager.get_status()
+    assert len(spacy_calls) > calls_before

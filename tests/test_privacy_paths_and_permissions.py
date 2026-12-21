@@ -195,49 +195,6 @@ def test_hf_token_atomic_and_private(
     assert "abcdefghijklmnop" not in json.dumps(saved)
 
 
-def test_pronunciation_migration_and_saves_private_and_clean(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if os.name == "nt":
-        pytest.skip("POSIX mode bits")
-    import abogen.infrastructure.pronunciation_store as store
-
-    settings_dir = tmp_path / "settings"
-    settings_dir.mkdir()
-    monkeypatch.setattr(store, "get_user_settings_dir", lambda: str(settings_dir))
-    monkeypatch.setattr(
-        store, "get_internal_cache_path", lambda _folder=None: str(settings_dir)
-    )
-    db_path = settings_dir / "pronunciations.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "CREATE TABLE overrides (id TEXT, normalized TEXT, token TEXT, language TEXT, "
-        "pronunciation TEXT, voice TEXT, notes TEXT, context TEXT, usage_count INTEGER, "
-        "created_at REAL, updated_at REAL)"
-    )
-    conn.execute(
-        "INSERT INTO overrides VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ("id1", "hello", "Hello", "en", "hullo", "", "note", "ctx", 2, 1.0, 2.0),
-    )
-    conn.commit()
-    conn.close()
-    os.chmod(db_path, 0o644)
-
-    target = settings_dir / "overrides.json"
-    store._migrate_legacy_sqlite(target)
-    assert target.is_file()
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    backup = settings_dir / "pronunciations.db.bak"
-    assert backup.is_file()
-    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
-    data = json.loads(target.read_text(encoding="utf-8"))
-    assert data["overrides"]["en"]["hello"]["pronunciation"] == "hullo"
-    assert list(settings_dir.glob(".*.tmp")) == []
-
-    store.save_override(language="en", token="bye", pronunciation="bi")
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-
-
 def test_sidecar_atomic_private_and_project_layout_readback(tmp_path: Path) -> None:
     if os.name == "nt":
         pytest.skip("POSIX mode bits")
@@ -417,7 +374,6 @@ def test_model_selector_rejects_external_paths_and_accepts_catalog_ids(
         json.dumps({"model_folders": [str(models_dir)]}), encoding="utf-8"
     )
     monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings_dir))
-    monkeypatch.setenv("ABOGEN_HF_HOME", str(tmp_path / "hf"))
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "evil.onnx").write_bytes(b"x")
@@ -438,65 +394,6 @@ def test_model_selector_rejects_external_paths_and_accepts_catalog_ids(
         validate_model_selector("openai_tts", "/etc/passwd")
 
 
-def test_saved_provider_params_cannot_smuggle_clone_paths(tmp_path: Path) -> None:
-    from abogen.tts_plugin.optional_engine import OptionalLocalEngine
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-
-    outside = tmp_path / "secret.wav"
-    outside.write_bytes(b"RIFF")
-    captured: Dict[str, Any] = {}
-
-    class _Engine(OptionalLocalEngine):
-        plugin_id = "cosyvoice"
-        default_voice = "default"
-        default_language = "en-US"
-        speed_range = None
-
-        def __init__(self) -> None:
-            super().__init__(voices=(), runtime_factory=lambda: SimpleNamespace())
-
-        def synthesize_with_runtime(self, runtime, **kwargs):
-            captured.update(kwargs)
-            return np.zeros(240, dtype=np.float32), 24000
-
-    import abogen.utils as utils
-
-    original_load_config = utils.load_config
-    utils.load_config = lambda: {
-        "provider_params": {
-            "cosyvoice": {
-                "clone_audio_path": str(outside),
-                "clone_transcript": "injected secret",
-                "cfg_value": 3.5,
-            }
-        }
-    }
-    try:
-        engine = _Engine()
-        session = engine.createSession()
-        result = session.synthesize(
-            SynthesisRequest(
-                text="Hello.",
-                voice=VoiceSelection(source="builtin", key="default"),
-                parameters=ParameterValues(values={"speed": 1.0, "language": "en-US"}),
-                format=AudioFormat(mime="audio/wav", extension="wav"),
-            )
-        )
-        assert result.data
-    finally:
-        utils.load_config = original_load_config
-    assert captured["clone_wav"] is None
-    assert captured["clone_transcript"] == ""
-    assert captured["parameters"]["cfg_value"] == 3.5
-    assert "clone_audio_path" not in captured["parameters"]
-    assert "clone_transcript" not in captured["parameters"]
-
-
 def test_http_preview_strips_injected_provider_paths_and_rejects_external_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -507,11 +404,14 @@ def test_http_preview_strips_injected_provider_paths_and_rejects_external_model(
     outside.mkdir()
     outside_file = outside / "evil.wav"
     outside_file.write_bytes(b"RIFF")
-    backing["provider_params"] = {
+    backing["model_configs"] = {
         "omnivoice": {
-            "clone_audio_path": str(outside_file),
-            "clone_transcript": "injected",
-            "num_step": 16,
+            "request_options": {
+                "clone_audio_path": str(outside_file),
+                "clone_transcript": "injected",
+                "num_inference_steps": 16,
+            },
+            "session_options": {},
         }
     }
     captured: Dict[str, Any] = {}
@@ -533,7 +433,7 @@ def test_http_preview_strips_injected_provider_paths_and_rejects_external_model(
                 },
             )
             assert ok.status_code == 200
-            assert captured["provider_params"]["num_step"] == 16
+            assert captured["provider_params"]["num_inference_steps"] == 16
             assert "clone_audio_path" not in captured["provider_params"]
             assert "clone_transcript" not in captured["provider_params"]
 

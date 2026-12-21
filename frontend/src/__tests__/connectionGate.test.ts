@@ -96,7 +96,7 @@ test("retry backoff is exponential and bounded (no forever-counting)", () => {
 test("connection gate replaces the shell until the backend answers", () => {
   const gate = readSrc("../components/layout/ConnectionGate.tsx");
   assert.ok(gate.includes("probeBackend"), "gate must probe the backend");
-  assert.ok(gate.includes("children({ connected, modelNotice })"), "gate must only render the app when ready");
+  assert.ok(gate.includes("children({ connected })"), "gate must only render the app when ready");
   assert.ok(gate.includes("invalidateQueries"), "gate must refresh cached failures on recovery");
 
   const screens = readSrc("../components/layout/ConnectionScreens.tsx");

@@ -98,59 +98,6 @@ def test_fixed_port_resolution_and_occupied_error(monkeypatch: pytest.MonkeyPatc
     assert is_port_available("127.0.0.1", reusable_port) is True
 
 
-def test_supertonic_44100_to_24000_resampling_preserves_pitch_and_attenuates_aliasing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import plugins.supertonic.pipeline as st_pipe
-
-    class FakeSupertonicTTS:
-        sample_rate = 44100
-
-        def get_voice_style(self, voice_name: str) -> object:
-            return {"voice": voice_name}
-
-        def synthesize(
-            self,
-            *,
-            text: str,
-            voice_style: Any,
-            total_steps: int,
-            speed: float,
-            max_chunk_length: int,
-            silence_duration: float,
-            verbose: bool,
-            lang: str,
-        ) -> Tuple[np.ndarray, np.ndarray]:
-            # Generate 1.0s at 44.1 kHz with 440 Hz tone + 16 kHz high-freq component
-            # plus trailing latent padding to verify trimming & anti-aliased decimation.
-            t = np.arange(44100, dtype=np.float32) / 44100.0
-            sig = 0.5 * np.sin(2.0 * np.pi * 440.0 * t) + 0.3 * np.sin(2.0 * np.pi * 16000.0 * t)
-            padded = np.concatenate([sig, np.zeros(2048, dtype=np.float32)]).reshape(1, -1)
-            # 1-D numpy array (which caused TypeError under float(dur) previously!)
-            return padded, np.array([1.0], dtype=np.float32)
-
-    fake_mod = types.SimpleNamespace(TTS=lambda auto_download=True: FakeSupertonicTTS())
-    monkeypatch.setitem(__import__("sys").modules, "supertonic", fake_mod)
-    monkeypatch.setattr(st_pipe, "_configure_supertonic_gpu", lambda: None)
-
-    pipeline = st_pipe.SupertonicPipeline(sample_rate=24000, auto_download=False)
-    segments = list(pipeline("Hello Supertonic", voice="M1", speed=1.0))
-    assert len(segments) == 1
-    out = segments[0].audio
-
-    # Resampled from 44.1 kHz (1.0s) to 24 kHz -> ~24000 samples, NOT 44100+2048!
-    assert 23800 <= out.size <= 24200
-
-    # Verify 440 Hz pitch is preserved at 24 kHz (not shifted down to ~239 Hz)
-    fft = np.abs(np.fft.rfft(out))
-    freqs = np.fft.rfftfreq(out.size, d=1.0 / 24000.0)
-    peak_freq = freqs[int(np.argmax(fft))]
-    assert abs(peak_freq - 440.0) < 5.0
-
-    # Verify 16 kHz aliased mirror (8000 Hz at 24 kHz) is strongly attenuated vs 440 Hz
-    idx_440 = int(np.argmin(np.abs(freqs - 440.0)))
-    idx_alias = int(np.argmin(np.abs(freqs - 8000.0)))
-    assert fft[idx_alias] < fft[idx_440] * 0.15
 
 
 def test_console_logger_suppresses_repetitive_job_info_spam(

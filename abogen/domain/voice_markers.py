@@ -14,10 +14,10 @@ _VOICE_MARKER_PATTERN = re.compile(r"<<VOICE:[^>]*>>")
 _VOICE_MARKER_SEARCH_PATTERN = re.compile(r"<<VOICE:(.*?)>>")
 
 
-def validate_voice_name(voice_name: str) -> Tuple[bool, str | None]:
+def validate_voice_name(voice_name: str, provider: str = "kokoro") -> Tuple[bool, str | None]:
     """Validate voice name against available voices (case-insensitive).
 
-    Handles both single voices and formulas like 'af_heart*0.5 + am_echo*0.5'.
+    Handles both single voices and mixes like 'af_heart(0.5)+am_echo(0.5)'.
 
     Returns:
         Tuple of (is_valid, invalid_voice_name):
@@ -26,25 +26,30 @@ def validate_voice_name(voice_name: str) -> Tuple[bool, str | None]:
     """
     from abogen.tts_plugin.utils import get_voices
 
-    voice_lookup_lower = {v.lower() for v in get_voices("kokoro")}
+    target_provider = str(provider or "kokoro").strip().lower() or "kokoro"
+    available_voices = get_voices(target_provider)
+    voice_lookup_lower = {v.lower() for v in available_voices}
     voice_name = voice_name.strip()
 
-    if "*" in voice_name:
-        voices = voice_name.split("+")
-        for term in voices:
-            if "*" in term:
-                base_voice = term.split("*")[0].strip()
-                if base_voice.lower() not in voice_lookup_lower:
-                    return False, base_voice
-        return True, None
+    if "(" in voice_name or "+" in voice_name or "*" in voice_name:
+        from abogen.domain.voice_mixer import parse_voice_expression
+
+        kokoro_voices = available_voices if target_provider == "kokoro" else get_voices("kokoro")
+        try:
+            parse_voice_expression(voice_name, allowed_voices=kokoro_voices)
+            return True, None
+        except ValueError as exc:
+            return False, str(exc)
     else:
+        if not available_voices:
+            return bool(voice_name), None if voice_name else voice_name
         if voice_name.lower() not in voice_lookup_lower:
             return False, voice_name
         return True, None
 
 
 def split_text_by_voice_markers(
-    text: str, default_voice: str
+    text: str, default_voice: str, *, provider: str = "kokoro"
 ) -> Tuple[List[Tuple[str, str]], str, int, int]:
     """Split text by voice markers, returning list of (voice, text) tuples.
 
@@ -54,6 +59,7 @@ def split_text_by_voice_markers(
     Args:
         text: Text potentially containing <<VOICE:name>> markers
         default_voice: Voice to use if no markers found or before first marker
+        provider: TTS provider owning the voices (defaults to "kokoro")
 
     Returns:
         Tuple of (segments_list, last_voice_used, valid_count, invalid_count):
@@ -63,6 +69,10 @@ def split_text_by_voice_markers(
             - invalid_count: Number of invalid voice markers skipped
     """
     from abogen.tts_plugin.utils import get_voices
+
+    target_provider = str(provider or "kokoro").strip().lower() or "kokoro"
+    available_voices = get_voices(target_provider)
+    kokoro_voices = available_voices if target_provider == "kokoro" else get_voices("kokoro")
 
     voice_splits = list(_VOICE_MARKER_SEARCH_PATTERN.finditer(text))
 
@@ -86,26 +96,22 @@ def split_text_by_voice_markers(
         end = voice_splits[idx + 1].start() if idx + 1 < len(voice_splits) else len(text)
         segment_text = text[start:end].strip()
 
-        is_valid, invalid_voice = validate_voice_name(voice_name)
+        is_valid, invalid_voice = validate_voice_name(voice_name, provider=target_provider)
         if is_valid:
-            if "*" in voice_name:
-                normalized_parts = []
-                for part in voice_name.split("+"):
-                    part = part.strip()
-                    if "*" in part:
-                        voice_part, weight = part.split("*", 1)
-                        voice_part_lower = voice_part.strip().lower()
-                        canonical_voice = next(
-                            (v for v in get_voices("kokoro") if v.lower() == voice_part_lower),
-                            voice_part.strip()
-                        )
-                        normalized_parts.append(f"{canonical_voice}*{weight.strip()}")
-                current_voice = " + ".join(normalized_parts)
+            if "(" in voice_name or "+" in voice_name or "*" in voice_name:
+                from abogen.domain.voice_mixer import serialize_mix_expression
+
+                try:
+                    current_voice = serialize_mix_expression(
+                        voice_name, allowed_voices=kokoro_voices
+                    )
+                except ValueError:
+                    current_voice = voice_name
             else:
                 voice_name_lower = voice_name.lower()
                 current_voice = next(
-                    (v for v in get_voices("kokoro") if v.lower() == voice_name_lower),
-                    voice_name
+                    (v for v in available_voices if v.lower() == voice_name_lower),
+                    voice_name,
                 )
             valid_markers += 1
         else:

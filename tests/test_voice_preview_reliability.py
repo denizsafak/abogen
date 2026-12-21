@@ -30,10 +30,13 @@ from abogen.application.engines.selection import (
 from abogen.domain.engine_manifest import get_engine, get_variant
 from abogen.domain.enums import Language
 from abogen.tts_plugin.errors import GpuFallbackRequiredError
-from abogen.tts_plugin.worker_client import WorkerProcess
 
 _QWEN_CUSTOM = "qwen3-tts-1.7b-customvoice"
 _QWEN_DESIGN = "qwen3-tts-1.7b-voicedesign"
+
+
+def _pipeline_key(device: str) -> tuple:
+    return voice_preview._other_pipeline_key("qwen3_tts", Language.EN_US, device, "")
 
 
 # ---------------------------------------------------------------------------
@@ -51,31 +54,15 @@ def _clean_preview_state():
 
 
 _CACHE_ENV_VARS = (
-    "HF_HOME",
-    "HF_HUB_CACHE",
-    "HUGGINGFACE_HUB_CACHE",
-    "TRANSFORMERS_CACHE",
-    "HF_XET_CACHE",
-    "SUPERTONIC_CACHE_DIR",
+    "ABOGEN_AUDIOCPP_MODELS_DIR",
+    "ABOGEN_RUNTIMES_DIR",
 )
 
 
-def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
-    """Keep legacy weight discovery out of the host's real caches.
-
-    ``abogen.bootstrap`` (imported through ``abogen.infrastructure.huggingface``) writes
-    ``HF_HOME``, ``HF_HUB_CACHE`` and ``SUPERTONIC_CACHE_DIR`` into
-    ``os.environ`` at import time. In a full session that happens before the
-    settings isolation fixture exists, so the real user cache stays visible and
-    ``ModelStore.detect_existing`` can find host weights (for example a real
-    Qwen3-TTS CustomVoice snapshot). Point every variable that
-    ``abogen.domain.model_paths`` consults at ``tmp_path`` so discovery only
-    ever sees this test's own directories.
-    """
+def _isolate_model_caches(tmp_path: Path, monkeypatch) -> None:
+    """Keep model discovery inside the test sandbox."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(tmp_path / "settings"))
-    monkeypatch.setenv("ABOGEN_HF_HOME", str(tmp_path / "hf"))
-    monkeypatch.setenv("ABOGEN_HF_HOME_AUTO", str(tmp_path / "hf_auto"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
     monkeypatch.setenv("ABOGEN_TEMP_DIR", str(tmp_path / "temp"))
     for name in _CACHE_ENV_VARS:
@@ -83,18 +70,10 @@ def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
 
     from abogen.domain import model_paths
 
-    consulted = [
-        model_paths.resolve_hf_home(),
-        model_paths.resolve_hf_hub_cache(),
-        model_paths.resolve_models_dir(),
-        model_paths.resolve_supertonic_cache_dir(),
-        *model_paths.iter_hf_hub_cache_dirs(),
-        *model_paths.iter_supertonic_cache_dirs(),
-    ]
     root = str(tmp_path)
-    for candidate in consulted:
+    for candidate in (model_paths.resolve_models_dir(), model_paths.resolve_runtimes_dir()):
         assert str(candidate).startswith(root), (
-            f"legacy model discovery escaped the test sandbox: {candidate}"
+            f"model discovery escaped the test sandbox: {candidate}"
         )
 
 
@@ -102,22 +81,41 @@ def _isolate_legacy_model_caches(tmp_path: Path, monkeypatch) -> None:
 def model_store(tmp_path: Path, monkeypatch):
     import abogen.application.engines.model_store as store_module
 
-    _isolate_legacy_model_caches(tmp_path, monkeypatch)
+    _isolate_model_caches(tmp_path, monkeypatch)
     store = ModelStore(models_dir=tmp_path / "models")
-    # Records come from the test-owned index, never the host's installs.json.
     assert store.list_records() == []
     monkeypatch.setattr(store_module, "_STORE", store)
     return store
 
 
 def _install_variant(store: ModelStore, tmp_path: Path, variant_id: str) -> Path:
+    from abogen.application.engines.model_store import InstallFile, InstallRecord, sha256_file
+
     pair = get_variant(variant_id)
     assert pair is not None
     engine, variant = pair
+    from abogen.domain import gguf_registry
+
+    spec = gguf_registry.get_model(variant_id)
+    filename = Path(spec.filename).name if spec is not None else "model.gguf"
     path = tmp_path / "weights" / variant_id
     path.mkdir(parents=True, exist_ok=True)
-    (path / "model.safetensors").write_bytes(b"weights")
-    store._record_legacy(engine, variant, path)
+    target = path / filename
+    target.write_bytes(b"weights")
+    record = InstallRecord(
+        engine_id=engine.id,
+        variant_id=variant.id,
+        installed_path=str(path),
+        installed_at=1.0,
+        verified_at=1.0,
+        size_on_disk=target.stat().st_size,
+        files=[InstallFile(path=target.name, size=target.stat().st_size, sha256=sha256_file(target))],
+        manifest_version=engine.version,
+        folder_root=str(store.models_dir),
+    )
+    store._load_records()[variant.id] = record
+    store._write_records()
+    store.invalidate_variant(variant.id)
     return path
 
 
@@ -164,7 +162,7 @@ def _preview(store, tmp_path: Path, monkeypatch, *, text: str = "Hello preview",
     path = _install_variant(store, tmp_path, _QWEN_CUSTOM)
     monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: False)
     pipeline = _RecordingPipeline()
-    voice_preview._other_preview_pipelines[("qwen3_tts", "cpu", "")] = pipeline
+    voice_preview._other_preview_pipelines[_pipeline_key("cpu")] = pipeline
     kwargs.setdefault("tts_provider", "qwen3_tts")
     kwargs.setdefault("use_gpu", False)
     wav = voice_preview.generate_preview_wav(
@@ -231,11 +229,6 @@ def test_missing_variant_reports_install_action_not_500(
     _install_variant(model_store, tmp_path, _QWEN_DESIGN)
     _patch_settings(monkeypatch, {})
 
-    # Legacy discovery must never see host caches; only the test sandbox exists.
-    pair = get_variant(_QWEN_CUSTOM)
-    assert pair is not None
-    assert model_store.detect_existing(*pair) is None
-
     with pytest.raises(CapabilityUnavailableError) as excinfo:
         resolve_variant_for_voice("qwen3_tts", "Vivian")
 
@@ -252,6 +245,100 @@ def test_missing_variant_reports_install_action_not_500(
     assert payload["error"]["action"]["type"] == "install_variant"
     assert _QWEN_CUSTOM in payload["error"]["action"]["variant_ids"]
     assert status_code != 500
+
+
+_KOKORO_MULTI = "kokoro-82m-multilingual-q8_0"
+
+
+def test_kokoro_japanese_uses_client_fallback_with_compact_variant(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    _install_variant(model_store, tmp_path, "kokoro-82m")
+    _patch_settings(monkeypatch, {})
+
+    for kwargs in (
+        {"language": Language.JA},
+        {},
+    ):
+        selection = resolve_variant_for_voice(
+            "kokoro",
+            "jf_alpha",
+            "kokoro-82m",
+            **kwargs,
+        )
+        assert selection.variant.id == "kokoro-82m"
+        assert selection.engine.id == "kokoro"
+
+
+def test_kokoro_language_aware_variant_selection(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    small = _install_variant(model_store, tmp_path, "kokoro-82m")
+    multi = _install_variant(model_store, tmp_path, _KOKORO_MULTI)
+    _patch_settings(monkeypatch, {"engine_models": {"kokoro": "kokoro-82m"}})
+
+    japanese = resolve_variant_for_voice(
+        "kokoro", "jf_alpha", "kokoro-82m", language=Language.JA
+    )
+    assert japanese.variant.id == _KOKORO_MULTI
+    assert japanese.path == multi.resolve()
+
+    english = resolve_variant_for_voice(
+        "kokoro", "af_heart", "kokoro-82m", language=Language.EN_US
+    )
+    assert english.variant.id == "kokoro-82m"
+    assert english.path == small.resolve()
+
+    # Without an explicit language, the first voice in a blend chooses the
+    # language just like the audio.cpp engine does.
+    en_blend = resolve_variant_for_voice(
+        "kokoro", "af_heart(0.5)+jf_alpha(0.5)", "kokoro-82m"
+    )
+    assert en_blend.variant.id == "kokoro-82m"
+    ja_blend = resolve_variant_for_voice(
+        "kokoro", "jf_alpha(0.5)+af_heart(0.5)", "kokoro-82m"
+    )
+    assert ja_blend.variant.id == _KOKORO_MULTI
+
+
+def test_kokoro_japanese_preview_uses_multilingual_variant(
+    model_store, tmp_path: Path, monkeypatch
+) -> None:
+    _install_variant(model_store, tmp_path, "kokoro-82m")
+    _install_variant(model_store, tmp_path, _KOKORO_MULTI)
+    manager = _FakeResidencyManager()
+
+    class _FakePipeline:
+        def __init__(self, engine) -> None:
+            self.engine = engine
+
+        def __call__(self, text, voice=None, speed=1.0, split_pattern=None, **kwargs):
+            return [
+                SimpleNamespace(
+                    graphemes=text,
+                    sample_rate=24000,
+                    audio=np.ones(2400, dtype=np.float32) * 0.05,
+                )
+            ]
+
+    monkeypatch.setattr("abogen.tts_plugin.utils.Pipeline", _FakePipeline)
+    monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: True)
+    monkeypatch.setattr(
+        "abogen.application.engines.residency.get_residency_manager", lambda: manager
+    )
+    monkeypatch.setattr(voice_preview, "_select_device", lambda: "cpu")
+
+    wav = voice_preview.generate_preview_wav(
+        "Hello Japanese preview",
+        "jf_alpha",
+        Language.JA,
+        use_gpu=False,
+        tts_provider="kokoro",
+        tts_model="kokoro-82m",
+    )
+
+    assert wav.startswith(b"RIFF")
+    assert manager.calls == [("kokoro", _KOKORO_MULTI, "cpu")]
 
 
 def test_preview_endpoint_returns_structured_422(
@@ -330,8 +417,8 @@ def test_preview_endpoint_logs_engine_error(monkeypatch, caplog) -> None:
 def _gpu_fallback_request(monkeypatch, policy: str, *, allow: bool = False):
     fail = _FailingPipeline()
     cpu = _RecordingPipeline()
-    voice_preview._other_preview_pipelines[("qwen3_tts", "cuda", "")] = fail
-    voice_preview._other_preview_pipelines[("qwen3_tts", "cpu", "")] = cpu
+    voice_preview._other_preview_pipelines[_pipeline_key("cuda")] = fail
+    voice_preview._other_preview_pipelines[_pipeline_key("cpu")] = cpu
     monkeypatch.setattr(voice_preview, "_select_device", lambda: "cuda")
     monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: False)
     _patch_settings(monkeypatch, {"gpu_fallback_policy": policy})
@@ -433,7 +520,7 @@ def test_preview_cache_distinguishes_engine_parameters(
     _install_variant(model_store, tmp_path, _QWEN_CUSTOM)
     monkeypatch.setattr(voice_preview, "_runtime_installed", lambda provider: False)
     pipeline = _RecordingPipeline()
-    voice_preview._other_preview_pipelines[("qwen3_tts", "cpu", "")] = pipeline
+    voice_preview._other_preview_pipelines[_pipeline_key("cpu")] = pipeline
 
     def _generate(**provider_params):
         return voice_preview.generate_preview_wav(
@@ -483,55 +570,8 @@ def test_preview_cache_key_accepts_unhashable_parameters() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_worker_environment_keeps_offline_kernels_and_quiet_progress(
-    tmp_path: Path,
-) -> None:
-    from abogen.application.engines.runtime_manager import RuntimeManager
-
-    manager = RuntimeManager(
-        runtimes_dir=tmp_path / "runtimes",
-        models_dir=tmp_path / "models",
-    )
-    env = manager.worker_environment("omnivoice")
-
-    assert env["USE_HUB_KERNELS"] == "OFF"
-    assert env["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
-    assert env["TQDM_DISABLE"] == "1"
-    assert env["HF_HUB_OFFLINE"] == "1"
-    assert env["TRANSFORMERS_OFFLINE"] == "1"
-    assert env["ABOGEN_PARENT_PID"]
 
 
-def test_worker_client_keeps_progress_bars_out_of_info_logs(
-    caplog,
-) -> None:
-    from abogen.tts_plugin import worker_client
-
-    progress_lines = [
-        "  0%|          | 0/100 [00:00<?, ?it/s]",
-        "Loading checkpoint shards: 100%|##########| 2/2 [00:01<00:00, 1.82it/s]",
-        "Fetching 4 files: 25%|##        | 1/4 [00:00<00:00, 3.4it/s]",
-    ]
-    for line in progress_lines:
-        assert worker_client._is_progress_line(line) is True
-    assert worker_client._is_progress_line("RuntimeError: CUDA out of memory") is False
-    assert worker_client._is_progress_line("SoX could not be found") is False
-
-    worker = WorkerProcess("qwen3_tts")
-
-    class _FakeProc:
-        stderr = iter(progress_lines)
-
-    worker._proc = _FakeProc()  # type: ignore[assignment]
-    caplog.set_level(logging.DEBUG, logger="abogen.worker")
-    worker._read_stderr()
-
-    noisy = [
-        record
-        for record in caplog.records
-        if record.name == "abogen.worker" and record.levelno >= logging.INFO
-    ]
-    assert noisy == []
 
 
 # ---------------------------------------------------------------------------
@@ -622,109 +662,10 @@ def _run_worker_protocol(monkeypatch, engine: _FakeWorkerEngine, requests: list[
     return {str(item.get("id")): item for item in responses if item.get("id")}
 
 
-@pytest.mark.parametrize(
-    ("capability", "expected_hint"),
-    (
-        ("voice_cloning", "clone:__preload__"),
-        ("voice_design", "design:__preload__"),
-        ("preset_voices", "default"),
-    ),
-)
-def test_worker_load_preloads_runtime_for_the_requested_capability(
-    tmp_path: Path, monkeypatch, capability: str, expected_hint: str
-) -> None:
-    engine = _FakeWorkerEngine(selector=True)
-
-    responses = _run_worker_protocol(
-        monkeypatch,
-        engine,
-        [_load_request(tmp_path, capability), {"id": "bye", "op": "shutdown"}],
-    )
-
-    load = responses["load"]
-    assert load["ok"] is True
-    assert load["loaded"] is True
-    # Loading weights during load is what makes warmup real; without it the
-    # first preview paid the whole model load.
-    assert engine.runtime_loaded is True
-    assert engine.events[0] == ("ensure_runtime_for_voice", expected_hint)
 
 
-def test_worker_load_reports_memory_and_synthesize_refreshes_it(
-    tmp_path: Path, monkeypatch
-) -> None:
-    from abogen.tts_plugin import worker
-
-    engine = _FakeWorkerEngine(selector=True)
-    out_path = tmp_path / "out" / "preview.wav"
-    second_load = dict(_load_request(tmp_path), id="load-again")
-
-    events = engine.events
-    real_progress = worker._progress
-
-    def _record_progress(stream, request_id, stage, progress=None, **extra):
-        events.append(("progress", f"{stage}:{progress}"))
-        real_progress(stream, request_id, stage, progress, **extra)
-
-    monkeypatch.setattr(worker, "_progress", _record_progress)
-
-    responses = _run_worker_protocol(
-        monkeypatch,
-        engine,
-        [
-            _load_request(tmp_path),
-            second_load,
-            {
-                "id": "say",
-                "op": "synthesize",
-                "text": "Hello warmup",
-                "voice": "default",
-                "out_path": str(out_path),
-                "language": "en-US",
-            },
-            {"id": "bye", "op": "shutdown"},
-        ],
-    )
-
-    load = responses["load"]
-    assert load["ok"] is True
-    assert load["loaded"] is True
-    assert isinstance(load["vram_bytes"], int)
-    assert isinstance(load["rss_bytes"], int)
-    assert load["rss_bytes"] > 0
-
-    # The already-loaded fast return keeps the same contract.
-    again = responses["load-again"]
-    assert again["ok"] is True
-    assert again["loaded"] is True
-    assert "vram_bytes" in again and "rss_bytes" in again
-
-    # Progress 1.0 arrives only after the weights are in memory.
-    preload_index = events.index(("ensure_runtime_for_voice", "default"))
-    assert events.index(("progress", "loading_weights:1.0")) > preload_index
-
-    say = responses["say"]
-    assert say["ok"] is True
-    assert isinstance(say["vram_bytes"], int)
-    assert isinstance(say["rss_bytes"], int)
-    assert say["rss_bytes"] > 0
-    assert out_path.read_bytes().startswith(b"RIFF")
 
 
-def test_worker_load_falls_back_to_ensure_runtime(
-    tmp_path: Path, monkeypatch
-) -> None:
-    engine = _FakeWorkerEngine(selector=False)
-
-    responses = _run_worker_protocol(
-        monkeypatch,
-        engine,
-        [_load_request(tmp_path, "voice_design"), {"id": "bye", "op": "shutdown"}],
-    )
-
-    assert responses["load"]["ok"] is True
-    assert engine.runtime_loaded is True
-    assert engine.events[0] == ("ensure_runtime", "")
 
 
 # ---------------------------------------------------------------------------

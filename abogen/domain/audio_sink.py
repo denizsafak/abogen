@@ -217,12 +217,33 @@ def open_audio_sink(
     writer = _BackgroundWriter(process.stdin)
     state = {"done": False}
 
+    def _read_stderr_tail() -> str:
+        if stderr_file.closed:
+            return ""
+        try:
+            stderr_file.seek(0)
+            lines = stderr_file.read().decode("utf-8", errors="replace").splitlines()
+            return "\n".join(lines[-25:])
+        except Exception:
+            return ""
+
     def _write_compressed(data: np.ndarray) -> None:
         if state["done"]:
             return
         if (cancel_check and cancel_check()) or process.stdin.closed:
             return
-        writer.write(data.tobytes())
+        try:
+            writer.write(data.tobytes())
+        except OSError as exc:
+            tail = _read_stderr_tail()
+            _abort_compressed()
+            if tail:
+                raise RuntimeError(
+                    f"FFmpeg audio encoding failed ({fmt}) for {path}:\n{tail}"
+                ) from exc
+            raise RuntimeError(
+                f"FFmpeg audio encoding failed ({fmt}) for {path}: {exc}"
+            ) from exc
 
     def _is_cancelled() -> bool:
         try:

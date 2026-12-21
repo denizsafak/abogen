@@ -805,7 +805,7 @@ def _build_cue_chapter_matcher(
             ):
                 return chapters[pos - 1]
             return chapters[pos]
-        # Preserve the legacy first-chapter fallback for out-of-range cues.
+        # Preserve the first-chapter fallback for out-of-range cues.
         return chapters[0]
 
     return _binary
@@ -858,6 +858,18 @@ def reader_manifest(job_id: str, request: Request) -> dict:
     if not cues and job.result.subtitle_paths:
         cues = _parse_completed_subtitle_cues(job, chapters)
 
+    words_artifact = job.result.artifacts.get("words") if job.result else None
+    if cues and words_artifact and Path(words_artifact).is_file():
+        try:
+            from abogen.domain.word_timestamps import (
+                attach_words_to_cues,
+                load_word_timestamps_json,
+            )
+
+            cues = attach_words_to_cues(cues, load_word_timestamps_json(Path(words_artifact)))
+        except Exception:
+            pass
+
     is_live = job.state.status in {JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED}
     return {
         "job_id": job.id,
@@ -875,6 +887,11 @@ def reader_manifest(job_id: str, request: Request) -> dict:
             f"/api/jobs/{job.id}/artifacts/subtitle"
             for _ in job.result.subtitle_paths[:1]
         ],
+        "word_timestamps_url": (
+            f"/api/jobs/{job.id}/artifacts/words"
+            if job.result.artifacts.get("words")
+            else None
+        ),
         "chapters": chapters,
         "live_chunks": [
             {

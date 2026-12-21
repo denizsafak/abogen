@@ -189,26 +189,29 @@ class ExportService:
         if log_callback:
             log_callback("Embedding metadata into M4B output")
         
-        process = create_process(cmd, text=True)
-        return_code = process.wait()
-        
-        if ffmetadata_path and ffmetadata_path.exists():
-            try:
-                ffmetadata_path.unlink()
-            except OSError:
-                pass
-        if temp_cover_file and temp_cover_file.exists():
-            try:
-                temp_cover_file.unlink()
-            except OSError:
-                pass
-        
+        try:
+            process = create_process(cmd, text=True)
+            return_code = process.wait()
+        finally:
+            if ffmetadata_path and ffmetadata_path.exists():
+                try:
+                    ffmetadata_path.unlink()
+                except OSError:
+                    pass
+            if temp_cover_file and temp_cover_file.exists():
+                try:
+                    temp_cover_file.unlink()
+                except OSError:
+                    pass
         if return_code != 0:
             if temp_output.exists():
                 temp_output.unlink(missing_ok=True)
             raise RuntimeError(f"ffmpeg failed to embed metadata (exit code {return_code})")
-        
-        temp_output.replace(audio_path)
+        try:
+            temp_output.replace(audio_path)
+        except BaseException:
+            temp_output.unlink(missing_ok=True)
+            raise
         
         if log_callback:
             log_callback("Embedded metadata and chapters into M4B output", "info")

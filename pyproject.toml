@@ -27,7 +27,6 @@ keywords = [
   "media-generation",
 ]
 dependencies = [
-  "pip",
   "ebooklib>=0.19",
   "beautifulsoup4>=4.13.4",
   "spacy>=3.8.7,<4.0",
@@ -49,6 +48,9 @@ dependencies = [
   "httpx>=0.27.0",
   "rich>=13.0.0",
   "faster-whisper>=1.1.0",
+  "espeakng-loader>=0.2.4",
+  "fugashi>=1.3.0",
+  "unidic-lite>=1.0.8",
 ]
 
 classifiers = [
@@ -104,7 +106,7 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["abogen", "plugins"]
+packages = ["abogen"]
 artifacts = ["abogen/adapters/http/static/**"]
 
 
@@ -121,94 +123,7 @@ filterwarnings = [
 # --- OPTIONAL DEPENDENCIES ---
 
 [project.optional-dependencies]
-# NVIDIA GPU (Windows) (CUDA 12.6)       # uv tool install abogen[cuda126]
-cuda126 = ["torch"]
-# NVIDIA GPU (Windows) (CUDA 12.8)       # uv tool install abogen[cuda]
-cuda = ["torch"]
-# NVIDIA GPU (Windows) (CUDA 13.0)       # uv tool install abogen[cuda130]
-cuda130 = ["torch"]
-# AMD GPU (Linux) (ROCm 6.4)             # uv tool install abogen[rocm]
-rocm = ["torch", "pytorch-triton-rocm"]
 # Optional legacy PyQt6 desktop UI       # uv tool install abogen[pyqt]
 pyqt = ["PyQt6>=6.5.0", "pygame>=2.6.1"]
-# Optional local TTS engines (installed on demand; never part of default install)
-# Kokoro and Supertonic are normal Models entries now. The extras keep the CLI
-# and legacy PyQt usable when someone prefers an in-process install.
-kokoro = ["kokoro==0.9.4", "misaki[zh]==0.9.4", "torch==2.8.0"]
-supertonic = ["supertonic==1.3.1"]
-kitten = ["kittenml==0.9.9", "torch==2.8.0", "torchaudio==2.8.0"]
-pocket = ["pocket-tts==4.0.1", "torch==2.8.0"]
-chatterbox = ["chatterbox-tts==0.1.7", "librosa==0.11.0", "torch==2.6.0"]
-qwen3 = ["qwen-tts==0.1.1", "transformers==4.57.3", "accelerate==1.12.0", "torch==2.9.1"]
-voxcpm = ["voxcpm==1.5.0", "torch==2.8.0"]
-audio8 = ["torch==2.8.0", "transformers>=4.57.0,<5", "safetensors>=0.4"]
-dots = ["dots-tts==0.3.1", "torch==2.8.0"]
-# IndexTTS and Breeze-TTS-2 ship inference code from Git, which Models clones
-# into their isolated runtimes. The extras only pin their matching torch pair.
-indextts = ["torch==2.8.0"]
-breeze = ["torch==2.9.1", "transformers>=4.51.0"]
-omnivoice = ["omnivoice==0.2.1", "torch==2.8.0"]
 # Development dependencies               # uv tool install abogen[dev]
 dev = ["build", "pytest"]
-
-# --- KOKORO CONFIGURATION (for macOS) ---
-
-[tool.uv.sources]
-kokoro = [
-  { git = "https://github.com/hexgrad/kokoro.git", marker = "sys_platform == 'darwin'" },
-  { index = "pypi", marker = "sys_platform != 'darwin'" },
-]
-
-# --- TORCH CONFIGURATION ---
-
-torch = [
-  # ROCm 6.4 Nightly (AMD)
-  { index = "pytorch-rocm-64-nightly", marker = "extra == 'rocm'" },
-
-  # CUDA 13.0 (NVIDIA)
-  { index = "pytorch-cuda-130", marker = "extra == 'cuda130' and extra != 'rocm'" },
-
-  # CUDA 12.6 (NVIDIA)
-  { index = "pytorch-cuda-126", marker = "extra == 'cuda126' and extra != 'rocm' and extra != 'cuda130'" },
-
-  # CUDA 12.8 (NVIDIA)
-  { index = "pytorch-cuda-128", marker = "extra == 'cuda' and extra != 'rocm' and extra != 'cuda130' and extra != 'cuda126'" },
-]
-
-# --- TRITON CONFIGURATION ---
-
-pytorch-triton-rocm = [
-  { index = "pytorch-rocm-64-nightly", marker = "extra == 'rocm'" },
-]
-
-# --- INDEX DEFINITIONS ---
-
-# PyPI Index
-[[tool.uv.index]]
-name = "pypi"
-url = "https://pypi.org/simple"
-default = true
-
-# CUDA 12.6 Index
-[[tool.uv.index]]
-name = "pytorch-cuda-126"
-url = "https://download.pytorch.org/whl/cu126"
-explicit = true
-
-# CUDA 12.8 Index
-[[tool.uv.index]]
-name = "pytorch-cuda-128"
-url = "https://download.pytorch.org/whl/cu128"
-explicit = true
-
-# CUDA 13.0 Index
-[[tool.uv.index]]
-name = "pytorch-cuda-130"
-url = "https://download.pytorch.org/whl/cu130"
-explicit = true
-
-# ROCm 6.4 Nightly Index
-[[tool.uv.index]]
-name = "pytorch-rocm-64-nightly"
-url = "https://download.pytorch.org/whl/nightly/rocm6.4"
-explicit = true

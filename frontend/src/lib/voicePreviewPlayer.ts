@@ -13,7 +13,6 @@ export interface VoicePreviewParams {
   speed?: number;
   tts_provider?: string;
   tts_model?: string;
-  supertonic_total_steps?: number;
   instruct?: string;
   /** Reproducible generation seed, when the engine supports one. */
   seed?: number | null;

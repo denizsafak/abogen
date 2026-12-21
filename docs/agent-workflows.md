@@ -85,7 +85,7 @@ A child does not share the parent conversation. Keep every child prompt short an
 |---|---|
 | Python backend logic | `.venv/bin/python -m pytest tests/<targeted>.py -q`, then affected contract/integration tests |
 | Conversion, subtitles, segmentation, batching | The matching tests in [testing.md](testing.md) and the guards listed in [AGENTS.md](../AGENTS.md) |
-| Model/engine runtime or memory | `.venv/bin/python -m pytest tests/test_model_manager.py tests/test_model_residency.py tests/test_engine_runtime_architecture.py -q` (plus targeted new tests) |
+| Model/engine runtime or memory | `.venv/bin/python -m pytest tests/test_audio_cpp_unified.py tests/test_audiocpp_engine.py tests/test_model_residency.py tests/test_engine_setup_system.py -q` |
 | Frontend UI/state | `cd frontend && npm test` and `cd frontend && npm run build` |
 | Settings | `pytest tests/test_single_source_settings.py tests/test_settings_registry.py -q` and `cd frontend && npm test` |
 | Security-sensitive code | `.venv/bin/python -m pytest tests/test_security_hardening.py -q` |

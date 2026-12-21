@@ -97,24 +97,6 @@ def test_voice_storage_uses_the_shared_settings_directory(tmp_path: Path, monkey
     assert get_designed_voice(f"design:{record.id}") is not None
 
 
-def test_worker_environment_pins_the_settings_directory(tmp_path: Path, monkeypatch) -> None:
-    from abogen.application.engines.runtime_manager import HardwareReport, RuntimeManager
-
-    monkeypatch.delenv("ABOGEN_SETTINGS_DIR", raising=False)
-    manager = RuntimeManager(
-        runtimes_dir=tmp_path / "runtimes",
-        models_dir=tmp_path / "models",
-        hardware=HardwareReport(
-            system="linux",
-            machine="x86_64",
-            python_version="3.12.8",
-            cpu_count=4,
-            ram_gb=16.0,
-            disk_free_bytes=10**12,
-        ),
-    )
-    env = manager.worker_environment("omnivoice")
-    assert env["ABOGEN_SETTINGS_DIR"], "workers always receive an explicit settings dir"
 
 
 def test_omnivoice_builtin_voices_are_a_real_capability() -> None:
@@ -186,149 +168,13 @@ def test_voice_design_generate_wav_routes_to_voice_design_not_preset(monkeypatch
     assert captured["provider_params"]["design"] == "Warm low-pitched British narrator"
 
 
-def test_qwen_draft_design_voice_calls_generate_voice_design() -> None:
-    """OptionalLocalSession accepts design:__draft__ without looking up a saved record."""
-    import numpy as np
-
-    from abogen.tts_plugin.types import AudioFormat, ParameterValues, SynthesisRequest, VoiceSelection
-    from plugins.qwen3_tts.engine import Qwen3TTSEngine
-
-    calls: list[tuple[str, dict]] = []
-
-    class FakeDesignRuntime:
-        def generate_voice_design(self, **kwargs):
-            calls.append(("design", kwargs))
-            return [np.zeros(2400, dtype=np.float32)], 24000
-
-        def generate_custom_voice(self, **kwargs):
-            calls.append(("custom", kwargs))
-            return [np.zeros(2400, dtype=np.float32)], 24000
-
-    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakeDesignRuntime)
-    session = engine.createSession()
-    result = session.synthesize(
-        SynthesisRequest(
-            text="Testing voice design.",
-            voice=VoiceSelection(source="design", key="design:__draft__"),
-            format=AudioFormat(mime="audio/wav", extension="wav"),
-            parameters=ParameterValues(
-                values={
-                    "instruct": "Warm calm narrator",
-                    "design": "Warm calm narrator",
-                    "language": "en-US",
-                }
-            ),
-        )
-    )
-    assert result.data
-    assert len(calls) == 1
-    assert calls[0][0] == "design"
-    assert calls[0][1]["instruct"] == "Warm calm narrator"
 
 
 
-def test_qwen_generation_passes_a_max_new_tokens_cap() -> None:
-    """A short sample sentence can never generate for minutes unbounded."""
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-    from plugins.qwen3_tts.engine import Qwen3TTSEngine
-
-    seen: list[dict] = []
-
-    class FakeCapableRuntime:
-        def generate_custom_voice(self, **kwargs):
-            seen.append(kwargs)
-            return [np.zeros(2400, dtype=np.float32)], 24000
-
-    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakeCapableRuntime)
-    session = engine.createSession()
-    text = "A short demo line."
-    session.synthesize(
-        SynthesisRequest(
-            text=text,
-            voice=VoiceSelection(source="preset", key="Vivian"),
-            format=AudioFormat(mime="audio/wav", extension="wav"),
-            parameters=ParameterValues(values={"language": "en-US"}),
-        )
-    )
-
-    assert len(seen) == 1
-    assert seen[0]["max_new_tokens"] == min(2048, max(256, len(text) * 18))
 
 
-def test_qwen_generation_keeps_an_explicit_max_new_tokens() -> None:
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-    from plugins.qwen3_tts.engine import Qwen3TTSEngine
-
-    seen: list[dict] = []
-
-    class FakeCapableRuntime:
-        def generate_custom_voice(self, **kwargs):
-            seen.append(kwargs)
-            return [np.zeros(2400, dtype=np.float32)], 24000
-
-    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakeCapableRuntime)
-    session = engine.createSession()
-    session.synthesize(
-        SynthesisRequest(
-            text="Hello there.",
-            voice=VoiceSelection(source="preset", key="Vivian"),
-            format=AudioFormat(mime="audio/wav", extension="wav"),
-            parameters=ParameterValues(
-                values={"language": "en-US", "max_new_tokens": 777}
-            ),
-        )
-    )
-
-    assert seen[0]["max_new_tokens"] == 777
 
 
-def test_qwen_generation_skips_the_cap_when_unsupported() -> None:
-    """Runtimes whose method has no such keyword must not receive it."""
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-    from plugins.qwen3_tts.engine import Qwen3TTSEngine
-
-    seen: list[dict] = []
-
-    class FakePlainRuntime:
-        def generate_custom_voice(self, *, text, language, speaker, instruct):
-            seen.append(
-                {
-                    "text": text,
-                    "language": language,
-                    "speaker": speaker,
-                    "instruct": instruct,
-                }
-            )
-            return [np.zeros(2400, dtype=np.float32)], 24000
-
-    engine = Qwen3TTSEngine(device="cpu", runtime_factory=FakePlainRuntime)
-    session = engine.createSession()
-    session.synthesize(
-        SynthesisRequest(
-            text="Hello there.",
-            voice=VoiceSelection(source="preset", key="Vivian"),
-            format=AudioFormat(mime="audio/wav", extension="wav"),
-            parameters=ParameterValues(values={"language": "en-US"}),
-        )
-    )
-
-    assert len(seen) == 1
-    assert "max_new_tokens" not in seen[0]
 
 
 def test_generate_takes_stops_after_cancellation(monkeypatch) -> None:

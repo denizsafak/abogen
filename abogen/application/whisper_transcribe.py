@@ -22,10 +22,10 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from abogen.application.cleanup import register_worker_temp_dir
+from abogen.application.cleanup import register_temp_dir
 from abogen.domain.audio_decode import decode_audio_to_mono
 from abogen.domain.cloned_voices import process_audio_bytes
-from abogen.domain.model_paths import resolve_models_dir
+from abogen.domain.model_paths import resolve_gguf_models_dir
 
 _log = logging.getLogger("abogen.whisper")
 
@@ -65,11 +65,11 @@ def is_whisper_available() -> bool:
 def _whisper_models_dir() -> Path:
     """Cache folder for Whisper weights inside the configured models root.
 
-    ``resolve_models_dir`` is the same resolver ``ModelStore`` and the engine
+    ``resolve_gguf_models_dir`` is the same resolver ``ModelStore`` and the engine
     runtime installer use, so a removable or external model drive receives the
     weights instead of the settings drive.
     """
-    return (Path(resolve_models_dir()).expanduser() / "whisper").resolve()
+    return (Path(resolve_gguf_models_dir()).expanduser() / "whisper").resolve()
 
 
 def _whisper_model_class() -> Any:
@@ -223,14 +223,12 @@ def transcribe_audio_bytes(
         trim_start=trim_start,
         trim_end=trim_end if trim_end > 0 else None,
     )
-    temp_dir = Path(tempfile.mkdtemp(prefix="abogen-whisper-"))
-    register_worker_temp_dir(temp_dir)
-    try:
+    from abogen.application.cache_temp_service import get_cache_temp_service
+
+    with get_cache_temp_service().managed_temp_dir("whisper", category="whisper") as temp_dir:
         wav_path = temp_dir / "reference.wav"
         wav_path.write_bytes(wav_bytes)
         return transcribe_audio_file(wav_path, language=language)
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def engine_requires_clone_transcript(engine_id: str) -> bool:

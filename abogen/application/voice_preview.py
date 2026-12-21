@@ -276,13 +276,6 @@ def _get_or_create_other_pipeline(
         if cached is not None:
             _other_preview_pipelines.move_to_end(key)
             return cached
-        # Accept the older 3-tuple key written by tests or earlier callers.
-        legacy_key = (provider, device, tts_model)
-        legacy = _other_preview_pipelines.pop(legacy_key, None)
-        if legacy is not None:
-            _other_preview_pipelines[key] = legacy
-            _other_preview_pipelines.move_to_end(key)
-            return legacy
 
     from abogen.tts_plugin.utils import create_pipeline
 
@@ -319,11 +312,8 @@ def _drop_other_pipeline(
     tts_model: str,
 ) -> None:
     key = _other_pipeline_key(provider, language, device, tts_model)
-    legacy_key = (provider, device, tts_model)
     with _preview_pipeline_lock:
         failed = _other_preview_pipelines.pop(key, None)
-        if failed is None:
-            failed = _other_preview_pipelines.pop(legacy_key, None)
     if failed is not None:
         try:
             failed.dispose()
@@ -421,13 +411,18 @@ def _resolve_preview_selection(
     *,
     clone_audio_path: str = "",
     design_prompt: str = "",
+    language: Any = None,
 ) -> Any:
+    language_value = (
+        language.value if hasattr(language, "value") else str(language or "")
+    )
     key = (
         provider,
         str(voice_spec or ""),
         str(tts_model or ""),
         str(clone_audio_path or ""),
         str(design_prompt or ""),
+        language_value,
     )
     with _variant_selection_lock:
         cached = _variant_selection_cache.get(key)
@@ -442,6 +437,7 @@ def _resolve_preview_selection(
         tts_model,
         clone_audio_path=clone_audio_path,
         design_prompt=design_prompt,
+        language=language_value or None,
     )
     with _variant_selection_lock:
         _variant_selection_cache[key] = selection
@@ -462,9 +458,9 @@ def _manifest_engine(provider: str) -> Any:
 
 def _runtime_installed(provider: str) -> bool:
     try:
-        from abogen.application.engines.runtime_manager import get_runtime_manager
+        from abogen.application.engines.audiocpp_manager import get_audiocpp_manager
 
-        return bool(get_runtime_manager().status(provider).installed)
+        return bool(get_audiocpp_manager().status(provider).installed)
     except Exception:
         return False
 
@@ -672,14 +668,23 @@ def warmup_voice_engine(
     try:
         from abogen.application.engines.selection import resolve_variant_for_capability
 
+        language_value = (
+            language.value if hasattr(language, "value") else str(language or "")
+        )
         try:
-            selection = _resolve_preview_selection(provider, "", variant_id)
+            selection = _resolve_preview_selection(
+                provider, "", variant_id, language=language_value
+            )
         except Exception:
             capabilities = list(getattr(engine, "capabilities", ()) or ())
             if not capabilities:
                 result["reason"] = "No installed weights to warm up."
                 return result
-            selection = resolve_variant_for_capability(provider, capabilities[0])
+            selection = resolve_variant_for_capability(
+                provider,
+                capabilities[0],
+                language=language_value or None,
+            )
         result["variant_id"] = selection.variant.id
     except Exception as exc:
         result["reason"] = str(exc)
@@ -812,6 +817,13 @@ def generate_preview_wav(
         )
 
     extra_params = dict(provider_params or {})
+    configured_steps = (
+        extra_params.get("num_inference_steps")
+        or extra_params.get("num_step")
+        or extra_params.get("total_steps")
+    )
+    if isinstance(configured_steps, (int, float)) and not isinstance(configured_steps, bool):
+        supertonic_total_steps = int(configured_steps)
     extra_params["language"] = language_value
     if instruct and instruct.strip():
         extra_params["instruct"] = instruct.strip()
@@ -832,6 +844,7 @@ def generate_preview_wav(
             tts_model,
             clone_audio_path=str(extra_params.get("clone_audio_path") or ""),
             design_prompt=str(extra_params.get("design") or ""),
+            language=language_value,
         )
 
     variant_id = (
@@ -1076,6 +1089,14 @@ def generate_preview_wav(
             }
             if seed is not None:
                 supertonic_kwargs["seed"] = seed
+            if provider_params:
+                supertonic_kwargs.update(
+                    {
+                        key: value
+                        for key, value in dict(provider_params).items()
+                        if key not in {"num_inference_steps", "num_step", "total_steps"}
+                    }
+                )
             try:
                 segments = pipeline(normalized_text, **supertonic_kwargs)
             except Exception:
@@ -1100,7 +1121,7 @@ def generate_preview_wav(
 
                 def _invoke_kokoro(pipeline: Any, device: str) -> Iterable[Any]:
                     voice_choice: Any = voice_spec
-                    if voice_spec and "*" in voice_spec:
+                    if voice_spec and ("(" in voice_spec or "+" in voice_spec):
                         from abogen.domain.voice_loader import resolve_voice
 
                         voice_choice = resolve_voice(
@@ -1122,7 +1143,7 @@ def generate_preview_wav(
                     raise RuntimeError("Preview pipeline is unavailable")
 
                 voice_choice = voice_spec
-                if voice_spec and "*" in voice_spec:
+                if voice_spec and ("(" in voice_spec or "+" in voice_spec):
                     from abogen.domain.voice_loader import resolve_voice
 
                     voice_choice = resolve_voice(

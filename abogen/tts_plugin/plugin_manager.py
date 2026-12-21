@@ -1,7 +1,8 @@
-"""Plugin Manager
+"""TTS provider manager.
 
-Provides a simple interface for consumers to access TTS engines via the
-Plugin Architecture. Discovers, loads, and manages built-in and user plugins.
+Built-in local engines are synthesized dynamically from the audio.cpp model
+specs and the curated GGUF/engine catalog. User plugin directories and
+configured API providers supply additional providers alongside those built-ins.
 
 Usage:
     from abogen.tts_plugin.plugin_manager import get_plugin_manager
@@ -21,19 +22,6 @@ from abogen.tts_plugin.engine import Engine
 from abogen.tts_plugin.manifest import PluginManifest
 
 _log = logging.getLogger("abogen.plugins")
-
-
-def get_builtin_plugins_dir() -> Path:
-    """Return the built-in ``plugins/`` directory shipped with abogen.
-
-    Deliberately package-relative only: a ``plugins/`` directory in the
-    process working directory is never trusted implicitly, because
-    launching abogen from an untrusted extracted folder (downloaded
-    project, book bundle) would otherwise execute its ``__init__.py``
-    at first plugin listing. User plugins belong in the settings
-    directory or ``ABOGEN_PLUGINS_DIR`` (see get_plugin_search_dirs).
-    """
-    return (Path(__file__).resolve().parent.parent.parent / "plugins").resolve()
 
 
 def get_user_plugins_dir() -> Path:
@@ -62,13 +50,9 @@ def get_plugin_search_dirs(extra_dir: Optional[str] = None) -> List[tuple[Path, 
         dirs.append((resolved, source))
 
     if extra_dir is not None:
-        explicit = Path(extra_dir)
-        if not explicit.exists() and extra_dir == "plugins":
-            explicit = get_builtin_plugins_dir()
-        _add(explicit, "builtin")
+        _add(Path(extra_dir), "user")
         return dirs
 
-    _add(get_builtin_plugins_dir(), "builtin")
     _add(get_user_plugins_dir(), "user")
 
     env_dirs = os.environ.get("ABOGEN_PLUGINS_DIR", "")
@@ -87,6 +71,30 @@ class PluginManager:
         self._engines: Dict[str, Engine] = {}
         self._load_errors: List[Dict[str, str]] = []
         self._loaded = False
+        self._registry: Any = None
+
+    def _engine_registry(self) -> Any:
+        if self._registry is None:
+            from abogen.application.engines.audiocpp_registry import (
+                get_audiocpp_engine_registry,
+            )
+
+            self._registry = get_audiocpp_engine_registry()
+        return self._registry
+
+    def _register_builtin_engines(self) -> None:
+        registry = self._engine_registry()
+        for plugin_id, manifest, create_engine, module in registry.builtin_entries():
+            if plugin_id in self._plugins:
+                continue
+            self._plugins[plugin_id] = {
+                "manifest": manifest,
+                "create_engine": create_engine,
+                "module": module,
+                "model_requirements": registry.model_requirements(plugin_id),
+                "source": "builtin",
+                "path": None,
+            }
 
     def discover(self, plugins_dir: Optional[str] = None) -> None:
         """Discover and load all plugins from built-in/user dirs or explicit ``plugins_dir``."""
@@ -95,6 +103,9 @@ class PluginManager:
         self._plugins.clear()
         self._engines.clear()
         self._load_errors.clear()
+
+        if plugins_dir is None:
+            self._register_builtin_engines()
 
         for search_path, source_kind in get_plugin_search_dirs(plugins_dir):
             if not search_path.exists() or not search_path.is_dir():
@@ -112,7 +123,8 @@ class PluginManager:
                         )
                     result = load_plugin_from_dir(entry)
                     if result.success and result.manifest is not None:
-                        self._plugins[result.manifest.id] = {
+                        plugin_id = result.manifest.id
+                        self._plugins[plugin_id] = {
                             "manifest": result.manifest,
                             "create_engine": result.create_engine,
                             "module": result.module,
@@ -143,7 +155,6 @@ class PluginManager:
 
         if plugins_dir is None:
             self._discover_api_providers()
-            self._discover_manifest_models()
 
         self._loaded = True
 
@@ -173,43 +184,15 @@ class PluginManager:
         except Exception as exc:
             _log.warning("Failed to load API providers: %s", exc)
 
-    def _discover_manifest_models(self) -> None:
-        """Register validated drop-in manifest models from `<models_dir>/manifests`."""
-        try:
-            from abogen.tts_plugin.model_runtime import (
-                ManifestModelRegistry,
-                build_plugin_manifest,
-            )
-
-            registry = ManifestModelRegistry()
-            discovery = registry.discover()
-            for err in discovery.errors:
-                self._load_errors.append(
-                    {
-                        "dir": str(err.get("file", "")),
-                        "name": Path(str(err.get("file", ""))).name,
-                        "source": "manifest",
-                        "error": str(err.get("error", "Invalid manifest")),
-                    }
-                )
-            for item in discovery.manifests:
-                plugin_id = f"manifest:{item.id}"
-                if plugin_id in self._plugins:
-                    continue
-                self._plugins[plugin_id] = {
-                    "manifest": build_plugin_manifest(item),
-                    "create_engine": registry.create_engine_factory(item),
-                    "module": None,
-                    "source": "manifest",
-                    "path": str(registry.manifests_dir),
-                }
-        except Exception as exc:
-            _log.debug("Failed to discover manifest models: %s", exc)
-
     def reload(self, plugins_dir: Optional[str] = None) -> None:
-        """Dispose cached engines and re-scan plugin directories."""
+        """Dispose cached engines and refresh built-in and user providers."""
         self.dispose_all()
         self._loaded = False
+        if plugins_dir is None:
+            try:
+                self._engine_registry().reload()
+            except Exception:
+                pass
         self.discover(plugins_dir)
 
     def _ensure_loaded(self) -> None:
@@ -302,7 +285,6 @@ def reset_plugin_manager() -> None:
 
 __all__ = [
     "PluginManager",
-    "get_builtin_plugins_dir",
     "get_plugin_manager",
     "get_plugin_search_dirs",
     "get_user_plugins_dir",

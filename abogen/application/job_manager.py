@@ -847,9 +847,14 @@ class JobManager:
                 )
             )
 
-        live_sample_rate = (
-            44100 if (job.request.tts_provider or "").strip().lower() == "supertonic" else 24000
-        )
+        from abogen.domain.gguf_registry import sample_rate_for_engine
+
+        live_provider = (job.request.tts_provider or "").strip().lower()
+        live_model = (getattr(job.request, "tts_model", "") or "").strip()
+        live_voice_profile = getattr(job.request, "voice_profile", None)
+        if isinstance(live_voice_profile, dict) and live_voice_profile.get("provider"):
+            live_provider = str(live_voice_profile["provider"]).strip().lower() or live_provider
+        live_sample_rate = sample_rate_for_engine(live_provider, live_model) or 24000
         live_job_dir = (self._live_root / job.id) if self._live_root is not None else None
         recorder = LiveStreamRecorder(
             job.id,

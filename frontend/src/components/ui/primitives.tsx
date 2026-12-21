@@ -1102,9 +1102,16 @@ export function Popover({
     deps: [align],
   });
 
-  // Outside click closes the panel; Escape is handled by the shared overlay
-  // stack so only the topmost popover closes and hosting modals stay open.
-  useOutsideClick(open, [rootRef, panelRef], () => setOpen(false));
+  // Outside click closes the panel; clicks inside portaled child dropdowns or
+  // menus stay inside so nested Dropdowns work cleanly inside Popovers.
+  // Escape is handled by the shared overlay stack so only the topmost popover
+  // closes and hosting modals stay open.
+  useOutsideClick(
+    open,
+    [rootRef, panelRef],
+    () => setOpen(false),
+    "[data-anchored-portal='menu']",
+  );
 
   useOverlayLayer(panelId, open, () => {
     setOpen(false);
@@ -1131,10 +1138,11 @@ export function Popover({
             ref={panelRef}
             id={panelId}
             role="dialog"
+            data-scroll-lock-allow=""
             aria-label={ariaLabel}
             tabIndex={-1}
             className={cn(
-              "corner-outer-lg fixed z-[120] min-w-56 overflow-y-auto rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-3 outline-none focus:outline-none",
+              "corner-outer-lg fixed z-[120] min-w-56 overflow-y-auto overscroll-contain rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] p-3 outline-none focus:outline-none",
               closing ? "animate-popover-out pointer-events-none" : "animate-popover-in",
               panelClassName,
             )}

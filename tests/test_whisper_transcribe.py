@@ -79,9 +79,7 @@ def settings_and_models_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     )
     monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings))
     for key in (
-        "ABOGEN_HF_HOME",
         "HF_HOME",
-        "ABOGEN_HF_HOME_AUTO",
         "HF_HUB_CACHE",
         "HUGGINGFACE_HUB_CACHE",
     ):
@@ -139,7 +137,7 @@ def test_whisper_model_is_a_thread_safe_singleton(
 ) -> None:
     monkeypatch.setattr(
         whisper_transcribe,
-        "resolve_models_dir",
+        "resolve_gguf_models_dir",
         lambda: tmp_path / "models",
     )
 
@@ -395,68 +393,3 @@ def test_create_clone_saves_the_detected_transcript(
             assert voice["transcript"] == "Saved detected transcript."
     finally:
         runtime.close()
-
-
-@pytest.mark.parametrize("engine_id", ["breeze_tts_2", "qwen3_tts"])
-def test_optional_engine_detects_and_persists_a_saved_clone_transcript(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    engine_id: str,
-) -> None:
-    from abogen.tts_plugin.optional_engine import OptionalLocalEngine
-    from abogen.tts_plugin.types import (
-        AudioFormat,
-        ParameterValues,
-        SynthesisRequest,
-        VoiceSelection,
-    )
-
-    clones = tmp_path / "clones"
-    monkeypatch.setenv("ABOGEN_CLONED_VOICES_DIR", str(clones))
-    record = save_cloned_voice(
-        name="Unlabelled Reference",
-        audio_bytes=_wav_bytes(4.0),
-        filename="reference.wav",
-        transcript="",
-        consent_confirmed=True,
-        engine_id=engine_id,
-    )
-    captured: Dict[str, Any] = {}
-
-    class _Engine(OptionalLocalEngine):
-        plugin_id = engine_id
-
-        def synthesize_with_runtime(self, runtime, **kwargs: Any):
-            captured.update(kwargs)
-            return np.zeros(2400, dtype=np.float32), 24000
-
-    engine = _Engine(
-        voices=(),
-        runtime_selector=lambda voice_key: (object(), "clone"),
-    )
-    monkeypatch.setattr(
-        whisper_transcribe,
-        "transcribe_audio_file",
-        lambda wav_path, *, language=None: {
-            "text": "Detected on synthesis.",
-            "language": "en",
-            "language_probability": 0.9,
-            "model": "base",
-        },
-    )
-
-    session = engine.createSession()
-    result = session.synthesize(
-        SynthesisRequest(
-            text="Read this line.",
-            voice=VoiceSelection(source="clone", key=f"clone:{record.id}"),
-            format=AudioFormat(mime="audio/wav", extension="wav"),
-            parameters=ParameterValues(values={"language": "en-US"}),
-        )
-    )
-
-    assert result.data
-    assert captured["clone_transcript"] == "Detected on synthesis."
-    saved = get_cloned_voice(record.id)
-    assert saved is not None
-    assert saved[0].transcript == "Detected on synthesis."

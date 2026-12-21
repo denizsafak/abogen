@@ -3,7 +3,7 @@ import os
 import sys
 import platform
 
-# Initialise global shutdown handling, Windows torch DLL preload, HF/accelerator env.
+# Initialise global shutdown handling.
 from abogen import shutdown  # noqa: F401
 from abogen.bootstrap import bootstrap_process
 
@@ -141,7 +141,7 @@ if _PYQT_IMPORT_ERROR is None:
 
 
 def main():
-    """Main entry point for legacy PyQt6 GUI (abogen-gui)."""
+    """Main entry point for the optional PyQt6 desktop GUI (abogen-gui)."""
     if _PYQT_IMPORT_ERROR is not None or QApplication is None or abogen is None:
         print(
             "Legacy PyQt6 UI requires optional dependencies. "

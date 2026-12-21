@@ -16,7 +16,6 @@ from typing import Any, Dict
 
 from abogen.domain.device import select_device
 from abogen.domain.enums import Language
-from abogen.domain.voice_resolution import initialize_voice_cache
 from abogen.tts_plugin.utils import create_pipeline, is_plugin_registered
 
 _log = logging.getLogger("abogen.pipeline.pool")
@@ -64,13 +63,21 @@ def create_pipeline_for_job(
         provider = "kokoro"
 
     if provider == "supertonic":
+        if model:
+            return create_pipeline(
+                "supertonic",
+                language=language,
+                device=resolve_device(use_gpu),
+                model=model,
+            )
+        if not use_gpu:
+            return create_pipeline("supertonic", language=language, device="cpu")
         return create_pipeline("supertonic", language=language)
 
     device = resolve_device(use_gpu)
-    if provider == "kokoro":
-        return create_pipeline("kokoro", language=language, device=device)
-
-    return create_pipeline(provider, language=language, device=device, model=model)
+    if model:
+        return create_pipeline(provider, language=language, device=device, model=model)
+    return create_pipeline(provider, language=language, device=device)
 
 
 def dispose_pipelines(pipelines: Dict[str, Any]) -> None:
@@ -97,9 +104,8 @@ class PipelinePool:
     def __init__(self) -> None:
         self._pipelines: Dict[str, Any] = {}
         # Residency-backed pipelines hold a lease that is released (not
-        # disposed) at the end of the job, keeping the warm worker usable.
+        # disposed) at the end of the job, keeping the warm model usable.
         self._leases: Dict[str, Any] = {}
-        self._voice_cache_initialized = False
 
     def _create_resident_pipeline(
         self,
@@ -109,6 +115,8 @@ class PipelinePool:
         *,
         model: str | None,
         request: Any,
+        cache_key: str,
+        voice: str = "",
     ) -> Any:
         """Share the residency-managed warm worker for a conversion job."""
         from abogen.domain.engine_manifest import get_engine
@@ -120,21 +128,24 @@ class PipelinePool:
         get_residency_manager = _application_module(
             "engines.residency"
         ).get_residency_manager
-        get_runtime_manager = _application_module(
-            "engines.runtime_manager"
-        ).get_runtime_manager
+        get_audiocpp_manager = _application_module(
+            "engines.audiocpp_manager"
+        ).get_audiocpp_manager
 
         engine_manifest = get_engine(provider)
         if engine_manifest is None:
             raise RuntimeError("not a manifest engine")
-        if not get_runtime_manager().status(provider).installed:
-            raise RuntimeError("isolated runtime is not installed")
+        if not get_audiocpp_manager().status(provider).installed:
+            raise RuntimeError("audio.cpp runtime is not installed")
 
-        voice = str(getattr(request, "voice", "") or "") if request is not None else ""
-        selection = resolve_variant_for_voice(provider, voice, model or "")
+        effective_voice = str(
+            voice or (getattr(request, "voice", "") if request is not None else "") or ""
+        )
+        selection = resolve_variant_for_voice(
+            provider, effective_voice, model or "", language=language
+        )
         device = resolve_device(use_gpu)
         language_value = language.value if hasattr(language, "value") else str(language)
-        cache_key = f"{provider}::{model}" if model else provider
         stack = contextlib.ExitStack()
         try:
             loaded = stack.enter_context(
@@ -166,10 +177,18 @@ class PipelinePool:
         *,
         model: str | None,
         request: Any,
+        cache_key: str,
+        voice: str = "",
     ) -> Any:
         try:
             return self._create_resident_pipeline(
-                provider, language, use_gpu, model=model, request=request
+                provider,
+                language,
+                use_gpu,
+                model=model,
+                request=request,
+                cache_key=cache_key,
+                voice=voice,
             )
         except Exception as exc:
             # Engines without an isolated runtime, and a residency that cannot
@@ -186,6 +205,7 @@ class PipelinePool:
         use_gpu: bool,
         *,
         model: str | None = None,
+        voice: str = "",
         request: Any = None,
         events: Any = None,
     ) -> Any:
@@ -196,6 +216,7 @@ class PipelinePool:
             language: Language enum (app-layer type).
             use_gpu: Whether GPU acceleration is requested.
             model: Optional model ID for multi-model providers.
+            voice: Optional voice spec for capability-aware variant caching.
             request: ConversionRequest for voice cache initialization.
             events: ConversionEvents for logging during cache init.
         """
@@ -203,20 +224,34 @@ class PipelinePool:
         if not is_plugin_registered(provider):
             provider = "kokoro"
 
-        cache_key = f"{provider}::{model}" if model else provider
+        effective_voice = str(
+            voice or (getattr(request, "voice", "") if request is not None else "") or ""
+        ).strip()
+        cap_tag = ""
+        low_voice = effective_voice.lower()
+        if low_voice.startswith("clone:"):
+            cap_tag = "clone"
+        elif low_voice.startswith("design:"):
+            cap_tag = "design"
+        elif "(" in low_voice or "+" in low_voice:
+            cap_tag = "blend"
+        lang_key = str(getattr(language, "value", language) or "").strip().lower()
+        dev_key = "gpu" if use_gpu else "cpu"
+        cache_key = f"{provider}::{model or ''}::{cap_tag}::{lang_key}::{dev_key}"
         existing = self._pipelines.get(cache_key)
         if existing is not None:
             return existing
 
         pipeline = self._create_pipeline(
-            provider, language, use_gpu, model=model, request=request
+            provider,
+            language,
+            use_gpu,
+            model=model,
+            request=request,
+            cache_key=cache_key,
+            voice=effective_voice,
         )
         self._pipelines[cache_key] = pipeline
-
-        if provider == "kokoro" and not self._voice_cache_initialized and request is not None:
-            initialize_voice_cache(request, events=events)
-            self._voice_cache_initialized = True
-
         return pipeline
 
     def dispose_all(self) -> None:
@@ -234,4 +269,3 @@ class PipelinePool:
             except Exception:
                 pass
         self._leases.clear()
-        self._voice_cache_initialized = False

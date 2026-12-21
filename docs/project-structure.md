@@ -6,17 +6,15 @@ The Python core (`domain/`, `application/`, `infrastructure/`, `tts_plugin/`, `i
 
 ---
 
-## Backend (`abogen/` + `plugins/`)
+## Backend (`abogen/`)
 
 ```
 abogen/
-├── bootstrap.py               # Root allowlist: env setup (c10.dll, HF_HUB_*, ROCm, MPS, logging)
+├── bootstrap.py               # Root allowlist: process bootstrap and shutdown registration
 ├── shutdown.py                # Root allowlist: clean process shutdown
 ├── offline_mode.py            # Root allowlist: Strict Offline Mode state and checks
 ├── constants.py               # Root allowlist: shared constants and defaults
 ├── utils.py                   # Root allowlist: paths, config helpers, archive preflight
-├── check_cuda.py              # Root allowlist: CUDA availability probe
-├── is_nvidia.py               # Root allowlist: NVIDIA device detection
 │
 ├── domain/                    # Pure business logic and schemas (no upward imports)
 │   ├── normalization/         # Normalization package (moved from root modules; keeps
@@ -46,12 +44,16 @@ abogen/
 │   ├── entity_analysis.py     # Entity recognition and pronunciation overrides
 │   ├── voice_formulas.py      # Voice formula parsing and blending
 │   ├── voice_profiles.py      # Named voice profiles persistence
-│   ├── voice_cache.py         # Voice catalog metadata cache
 │   ├── voice_utils.py         # Voice target and profile resolution
 │   ├── voice_resolution.py    # Voice provider resolution
 │   ├── voice_catalog.py       # Built-in voice catalog helpers
 │   ├── voice_loader.py        # Voice selection and preset loading
-│   ├── model_paths.py         # Model, Hugging Face and cache folder resolution
+│   ├── model_paths.py         # Model storage, GGUF and cache folder resolution
+│   ├── audiocpp_specs.py      # Parsed audio.cpp model-spec metadata
+│   ├── audiocpp_catalog.py    # Curated catalog metadata plus spec package discovery
+│   ├── kokoro_voices.py       # Shared Kokoro language/voice prefix helpers
+│   ├── gguf_registry.py       # Declarative audio.cpp GGUF models, quants and licenses
+│   ├── voice_mixer.py         # Native Kokoro voice mix expressions and validation
 │   ├── engine_manifest.py     # Engine, variant, runtime and capability manifests
 │   ├── url_guard.py           # SSRF and origin validation helpers
 │   ├── cover_image.py         # Cover magic-byte sniffing and extraction
@@ -72,7 +74,7 @@ abogen/
 │   ├── live_stream.py         # Incremental WAV chunk recorder
 │   ├── ephemeral_reader.py    # Ephemeral reader state
 │   ├── events.py              # Typed EventBus and SSE envelope serialization
-│   ├── model_manager.py       # Offline model and optional runtime downloads
+│   ├── model_manager.py       # spaCy language model installs and status
 │   ├── settings_service.py    # Schema-validated settings persistence
 │   ├── settings_backup.py     # Settings export/import with secret stripping
 │   ├── storage.py             # SQLite WAL job, event and draft store
@@ -92,16 +94,21 @@ abogen/
 │       ├── memory_budget.py   # Installed size and working-set memory estimates
 │       ├── model_store.py     # Variant downloads, integrity and installed records
 │       ├── native_runtime.py  # Verified audio.cpp native runtime downloads
-│       ├── residency.py       # Warm worker residency and eviction
-│       ├── runtime_manager.py # Isolated runtime environments and lifecycle
+│       ├── audiocpp_server.py # Supervised shared audio.cpp sidecar client
+│       ├── audiocpp_manager.py# Shared binary, backend, eSpeak and GGUF manager
+│       ├── gguf_downloader.py # Resumable direct Hugging Face GGUF downloads
+│       ├── forced_alignment.py# Per-chunk Qwen3 forced alignment and fallbacks
+│       ├── residency.py       # Warm engine residency and eviction
 │       ├── selection.py       # Engine/variant capability routing
+│       ├── audiocpp_specs.py  # Bundled/env/server audio.cpp model-spec provider
+│       ├── audiocpp_registry.py # Dynamic built-in manifests and engine factory
+│       ├── gguf_registry.py   # Catalogue projection helpers for GGUF models
 │       └── service.py         # Engine catalogue service facade
 │
-├── infrastructure/            # Concrete file, subtitle, storage and HF I/O
+├── infrastructure/            # Concrete file, subtitle and storage I/O
 │   ├── exporters.py           # M4B metadata/chapter embedding
 │   ├── subtitle_writer.py     # SRT, VTT, ASS writers
 │   ├── json_store.py          # Atomic owner-only JSON persistence
-│   ├── huggingface.py         # Hugging Face download tracking and observer
 │   └── pronunciation_store.py # Pronunciation overrides persistence
 │
 ├── integrations/              # External service clients
@@ -120,21 +127,12 @@ abogen/
 │   ├── capabilities.py        # Optional capability protocols
 │   ├── errors.py              # EngineError hierarchy
 │   ├── host_context.py        # HostContext services
-│   ├── optional_engine.py     # Optional local engine helper and WAV encoding
 │   ├── plugin.py              # Plugin wrapper types
-│   ├── offload.py             # CPU/GPU offload helpers
-│   ├── precision.py           # Device precision selection
 │   ├── seeding.py             # Deterministic seed helpers
 │   ├── speed.py               # Speed mapping and tempo helpers
 │   ├── types.py               # Requests, audio, voices and configs
 │   ├── utils.py               # create_pipeline(), get_voices(), Pipeline wrapper
-│   ├── worker.py              # Isolated worker process
-│   ├── worker_client.py       # Worker process client
-│   └── model_runtime/         # Manifest-driven runtime backends
-│       ├── schema.py          # Runtime model manifests and validation
-│       ├── registry.py        # Manifest model registry
-│       ├── backends.py        # ONNX, safetensors/torch, GGUF and HTTP backends
-│       └── hardware.py        # Runtime hardware capability detection
+│   └── audiocpp_engine.py     # Unified engine/session for every audio.cpp family
 │
 ├── adapters/                  # Delivery mechanisms (HTTP/SPA server and CLI)
 │   ├── http/
@@ -155,13 +153,12 @@ abogen/
 │   └── cli/
 │       └── main.py            # Unified CLI entry point (abogen-cli)
 │
-├── pyqt/                      # Legacy PyQt6 desktop GUI (abogen-gui, top-level package)
+├── pyqt/                      # Optional PyQt6 desktop GUI (abogen-gui, top-level package)
 │   ├── main.py                # PyQt entry point
 │   ├── gui.py                 # Main window
 │   ├── conversion.py          # PyQt conversion thread and dialogs
 │   ├── book_handler.py        # Book preparation dialog
-│   ├── book_parser.py         # Book parser bridge (moved from root book_parser.py)
-│   ├── predownload_gui.py     # Model pre-download dialog
+│   ├── book_parser.py         # Book parser bridge
 │   ├── queue_manager_gui.py   # Queue manager window
 │   ├── queued_item.py         # Queued item model
 │   └── voice_formula_gui.py   # Voice formula dialog
@@ -169,31 +166,17 @@ abogen/
 ├── assets/                    # Icons, flags and UI images
 ├── libs/                      # Bundled platform libraries
 └── resources/                 # Runtime resources
-
-plugins/                       # 14 built-in local TTS plugins
-├── kokoro/                    # Kokoro 82M (CUDA batching, spaCy and subtitles)
-├── supertonic/                # Supertonic 3 ONNX model
-├── kitten_tts/                # KittenTTS ONNX
-├── pocket_tts/                # Pocket TTS (CPU-first, cloning)
-├── chatterbox/                # Chatterbox Turbo / Multilingual / Nano
-├── qwen3_tts/                 # Qwen3-TTS CustomVoice / Base / VoiceDesign
-├── voxcpm/                    # VoxCPM 2 (GGUF / audio.cpp, MLX variant)
-├── audio8_tts/                # Audio8 TTS 0.6B
-├── dots_tts/                  # Dot.TTS Soar
-├── index_tts/                 # IndexTTS 2.5
-├── breeze_tts_2/              # Breeze-TTS-2 GGUF on audio.cpp
-├── omnivoice/                 # OmniVoice Local
-├── cosyvoice/                 # CosyVoice 3 isolated runtime
-└── moss_tts_nano/             # MOSS-TTS-Nano isolated runtime
+    ├── audiocpp_tts_catalog.json  # Curated downloads, sizes, licenses and variants for all TTS families
+    └── audiocpp_model_specs/      # Bundled audio.cpp TTS, voice-design and aligner specs (70 files)
 ```
 
 ### Root package allowlist and removed dead files
 
-Only the seven root modules listed above (`bootstrap.py`, `shutdown.py`, `offline_mode.py`, `constants.py`, `utils.py`, `check_cuda.py`, `is_nvidia.py`) remain at the top level of `abogen/` in addition to `__init__.py` and `VERSION`.
+Only the five root modules listed above (`bootstrap.py`, `shutdown.py`, `offline_mode.py`, `constants.py`, `utils.py`) remain at the top level of `abogen/` in addition to `__init__.py` and `VERSION`.
 
-Dead files and legacy shims have been removed outright: root `gui.py`, `main.py`, `queue_manager_gui.py`, `voice_formula_gui.py`, `queued_item.py`, `heteronym_overrides.py`, `voice_metadata.py`, `debug_tts_samples.py`, `domain/speaker_metadata.py`, `application/chapter_selection.py`, and `pyqt/conversion_adapter.py`.
+Dead files and compatibility shims have been removed outright: root `gui.py`, `main.py`, `queue_manager_gui.py`, `voice_formula_gui.py`, `queued_item.py`, `heteronym_overrides.py`, `voice_metadata.py`, `debug_tts_samples.py`, `check_cuda.py`, `is_nvidia.py`, `domain/speaker_metadata.py`, `application/chapter_selection.py`, `pyqt/conversion_adapter.py`, plus retired runtime and migration modules (`application/engines/runtime_manager.py`, `tts_plugin/offload.py`, `tts_plugin/precision.py`, `tts_plugin/optional_engine.py`, `tts_plugin/model_runtime/`, `infrastructure/huggingface.py`, `domain/voice_cache.py`, `pyqt/predownload_gui.py`, `domain/settings_migration.py`, `application/settings_migration.py`).
 
-Moved modules now live in their owning layers: parsing helpers in `pyqt/book_parser.py`, domain helpers in `domain/` (`chunking.py`, `text_extractor.py`, `subtitle_utils.py`, `speaker_analysis.py`, `speaker_configs.py`, `entity_analysis.py`, `voice_formulas.py`, `voice_profiles.py`, `voice_cache.py`, and `domain/normalization/`), `integrations/llm.py`, `infrastructure/huggingface.py`, and `infrastructure/pronunciation_store.py`.
+Modules now live in their owning layers: parsing helpers in `pyqt/book_parser.py`, domain helpers in `domain/`, external clients in `integrations/`, and concrete stores in `infrastructure/`.
 
 ---
 
@@ -252,8 +235,8 @@ frontend/src/
 │   ├── books/                 # BookCard, BookCover, BookFoldersManager
 │   ├── models/                # ApiProviderModal, EngineDialog,
 │   │                          # EngineAboutModal, CapabilityList, DeviceChip,
-│   │                          # ModelFoldersControl, ModelSetupProvider,
-│   │                          # hardwareLabel, setupSteps
+│   │                          # DynamicModelConfigModal, ModelFoldersControl,
+│   │                          # ModelSetupProvider, hardwareLabel, setupSteps
 │   ├── player/                # BookPlayerBar
 │   ├── reader/                # ReaderView, readerSearch
 │   ├── settings/              # SettingsField, CommitSlider, DeferredValueInput,
@@ -263,7 +246,7 @@ frontend/src/
 │   ├── voices/                # VoiceCatalog, VoicePickerModal, VoiceIcons,
 │   │                          # KokoroVoiceMixerModal, ModelVoiceClonerModal,
 │   │                          # ModelVoiceDesignerModal, EngineLicenseAcceptanceModal,
-│   │                          # PresetVoiceDirectionModal, ProviderSettingsModal,
+│   │                          # PresetVoiceDirectionModal,
 │   │                          # ReferenceAudio, TagPromptInput, LanguageSelect,
 │   │                          # NoPresetVoicesNotice, voiceUtils, gpuFallback
 │   ├── FileBrowserModal.tsx   # Server/local file and folder picker
@@ -305,9 +288,6 @@ tests/
 │       ├── missing_create_engine/
 │       ├── missing_manifest/
 │       └── missing_model_requirements/
-├── plugins/                   # Generic auto-discovery tests for shipped plugins/
-│   ├── conftest.py
-│   └── test_all_plugins.py
 ├── contracts/                 # Plugin architecture contract tests
 │   ├── conftest.py
 │   ├── engine_contract.py
@@ -318,7 +298,7 @@ frontend/src/__tests__/
 └── *.test.ts                  # Discovered by node --test glob
 ```
 
-Fixture plugins under `tests/fixtures/plugins/` are intentionally separate from the generic auto-discovery tests in `tests/plugins/`. The latter scan only the shipped top-level `plugins/` directory.
+Fixture plugins under `tests/fixtures/plugins/` cover the user-plugin loader and contract paths. Built-in local engines are tested dynamically by `tests/test_audiocpp_registry.py` using the bundled audio.cpp model specs and `AudioCppEngineRegistry`; there is no shipped `plugins/` directory.
 
 ---
 

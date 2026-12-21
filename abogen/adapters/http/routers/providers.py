@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import re
+import threading
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
@@ -16,6 +20,11 @@ from abogen.adapters.http.runtime import AppRuntime
 from abogen.domain.cloned_voices import list_cloned_voices
 from abogen.domain.designed_voices import list_designed_voices
 from abogen.domain.languages import (
+    MAJOR_MULTILINGUAL_100,
+    MULTILINGUAL_ENGINE_PROFILES,
+    language_label,
+    load_omnivoice_languages,
+    native_name_for_code,
     normalize_language_code,
     resolve_supported_language,
 )
@@ -97,18 +106,15 @@ def _is_local_machine(runtime: Any) -> bool:
 
 _LANGUAGE_TAG_RE = re.compile(r"^[a-z]{2}(?:-[A-Z]{2})?$")
 
-# Major language codes multilingual voices (tagged "na") can speak; used
-# for language filtering so they surface under each of these languages.
-_MULTILINGUAL_LANGUAGES = [
-    "en", "es", "fr", "de", "it", "pt", "ja", "zh", "ko", "hi", "ar", "ru",
-    "nl", "pl", "sv", "tr", "uk", "id", "vi", "th", "cs", "da", "fi", "el",
-    "he", "hu", "ms", "no", "ro", "bg", "sk", "hr", "fa", "ur", "bn", "ta",
-]
 
-
-def _language_label(code: str) -> str:
-    """Human label for a language code (exact locale first, then base language)."""
-    return LANGUAGE_LABELS.get(code) or LANGUAGE_LABELS.get(code.split("-")[0]) or code
+def _language_entry(code: str, label: str = "", native_name: str = "") -> Dict[str, str]:
+    """Build one canonical ``{code, label, native_name?}`` language item."""
+    resolved_label = label or language_label(code) or code
+    resolved_native = native_name or native_name_for_code(code)
+    entry: Dict[str, str] = {"code": code, "label": resolved_label}
+    if resolved_native and resolved_native.lower() != resolved_label.lower():
+        entry["native_name"] = resolved_native
+    return entry
 
 
 def _provider_language_codes(plugin_id: str) -> List[str]:
@@ -155,18 +161,24 @@ def _provider_supported_languages(
             else {}
         )
         return [
-            {
-                "code": code,
-                "label": kokoro_labels.get(code) or _language_label(code),
-            }
+            _language_entry(code, kokoro_labels.get(code) or "")
             for code in codes
         ]
     if plugin_id == "omnivoice":
-        return [
-            {"code": code, "label": _language_label(code)}
-            for code in _MULTILINGUAL_LANGUAGES
-        ]
-    return [{"code": "en-US", "label": "American English"}]
+        omni_langs = load_omnivoice_languages()
+        if omni_langs:
+            return [
+                _language_entry(
+                    str(item["code"]),
+                    str(item["label"]),
+                    str(item.get("native_name") or ""),
+                )
+                for item in omni_langs
+            ]
+    profile = MULTILINGUAL_ENGINE_PROFILES.get(plugin_id)
+    if profile:
+        return [_language_entry(code) for code in profile]
+    return [_language_entry("en-US", "American English")]
 
 
 def _variant_is_installed(variant_id: str) -> bool:
@@ -341,7 +353,7 @@ def _serialize_provider_voices(
         ]
 
     engine_language_codes = _provider_language_codes(plugin_id)
-    multilingual_codes = engine_language_codes or list(_MULTILINGUAL_LANGUAGES)
+    multilingual_codes = engine_language_codes or list(MAJOR_MULTILINGUAL_100[:37])
 
     raw_voices = getattr(manifest, "voices", None)
     if raw_voices is not None:
@@ -362,7 +374,7 @@ def _serialize_provider_voices(
                 "language_label": (
                     "Multilingual"
                     if "multilingual" in voice.tags or lang == "na"
-                    else _language_label(lang)
+                    else language_label(lang)
                 ),
                 # Empty when the provider does not publish a gender: the
                 # UI hides the slot instead of showing a fake "Neutral".
@@ -433,7 +445,7 @@ def _serialize_provider_voices(
             "id": vid,
             "display_name": vid,
             "language": "en",
-            "language_label": _language_label("en"),
+            "language_label": language_label("en"),
             "gender": "",
             "tags": [],
         }
@@ -578,7 +590,7 @@ def _api_supported_languages(voices: List[Dict[str, Any]]) -> List[Dict[str, str
                 candidate = str(voice.get("language_label") or "").strip()
                 if candidate and candidate.lower() not in {"api", "multilingual", code.lower()}:
                     label = candidate
-            seen[code] = label or _language_label(code)
+            seen[code] = label or language_label(code)
     return [{"code": code, "label": label} for code, label in seen.items()]
 
 
@@ -593,23 +605,110 @@ def _serialize_disabled_api_voices(
                 "id": voice_id,
                 "display_name": voice_id,
                 "language": lang_tag,
-                "language_label": _language_label(lang_tag),
+                "language_label": language_label(lang_tag),
                 "gender": "",
                 "tags": ["api", lang_tag],
                 "models": voice_models_for(api_cfg, voice_id),
                 "languages": (
-                    list(_MULTILINGUAL_LANGUAGES) if lang_tag == "na" else []
+                    list(MAJOR_MULTILINGUAL_100[:37]) if lang_tag == "na" else []
                 ),
             }
         )
     return out
 
 
-def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
+_PROVIDERS_CACHE_LOCK = threading.RLock()
+_PROVIDERS_BUILD_LOCK = threading.Lock()
+_PROVIDERS_CACHE: Dict[int, Tuple[Tuple[Any, ...], float, Dict[str, Any]]] = {}
+_PROVIDERS_CACHE_TTL_SECONDS = 30.0
+_PROVIDERS_CACHE_EPOCH = 0
+
+
+def invalidate_providers_cache() -> None:
+    """Clear the cached ``/api/providers`` payload across runtimes."""
+    global _PROVIDERS_CACHE_EPOCH
+    with _PROVIDERS_CACHE_LOCK:
+        _PROVIDERS_CACHE_EPOCH += 1
+        _PROVIDERS_CACHE.clear()
+
+
+def _file_stamp(path: Path) -> Optional[Tuple[int, int]]:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _providers_cache_key(runtime: AppRuntime, settings: Mapping[str, Any]) -> Tuple[Any, ...]:
+    from abogen.domain.path_utils import resolve_settings_dir
+
+    settings_dir = resolve_settings_dir()
+    api_store_path = settings_dir / "api_providers.json"
+    clones_path = settings_dir / "cloned_voices"
+    designs_path = settings_dir / "designed_voices.json"
+    catalog_rev = int(getattr(runtime.engine_service, "catalog_revision", 0) or 0)
+    settings_fp = (
+        str(settings.get("tts_provider") or ""),
+        str(settings.get("tts_model") or ""),
+        str(settings.get("voice") or ""),
+        tuple(settings.get("favorite_voices") or ()),
+        tuple(settings.get("disabled_voices") or ()),
+        tuple(settings.get("accepted_engine_licenses") or ()),
+        json.dumps(settings.get("engine_models") or {}, sort_keys=True),
+        json.dumps(settings.get("engine_variant_preferences") or {}, sort_keys=True),
+    )
+    return (
+        _PROVIDERS_CACHE_EPOCH,
+        _is_local_machine(runtime),
+        catalog_rev,
+        settings_fp,
+        _file_stamp(api_store_path),
+        _file_stamp(clones_path),
+        _file_stamp(designs_path),
+    )
+
+
+def build_providers_payload(runtime: AppRuntime, *, refresh: bool = False) -> Dict[str, Any]:
     """Assemble full metadata, parameters, models, and voices for all discovered TTS providers."""
+    settings = runtime.settings_service.get_all()
+    runtime_key = id(runtime)
+    cache_key = _providers_cache_key(runtime, settings)
+    now = time.monotonic()
+    if not refresh:
+        with _PROVIDERS_CACHE_LOCK:
+            cached = _PROVIDERS_CACHE.get(runtime_key)
+            if (
+                cached is not None
+                and cached[0] == cache_key
+                and (now - cached[1]) < _PROVIDERS_CACHE_TTL_SECONDS
+            ):
+                return copy.deepcopy(cached[2])
+    with _PROVIDERS_BUILD_LOCK:
+        now = time.monotonic()
+        if not refresh:
+            with _PROVIDERS_CACHE_LOCK:
+                cached = _PROVIDERS_CACHE.get(runtime_key)
+                if (
+                    cached is not None
+                    and cached[0] == cache_key
+                    and (now - cached[1]) < _PROVIDERS_CACHE_TTL_SECONDS
+                ):
+                    return copy.deepcopy(cached[2])
+        payload = _build_providers_payload_uncached(runtime, settings)
+        with _PROVIDERS_CACHE_LOCK:
+            if len(_PROVIDERS_CACHE) > 8:
+                _PROVIDERS_CACHE.clear()
+            _PROVIDERS_CACHE[runtime_key] = (cache_key, time.monotonic(), copy.deepcopy(payload))
+        return payload
+
+
+def _build_providers_payload_uncached(
+    runtime: AppRuntime,
+    settings: Mapping[str, Any],
+) -> Dict[str, Any]:
     manager = get_plugin_manager()
     local_machine = _is_local_machine(runtime)
-    settings = runtime.settings_service.get_all()
     try:
         engine_catalog = {
             entry["id"]: entry for entry in runtime.engine_service.catalog()["engines"]
@@ -776,12 +875,55 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
         else:
             enabled = available
 
+        model_schema: Optional[Dict[str, Any]] = None
+        if source != "api":
+            try:
+                from abogen.application.engines.model_schema_service import (
+                    get_model_schema_service,
+                )
+
+                model_schema = get_model_schema_service().schema_for(
+                    manifest.id, provider_default_model
+                )
+            except Exception:
+                model_schema = None
+        schema_caps: Dict[str, Any] = {}
+        schema_request_keys: List[str] = []
+        schema_session_keys: List[str] = []
+        if isinstance(model_schema, Mapping):
+            from abogen.domain.model_config_schema import filter_config_options
+
+            raw_caps = model_schema.get("capabilities")
+            if isinstance(raw_caps, Mapping):
+                schema_caps = dict(raw_caps)
+            schema_request_keys = [
+                str(option.get("key"))
+                for option in filter_config_options(
+                    model_schema.get("request_options") or (),
+                    scope="request",
+                )
+                if option.get("key")
+            ]
+            schema_session_keys = [
+                str(option.get("key"))
+                for option in filter_config_options(
+                    model_schema.get("session_options") or (),
+                    scope="session",
+                )
+                if option.get("key")
+            ]
         variant_direction_support = any(
             bool(variant.get("supports_clone_direction"))
             for variant in (engine_catalog.get(manifest.id, {}).get("variants") or [])
         )
-        supports_voice_direction = source != "api" and engine_supports_voice_direction(
-            manifest.id, variant_supports=variant_direction_support
+        supports_voice_direction = bool(
+            source != "api"
+            and (
+                schema_caps.get("supports_voice_direction")
+                or engine_supports_voice_direction(
+                    manifest.id, variant_supports=variant_direction_support
+                )
+            )
         )
         entry: Dict[str, Any] = {
             "id": manifest.id,
@@ -803,10 +945,62 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
             "enabled": enabled,
             "supports_voice_direction": supports_voice_direction,
         }
+        if schema_caps:
+            entry.update(
+                {
+                    "supports_cloning": bool(schema_caps.get("supports_voice_cloning")),
+                    "supports_voice_design": bool(schema_caps.get("supports_voice_design")),
+                    "supports_voice_mixer": bool(
+                        schema_caps.get("supports_voice_mixer")
+                        or schema_caps.get("supports_voice_blend")
+                    ),
+                    "supports_streaming": bool(schema_caps.get("supports_streaming")),
+                    "supports_builtin_voices": bool(
+                        schema_caps.get("supports_builtin_voices")
+                    ),
+                    "requires_ref_transcript": bool(
+                        schema_caps.get("requires_reference_text")
+                    ),
+                    "default_language": str(
+                        model_schema.get("default_language") or ""
+                    )
+                    if isinstance(model_schema, Mapping)
+                    else "",
+                    "direction_key": str(
+                        model_schema.get("direction_key") or ""
+                    )
+                    if isinstance(model_schema, Mapping)
+                    else "",
+                    "reference_text_key": str(
+                        model_schema.get("reference_text_key") or ""
+                    )
+                    if isinstance(model_schema, Mapping)
+                    else "",
+                    "model_schema_summary": {
+                        "model_id": str(model_schema.get("model_id") or ""),
+                        "family": str(model_schema.get("family") or ""),
+                        "tasks": list(model_schema.get("tasks") or []),
+                        "modes": list(model_schema.get("modes") or []),
+                        "languages": list(model_schema.get("languages") or []),
+                        "default_language": str(model_schema.get("default_language") or ""),
+                        "default_voice": str(model_schema.get("default_voice") or ""),
+                        "direction_key": str(model_schema.get("direction_key") or ""),
+                        "reference_text_key": str(model_schema.get("reference_text_key") or ""),
+                        "capabilities": dict(schema_caps),
+                        "request_option_keys": schema_request_keys,
+                        "session_option_keys": schema_session_keys,
+                        "recommended_package": str(
+                            model_schema.get("recommended_package") or ""
+                        ),
+                    },
+                }
+            )
         if local_machine:
             entry["path"] = manager.get_plugin_path(manifest.id)
         engine_entry = catalog_entry
         if engine_entry is not None:
+            if isinstance(engine_entry.get("license_info"), dict):
+                entry["license_info"] = dict(engine_entry["license_info"])
             variants = list(engine_entry.get("variants") or [])
             active_id = str(engine_entry.get("active_variant") or "")
             active_variant = next(
@@ -823,7 +1017,22 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                     "ready": bool(item.get("ready")),
                     "state": item.get("state"),
                     "size_label": item.get("size_label") or "",
+                    "description": item.get("description") or "",
                     "is_default": bool(item.get("is_default")),
+                    "is_recommended": bool(
+                        item.get("is_recommended", item.get("is_default", False))
+                    ),
+                    "repo_id": item.get("repo_id") or "",
+                    "filename": item.get("filename") or "",
+                    "quant": item.get("quant") or "",
+                    "quant_label": item.get("quant_label") or "",
+                    "size_bytes": int(item.get("size_bytes") or 0),
+                    "license_name": item.get("license_name") or "",
+                    "license_url": item.get("license_url") or "",
+                    "license_commercial": bool(item.get("license_commercial", False)),
+                    "vram_gb_estimate": float(item.get("vram_gb_estimate") or 0.0),
+                    "supports_voice_mixer": bool(item.get("supports_voice_mixer")),
+                    "supports_streaming": bool(item.get("supports_streaming")),
                     "clone_requires_transcript": bool(
                         item.get("clone_requires_transcript")
                     ),
@@ -866,7 +1075,14 @@ def build_providers_payload(runtime: AppRuntime) -> Dict[str, Any]:
                 entry["capabilities"] = merged_capabilities
             elif installed_capabilities:
                 entry["capabilities"] = list(installed_capabilities)
-            entry["runtime"] = engine_entry.get("runtime")
+            runtime_payload = engine_entry.get("runtime")
+            if not local_machine and isinstance(runtime_payload, dict):
+                # Remote mode must not disclose host filesystem layout.
+                runtime_payload = dict(runtime_payload)
+                for path_key in ("log_path", "binary_path", "source_dir", "python_path"):
+                    if runtime_payload.get(path_key):
+                        runtime_payload[path_key] = ""
+            entry["runtime"] = runtime_payload
             entry["runtime_required"] = bool(engine_entry.get("runtime_required"))
             entry["compatibility"] = engine_entry.get("compatibility")
             if not entry.get("available") and engine_entry.get("unavailable_reason"):
@@ -994,8 +1210,11 @@ def list_providers(request: Request) -> Dict[str, Any]:
 
 @router.post("/reload")
 def reload_providers(request: Request) -> Dict[str, Any]:
+    runtime = get_runtime(request)
     get_plugin_manager().reload()
-    return build_providers_payload(get_runtime(request))
+    runtime.engine_service.invalidate_catalog()
+    invalidate_providers_cache()
+    return build_providers_payload(runtime, refresh=True)
 
 
 @router.post("/default")
@@ -1064,7 +1283,8 @@ def upsert_api_provider(payload: ApiProviderUpsertRequest, request: Request) -> 
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     get_plugin_manager().reload()
-    return build_providers_payload(get_runtime(request))
+    invalidate_providers_cache()
+    return build_providers_payload(get_runtime(request), refresh=True)
 
 
 @router.delete("/api/{provider_id}")
@@ -1073,7 +1293,8 @@ def delete_api_provider(provider_id: str, request: Request) -> Dict[str, Any]:
     if not store.delete_provider(provider_id):
         raise HTTPException(status_code=404, detail=f"API provider '{provider_id}' not found")
     get_plugin_manager().reload()
-    return build_providers_payload(get_runtime(request))
+    invalidate_providers_cache()
+    return build_providers_payload(get_runtime(request), refresh=True)
 
 
 @router.post("/api/test")
@@ -1154,7 +1375,8 @@ def import_api_providers_config(payload: ApiProviderImportRequest, request: Requ
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     get_plugin_manager().reload()
-    return build_providers_payload(get_runtime(request))
+    invalidate_providers_cache()
+    return build_providers_payload(get_runtime(request), refresh=True)
 
 
 _INIT_TEMPLATE = '''"""Custom Abogen TTS plugin."""
@@ -1336,8 +1558,9 @@ def scaffold_provider(payload: ScaffoldProviderRequest, request: Request) -> Dic
     )
 
     manager.reload()
+    invalidate_providers_cache()
     runtime = get_runtime(request)
-    data = build_providers_payload(runtime)
+    data = build_providers_payload(runtime, refresh=True)
     if _is_local_machine(runtime):
         data["created_dir"] = str(target_dir)
     return data

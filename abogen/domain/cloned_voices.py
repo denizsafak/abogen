@@ -57,16 +57,6 @@ class ClonedVoiceRecord:
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
-    @property
-    def is_legacy_unassigned(self) -> bool:
-        """True for a saved clone that is not bound to an engine yet.
-
-        Clones saved before model-specific cloning existed have no
-        ``engine_id``. They stay valid and readable; assigning one to a model
-        is the only thing needed to make it usable there.
-        """
-        return not self.engine_id
-
     @classmethod
     def from_dict(cls, raw: Dict[str, Any]) -> "ClonedVoiceRecord":
         return cls(
@@ -520,99 +510,6 @@ def get_cloned_voice(
     return rec, wav_path
 
 
-def migrate_cloned_voices(base_dir: Optional[Path] = None) -> Dict[str, Any]:
-    """Make the model binding fields explicit on every saved clone.
-
-    Clones saved before model-specific cloning existed have no ``engine_id`` or
-    ``variant_id`` keys on disk. They already load safely through
-    :meth:`ClonedVoiceRecord.from_dict` (both fields default to an empty
-    string), so this migration never removes or rewrites audio, transcripts,
-    metrics, consent or any other metadata: it only adds the two missing keys
-    with empty values. Records that still have no engine are reported as
-    ``legacy_unassigned`` so callers can offer to bind them to a model.
-
-    Returns:
-        ``{"migrated": [ids], "legacy_unassigned": [ids], "total": count}``
-    """
-    root = resolve_cloned_voices_dir(base_dir)
-    migrated: List[str] = []
-    legacy_unassigned: List[str] = []
-    total = 0
-    if not root.is_dir():
-        return {"migrated": migrated, "legacy_unassigned": legacy_unassigned, "total": total}
-
-    for entry in sorted(root.iterdir(), key=lambda p: p.name):
-        if not entry.is_dir():
-            continue
-        meta_path = entry / "meta.json"
-        if not meta_path.is_file():
-            continue
-        try:
-            raw = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if not isinstance(raw, dict):
-            continue
-        record = ClonedVoiceRecord.from_dict(raw)
-        if not record.id:
-            continue
-        total += 1
-        if record.is_legacy_unassigned:
-            legacy_unassigned.append(record.id)
-        if "engine_id" in raw and "variant_id" in raw:
-            continue
-        # Keep every existing key as it is and add only the missing binding
-        # fields, so unknown metadata from a newer version is never lost.
-        raw.setdefault("engine_id", "")
-        raw.setdefault("variant_id", "")
-        try:
-            _write_clone_meta(entry, raw)
-        except OSError:
-            continue
-        migrated.append(record.id)
-
-    return {"migrated": migrated, "legacy_unassigned": legacy_unassigned, "total": total}
-
-
-def migrate_legacy_cloned_voice(
-    voice_id: str,
-    engine_id: str,
-    variant_id: str = "",
-    base_dir: Optional[Path] = None,
-) -> Optional[ClonedVoiceRecord]:
-    """Bind a saved clone to a model without changing its audio or identity.
-
-    Used when a legacy (unassigned) clone is adopted by a model-specific voice
-    studio. The reference recording, name, transcript, consent flag, creation
-    time and quality metrics are preserved; only ``engine_id`` and
-    ``variant_id`` are written.
-    """
-    engine = (engine_id or "").strip().lower()
-    if not engine:
-        raise ValueError("Choose an engine before assigning this voice.")
-
-    resolved = get_cloned_voice(voice_id, base_dir=base_dir)
-    if resolved is None:
-        return None
-    record, wav_path = resolved
-    voice_dir = wav_path.parent
-    updated = replace(
-        record,
-        engine_id=engine,
-        variant_id=(variant_id or "").strip(),
-    )
-    meta_path = voice_dir / "meta.json"
-    try:
-        raw: Dict[str, Any] = json.loads(meta_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raw = {}
-    except Exception:
-        raw = {}
-    raw.update(updated.to_dict())
-    _write_clone_meta(voice_dir, raw)
-    return updated
-
-
 def update_cloned_voice(
     voice_id: str,
     *,
@@ -781,8 +678,6 @@ __all__ = [
     "delete_cloned_voice",
     "get_cloned_voice",
     "list_cloned_voices",
-    "migrate_cloned_voices",
-    "migrate_legacy_cloned_voice",
     "normalize_loudness_pcm",
     "process_audio_bytes",
     "replace_cloned_voice_audio",

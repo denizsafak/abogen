@@ -1,4 +1,4 @@
-"""Engine runtime services: model store, isolated runtimes and capability routing."""
+"""Engine runtime services: model store, audio.cpp runtime and capability routing."""
 
 from .model_store import (
     BrokenVariantError,
@@ -8,11 +8,11 @@ from .model_store import (
     get_model_store,
     reset_model_store,
 )
-from .runtime_manager import (
+from .audiocpp_manager import (
+    AudioCppEngineManager,
     CompatibilityReport,
-    RuntimeManager,
     RuntimeStatus,
-    get_runtime_manager,
+    get_audiocpp_manager,
 )
 from .selection import (
     CapabilityUnavailableError,
@@ -28,13 +28,13 @@ __all__ = [
     "CompatibilityReport",
     "InstallRecord",
     "ModelStore",
-    "RuntimeManager",
+    "AudioCppEngineManager",
     "RuntimeStatus",
     "VariantNotInstalledError",
     "VariantSelection",
     "ensure_local_weights",
     "get_model_store",
-    "get_runtime_manager",
+    "get_audiocpp_manager",
     "reset_model_store",
     "resolve_variant_for_capability",
     "voice_capability",

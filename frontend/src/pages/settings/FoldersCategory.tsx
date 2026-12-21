@@ -132,9 +132,9 @@ export function FoldersCategory() {
             Model Storage Folder
           </h3>
           <p className="text-xs text-[var(--c-ink-2)]">
-            Where voice engines, model weights and their runtimes are stored.
-            Choose the folder once, before installing models. It is locked
-            while any model is installed, until all installed models are
+            Where downloaded GGUF model files and the shared audio.cpp runner
+            are stored. Choose the folder once, before installing models. It is
+            locked while any model is installed, until all installed models are
             removed.
           </p>
         </div>

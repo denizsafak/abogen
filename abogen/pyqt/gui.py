@@ -19,7 +19,6 @@ try:
 except Exception:
     pass
 
-import abogen.infrastructure.huggingface as hf_tracker
 import hashlib  # Added for cache path generation
 from PyQt6.QtWidgets import (
     QApplication,
@@ -102,7 +101,7 @@ import threading
 from abogen.pyqt.voice_formula_gui import VoiceFormulaDialog
 from abogen.domain.voice_profiles import load_profiles, resolve_profile_language
 from abogen.domain.settings_core import all_settings_defaults
-from plugins.kokoro.engine import language_for_code, language_for_voice_id
+from abogen.domain.kokoro_voices import language_for_code, language_for_voice_id
 
 # Module-level default cache for use outside __init__
 _DEFAULTS = all_settings_defaults()
@@ -126,13 +125,6 @@ class DarkTitleBarEventFilter(QObject):
                 if self.is_windows and self.get_dark_mode():
                     self.set_title_bar_dark_mode(obj, True)
         return super().eventFilter(obj, event)
-
-
-class ShowWarningSignalEmitter(QObject):  # New class to handle signal emission
-    show_warning_signal = pyqtSignal(str, str)
-
-    def emit(self, title, message):
-        self.show_warning_signal.emit(title, message)
 
 
 class ThreadSafeLogSignal(QObject):
@@ -824,21 +816,6 @@ class TextboxDialog(QDialog):
         self.text_edit.setFocus()
 
 
-def migrate_subtitle_format(config):
-    """Convert old subtitle_format values to new internal keys."""
-    old_to_new = {
-        "srt": "srt",
-        "ass (wide)": "ass_wide",
-        "ass (narrow)": "ass_narrow",
-        "ass (centered wide)": "ass_centered_wide",
-        "ass (centered narrow)": "ass_centered_narrow",
-    }
-    val = config.get("subtitle_format")
-    if val in old_to_new:
-        config["subtitle_format"] = old_to_new[val]
-        save_config(config)
-
-
 class WordSubstitutionsDialog(QDialog):
     """Dialog for configuring word substitutions and text preprocessing options."""
 
@@ -947,7 +924,6 @@ class abogen(QWidget):
         self.config = load_config()
         _d = all_settings_defaults()
         self.apply_theme(self.config.get("theme", _d["theme"]))
-        migrate_subtitle_format(self.config)
         self.check_updates = self.config.get("check_updates", _d["check_updates"])
         self.save_option = self.config.get("save_option", "Save next to input file")
         self.selected_output_folder = self.config.get("selected_output_folder", None)
@@ -999,13 +975,6 @@ class abogen(QWidget):
         # Create thread-safe logging mechanism
         self.log_signal = ThreadSafeLogSignal()
         self.log_signal.log_signal.connect(self._update_log_main_thread)
-
-        # Create warning signal emitter
-        self.warning_signal_emitter = ShowWarningSignalEmitter()
-        self.warning_signal_emitter.show_warning_signal.connect(
-            self.show_model_download_warning
-        )
-        hf_tracker.set_show_warning_signal_emitter(self.warning_signal_emitter)
 
         # Set application icon
         icon_path = get_resource_path("abogen.assets", "icon.ico")
@@ -1072,8 +1041,6 @@ class abogen(QWidget):
         if self.check_updates:
             QTimer.singleShot(1000, self.check_for_updates_startup)
 
-        # Set hf_tracker callbacks
-        hf_tracker.set_log_callback(self.update_log)
 
     def initUI(self):
         self.setWindowTitle(f"{PROGRAM_NAME} v{VERSION}")
@@ -2785,8 +2752,9 @@ class abogen(QWidget):
         lang_to_cache = ""
 
         if self.mixed_voice_state:
-            components = [f"{name}*{weight}" for name, weight in self.mixed_voice_state]
-            voice_formula = " + ".join(filter(None, components))
+            from abogen.domain.voice_formulas import pairs_to_formula
+
+            voice_formula = pairs_to_formula(self.mixed_voice_state) or ""
             voice_to_cache = voice_formula
             if self.selected_profile_name:
                 from abogen.domain.voice_profiles import load_profiles
@@ -2812,7 +2780,7 @@ class abogen(QWidget):
 
         cache_dir = get_user_cache_path("preview_cache")
 
-        if "*" in voice_to_cache:  # Voice formula
+        if "(" in voice_to_cache or "+" in voice_to_cache:  # Voice mix expression
             voice_id = (
                 f"voice_formula_{hashlib.md5(voice_to_cache.encode()).hexdigest()[:8]}"
             )
@@ -2925,9 +2893,9 @@ class abogen(QWidget):
         # Support preview for voice profiles
         speed = self.speed_slider.value() / 100.0
         if self.mixed_voice_state:
-            # Build voice formula string
-            components = [f"{name}*{weight}" for name, weight in self.mixed_voice_state]
-            voice = " + ".join(filter(None, components))
+            from abogen.domain.voice_formulas import pairs_to_formula
+
+            voice = pairs_to_formula(self.mixed_voice_state) or ""
             # determine language: use profile setting, else explicit mixer selection, else fallback to first voice code
             if self.selected_profile_name:
                 from abogen.domain.voice_profiles import load_profiles
@@ -3527,6 +3495,11 @@ class abogen(QWidget):
 
         menu.addMenu(separate_chapters_format_menu)
 
+        # Dynamic JSON-schema model configuration popup for audio.cpp models
+        model_config_action = QAction("Model configuration...", self)
+        model_config_action.triggered.connect(self.show_model_config_dialog)
+        menu.addAction(model_config_action)
+
         # Add max words per subtitle option
         max_words_action = QAction("Configure max words per subtitle", self)
         max_words_action.triggered.connect(self.set_max_subtitle_words)
@@ -3645,13 +3618,6 @@ class abogen(QWidget):
         # Add separator
         menu.addSeparator()
 
-        # Add "Pre-download models and voices for offline use" option
-        predownload_action = QAction(
-            "Pre-download models and voices for offline use", self
-        )
-        predownload_action.triggered.connect(self.show_predownload_dialog)
-        menu.addAction(predownload_action)
-
         # Add "Disable Kokoro's internet access" option
         disable_kokoro_action = QAction("Disable Kokoro's internet access", self)
         disable_kokoro_action.setCheckable(True)
@@ -3681,6 +3647,36 @@ class abogen(QWidget):
         menu.addAction(about_action)
 
         menu.exec(self.settings_btn.mapToGlobal(QPoint(0, self.settings_btn.height())))
+
+    def show_model_config_dialog(self):
+        """Open the dynamic schema-driven configuration popup for the active model."""
+        from abogen.pyqt.model_config_dialog import load_model_config_dialog
+
+        engine_id = (
+            str(self.config.get("tts_provider") or self.config.get("tts_engine") or "kokoro").strip()
+            or "kokoro"
+        )
+        engine_models = self.config.get("engine_models")
+        variant_id = ""
+        if isinstance(engine_models, dict):
+            variant_id = str(engine_models.get(engine_id) or "").strip()
+        try:
+            dialog = load_model_config_dialog(engine_id, variant_id=variant_id, parent=self)
+            if dialog is None:
+                QMessageBox.warning(
+                    self,
+                    "Model configuration",
+                    f"No audio.cpp model schema was found for {engine_id}.",
+                )
+                return
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                dialog.apply_to_settings(model_id=engine_id)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Model configuration",
+                f"Could not open model configuration: {exc}",
+            )
 
     def toggle_replace_single_newlines(self, enabled):
         self.replace_single_newlines = enabled
@@ -3752,8 +3748,7 @@ class abogen(QWidget):
     def toggle_kokoro_internet_access(self, disabled):
         if disabled:
             message = (
-                "Disabling Kokoro's internet access will block downloads of models and voices from Hugging Face Hub. "
-                "This can make processing faster when there is no internet connection, since no requests will be made. "
+                "Disabling internet access blocks optional downloads such as spaCy language models. "
                 "The app needs to restart to apply this change.\n\nDo you want to continue?"
             )
         else:
@@ -4027,13 +4022,6 @@ Categories=AudioVideo;Audio;Utility;
                 if idx >= 0:
                     self.voice_combo.setCurrentIndex(idx)
             self.mixed_voice_state = dialog.get_selected_voices()
-
-    def show_predownload_dialog(self):
-        """Show the pre-download models and voices dialog."""
-        from abogen.pyqt.predownload_gui import PreDownloadDialog
-
-        dialog = PreDownloadDialog(self)
-        dialog.exec()
 
     def show_about_dialog(self):
         """Show an About dialog with program information including GitHub link."""

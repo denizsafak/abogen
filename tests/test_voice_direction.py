@@ -9,7 +9,6 @@ that support per-voice direction.
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,13 +18,6 @@ from abogen.domain.voice_direction import (
     filter_provider_direction_params,
     normalize_voice_directions,
     saved_voice_direction,
-)
-from abogen.tts_plugin.optional_engine import OptionalLocalEngine
-from abogen.tts_plugin.types import (
-    AudioFormat,
-    ParameterValues,
-    SynthesisRequest,
-    VoiceSelection,
 )
 
 
@@ -67,108 +59,6 @@ def test_voice_direction_helpers_normalize_and_filter_legacy_values() -> None:
     assert engine_supports_voice_direction("unknown", variant_supports=True) is True
 
 
-class _RecordingEngine(OptionalLocalEngine):
-    plugin_id = "cosyvoice"
-    default_voice = "default"
-    default_language = "en-US"
-    speed_range = None
-
-    def __init__(self) -> None:
-        self.seen: dict = {}
-        super().__init__(voices=(), runtime_factory=lambda: SimpleNamespace())
-
-    def synthesize_with_runtime(self, runtime, **kwargs):
-        self.seen = kwargs
-        return np.zeros(240, dtype=np.float32), 24000
-
-
-def test_optional_engine_applies_saved_preset_direction_and_ignores_model_wide_one(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        "abogen.utils.load_config",
-        lambda: {
-            "provider_params": {
-                "cosyvoice": {"instruct": "old model-wide", "cfg": 3}
-            },
-            "voice_directions": {
-                "cosyvoice": {"default": "warm, close microphone"}
-            },
-        },
-    )
-    engine = _RecordingEngine()
-    session = engine.createSession()
-    request = SynthesisRequest(
-        text="Hello there.",
-        voice=VoiceSelection(source="builtin", key="default"),
-        parameters=ParameterValues(values={"speed": 1.0}),
-        format=AudioFormat(mime="audio/wav", extension="wav"),
-    )
-    result = session.synthesize(request)
-    assert result.data
-    assert engine.seen["parameters"]["instruct"] == "warm, close microphone"
-    assert engine.seen["parameters"]["cfg"] == 3
-
-
-def test_optional_engine_does_not_apply_preset_direction_over_explicit_one(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        "abogen.utils.load_config",
-        lambda: {
-            "voice_directions": {"cosyvoice": {"default": "saved"}},
-        },
-    )
-    engine = _RecordingEngine()
-    session = engine.createSession()
-    request = SynthesisRequest(
-        text="Hello there.",
-        voice=VoiceSelection(source="builtin", key="default"),
-        parameters=ParameterValues(values={"instruct": "explicit"}),
-        format=AudioFormat(mime="audio/wav", extension="wav"),
-    )
-    session.synthesize(request)
-    assert engine.seen["parameters"]["instruct"] == "explicit"
-
-
-def test_cosyvoice_preset_applies_direction_with_bundled_prompt(tmp_path) -> None:
-    from plugins.cosyvoice.engine import CosyVoiceEngine
-
-    prompt = tmp_path / "asset" / "zero_shot_prompt.wav"
-    prompt.parent.mkdir(parents=True)
-    prompt.write_bytes(b"RIFF")
-
-    calls: list[tuple] = []
-
-    def _instruct2(text, instruction, prompt_audio, stream=False):
-        calls.append((text, instruction, prompt_audio, stream))
-        return [{"tts_speech": np.zeros(240, dtype=np.float32)}]
-
-    runtime = SimpleNamespace(
-        sample_rate=24000,
-        inference_instruct2=_instruct2,
-    )
-    engine = CosyVoiceEngine(model_path=tmp_path, runtime_factory=lambda: runtime)
-    try:
-        audio, sr = engine.synthesize_with_runtime(
-            runtime,
-            text="Hello.",
-            voice_key="default",
-            language="en-US",
-            speed=1.0,
-            clone_wav=None,
-            clone_transcript="",
-            parameters={"instruct": "calm narrator"},
-        )
-    finally:
-        engine.dispose()
-
-    assert audio.shape == (240,)
-    assert sr == 24000
-    assert calls and calls[0][2] == str(prompt)
-    assert "calm narrator" in calls[0][1]
-
-
 def test_providers_payload_exposes_preset_directions_and_support_flag(
     tmp_path, monkeypatch
 ) -> None:
@@ -185,9 +75,6 @@ def test_providers_payload_exposes_preset_directions_and_support_flag(
     backing = {
         "voice_directions": {
             "cosyvoice": {"default": "gentle, slow"},
-        },
-        "provider_params": {
-            "voxcpm": {"instruct": "legacy global direction"},
         },
     }
     runtime = create_default_runtime(
@@ -234,10 +121,13 @@ def test_preview_endpoint_ignores_legacy_model_wide_direction_param(
     uploads.mkdir()
     outputs.mkdir()
     backing = {
-        "provider_params": {
+        "model_configs": {
             "cosyvoice": {
-                "instruct": "legacy global direction",
-                "cfg_value": 2.4,
+                "request_options": {
+                    "instruct": "legacy global direction",
+                    "guidance_scale": 2.4,
+                },
+                "session_options": {},
             }
         }
     }
@@ -278,5 +168,5 @@ def test_preview_endpoint_ignores_legacy_model_wide_direction_param(
         runtime.close()
 
     assert response.status_code == 200
-    assert captured["provider_params"]["cfg_value"] == 2.4
+    assert captured["provider_params"]["guidance_scale"] == 2.4
     assert "instruct" not in (captured["provider_params"] or {})

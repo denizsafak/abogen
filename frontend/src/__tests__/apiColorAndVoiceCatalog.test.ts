@@ -336,15 +336,15 @@ test("local engine, model and voice icons use the local token while API icons st
 });
 
 test("pop-up footers render through the Modal footer prop with full-width dividers", () => {
-  const provider = readSrc("components/voices/ProviderSettingsModal.tsx");
-  assert.ok(provider.includes("footer={footer}"), "ProviderSettingsModal passes its footer to Modal");
+  const provider = readSrc("components/models/DynamicModelConfigModal.tsx");
+  assert.ok(provider.includes("footer={footer}"), "DynamicModelConfigModal passes its footer to Modal");
   assert.ok(
     !provider.includes('<div className="border-t border-[var(--c-border)] pt-3">'),
-    "ProviderSettingsModal no longer wraps the footer in a padded body divider",
+    "DynamicModelConfigModal no longer wraps the footer in a padded body divider",
   );
   assert.ok(
-    provider.includes("<SettingsGroup>") && provider.includes("<SettingsField"),
-    "ProviderSettingsModal wraps its schema settings in a dedicated group",
+    provider.includes("groupModelOptions") && provider.includes("validateConfigValues"),
+    "DynamicModelConfigModal renders grouped schema controls and validates values",
   );
 
   const license = readSrc("components/voices/EngineLicenseAcceptanceModal.tsx");

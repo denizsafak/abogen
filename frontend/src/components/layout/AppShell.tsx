@@ -459,11 +459,38 @@ export function AppShell({
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = item.match(location.pathname);
+          const prefetchRoute = () => {
+            if (item.to === "/models") {
+              void queryClient.prefetchQuery({
+                queryKey: ["models-catalog"],
+                queryFn: api.getModelsCatalog,
+                staleTime: 30_000,
+              });
+              void queryClient.prefetchQuery({
+                queryKey: ["providers"],
+                queryFn: api.getProviders,
+                staleTime: 60_000,
+              });
+            } else if (item.to === "/voices") {
+              void queryClient.prefetchQuery({
+                queryKey: ["providers"],
+                queryFn: api.getProviders,
+                staleTime: 60_000,
+              });
+              void queryClient.prefetchQuery({
+                queryKey: ["voice-profiles"],
+                queryFn: api.getVoiceProfiles,
+                staleTime: 30_000,
+              });
+            }
+          };
           return (
             <NavLink
               key={item.to}
               to={item.to}
               onClick={() => setMobileOpen(false)}
+              onMouseEnter={prefetchRoute}
+              onFocus={prefetchRoute}
               aria-current={isActive ? "page" : undefined}
               className={cn(
                 "relative flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors ds-focus",
@@ -737,7 +764,7 @@ export function AppShell({
       {mobileDrawerMounted && (
         <div
           className={cn(
-            "fixed inset-0 z-40 flex md:hidden bg-black/50 backdrop-blur-[1px]",
+            "fixed inset-0 z-40 flex overflow-hidden overscroll-contain md:hidden bg-black/50 backdrop-blur-[1px]",
             mobileDrawerClosing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in"
           )}
           onClick={() => setMobileOpen(false)}
@@ -750,7 +777,7 @@ export function AppShell({
             aria-label="Navigation menu"
             tabIndex={-1}
             className={cn(
-              "h-full w-64 border-r border-[var(--c-border)] bg-[var(--c-surface)] outline-none focus:outline-none",
+              "h-full w-64 overscroll-contain border-r border-[var(--c-border)] bg-[var(--c-surface)] outline-none focus:outline-none",
               mobileDrawerClosing ? "animate-drawer-left-out" : "animate-drawer-left-in"
             )}
             onClick={(e) => e.stopPropagation()}

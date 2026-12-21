@@ -16,7 +16,7 @@ setting.
 | Frontend rendering | `SettingsField` (`frontend/src/components/settings/SettingsField.tsx`) - the only settings control |
 | Narrator selection (engine + model + voice) | The `tts_provider`, `tts_model` and `voice` settings, written together by the one voice picker (`VoicePickerModal`); the Voices page, New page, Reader, Settings and backend all read the same values |
 | Speech speed | The one global `speed` setting (Settings > Audio). Engines declare no speed parameter; `abogen/tts_plugin/speed.py` maps the global value onto each engine's native range (native parameter where one exists, pitch-preserving `atempo` remainder where it does not or where the range is narrower; Gemini/Deepgram have no speed control and rely on the tempo fallback). Adding an engine-level speed setting is forbidden. |
-| Quality steps | `supertonic_total_steps`, edited only in the Supertonic engine pop-up (`ProviderSettingsModal`) through the shared field; hidden from the generic Settings rows via `hidden_in_settings` |
+| Model options | `model_configs` stores only explicit per-model overrides (`request_options` / `session_options` / `load_options`) validated against the generated audio.cpp JSON schema. The backend filters the schema only for options Abogen configures separately: language, voice selection and per-voice directions, speed, text input, cloned voice transcripts and automatic eSpeak paths. Other model JSON options, including return timestamps, seed, phoneme rules, chunking, streaming and session tuning, remain editable. The shared `DynamicModelConfigModal` edits the remaining Generation & Quality and Session & Advanced options in both the WebUI and PyQt dialog; untouched values inherit the model JSON defaults. |
 
 ## How pages use it
 
@@ -39,23 +39,23 @@ setting.
 - Settings never carry "Default ..." in key or label: a setting has one
   value, plus a hardcoded factory default used only by "Restore to
   default". The Audio section is "Audio", not "Audio & Defaults".
-- Renamed keys (for example `default_voice` -> `voice`,
-  `default_tts_provider` -> `tts_provider`, `supertonic_speed` retired
-  into `speed`) migrate automatically: `SettingsService` canonicalizes
-  legacy keys on load, accepts them in patches, folds retired values in,
-  and drops the old keys on the next save. Saved values are never lost.
-- The legacy PyQt app (`abogen-gui`) and the CLI read the same registry
-  defaults and sync the legacy PyQt config aliases (`selected_voice`,
-  `selected_format`, ...) in `settings_service.py`. The PyQt GUI keeps
-  its own widget state while running; the known limitation is that it
-  does not present the engine license acceptance dialog (the web UI is
-  the enforced first-use point) and it has no Settings search.
+- Setting keys use their current canonical names only. Old `default_*`
+  keys, retired keys and old patch aliases are not accepted; unknown keys
+  fail validation.
+- The optional PyQt6 app (`abogen-gui`) and the CLI read the same registry
+  defaults. `settings_service.py` mirrors the shared values between the
+  canonical keys and the active PyQt config keys (`selected_voice`,
+  `selected_format`, `save_option`, `selected_output_folder`,
+  `silence_duration`). The PyQt GUI keeps its own widget state while
+  running; the known limitation is that it does not present the engine
+  license acceptance dialog (the web UI is the enforced first-use point)
+  and it has no Settings search.
 
 ## Guard tests
 
 - `tests/test_single_source_settings.py` - registry uniqueness, no
-  "Default ..." keys/labels, section/category ownership, legacy
-  migration, and frontend source scans for retired keys.
+  "Default ..." keys/labels, section/category ownership, and frontend
+  source scans for retired keys.
 - `frontend/src/__tests__/singleSourceSelection.test.ts` - no component
   redefines a setting/option list; shared selection pill and logic.
 - `tests/test_settings_registry.py` - schema contract.

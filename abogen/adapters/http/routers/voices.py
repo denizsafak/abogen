@@ -8,7 +8,7 @@ import logging
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -54,7 +54,6 @@ from abogen.domain.designed_voices import (
     get_design_schema,
     get_designed_voice,
     list_designed_voices,
-    repair_designed_voice,
     save_designed_voice,
     serialize_designed_voice,
 )
@@ -150,6 +149,65 @@ def _safe_provider_params(provider_id: str, params: Any) -> Dict[str, Any]:
         str(key): value
         for key, value in cleaned.items()
         if not _is_unsafe_provider_key(key)
+    }
+
+
+def _model_request_options(
+    settings: Mapping[str, Any],
+    provider_id: str,
+    model_selector: str = "",
+    variant_id: str = "",
+) -> Dict[str, Any]:
+    """Return saved request_options for the model being previewed."""
+    from abogen.domain import gguf_registry
+    from abogen.domain.engine_manifest import default_variant, get_engine
+    from abogen.domain.model_config_schema import (
+        is_host_managed_option_key,
+        model_config_for,
+    )
+
+    candidates: List[str] = []
+    if variant_id:
+        candidates.append(variant_id)
+    selector = str(model_selector or "").strip()
+    if selector:
+        model = gguf_registry.get_model(selector)
+        if model is not None:
+            candidates.append(model.id)
+        else:
+            candidates.append(selector)
+    engine = get_engine(provider_id)
+    if engine is not None:
+        default = default_variant(engine.id)
+        if default is not None:
+            candidates.append(default.id)
+        elif engine.variants:
+            candidates.append(engine.variants[0].id)
+    engine_models = settings.get("engine_models")
+    if isinstance(engine_models, Mapping):
+        chosen = str(engine_models.get(provider_id) or "").strip()
+        if chosen:
+            candidates.append(chosen)
+    configs = settings.get("model_configs")
+    request_options: Mapping[str, Any] = {}
+    for candidate in candidates:
+        saved = model_config_for(
+            configs,
+            variant_id=candidate,
+            engine_id=provider_id,
+        )
+        if saved.get("request_options"):
+            request_options = saved.get("request_options") or {}
+            break
+    if not request_options:
+        # Also allow configs keyed directly by engine id.
+        saved = model_config_for(configs, engine_id=provider_id)
+        request_options = saved.get("request_options") or {}
+    return {
+        str(key): value
+        for key, value in dict(request_options).items()
+        if not _is_unsafe_provider_key(key)
+        and not is_host_managed_option_key(str(key), "request")
     }
 
 
@@ -384,7 +442,6 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
     effective_lang = resolve_web_effective_language(payload.language, settings.get("language"))
     language = _parse_language(effective_lang)
     speed = float(settings.get("speed", 1.0)) if payload.speed is None else payload.speed
-    all_provider_params = settings.get("provider_params") if isinstance(settings.get("provider_params"), dict) else {}
     provider_id_clean = (payload.tts_provider or "kokoro").strip().lower()
     engine_models = settings.get("engine_models") if isinstance(settings.get("engine_models"), dict) else {}
     effective_model = (payload.tts_model or "").strip() or str(engine_models.get(provider_id_clean) or "").strip()
@@ -398,7 +455,9 @@ def preview_voice(payload: VoicePreviewRequest, request: Request) -> Response:
             variant_path = None
         if variant_path is not None:
             effective_model = str(variant_path)
-    provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
+    provider_extra = _model_request_options(
+        settings, provider_id_clean, effective_model, variant_id
+    )
     merged_extra = _safe_provider_params(provider_id_clean, provider_extra)
     effective_model = _validated_model_selector(provider_id_clean, effective_model)
     if payload.instruct and payload.instruct.strip():
@@ -643,8 +702,9 @@ async def preview_draft_cloned_voice(
         if variant_path is not None:
             effective_model = str(variant_path)
 
-    all_provider_params = settings.get("provider_params") if isinstance(settings.get("provider_params"), dict) else {}
-    provider_extra = all_provider_params.get(provider_id_clean) if isinstance(all_provider_params.get(provider_id_clean), dict) else None
+    provider_extra = _model_request_options(
+        settings, provider_id_clean, effective_model, variant_clean
+    )
     merged_extra: Dict[str, Any] = _safe_provider_params(
         provider_id_clean, provider_extra
     )
@@ -1092,29 +1152,6 @@ def upgrade_designed_voice_anchor_endpoint(
         )
     except Exception as exc:
         return _error_response(exc)
-
-
-@router.post("/api/voices/designed/{voice_id}/repair")
-def repair_designed_voice_endpoint(voice_id: str) -> dict:
-    """Apply the audited repair to a legacy designed voice without deleting it."""
-    previous = get_designed_voice(voice_id)
-    if previous is None:
-        raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
-    repaired = repair_designed_voice(voice_id)
-    if repaired is None:
-        raise HTTPException(status_code=404, detail=f"Designed voice '{voice_id}' not found.")
-    changed = (
-        previous.instruct != repaired.instruct
-        or previous.attributes != repaired.attributes
-    )
-    return {
-        "changed": changed,
-        "voice": _serialize_designed(repaired),
-        "voices": [
-            _serialize_designed(item)
-            for item in list_designed_voices(provider_id=repaired.provider_id)
-        ],
-    }
 
 
 class DesignedVoiceDuplicateRequest(BaseModel):

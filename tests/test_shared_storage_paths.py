@@ -122,16 +122,14 @@ def test_concurrent_atomic_writes_use_unique_temp_names(tmp_path: Path) -> None:
     assert isinstance(read_json(target), dict)
 
 
-def test_cleanup_temp_files_removes_legacy_and_unique_leftovers(tmp_path: Path) -> None:
+def test_cleanup_temp_files_removes_unique_leftovers(tmp_path: Path) -> None:
     target = tmp_path / "state.json"
     target.write_text("{}", encoding="utf-8")
-    legacy = tmp_path / ".state.json.tmp"
     unique = tmp_path / ".state.json.abc123.tmp"
     other = tmp_path / ".other.json.tmp"
-    for path in (legacy, unique, other):
+    for path in (unique, other):
         path.write_text("partial", encoding="utf-8")
     cleanup_temp_files(target)
-    assert not legacy.exists()
     assert not unique.exists()
     assert other.exists()
     assert target.exists()
@@ -230,7 +228,6 @@ def test_settings_directory_shared_resolver_and_utils_cache(
     second = tmp_path / "second-settings"
     monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(first))
     monkeypatch.delenv("ABOGEN_DATA", raising=False)
-    monkeypatch.delenv("ABOGEN_DATA_DIR", raising=False)
     utils.get_user_settings_dir.cache_clear()
     try:
         assert path_utils.resolve_settings_dir() == first.resolve()

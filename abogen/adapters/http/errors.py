@@ -80,36 +80,18 @@ def _install_action(engine_id: str, variant_ids: List[str]) -> Dict[str, Any]:
     return action
 
 
-_RUNTIME_MISMATCH_MARKERS = (
-    "torchaudio",
-    "libtorch",
-    "undefined symbol",
-    "version mismatch",
-    "incompatible version",
-    "torch version",
-    "torch and torchaudio",
-    "no module named 'torch",
-    'no module named "torch',
-    "cannot import name",
-    "dll load failed",
-)
-
-
 def _repair_action(
     exc: BaseException, message: str
 ) -> Optional[Dict[str, Any]]:
-    """Offer a runtime repair button for torch / torchaudio import breakage."""
+    """Return the engine-provided repair action, if any."""
+    del message
     custom = getattr(exc, "fix_action", None)
     if isinstance(custom, dict) and custom:
         return custom
-    text = f"{message} {getattr(exc, 'gpu_error', '') or ''}".lower()
-    if not any(marker in text for marker in _RUNTIME_MISMATCH_MARKERS):
-        return None
-    action: Dict[str, Any] = {"type": "repair_runtime"}
     engine_id = str(getattr(exc, "engine_id", "") or "")
     if engine_id:
-        action["engine_id"] = engine_id
-    return action
+        return {"type": "repair_runtime", "engine_id": engine_id}
+    return None
 
 
 def _retry_on_cpu_action(exc: BaseException) -> Dict[str, Any]:

@@ -13,6 +13,10 @@ from abogen.application.conversion_ports import ConversionEvents
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_result import ConversionResult
 from abogen.application.activity import ActivityRegistry
+from abogen.application.cache_temp_service import (
+    CacheTempService,
+    get_cache_temp_service,
+)
 from abogen.application.conversion_service import run_conversion
 from abogen.application.draft_service import DraftService
 from abogen.application.engines.service import EngineService
@@ -62,16 +66,6 @@ def _default_uploads_and_outputs() -> tuple[Path, Path]:
     return uploads, outputs
 
 
-def _legacy_queue_state_path(settings_dir: Path) -> Path:
-    override_file = os.environ.get("ABOGEN_QUEUE_STATE_PATH")
-    if override_file:
-        return Path(override_file).expanduser()
-    override_dir = os.environ.get("ABOGEN_QUEUE_STATE_DIR")
-    if override_dir:
-        return Path(override_dir).expanduser() / "queue_state.json"
-    return settings_dir / "queue" / "queue_state.json"
-
-
 @dataclass
 class AppRuntime:
     """Shared container of core services exposed by the HTTP adapter."""
@@ -88,6 +82,7 @@ class AppRuntime:
         default_factory=lambda: ActivityRegistry(persist=False)
     )
     engine_service: EngineService = field(default_factory=EngineService)
+    cache_temp_service: CacheTempService = field(default_factory=get_cache_temp_service)
     progress_store: PlaybackProgressStore = field(default_factory=PlaybackProgressStore)
     fs_roots: List[Path] = field(default_factory=list)
     local_machine: bool = True
@@ -157,6 +152,14 @@ class AppRuntime:
             except Exception:
                 pass
             try:
+                from abogen.application.engines.audiocpp_manager import (
+                    get_audiocpp_manager,
+                )
+
+                get_audiocpp_manager().close()
+            except Exception:
+                pass
+            try:
                 self.activity.cleanup()
             except Exception:
                 pass
@@ -172,6 +175,10 @@ class AppRuntime:
                 from abogen.adapters.http.security import cleanup_ephemeral_upload_dir
 
                 cleanup_ephemeral_upload_dir()
+            except Exception:
+                pass
+            try:
+                self.cache_temp_service.cleanup_shutdown()
             except Exception:
                 pass
         finally:
@@ -249,9 +256,16 @@ def create_default_runtime(
     ephemeral_reader = EphemeralReaderManager(event_bus)
     progress_store = PlaybackProgressStore(resolved_db.parent / "playback_progress.json")
     try:
-        from plugins.breeze_tts_2.engine import _cleanup_orphaned_audiocpp_servers
+        from abogen.application.engines.audiocpp_server import (
+            cleanup_orphaned_audiocpp_servers,
+        )
 
-        _cleanup_orphaned_audiocpp_servers()
+        cleanup_orphaned_audiocpp_servers()
+    except Exception:
+        pass
+    cache_temp_service = get_cache_temp_service()
+    try:
+        cache_temp_service.sweep_startup()
     except Exception:
         pass
 
@@ -264,6 +278,7 @@ def create_default_runtime(
         settings_service=settings_service,
         activity=activity,
         engine_service=engine_service,
+        cache_temp_service=cache_temp_service,
         uploads_dir=resolved_uploads,
         outputs_dir=resolved_outputs,
         progress_store=progress_store,

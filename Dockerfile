@@ -15,10 +15,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
   VIRTUAL_ENV=/opt/venv \
   PATH=/opt/venv/bin:$PATH
 
-ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126
-ARG TORCH_VERSION=
-ARG USE_GPU=true
-
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 \
@@ -36,29 +32,17 @@ RUN python3 -m venv "$VIRTUAL_ENV"
 WORKDIR /app
 
 COPY pyproject.toml README.md ./
-RUN pip install uv \
-  && if [ -n "$TORCH_VERSION" ]; then \
-       uv pip install --system torch=="$TORCH_VERSION" torchvision=="$TORCH_VERSION" torchaudio=="$TORCH_VERSION" --index-url "$TORCH_INDEX_URL"; \
-     else \
-       uv pip install --system torch torchvision torchaudio --index-url "$TORCH_INDEX_URL"; \
-     fi
+RUN pip install uv
 
 # Copy package sources and built frontend assets before installing the
-# project so the wheel contains abogen/ (including VERSION and static assets)
-# and plugins/.
+# project so the wheel contains abogen/ (including VERSION, static assets
+# and bundled audio.cpp model specs).
 COPY abogen ./abogen
-COPY plugins ./plugins
 COPY --from=frontend-build /build/abogen/adapters/http/static /app/abogen/adapters/http/static
 
 RUN uv pip install --system . \
     https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
   && uv pip install --system "mutagen>=1.47.0"
-
-# Install onnxruntime-gpu for CUDA acceleration (supertonic uses ONNX Runtime)
-# Set USE_GPU=false to skip this for CPU-only deployments
-RUN if [ "$USE_GPU" = "true" ]; then \
-      uv pip install --system onnxruntime-gpu; \
-    fi
 
 ENV ABOGEN_HOST=0.0.0.0 \
   ABOGEN_PORT=8808
@@ -69,16 +53,13 @@ VOLUME ["/data"]
 
 ENV ABOGEN_UPLOAD_ROOT=/data/uploads \
   ABOGEN_OUTPUT_DIR=/data/outputs \
-  ABOGEN_TEMP_DIR=/data/cache \
-  ABOGEN_VOICE_CACHE_DIR=/data/voice-cache \
-  HF_HOME=/data/huggingface \
-  HUGGINGFACE_HUB_CACHE=/data/huggingface/hub
+  ABOGEN_TEMP_DIR=/data/cache
 
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 RUN useradd -m -u 1000 abogen \
-    && mkdir -p /data/uploads /data/outputs /data/cache /data/voice-cache /data/huggingface \
+    && mkdir -p /data/uploads /data/outputs /data/cache /data/voice-cache \
     && chown -R abogen:abogen /data /app
 
 USER abogen

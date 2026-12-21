@@ -19,13 +19,6 @@ DEFAULT_LLM_PROMPT = (
     "Sentence: {{ sentence }}"
 )
 
-_LEGACY_REWRITE_ONLY_PROMPT = (
-    "You are assisting with audiobook preparation. Rewrite the provided sentence so apostrophes and "
-    "contractions are unambiguous for text-to-speech. Respond with only the rewritten sentence.\n"
-    "Sentence: {{ sentence }}\n"
-    "Context: {{ paragraph }}"
-)
-
 _SETTINGS_DEFAULTS: Dict[str, Any] = {
     "llm_base_url": "",
     "llm_api_key": "",
@@ -104,7 +97,7 @@ def _environment_defaults() -> Dict[str, Any]:
 def environment_llm_defaults() -> Dict[str, Any]:
     defaults = dict(_environment_defaults())
     if defaults:
-        _apply_llm_migrations(defaults)
+        _normalize_llm_context_mode(defaults)
     return defaults
 
 
@@ -127,11 +120,7 @@ def _coerce_float(value: Any, default: float) -> float:
         return default
 
 
-def _apply_llm_migrations(settings: Dict[str, Any]) -> None:
-    prompt_value = str(settings.get("llm_prompt") or "")
-    if prompt_value.strip() == _LEGACY_REWRITE_ONLY_PROMPT.strip():
-        settings["llm_prompt"] = DEFAULT_LLM_PROMPT
-
+def _normalize_llm_context_mode(settings: Dict[str, Any]) -> None:
     context_mode = str(settings.get("llm_context_mode") or "").strip().lower()
     if context_mode != "sentence":
         settings["llm_context_mode"] = "sentence"
@@ -155,7 +144,7 @@ def _extract_settings(source: Mapping[str, Any]) -> Dict[str, Any]:
             extracted[key] = (
                 str(raw_value or "") if isinstance(default, str) else raw_value
             )
-    _apply_llm_migrations(extracted)
+    _normalize_llm_context_mode(extracted)
     return extracted
 
 
@@ -242,5 +231,5 @@ def apply_overrides(
         if key not in _SETTINGS_DEFAULTS:
             continue
         merged[key] = value
-    _apply_llm_migrations(merged)
+    _normalize_llm_context_mode(merged)
     return merged

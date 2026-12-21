@@ -310,7 +310,7 @@ are the ones below; each happens only when the operator uses that feature.
 | Configured LLM endpoint (OpenAI-compatible / Ollama) | Only when apostrophe mode is `llm`; model list/preview on demand | Per sentence, only sentences containing an apostrophe character are sent (prefiltered locally). Custom prompts using `{{paragraph}}`/`{{text}}` send more context. Bearer key unless the key is the literal `ollama`. |
 | Audiobookshelf server (operator `base_url`) | Test/folders on demand; manual send; auto-send if enabled | Bearer token; title search queries; on upload the audiobook file plus optional cover, subtitles, and metadata. |
 | Calibre OPDS server (operator `base_url`) | Browsing/searching/importing | Basic-auth credentials (same-origin only, see section 8), search terms, feed/download GETs. Returns book bytes stored locally as a draft. |
-| Hugging Face Hub | Kokoro/Supertonic model and voice downloads when not cached | Repo/file identifiers, IP, timing. No book text. Telemetry disabled (`HF_HUB_DISABLE_TELEMETRY=1`); Abogen's own downloads are pinned to a Kokoro revision (section 10). |
+| Hugging Face Hub | GGUF model downloads when not installed, plus audio.cpp runtime release downloads | Repository and file identifiers, IP, timing. No book text. Telemetry disabled (`HF_HUB_DISABLE_TELEMETRY=1`); Abogen downloads only curated registry files and verifies sizes and checksums. |
 | spaCy model download | Only when a spaCy model is missing and offline mode is off | Model name, IP. Model names are fixed, never user input. |
 | `static_ffmpeg` binary download | Only when no system ffmpeg exists and offline mode is off | Platform, IP. See residual risk in section 11. |
 | GitHub raw `VERSION` file (legacy PyQt GUI only) | Startup/manual, only if the operator enables "Check for Updates" (off by default) | GET only: IP, user agent, timing. |
@@ -448,11 +448,12 @@ substituted after configuration.
 - **Plugins are fully trusted code.** A plugin's `__init__.py` executes
   in-process with the operator's privileges at discovery time; there is no
   sandbox and no signing. Only install plugins from sources you trust.
-  Search locations: the shipped `plugins/` directory (package-relative
-  only: a `plugins/` folder in the current working directory is *never*
-  loaded implicitly, so launching Abogen inside a downloaded folder cannot
-  execute planted code), the settings-dir `plugins/` folder, and
-  `ABOGEN_PLUGINS_DIR`. User-loaded plugins are logged at INFO.
+  Search locations: the settings-dir `plugins/` folder and
+  `ABOGEN_PLUGINS_DIR` only. A `plugins/` folder in the current working
+  directory is never loaded implicitly, so launching Abogen inside a
+  downloaded folder cannot execute planted code. Built-in local engines are
+  synthesized from bundled/verified audio.cpp model specs and do not execute
+  files from any `plugins/` folder. User-loaded plugins are logged at INFO.
 - The **scaffold endpoint** (`POST /api/providers/scaffold`) generates a
   starter plugin from operator-supplied name/description/author. Values are
   embedded exclusively via `repr()` with length and control-character
@@ -482,8 +483,8 @@ substituted after configuration.
   workflow `.github/workflows/test_pip.yml` runs the backend pytest matrix
   plus frontend install, tests, typecheck, and build. The publish workflow
   pushes only on explicit input and uses the root `Dockerfile`. The
-  `Dockerfile` copies `abogen/` (including `VERSION` and built static
-  assets), `plugins/`, and the frontend build output before package install,
+  `Dockerfile` copies `abogen/` (including `VERSION`, built static assets and
+  bundled audio.cpp model specs) and the frontend build output before package install,
   and the container runs as a non-root user with `no-new-privileges`. Base
   images and pip installs in the `Dockerfile` are tag/version based rather
   than digest pinned; treat rebuilds as fetching current upstream packages,

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import threading
 import time
 import uuid
@@ -34,95 +33,10 @@ def _chmod_private(path: Path) -> None:
         pass
 
 
-def _migrate_legacy_sqlite(target_json_path: Path) -> None:
-    try:
-        base_dir = Path(get_user_settings_dir())
-    except ModuleNotFoundError:
-        base_dir = Path(get_internal_cache_path("pronunciations"))
-
-    sqlite_path = base_dir / "pronunciations.db"
-    if not sqlite_path.exists():
-        return
-
-    conn: Optional[sqlite3.Connection] = None
-    try:
-        _chmod_private(sqlite_path)
-        conn = sqlite3.connect(sqlite_path)
-        conn.row_factory = sqlite3.Row
-
-        # Check if table exists
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='overrides'"
-        )
-        if not cursor.fetchone():
-            conn.close()
-            conn = None
-            return
-
-        cursor = conn.execute("SELECT * FROM overrides")
-        rows = cursor.fetchall()
-
-        data = {"version": _SCHEMA_VERSION, "overrides": {}}
-
-        for row in rows:
-            lang = row["language"]
-            if lang not in data["overrides"]:
-                data["overrides"][lang] = {}
-
-            entry = {
-                "id": str(row["id"]),
-                "normalized": row["normalized"],
-                "token": row["token"],
-                "language": row["language"],
-                "pronunciation": row["pronunciation"],
-                "voice": row["voice"],
-                "notes": row["notes"],
-                "context": row["context"],
-                "usage_count": row["usage_count"],
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-            }
-            data["overrides"][lang][row["normalized"]] = entry
-
-        conn.close()
-        conn = None
-
-        # Save to JSON atomically with owner-only permissions.
-        write_json(
-            target_json_path,
-            data,
-            indent=2,
-            ensure_ascii=False,
-            fsync=True,
-        )
-
-        # Rename old DB and remove SQLite sidecar artifacts left behind.
-        backup_path = sqlite_path.with_suffix(".db.bak")
-        sqlite_path.rename(backup_path)
-        _chmod_private(backup_path)
-        for suffix in ("-wal", "-shm", "-journal"):
-            sidecar = Path(str(sqlite_path) + suffix)
-            try:
-                sidecar.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-    except Exception:
-        pass
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
 def _load_db() -> Dict[str, Any]:
     path = _store_path()
     if not path.exists():
-        _migrate_legacy_sqlite(path)
-        if not path.exists():
-            return {"version": _SCHEMA_VERSION, "overrides": {}}
+        return {"version": _SCHEMA_VERSION, "overrides": {}}
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)

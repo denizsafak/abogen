@@ -25,7 +25,7 @@ from abogen.tts_plugin.api_providers import (
     ApiProviderStore,
     ElevenLabsAdapter,
     OpenAICompatibleAdapter,
-    OpenAICompatibleTTSEngine,
+    ApiProviderEngine,
     _decode_audio_to_24k_mono,
     build_api_provider_manifest,
     get_api_provider_preset,
@@ -197,7 +197,7 @@ class TestOpenAICompatibleEngine:
             models=[ApiModelEntry(id="gpt-4o-mini-tts", name="GPT-4o Mini TTS")],
             voices=["nova", "alloy"],
         )
-        engine = OpenAICompatibleTTSEngine(cfg)
+        engine = ApiProviderEngine(cfg)
         session = engine.createSession()
         try:
             # Build text exceeding 3800 chars so engine chunks into multiple segments
@@ -599,14 +599,14 @@ class TestPresetMaxCharsAndCustomId:
         for key, preset in API_PROVIDER_PRESETS.items():
             assert preset["id"] == key
 
-        assert resolve_preset_id("custom_api") == "custom"
-        assert get_api_provider_preset("custom_api") == API_PROVIDER_PRESETS["custom"]
+        assert resolve_preset_id("Custom") == "custom"
+        assert get_api_provider_preset("custom") == API_PROVIDER_PRESETS["custom"]
         cfg = ApiProviderConfig.from_dict(
-            "custom_api",
+            "custom",
             {
                 "name": "Custom API",
                 "base_url": "https://example.test/v1",
-                "preset": "custom_api",
+                "preset": "custom",
             },
         )
         assert cfg.preset == "custom"

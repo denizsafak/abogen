@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { api, type ChapterEntry, type DraftDTO } from "../api/client";
 import { FileBrowserModal } from "../components/FileBrowserModal";
-import { useModelSetup } from "../components/models/ModelSetupProvider";
 import {
   BookSettingsPanel,
   type StudioOptionsState,
@@ -74,7 +73,6 @@ const DEFAULT_STUDIO_OPTIONS: StudioOptionsState = {
   voice: "af_heart",
   language: "en-US",
   speed: 1.0,
-  supertonic_total_steps: 8,
   output_format: "m4b",
   silence_between_chapters: 2.0,
   generate_epub3: false,
@@ -128,13 +126,6 @@ function optionsFromSettings(
       typeof settings.speed === "number" ? settings.speed : undefined,
       "speed",
       DEFAULT_STUDIO_OPTIONS.speed
-    ),
-    supertonic_total_steps: pick(
-      typeof settings.supertonic_total_steps === "number"
-        ? settings.supertonic_total_steps
-        : undefined,
-      "supertonic_total_steps",
-      DEFAULT_STUDIO_OPTIONS.supertonic_total_steps
     ),
     output_format:
       typeof settings.output_format === "string" && settings.output_format
@@ -222,7 +213,6 @@ export function NewAudiobookPage() {
   const { draftId } = useParams<{ draftId?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { openEngineSetup } = useModelSetup();
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -611,7 +601,6 @@ export function NewAudiobookPage() {
         voice: options.voice,
         language: options.language,
         speed: options.speed,
-        supertonic_total_steps: options.supertonic_total_steps,
         auto_start: true,
       });
       await api.deleteDraft(stagedDraft.id).catch(() => {});
@@ -730,14 +719,15 @@ export function NewAudiobookPage() {
               No voice engine is installed yet
             </div>
             <p className="text-[11.5px] leading-relaxed text-[var(--c-ink-2)]">
-              Start with Kokoro 82M (about 420 MB). It runs on a CPU, includes 54
-              voices, and takes a minute to set up.
+              Start with Kokoro 82M (about 180 MB for Q8_0). It runs on a CPU,
+              includes 54 voices, and takes a minute to set up. Japanese voices
+              use the larger multilingual model.
             </p>
           </div>
           <Button
             size="sm"
             variant="secondary"
-            onClick={() => openEngineSetup("kokoro")}
+            onClick={() => navigate("/models")}
           >
             Choose an engine
           </Button>
@@ -1146,7 +1136,6 @@ export function NewAudiobookPage() {
                             voice: options.voice,
                             language: options.language,
                             speed: options.speed,
-                            supertonic_total_steps: options.supertonic_total_steps,
                             auto_start: true,
                           });
                           navigate(`/listen/${encodeURIComponent(session.session_id)}`);

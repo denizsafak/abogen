@@ -812,42 +812,6 @@ def save_designed_voice(
     return rec
 
 
-def repair_designed_voice(
-    voice_id: str,
-    *,
-    base_dir: Optional[Path] = None,
-) -> Optional[DesignedVoiceRecord]:
-    """Apply the audited repair to a saved voice, keeping the same voice id."""
-    cleaned = (voice_id or "").strip().lower()
-    if cleaned.startswith("design:"):
-        cleaned = cleaned[len("design:") :].strip()
-    if not _VALID_DESIGN_ID_RE.match(cleaned):
-        return None
-
-    path = resolve_designed_voices_path(base_dir)
-    records = _read_all(path)
-    index = next((i for i, rec in enumerate(records) if rec.id == cleaned), None)
-    if index is None:
-        return None
-
-    current = records[index]
-    audit = audit_designed_voice(current)
-    if audit["valid"]:
-        return current
-    repaired_instruct = audit["repaired_instruct"]
-    repaired_attributes = dict(audit["repaired_attributes"])
-    repaired = replace(
-        current,
-        instruct=repaired_instruct or current.instruct,
-        attributes=repaired_attributes,
-    )
-    if repaired == current:
-        return current
-    records[index] = repaired
-    _write_all(path, records)
-    return repaired
-
-
 def duplicate_designed_voice(
     voice_id: str,
     *,
@@ -1012,7 +976,6 @@ __all__ = [
     "get_designed_voice",
     "get_designed_voice_anchor_path",
     "list_designed_voices",
-    "repair_designed_voice",
     "resolve_designed_voice_generation",
     "resolve_designed_voices_dir",
     "resolve_designed_voices_path",
