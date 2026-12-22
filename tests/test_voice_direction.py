@@ -102,6 +102,7 @@ def test_providers_payload_exposes_preset_directions_and_support_flag(
     assert by_id["kokoro"]["supports_voice_direction"] is False
     cosy_voices = {voice["id"]: voice for voice in by_id["cosyvoice"]["voices"]}
     assert cosy_voices["default"]["instruct"] == "gentle, slow"
+    assert cosy_voices["default"]["display_name"] == "Reference Voice Required"
     # Parameter metadata can stay for API compatibility, but the settings
     # popup filters direction parameters out (checked in the frontend tests).
     assert any(p["id"] == "instruct" for p in by_id["cosyvoice"]["parameters"])

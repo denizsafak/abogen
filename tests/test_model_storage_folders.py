@@ -314,3 +314,49 @@ def test_real_gguf_downloader_install_uses_variant_manifest_fields(
     record = store.get_record("kokoro-82m-bf16")
     assert record is not None
     assert record.variant_id == "kokoro-82m-bf16"
+
+
+def test_multi_file_package_does_not_pin_total_size_to_single_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: Dict[str, Any] = {}
+
+    def _fake_download_patterns(
+        self: Any,
+        repo_id: str,
+        patterns: Any,
+        destination: Path,
+        *,
+        revision: Any = None,
+        token: Any = None,
+        progress: Any = None,
+        cancel_event: Any = None,
+        pause_event: Any = None,
+        known_sizes: Any = None,
+    ) -> List[Path]:
+        del self, repo_id, revision, token, progress, cancel_event, pause_event
+        captured["patterns"] = tuple(patterns)
+        captured["known_sizes"] = dict(known_sizes or {})
+        destination = Path(destination)
+        destination.mkdir(parents=True, exist_ok=True)
+        out: List[Path] = []
+        for pat in patterns:
+            p = destination / Path(pat).name
+            p.write_bytes(b"ok")
+            out.append(p)
+        return out
+
+    monkeypatch.setattr(
+        "abogen.application.engines.gguf_downloader.GgufDownloader.download_patterns",
+        _fake_download_patterns,
+    )
+    store = ModelStore(models_dir=tmp_path / "models")
+    found = get_variant("gradium_phonon_31m_en_q8_0")
+    assert found is not None
+    _engine, manifest = found
+    assert len(manifest.all_download_patterns) > 1
+
+    state = store.install("gradium_phonon_31m_en_q8_0", target_folder=tmp_path / "models")
+    assert state.installed is True
+    assert captured["patterns"] == manifest.all_download_patterns
+    assert captured["known_sizes"] == {}

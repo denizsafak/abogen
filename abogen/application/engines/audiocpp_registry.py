@@ -138,7 +138,7 @@ _CURATED_EXTRA_PARAMETERS: Dict[str, Tuple[ParameterManifest, ...]] = {
 _VOICE_NAME_OVERRIDES: Dict[Tuple[str, str], str] = {
     ("audio8_tts", "default"): "Default",
     ("chatterbox", "default"): "Default Narrator",
-    ("cosyvoice", "default"): "CosyVoice Default",
+    ("cosyvoice", "default"): "Reference Voice Required",
     ("dots_tts", "default"): "Reference Voice Required",
     ("index_tts", "default"): "Reference Voice Required",
     ("moss_tts_nano", "default"): "MOSS Nano Default",

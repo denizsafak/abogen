@@ -762,17 +762,29 @@ class ModelStore:
                         f"{message}{suffix}",
                     )
 
+                patterns = tuple(variant.all_download_patterns or ())
+                # variant.size_bytes is the total package size, so only pin it
+                # as a single file's expected size when the package downloads
+                # that one exact file (not multi-file or glob packages).
+                is_single_exact_file = (
+                    len(patterns) == 1
+                    and not any(ch in patterns[0] for ch in "*?[")
+                    and Path(patterns[0]).name == Path(variant.filename).name
+                )
+                known_sizes = (
+                    {Path(variant.filename).name: int(variant.size_bytes)}
+                    if is_single_exact_file and int(variant.size_bytes or 0) > 0
+                    else {}
+                )
                 downloader.download_patterns(
                     variant.repo_id,
-                    tuple(variant.all_download_patterns or ()),
+                    patterns,
                     staging,
                     revision=variant.revision,
                     token=token,
                     progress=_download_progress if progress is not None else None,
                     cancel_event=cancel_event,
-                    known_sizes={
-                        Path(variant.filename).name: int(variant.size_bytes)
-                    },
+                    known_sizes=known_sizes,
                 )
                 if cancel_event is not None and cancel_event.is_set():
                     raise DownloadCancelled("GGUF install cancelled.")
