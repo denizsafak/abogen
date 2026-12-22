@@ -124,6 +124,28 @@ class EphemeralSentenceEvent:
 
 
 @dataclass(frozen=True)
+class EphemeralSessionEvent:
+    session_id: str
+    paused: bool
+    cursor_index: int = 0
+    reason: str = ""
+    tts_provider: str = ""
+    tts_model: str = ""
+    voice: str = ""
+    language: str = ""
+    speed: Optional[float] = None
+
+    EVENT_TYPE = "ephemeral.session_state"
+
+
+@dataclass(frozen=True)
+class MemoryChangedEvent:
+    reason: str = "updated"
+
+    EVENT_TYPE = "memory.changed"
+
+
+@dataclass(frozen=True)
 class PreviewStageEvent:
     """One voice-preview stage update streamed to the UI."""
 
@@ -147,6 +169,8 @@ CoreEvent = Union[
     LiveChunkEvent,
     LibraryChangedEvent,
     EphemeralSentenceEvent,
+    EphemeralSessionEvent,
+    MemoryChangedEvent,
     PreviewStageEvent,
 ]
 
@@ -315,8 +339,12 @@ __all__ = [
     "CoreEvent",
     "EventBus",
     "EventEnvelope",
+    "EphemeralSentenceEvent",
+    "EphemeralSessionEvent",
+    "LibraryChangedEvent",
     "LiveChunkEvent",
     "LogEvent",
+    "MemoryChangedEvent",
     "ModelDownloadEvent",
     "PreviewStageEvent",
     "ProgressEvent",

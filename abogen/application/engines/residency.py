@@ -43,6 +43,10 @@ from abogen.tts_plugin.seeding import is_oom_error
 
 _log = logging.getLogger("abogen.residency")
 
+#: Hard global ceiling: at most one voice/aligner model may be loaded or
+#: loading across all devices (GPU, MPS, CPU) at any instant.
+MAX_LOADED_MODELS = 1
+
 #: Priority ranks. A higher rank may wait for lower ranks to finish, a lower
 #: rank never blocks a higher one.
 PRIORITY_RANKS: Dict[str, int] = {
@@ -264,6 +268,9 @@ class ModelResidencyManager:
         self._snapshot_at = 0.0
         self._snapshot_ttl = 5.0
         self._closed = False
+        self._event_bus: Any = None
+        self._preempt_hooks: List[Callable[[str, str, str, str], None]] = []
+        self._preempt_lock = threading.RLock()
         self._reaper_interval = max(1.0, float(reaper_interval))
         self._reaper_stop = threading.Event()
         self._reaper: Optional[threading.Thread] = None
@@ -331,6 +338,55 @@ class ModelResidencyManager:
             config=config,
         )
 
+    # -- events & preemption --------------------------------------------
+
+    def set_event_bus(self, event_bus: Any) -> None:
+        with self._lock:
+            self._event_bus = event_bus
+
+    def _emit_memory_changed(self, reason: str = "updated") -> None:
+        with self._lock:
+            bus = self._event_bus
+        if bus is None:
+            return
+        try:
+            from abogen.application.events import MemoryChangedEvent
+
+            bus.publish(MemoryChangedEvent(reason=str(reason or "updated")))
+        except Exception:
+            pass
+
+    def register_preempt_hook(
+        self, callback: Callable[[str, str, str, str], None]
+    ) -> None:
+        with self._preempt_lock:
+            if callback not in self._preempt_hooks:
+                self._preempt_hooks.append(callback)
+
+    def unregister_preempt_hook(
+        self, callback: Callable[[str, str, str, str], None]
+    ) -> None:
+        with self._preempt_lock:
+            try:
+                self._preempt_hooks.remove(callback)
+            except ValueError:
+                pass
+
+    def _invoke_preempt_hooks(
+        self,
+        priority: str,
+        target_engine_id: str,
+        target_variant_id: str,
+        target_device: str,
+    ) -> None:
+        with self._preempt_lock:
+            hooks = list(self._preempt_hooks)
+        for hook in hooks:
+            try:
+                hook(priority, target_engine_id, target_variant_id, target_device)
+            except Exception:
+                _log.debug("Residency preemption hook failed", exc_info=True)
+
     # -- settings -------------------------------------------------------
 
     def _settings(self) -> Dict[str, Any]:
@@ -349,20 +405,8 @@ class ModelResidencyManager:
         return raw if isinstance(raw, dict) else {}
 
     def _max_loaded_models(self, device: str, estimated_bytes: int) -> Optional[int]:
-        raw = self._settings().get("max_loaded_models")
-        if raw is not None:
-            try:
-                value = int(raw)
-            except (TypeError, ValueError):
-                value = 0
-            if value > 0:
-                return value
-        # Heavy GPU models keep an explicit one-model admission limit; other
-        # loads still release unrelated idle models in
-        # _evict_idle_before_load_locked unless max_loaded_models opts in.
-        if _is_gpu_device(device) and estimated_bytes >= 1024**3:
-            return 1
-        return None
+        del device, estimated_bytes
+        return MAX_LOADED_MODELS
 
     def _idle_minutes(self) -> float:
         raw = self._settings().get("model_idle_unload_minutes", 10)
@@ -551,6 +595,21 @@ class ModelResidencyManager:
             and len(self._device_entries_locked(device)) >= max_loaded
         )
 
+    def _other_entries_locked(
+        self, keep_key: Optional[Tuple[str, str, str]]
+    ) -> List[LoadedModelEntry]:
+        keep = keep_key or ("", "", "")
+        return [entry for key, entry in self._entries.items() if key != keep]
+
+    def _other_busy_entries_locked(
+        self, keep_key: Optional[Tuple[str, str, str]]
+    ) -> List[LoadedModelEntry]:
+        return [
+            entry
+            for entry in self._other_entries_locked(keep_key)
+            if entry.active_leases > 0 or entry.state == "loading"
+        ]
+
     def _evict_idle_before_load_locked(
         self,
         *,
@@ -558,22 +617,14 @@ class ModelResidencyManager:
         needed: int,
         keep_key: Optional[Tuple[str, str, str]],
     ) -> int:
-        """Unload idle models that are not the one being loaded.
+        """Unload every idle model other than the one being loaded.
 
-        Residency is single-model by default: a new job or preview first
-        releases every model that is only warm (no active lease), even when
-        the new model would still fit beside it. Idle workers can hold
-        gigabytes of VRAM or RAM that the next model needs, and keeping a
-        second idle model offers no reuse benefit for sequential work. Active
-        leases are never touched. An explicit ``max_loaded_models`` above one
-        opts back into sharing several warm models, and a zero-memory
-        CPU-only loader leaves idle models alone.
+        Abogen enforces strict global single-model residency across GPU, MPS
+        and CPU: at most one model is loaded or loading at any instant. Active
+        leases are never touched here; callers wait for preemption or raise
+        :class:`GpuBusyError`.
         """
-        if needed <= 0:
-            return 0
-        max_loaded = self._max_loaded_models(device, needed)
-        if max_loaded is not None and max_loaded > 1:
-            return 0
+        del device, needed
         keep = keep_key or ("", "", "")
         removed = self._evict_all_idle_except_locked(keep)
         if removed:
@@ -846,16 +897,9 @@ class ModelResidencyManager:
         variant_name: str = "",
         keep_key: Optional[Tuple[str, str, str]] = None,
     ) -> bool:
-        """Try to make space; returns False when warm-up should skip.
+        """Try to make space across all devices under global single-model residency.
 
-        CPU and GPU devices have separate arbitration. A CPU load never waits on
-        a GPU lease and never raises :class:`GpuBusyError`: it either fits after
-        evicting idle models or reports a plain RAM shortage. A GPU load only
-        reports busy when something really holds the device; otherwise a
-        shortfall is a plain out-of-memory error.
-
-        Before either device is checked, unrelated idle models are released so
-        only the model needed by this job stays warm.
+        Returns False when warm-up should skip quietly or a cancel event fired.
         """
         rank = PRIORITY_RANKS.get(priority, PRIORITY_RANKS["preview"])
         # These are wall-clock waits, so they must use time.monotonic() rather
@@ -867,6 +911,46 @@ class ModelResidencyManager:
             needed=needed,
             keep_key=keep_key,
         )
+        # First, enforce the strict global single-model invariant across ALL
+        # devices (GPU, MPS, CPU). No two models may ever be loaded or loading
+        # simultaneously.
+        while True:
+            if _cancel_requested(cancel_event):
+                return False
+            self._prune_stale_entries_locked()
+            self._evict_all_idle_except_locked(keep_key or ("", "", ""))
+            other_busy = self._other_busy_entries_locked(keep_key)
+            if not other_busy:
+                break
+            if rank <= PRIORITY_RANKS["warmup"]:
+                return False
+            wait_limit = (
+                deadline
+                if rank >= PRIORITY_RANKS["job"]
+                else time.monotonic() + max(0.0, float(BUSY_WAIT_SECONDS))
+            )
+            remaining = wait_limit - time.monotonic()
+            if remaining <= 0:
+                raise self._gpu_busy_error(
+                    other_busy,
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                )
+            self._condition.wait(timeout=max(0.01, min(remaining, 0.2)))
+            if _cancel_requested(cancel_event):
+                return False
+            self._prune_stale_entries_locked()
+            self._evict_all_idle_except_locked(keep_key or ("", "", ""))
+            other_busy = self._other_busy_entries_locked(keep_key)
+            if not other_busy:
+                break
+            if time.monotonic() >= wait_limit:
+                raise self._gpu_busy_error(
+                    other_busy,
+                    engine_id=engine_id,
+                    variant_id=variant_id,
+                )
+
         if not _is_gpu_device(device):
             return self._make_room_cpu_locked(
                 engine_id=engine_id,
@@ -1368,6 +1452,20 @@ class ModelResidencyManager:
 
         while True:
             waited_entry: Optional[LoadedModelEntry] = None
+            need_preempt = False
+            with self._condition:
+                if self._closed:
+                    raise EngineError("The model residency manager is closed.")
+                self._prune_stale_entries_locked()
+                if key not in self._entries and rank > PRIORITY_RANKS["warmup"]:
+                    if self._other_busy_entries_locked(key):
+                        need_preempt = True
+            if need_preempt:
+                # Fire preemption hooks OUTSIDE self._condition so listeners
+                # (for example Listen-Only Reader) can release their leases
+                # without ever deadlocking with the residency manager.
+                self._invoke_preempt_hooks(priority, engine_id, variant_id, device)
+            evicted_before_load = False
             with self._condition:
                 if self._closed:
                     raise EngineError("The model residency manager is closed.")
@@ -1456,6 +1554,7 @@ class ModelResidencyManager:
                         # more accurate than the weight-size estimate.
                         estimated = int(measured)
                         estimate_source = "measured"
+                    other_before = bool(self._other_entries_locked(key))
                     ready = self._make_room_locked(
                         engine_id=engine_id,
                         variant_id=variant_id,
@@ -1467,8 +1566,11 @@ class ModelResidencyManager:
                         cancel_event=cancel_event,
                         keep_key=key,
                     )
+                    evicted_before_load = other_before and not bool(self._other_entries_locked(key))
                     if not ready:
                         # Warm-up on a tight device: never wait, never raise.
+                        if evicted_before_load:
+                            self._emit_memory_changed("evicted")
                         return None
                     entry = LoadedModelEntry(
                         key=key,
@@ -1507,6 +1609,9 @@ class ModelResidencyManager:
                         self._condition.notify_all()
                     raise
                 return waited_entry
+
+        if evicted_before_load:
+            self._emit_memory_changed("evicted")
 
         try:
             try:
@@ -1549,6 +1654,7 @@ class ModelResidencyManager:
                 entry.loaded_at = self._clock()
                 entry.last_used_at = self._clock()
                 self._condition.notify_all()
+            self._emit_memory_changed("loaded")
             return entry
         except BaseException as exc:
             # A failed load or a broken measurement must never leave a ghost
@@ -1571,6 +1677,7 @@ class ModelResidencyManager:
                 else:
                     entry.active_leases = 0
                 self._condition.notify_all()
+            self._emit_memory_changed("load_failed")
             raise
 
     def _release(self, entry: LoadedModelEntry) -> None:
@@ -1607,6 +1714,8 @@ class ModelResidencyManager:
             if removed:
                 self._invalidate_snapshot()
                 self._condition.notify_all()
+        if removed:
+            self._emit_memory_changed("idle_reaped")
         return removed
 
     def unload(
@@ -1653,14 +1762,52 @@ class ModelResidencyManager:
             if removed:
                 self._invalidate_snapshot()
                 self._condition.notify_all()
+        if removed:
+            self._emit_memory_changed("unloaded")
         return removed
 
     def unload_all(self, *, force: bool = False) -> int:
         """Unload every model. Models in use are left untouched unless forced."""
         return self.unload(force=force)
 
+    def reconcile_active_variant(self, active_variant_id: str) -> int:
+        """Drop idle entries whose variant no longer matches the active sidecar model."""
+        active = str(active_variant_id or "").strip()
+        removed = 0
+        with self._condition:
+            for entry in list(self._entries.values()):
+                if entry.active_leases > 0 or entry.state == "loading":
+                    continue
+                if entry.variant_id == active:
+                    continue
+                self._entries.pop(entry.key, None)
+                entry.engine = None
+                entry.state = "unloaded"
+                removed += 1
+            if removed:
+                self._invalidate_snapshot()
+                self._condition.notify_all()
+        if removed:
+            self._emit_memory_changed("reconciled")
+        return removed
+
     def status(self) -> Dict[str, Any]:
         """Return a memory and loaded-model snapshot for the Models page."""
+        if self._uses_default_engine_factory:
+            try:
+                from abogen.application.engines.audiocpp_manager import (
+                    get_audiocpp_manager,
+                )
+
+                manager = get_audiocpp_manager()
+                client = getattr(manager, "_client", None)
+                if client is None or not bool(getattr(client, "is_running", False)):
+                    self.reconcile_active_variant("")
+                else:
+                    _spec, active_variant = manager.active_model_info()
+                    self.reconcile_active_variant(str(active_variant or ""))
+            except Exception:
+                pass
         reading = self.snapshot()
         with self._lock:
             self._prune_stale_entries_locked()
@@ -1849,6 +1996,7 @@ def reset_residency_manager() -> None:
 __all__ = [
     "GPU_SAFETY_MARGIN_BYTES",
     "LoadedModelEntry",
+    "MAX_LOADED_MODELS",
     "MemorySnapshot",
     "ModelResidencyManager",
     "PRIORITY_RANKS",

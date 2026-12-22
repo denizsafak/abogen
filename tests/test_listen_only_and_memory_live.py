@@ -166,3 +166,199 @@ def test_live_stream_recorder_bounds_memory_window() -> None:
     manifest = recorder.get_manifest()
     assert len(manifest["chunks"]) == 2
     assert len(manifest["cues"]) == 2
+
+
+def test_listen_only_preempts_on_model_switch_and_recovers_from_error() -> None:
+    from abogen.application.events import EventBus
+
+    bus = EventBus()
+    published = []
+    bus.subscribe(lambda env: published.append(env))
+
+    wav_sample = encode_pcm_to_wav_bytes(np.zeros(2400, dtype=np.float32), 24000)
+    attempts: dict[int, int] = {}
+
+    def _flaky_synth(sent: EphemeralSentence, session, cancel_event: threading.Event):
+        del session, cancel_event
+        count = attempts.get(sent.id, 0) + 1
+        attempts[sent.id] = count
+        if sent.id == 0 and count == 1:
+            raise RuntimeError("temporary glitch")
+        return wav_sample, 0.1, [{"text": sent.text, "start": 0.0, "end": 0.1}]
+
+    mgr = EphemeralReaderManager(bus, synthesizer=_flaky_synth, lookahead=2)
+    session = mgr.create_session(
+        title="Preempt Test",
+        chapters=[{"title": "Ch 1", "text": "One. Two. Three. Four."}],
+        tts_provider="kokoro",
+        voice="af_heart",
+        auto_start=True,
+    )
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        if session.sentences[0].status == "error":
+            break
+        time.sleep(0.02)
+    assert session.sentences[0].status == "error"
+
+    # Resuming clears errored sentences in the window and retries cleanly.
+    mgr.pause(session.session_id, paused=False)
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        if session.sentences[0].status == "ready":
+            break
+        time.sleep(0.02)
+    assert session.sentences[0].status == "ready"
+    assert session.paused is False
+
+    # Preemption for a different model pauses the session and emits session_state.
+    paused_count = mgr.preempt_for_model_switch(
+        priority="preview",
+        target_engine_id="supertonic",
+        target_variant_id="supertonic-3",
+        target_device="cuda",
+    )
+    assert paused_count == 1
+    assert session.paused is True
+    session_events = [e for e in published if e.type == "ephemeral.session_state"]
+    assert session_events and session_events[-1].data["paused"] is True
+    assert "preempted_by_preview" in session_events[-1].data["reason"]
+
+    # Preempting for the exact same provider when unpaused does not pause unnecessarily.
+    mgr.pause(session.session_id, paused=False)
+    assert (
+        mgr.preempt_for_model_switch(
+            priority="preview",
+            target_engine_id="kokoro",
+            target_variant_id="",
+            target_device="cuda",
+        )
+        == 0
+    )
+    mgr.close_all()
+
+
+def test_models_unload_pauses_active_listen_only_session(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings_dir = tmp_path / "settings"
+    settings_dir.mkdir()
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings_dir))
+
+    rt = create_default_runtime(
+        db_path=settings_dir / "abogen.db",
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+        fs_roots=[tmp_path],
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    gate = threading.Event()
+    wav_sample = encode_pcm_to_wav_bytes(np.zeros(2400, dtype=np.float32), 24000)
+
+    def _slow_synth(sent: EphemeralSentence, session, cancel_event: threading.Event):
+        del session
+        gate.wait(0.2)
+        if cancel_event.is_set():
+            raise InterruptedError("cancelled")
+        return wav_sample, 0.1, None
+
+    rt.ephemeral_reader = EphemeralReaderManager(rt.event_bus, synthesizer=_slow_synth)
+    try:
+        app = create_api_app(rt, static_dir=tmp_path / "no_static")
+        with TestClient(app) as client:
+            r_create = client.post(
+                "/api/listen-only/sessions",
+                json={
+                    "title": "Unload Test",
+                    "chapters": [{"title": "Ch 1", "text": "Hello world. Second sentence."}],
+                    "tts_provider": "kokoro",
+                    "voice": "af_heart",
+                },
+            )
+            assert r_create.status_code == 201
+            sid = r_create.json()["session_id"]
+
+            r_unload = client.post("/api/models/unload", json={"force": True})
+            assert r_unload.status_code == 200
+            assert r_unload.json()["loaded_models"] == []
+
+            cur = client.get(f"/api/listen-only/sessions/{sid}").json()
+            assert cur["paused"] is True
+            gate.set()
+    finally:
+        gate.set()
+        rt.close()
+
+
+def test_global_narrator_settings_patch_syncs_active_listen_only_session(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings_dir = tmp_path / "settings"
+    settings_dir.mkdir()
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings_dir))
+
+    rt = create_default_runtime(
+        db_path=settings_dir / "abogen.db",
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+        fs_roots=[tmp_path],
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    events: list = []
+    rt.event_bus.subscribe(events.append)
+    wav_sample = encode_pcm_to_wav_bytes(np.zeros(2400, dtype=np.float32), 24000)
+
+    def _mock_synth(sent: EphemeralSentence, session, cancel_event: threading.Event):
+        del sent, session
+        if cancel_event.is_set():
+            raise InterruptedError("cancelled")
+        return wav_sample, 0.1, None
+
+    rt.ephemeral_reader = EphemeralReaderManager(rt.event_bus, synthesizer=_mock_synth)
+    try:
+        app = create_api_app(rt, static_dir=tmp_path / "no_static")
+        with TestClient(app) as client:
+            r_create = client.post(
+                "/api/listen-only/sessions",
+                json={
+                    "title": "Global Voice Sync Test",
+                    "chapters": [{"title": "Ch 1", "text": "Hello world. Second sentence."}],
+                    "tts_provider": "kokoro",
+                    "tts_model": "kokoro-82m",
+                    "voice": "af_heart",
+                    "language": "en-US",
+                },
+            )
+            assert r_create.status_code == 201
+            sid = r_create.json()["session_id"]
+
+            r_patch = client.patch(
+                "/api/settings",
+                json={
+                    "values": {
+                        "tts_provider": "kokoro",
+                        "tts_model": "kokoro-82m",
+                        "voice": "am_adam",
+                        "language": "en-US",
+                    }
+                },
+            )
+            assert r_patch.status_code == 200
+
+            cur = client.get(f"/api/listen-only/sessions/{sid}").json()
+            assert cur["voice"] == "am_adam"
+            assert cur["tts_provider"] == "kokoro"
+            assert cur["language"] == "en-US"
+
+            matched = [
+                env
+                for env in events
+                if getattr(env, "type", "") == "ephemeral.session_state"
+                and env.data.get("reason") == "settings_updated"
+                and env.data.get("voice") == "am_adam"
+            ]
+            assert matched, "Expected ephemeral.session_state settings_updated event"
+    finally:
+        rt.close()

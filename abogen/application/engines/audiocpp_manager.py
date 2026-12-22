@@ -2082,14 +2082,10 @@ class AudioCppEngineManager:
         target_forced = "cpu" if (normalized_device == "cpu" or spec.cpu_only) else ""
         if target_forced != self._forced_backend:
             self._forced_backend = target_forced
-        # Low-VRAM sequential alignment choreography: unload the active TTS
-        # model before loading the aligner so both never share VRAM.
-        if (
-            spec.is_aligner
-            and self._active_spec is not None
-            and not self._active_spec.is_aligner
-            and self.should_sequence_alignment()
-        ):
+        # Strict single-model invariant: always unload any different active
+        # model (including TTS <-> aligner) before loading the next one so two
+        # models never overlap in VRAM.
+        if self._active_variant_id and self._active_variant_id != spec.id:
             try:
                 self.unload_active_model()
             except AudioCppServerError:

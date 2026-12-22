@@ -68,7 +68,9 @@ When the aligner is not installed or alignment fails, the pipeline falls back gr
 
 ## Residency, Memory and Unloading
 
-Engine loading is demand-driven. Browsing models or voices does not warm engines. Once loaded, an engine stays resident until explicitly unloaded, evicted by a newer load, evicted by an out-of-memory recovery path, or disposed during shutdown. Memory budget estimates combine installed weight file sizes with working-set headroom and live device probes. GPU memory responses report observed VRAM, loaded entries and usage attributable to Abogen.
+Engine loading is demand-driven and strictly **single-model globally**: at most one voice or aligner model is ever loaded or loading across GPU, MPS and CPU combined (even if an older setting contains `max_loaded_models > 1`). Switching between TTS engines, variants, voices, previews, voice designs, Listen-Only Reader, or the shared forced aligner always releases and unloads the previous model before loading the next one.
+
+Background Listen-Only Reader synthesis acquires and releases the residency lease one sentence at a time (cursor sentence first) and registers a preemption hook with `ModelResidencyManager`. When a voice preview or conversion job needs a different model, the Reader pauses cleanly, cancels any active lookahead request, emits `ephemeral.session_state`, and yields the GPU immediately. Memory changes publish `memory.changed` over SSE so the sidebar and Models memory panel stay in sync, and `POST /api/models/unload` pauses active Listen-Only sessions so lookahead never reloads a model the user just unloaded. Browsing models or voices does not warm engines. Memory budget estimates combine installed weight file sizes with working-set headroom and live device probes. GPU memory responses report observed VRAM, loaded entries and usage attributable to Abogen.
 
 The voice mixer uses native audio.cpp blend expressions. Expressions take the form `voiceA(0.6)+voiceB(0.4)` with finite nonnegative weights normalized by the mixer. The first voice must match the requested Kokoro language.
 

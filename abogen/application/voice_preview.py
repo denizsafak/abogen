@@ -30,8 +30,8 @@ _logger = logging.getLogger("abogen.preview")
 _preview_pipelines: "OrderedDict[Tuple[Language, str], Any]" = OrderedDict()
 _other_preview_pipelines: "OrderedDict[Tuple[str, str, Any, str], Any]" = OrderedDict()
 _preview_pipeline_lock = threading.Lock()
-_MAX_CACHED_OTHER_PIPELINES = 2
-_MAX_CACHED_KOKORO_PIPELINES = 4
+_MAX_CACHED_OTHER_PIPELINES = 1
+_MAX_CACHED_KOKORO_PIPELINES = 1
 
 _variant_selection_cache: "OrderedDict[Tuple[Any, ...], Any]" = OrderedDict()
 _variant_selection_lock = threading.Lock()
@@ -276,6 +276,24 @@ def _get_or_create_other_pipeline(
         if cached is not None:
             _other_preview_pipelines.move_to_end(key)
             return cached
+        # Strict single-model guarantee: drop any other cached fallback
+        # pipeline before creating a new one.
+        stale = list(_other_preview_pipelines.values()) + list(
+            _preview_pipelines.values()
+        )
+        _other_preview_pipelines.clear()
+        _preview_pipelines.clear()
+    for old_pipeline in stale:
+        try:
+            old_pipeline.dispose()
+        except Exception:
+            pass
+    try:
+        from abogen.application.engines.residency import get_residency_manager
+
+        get_residency_manager().unload_all(force=False)
+    except Exception:
+        pass
 
     from abogen.tts_plugin.utils import create_pipeline
 
@@ -1074,40 +1092,7 @@ def generate_preview_wav(
     try:
         segments: Iterable[Any]
 
-        if provider == "supertonic":
-            pipeline = _get_or_create_other_pipeline(
-                "supertonic",
-                language=language,
-                device="cpu",
-                tts_model=tts_model.strip(),
-            )
-            supertonic_kwargs: Dict[str, Any] = {
-                "voice": voice_spec,
-                "speed": speed,
-                "split_pattern": preview_split,
-                "total_steps": supertonic_total_steps,
-            }
-            if seed is not None:
-                supertonic_kwargs["seed"] = seed
-            if provider_params:
-                supertonic_kwargs.update(
-                    {
-                        key: value
-                        for key, value in dict(provider_params).items()
-                        if key not in {"num_inference_steps", "num_step", "total_steps"}
-                    }
-                )
-            try:
-                segments = pipeline(normalized_text, **supertonic_kwargs)
-            except Exception:
-                _drop_other_pipeline(
-                    "supertonic",
-                    language=language,
-                    device="cpu",
-                    tts_model=tts_model.strip(),
-                )
-                raise
-        elif provider == "kokoro":
+        if provider == "kokoro":
             # Kokoro keeps its worker warm through the residency manager too,
             # but an injected or already cached in-process pipeline wins so
             # tests and embedders keep their explicit override.
@@ -1157,16 +1142,24 @@ def generate_preview_wav(
                     split_pattern=preview_split,
                 )
         else:
-            # Manifest engines with an isolated runtime keep their worker warm
-            # through the residency manager, so a second preview is instant.
+            # Manifest engines (including supertonic) always share the single
+            # residency-managed worker when the native runtime is installed.
             resident = selection is not None and _runtime_installed(provider)
             extra = dict(extra_params)
+            if provider == "supertonic":
+                extra = {
+                    key: value
+                    for key, value in extra.items()
+                    if key not in {"num_inference_steps", "num_step", "total_steps"}
+                }
+                extra["total_steps"] = supertonic_total_steps
 
             def _run_generic(device: str) -> List[Any]:
+                target_device = "cpu" if provider == "supertonic" else device
                 pipeline = _get_or_create_other_pipeline(
                     provider,
                     language=language,
-                    device=device,
+                    device=target_device,
                     tts_model=tts_model.strip(),
                 )
                 try:
@@ -1183,7 +1176,7 @@ def generate_preview_wav(
                     _drop_other_pipeline(
                         provider,
                         language=language,
-                        device=device,
+                        device=target_device,
                         tts_model=tts_model.strip(),
                     )
                     raise
@@ -1201,7 +1194,10 @@ def generate_preview_wav(
                 return _run_resident_engine(device, _invoke)
 
             runner = _run_resident if resident else _run_generic
-            segments = _run_with_gpu_fallback(runner)
+            if provider == "supertonic" and not resident:
+                segments = _run_cpu(_run_generic)
+            else:
+                segments = _run_with_gpu_fallback(runner)
 
 
         _ensure_preview_active(cancel_event)

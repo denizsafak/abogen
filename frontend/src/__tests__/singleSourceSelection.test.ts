@@ -167,6 +167,16 @@ test("every voice surface writes the one global narrator selection", () => {
   // through the store (one setValues patch), not a session-local copy only.
   const reader = readSrc("../pages/ReaderPage.tsx");
   assert.ok(reader.includes("setSettingValues"), "Reader writes the global selection");
+  const voices = readSrc("../pages/VoicesPage.tsx");
+  assert.ok(
+    voices.includes("resolveProviderLanguage"),
+    "Voices resolves and writes language alongside the global narrator selection",
+  );
+  const player = readSrc("../lib/bookPlayer.tsx");
+  assert.ok(
+    player.includes('detail.reason === "settings_updated"'),
+    "BookPlayer updates active Listen-Only sessions when global narrator settings change",
+  );
   const settingsField = readSrc("../components/settings/SettingsField.tsx");
   assert.ok(settingsField.includes("setValues"), "shared voice field writes via the store");
 });

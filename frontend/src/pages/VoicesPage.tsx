@@ -51,6 +51,7 @@ import {
   type EngineLicenseInfo,
 } from "../lib/engineLicenses";
 import { errorMessage } from "../lib/errors";
+import { resolveProviderLanguage } from "../lib/languageSystem";
 import { invalidateProviders, invalidateVoices } from "../lib/queryInvalidation";
 import { DEFAULT_SAMPLE_LINE, SAMPLE_LINE_PRESETS } from "../lib/sampleLines";
 import { useScrollMemoryKey } from "../lib/scrollMemory";
@@ -183,12 +184,19 @@ export function VoicesPage() {
   };
 
   const applyUseAsCurrent = async (voice: EnrichedVoiceItem) => {
-    // One write to the one stored selection; every page updates at once.
+    const nextProvider = providers.find((item) => item.id === voice.providerId);
+    const nextLanguage = resolveProviderLanguage(
+      nextProvider,
+      String(settingValues.language || "en-US"),
+      schemaByKey.get("language")?.option_labels ?? {},
+    );
+    // One write to the one stored selection; every page (including Reader) updates at once.
     const ok = await setSettings(
       {
         tts_provider: voice.providerId,
         tts_model: voice.modelId || "",
         voice: voice.id,
+        language: nextLanguage,
       },
       { notify: false },
     );
@@ -805,8 +813,19 @@ export function VoicesPage() {
         initialProfileName={mixerProfileName}
         sampleText={sampleText}
         onUseProfile={async (profileName) => {
+          const kokoroProvider = providers.find((item) => item.id === "kokoro");
+          const nextLanguage = resolveProviderLanguage(
+            kokoroProvider,
+            String(settingValues.language || "en-US"),
+            schemaByKey.get("language")?.option_labels ?? {},
+          );
           const ok = await setSettings(
-            { tts_provider: "kokoro", tts_model: "kokoro-82m", voice: `profile:${profileName}` },
+            {
+              tts_provider: "kokoro",
+              tts_model: "kokoro-82m",
+              voice: `profile:${profileName}`,
+              language: nextLanguage,
+            },
             { notify: false },
           );
           if (ok) {

@@ -18,7 +18,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from abogen.application.engines.selection import resolve_variant_for_voice
-from abogen.application.events import EphemeralSentenceEvent, EventBus
+from abogen.application.events import (
+    EphemeralSentenceEvent,
+    EphemeralSessionEvent,
+    EventBus,
+)
 from abogen.application.live_stream import _extract_words
 from abogen.domain.engine_manifest import get_engine
 from abogen.application.memory_audio import encode_pcm_to_wav_bytes
@@ -275,33 +279,25 @@ def _build_session_runtime(
                 )
             except Exception:
                 voice_choice = voice_spec
-        try:
-            selection = resolve_variant_for_voice(
-                provider, str(voice_choice), tts_model, language=lang
-            )
-            from abogen.application.engines.audiocpp_manager import (
-                get_audiocpp_manager,
-            )
-
-            if get_audiocpp_manager().status(provider).installed:
-                return _SessionRuntime(
-                    signature=signature,
-                    provider=provider,
-                    voice_spec=voice_spec,
-                    voice_choice=voice_choice,
-                    lang=lang,
-                    lang_value=lang_value,
-                    speed=speed,
-                    steps=steps,
-                    tts_model=tts_model,
-                    split_pattern=split_pattern,
-                    device=device,
-                    kind="resident",
-                    selection=selection,
-                    resident=True,
-                )
-        except Exception:
-            pass
+        selection = resolve_variant_for_voice(
+            provider, str(voice_choice), tts_model, language=lang
+        )
+        return _SessionRuntime(
+            signature=signature,
+            provider=provider,
+            voice_spec=voice_spec,
+            voice_choice=voice_choice,
+            lang=lang,
+            lang_value=lang_value,
+            speed=speed,
+            steps=steps,
+            tts_model=tts_model,
+            split_pattern=split_pattern,
+            device=device,
+            kind="resident",
+            selection=selection,
+            resident=True,
+        )
 
     if provider == "kokoro":
         from abogen.application.voice_preview import get_preview_pipeline
@@ -758,6 +754,153 @@ class EphemeralReaderManager:
         self._sessions: Dict[str, EphemeralSession] = {}
         self._workers: Dict[str, threading.Thread] = {}
         self._lock = threading.RLock()
+        self._residency: Any = None
+        self._preempt_callback: Optional[Callable[[str, str, str, str], None]] = None
+
+    def bind_residency(self, residency_manager: Any) -> None:
+        """Register preemption hook so previews/jobs can pause Listen-Only cleanly."""
+        self.unbind_residency()
+        if residency_manager is None:
+            return
+        register = getattr(residency_manager, "register_preempt_hook", None)
+        if not callable(register):
+            return
+
+        def _hook(
+            priority: str,
+            target_engine_id: str,
+            target_variant_id: str,
+            target_device: str,
+        ) -> None:
+            self.preempt_for_model_switch(
+                priority=priority,
+                target_engine_id=target_engine_id,
+                target_variant_id=target_variant_id,
+                target_device=target_device,
+            )
+
+        self._residency = residency_manager
+        self._preempt_callback = _hook
+        register(_hook)
+
+    def unbind_residency(self) -> None:
+        residency_manager = self._residency
+        callback = self._preempt_callback
+        self._residency = None
+        self._preempt_callback = None
+        if residency_manager is not None and callback is not None:
+            unregister = getattr(residency_manager, "unregister_preempt_hook", None)
+            if callable(unregister):
+                try:
+                    unregister(callback)
+                except Exception:
+                    pass
+
+    def _best_effort_cancel_active_audiocpp(self, variant_id: str = "") -> None:
+        try:
+            from abogen.application.engines.audiocpp_manager import (
+                get_audiocpp_manager,
+            )
+
+            manager = get_audiocpp_manager()
+            client = getattr(manager, "_client", None)
+            if client is not None:
+                cancel_fn = getattr(client, "request_server_cancel", None)
+                if callable(cancel_fn):
+                    cancel_fn(variant_id or "")
+        except Exception:
+            pass
+
+    def _emit_session_state(
+        self, session: EphemeralSession, *, reason: str = ""
+    ) -> None:
+        self._bus.publish(
+            EphemeralSessionEvent(
+                session_id=session.session_id,
+                paused=bool(session.paused),
+                cursor_index=int(session.cursor_index),
+                reason=str(reason or ""),
+                tts_provider=str(session.tts_provider or ""),
+                tts_model=str(session.tts_model or ""),
+                voice=str(session.voice or ""),
+                language=str(session.language or ""),
+                speed=float(session.speed),
+            )
+        )
+
+    def preempt_for_model_switch(
+        self,
+        *,
+        priority: str,
+        target_engine_id: str,
+        target_variant_id: str,
+        target_device: str = "",
+    ) -> int:
+        """Pause unpaused Listen-Only sessions when a preview/job needs another model."""
+        if str(priority or "").strip().lower() not in {"preview", "job"}:
+            return 0
+        target_engine = str(target_engine_id or "").strip().lower()
+        target_variant = str(target_variant_id or "").strip()
+        del target_device
+        with self._lock:
+            sessions = list(self._sessions.values())
+        paused_count = 0
+        cancel_variant = ""
+        for session in sessions:
+            emit_event = False
+            with session.lock:
+                if session.closed or session.paused:
+                    continue
+                sess_provider = (session.tts_provider or "").strip().lower()
+                sess_runtime = session.runtime
+                sess_variant = (
+                    str(getattr(getattr(sess_runtime, "selection", None), "variant", None).id)
+                    if sess_runtime is not None
+                    and getattr(getattr(sess_runtime, "selection", None), "variant", None) is not None
+                    else ""
+                )
+                same_engine = bool(target_engine and sess_provider == target_engine)
+                same_variant = bool(
+                    target_variant and sess_variant and sess_variant == target_variant
+                )
+                if same_engine and (same_variant or not sess_variant):
+                    continue
+                session.paused = True
+                self._bump_epoch_locked(session)
+                emit_event = True
+                paused_count += 1
+                cancel_variant = sess_variant or ""
+            if emit_event:
+                self._emit_session_state(session, reason=f"preempted_by_{priority}")
+        if paused_count:
+            self._best_effort_cancel_active_audiocpp(cancel_variant)
+        return paused_count
+
+    def pause_all(
+        self,
+        *,
+        engine_id: Optional[str] = None,
+        reason: str = "model_unloaded",
+    ) -> int:
+        """Pause active Listen-Only sessions (optionally filtered by engine id)."""
+        target = str(engine_id or "").strip().lower()
+        with self._lock:
+            sessions = list(self._sessions.values())
+        paused_count = 0
+        for session in sessions:
+            emit_event = False
+            with session.lock:
+                if session.closed or session.paused:
+                    continue
+                if target and (session.tts_provider or "").strip().lower() != target:
+                    continue
+                session.paused = True
+                self._bump_epoch_locked(session)
+                emit_event = True
+                paused_count += 1
+            if emit_event:
+                self._emit_session_state(session, reason=reason)
+        return paused_count
 
     def _touch_locked(self, session: EphemeralSession) -> None:
         session.last_activity_at = self._clock()
@@ -967,7 +1110,16 @@ class EphemeralReaderManager:
                 session.paused = bool(paused)
             self._bump_epoch_locked(session)
             self._evict_outside_window_locked(session)
+            if not session.paused:
+                for idx in self._window_range(session):
+                    sent = session.sentences[idx]
+                    if sent.status == "error":
+                        sent.status = "pending"
+                        sent.error = None
+                        sent.audio_bytes = None
+                        self._emit_sentence_state(session.session_id, sent)
             should_run = not session.paused and len(session.sentences) > 0
+        self._emit_session_state(session, reason="seek")
         if should_run:
             self._schedule_lookahead(session)
         return session
@@ -984,7 +1136,15 @@ class EphemeralReaderManager:
                 self._bump_epoch_locked(session)
                 should_run = False
             else:
+                for idx in self._window_range(session):
+                    sent = session.sentences[idx]
+                    if sent.status == "error":
+                        sent.status = "pending"
+                        sent.error = None
+                        sent.audio_bytes = None
+                        self._emit_sentence_state(session.session_id, sent)
                 should_run = len(session.sentences) > 0
+        self._emit_session_state(session, reason="paused" if session.paused else "resumed")
         if should_run:
             self._schedule_lookahead(session)
         return session
@@ -1035,9 +1195,51 @@ class EphemeralReaderManager:
                     sent.status = "pending"
                     self._emit_sentence_state(session.session_id, sent)
             should_run = not session.paused and len(session.sentences) > 0
+        if changed:
+            self._emit_session_state(session, reason="settings_updated")
         if should_run:
             self._schedule_lookahead(session)
         return session
+
+    def sync_narrator_settings(self, settings: Mapping[str, Any]) -> int:
+        """Apply global narrator settings to every active Listen-Only session."""
+        if not settings:
+            return 0
+        tts_provider = (
+            str(settings["tts_provider"]) if "tts_provider" in settings and settings["tts_provider"] is not None else None
+        )
+        tts_model = (
+            str(settings["tts_model"]) if "tts_model" in settings and settings["tts_model"] is not None else None
+        )
+        voice = (
+            str(settings["voice"]) if "voice" in settings and settings["voice"] is not None else None
+        )
+        language = (
+            str(settings["language"]) if "language" in settings and settings["language"] is not None else None
+        )
+        speed: Optional[float] = None
+        if "speed" in settings and settings["speed"] is not None:
+            try:
+                speed = float(settings["speed"])
+            except (TypeError, ValueError):
+                speed = None
+        with self._lock:
+            session_ids = [
+                sid for sid, sess in self._sessions.items() if not sess.closed
+            ]
+        synced = 0
+        for sid in session_ids:
+            updated = self.update_settings(
+                sid,
+                tts_provider=tts_provider,
+                tts_model=tts_model,
+                voice=voice,
+                language=language,
+                speed=speed,
+            )
+            if updated is not None:
+                synced += 1
+        return synced
 
     def get_sentence_audio(self, session_id: str, sentence_id: int) -> Optional[bytes]:
         session = self.get_session(session_id)
@@ -1095,66 +1297,83 @@ class EphemeralReaderManager:
         epoch: int,
         cancel_event: threading.Event,
     ) -> None:
+        """Synthesize one sentence per residency lease, cursor sentence first.
+
+        Acquiring and releasing the lease per sentence keeps warm reuse instant
+        while letting voice previews, seeks, pauses, and conversion jobs
+        preempt cleanly between sentences without ever holding two models.
+        """
         while True:
             with session.lock:
                 if self._is_stale(session, epoch, cancel_event):
                     return
                 window = list(self._window_range(session))
-                pending = [
-                    session.sentences[idx]
-                    for idx in window
-                    if session.sentences[idx].status == "pending"
-                ]
-                if not pending:
+                next_sent = next(
+                    (
+                        session.sentences[idx]
+                        for idx in window
+                        if session.sentences[idx].status == "pending"
+                    ),
+                    None,
+                )
+                if next_sent is None:
                     return
-                for sent in pending:
-                    sent.status = "generating"
-                    sent.error = None
-                    self._emit_sentence_state(session.session_id, sent)
+                is_cursor = next_sent.id == session.cursor_index
+                next_sent.status = "generating"
+                next_sent.error = None
+                self._emit_sentence_state(session.session_id, next_sent)
 
             try:
-                outcomes = _synthesize_sentences_default(pending, session, cancel_event)
+                outcome = _synthesize_sentences_default(
+                    [next_sent], session, cancel_event
+                )[0]
             except InterruptedError:
                 with session.lock:
-                    self._reset_generating_locked(session, pending)
+                    if next_sent.status == "generating":
+                        next_sent.status = "pending"
+                        next_sent.audio_bytes = None
+                        self._emit_sentence_state(session.session_id, next_sent)
                 return
             except Exception as exc:  # pragma: no cover - defensive
-                outcomes = [exc for _ in pending]
+                outcome = exc
 
-            stop = False
+            auto_paused_reason = ""
             with session.lock:
-                for sent, outcome in zip(pending, outcomes):
-                    if self._is_stale(session, epoch, cancel_event):
-                        stop = True
-                        break
-                    if isinstance(outcome, BaseException):
-                        if isinstance(outcome, InterruptedError):
-                            sent.status = "pending"
-                            sent.audio_bytes = None
-                            self._emit_sentence_state(session.session_id, sent)
-                            stop = True
-                            break
-                        _logger.warning(
-                            "[listen-only %s] sentence %d synthesis failed: %s",
-                            session.session_id,
-                            sent.id,
-                            outcome,
-                        )
-                        sent.status = "error"
-                        sent.error = str(outcome)
-                        sent.audio_bytes = None
-                        self._emit_sentence_state(session.session_id, sent)
-                        continue
+                if self._is_stale(session, epoch, cancel_event):
+                    if next_sent.status == "generating":
+                        next_sent.status = "pending"
+                        next_sent.audio_bytes = None
+                        self._emit_sentence_state(session.session_id, next_sent)
+                    return
+                if isinstance(outcome, BaseException):
+                    if isinstance(outcome, InterruptedError):
+                        next_sent.status = "pending"
+                        next_sent.audio_bytes = None
+                        self._emit_sentence_state(session.session_id, next_sent)
+                        return
+                    _logger.warning(
+                        "[listen-only %s] sentence %d synthesis failed: %s",
+                        session.session_id,
+                        next_sent.id,
+                        outcome,
+                    )
+                    next_sent.status = "error"
+                    next_sent.error = str(outcome)
+                    next_sent.audio_bytes = None
+                    self._emit_sentence_state(session.session_id, next_sent)
+                    if is_cursor or next_sent.id == session.cursor_index:
+                        session.paused = True
+                        auto_paused_reason = str(outcome)
+                else:
                     wav_bytes, duration, words = outcome
-                    sent.audio_bytes = wav_bytes
-                    sent.duration = duration
-                    sent.words = words
-                    sent.status = "ready"
-                    sent.error = None
-                    self._emit_sentence_state(session.session_id, sent)
-                if stop:
-                    self._reset_generating_locked(session, pending)
-            if stop:
+                    next_sent.audio_bytes = wav_bytes
+                    next_sent.duration = duration
+                    next_sent.words = words
+                    next_sent.status = "ready"
+                    next_sent.error = None
+                    self._emit_sentence_state(session.session_id, next_sent)
+            if auto_paused_reason:
+                self._emit_session_state(session, reason=auto_paused_reason)
                 return
 
     def _run_custom_lookahead(

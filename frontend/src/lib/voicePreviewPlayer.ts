@@ -85,7 +85,7 @@ export interface VoicePreviewSnapshot {
 }
 
 type Listener = (snap: VoicePreviewSnapshot) => void;
-type BeforePlayHook = () => void;
+type BeforePlayHook = () => void | Promise<void>;
 
 const STAGES: ReadonlySet<string> = new Set([
   "loading_engine",
@@ -154,6 +154,22 @@ class InlineVoicePreviewController {
    */
   setBeforePlayHook(hook: BeforePlayHook | null): void {
     this.beforePlayHook = hook;
+  }
+
+  private async runBeforePlayHook(timeoutMs = 1500): Promise<void> {
+    const hook = this.beforePlayHook;
+    if (!hook) return;
+    try {
+      const result = hook();
+      if (result && typeof (result as Promise<void>).then === "function") {
+        await Promise.race([
+          result,
+          new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+        ]);
+      }
+    } catch {
+      // Never let a pausing hook block or break a voice preview.
+    }
   }
 
   getSnapshot(): VoicePreviewSnapshot {
@@ -315,6 +331,13 @@ class InlineVoicePreviewController {
     });
 
     try {
+      // Pause any active/generating book playback BEFORE sending the preview
+      // request so the backend releases the Reader's model lease cleanly.
+      await this.runBeforePlayHook();
+      if (controller.signal.aborted || this.abortController !== controller) {
+        return;
+      }
+
       let blob: Blob;
       if (params.draftClone) {
         const form = new FormData();
@@ -350,8 +373,9 @@ class InlineVoicePreviewController {
         return;
       }
 
-      if (this.beforePlayHook) {
-        this.beforePlayHook();
+      await this.runBeforePlayHook();
+      if (controller.signal.aborted || this.abortController !== controller) {
+        return;
       }
 
       const url = URL.createObjectURL(blob);

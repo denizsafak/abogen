@@ -325,6 +325,30 @@ export function useAbogenEvents(queryClient: QueryClient) {
       scheduleHeavyCatalogRefresh();
     };
 
+    const handleEphemeralSession = (raw: MessageEvent) => {
+      try {
+        const env = JSON.parse(raw.data) as SseEnvelope;
+        window.dispatchEvent(
+          new CustomEvent("abogen:ephemeral-session", { detail: env.data })
+        );
+      } catch {
+        // ignore
+      }
+    };
+
+    let memoryRefreshTimer: number | undefined;
+    const scheduleMemoryRefresh = () => {
+      if (memoryRefreshTimer !== undefined) return;
+      memoryRefreshTimer = window.setTimeout(() => {
+        memoryRefreshTimer = undefined;
+        void queryClient.invalidateQueries({ queryKey: ["models-memory"] });
+      }, 150);
+    };
+
+    const handleMemoryChanged = () => {
+      scheduleMemoryRefresh();
+    };
+
     const handlePreviewStage = (raw: MessageEvent) => {
       try {
         const env = JSON.parse(raw.data) as SseEnvelope;
@@ -343,12 +367,15 @@ export function useAbogenEvents(queryClient: QueryClient) {
     es.addEventListener("job.live_chunk", handleLiveChunk);
     es.addEventListener("library.changed", handleLibraryChanged);
     es.addEventListener("ephemeral.sentence_state", handleEphemeralSentence);
+    es.addEventListener("ephemeral.session_state", handleEphemeralSession);
+    es.addEventListener("memory.changed", handleMemoryChanged);
     es.addEventListener("activity.changed", handleActivityChanged);
     es.addEventListener("preview.stage", handlePreviewStage);
 
     return () => {
       if (invalidationTimer !== undefined) window.clearTimeout(invalidationTimer);
       if (activityProgressTimer !== undefined) window.clearTimeout(activityProgressTimer);
+      if (memoryRefreshTimer !== undefined) window.clearTimeout(memoryRefreshTimer);
       es.close();
       setConnected(false);
     };

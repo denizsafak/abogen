@@ -224,7 +224,7 @@ def test_lru_eviction_unloads_the_oldest_idle_model_first() -> None:
     with _lease(manager, _DESIGN_17) as third:
         assert third is not None
 
-    # Both idle models were unloaded, oldest first, to make room for the third.
+    # Global single-model residency: each new model evicts the previous idle one.
     assert factory.disposed[:2] == [_CUSTOM_17, _BASE_17]
     loaded = [entry["variant_id"] for entry in manager.status()["loaded_models"]]
     assert loaded == [_DESIGN_17]
@@ -311,9 +311,7 @@ def test_warmup_skips_cleanly_when_memory_is_tight() -> None:
 
 
 def test_oom_evicts_idle_models_and_retries_once() -> None:
-    manager, factory, _clock = _manager(
-        settings={"max_loaded_models": 3}, total_gpu=30 * _GIB
-    )
+    manager, factory, _clock = _manager(total_gpu=30 * _GIB)
     with _lease(manager, _BASE_17):
         pass
     factory.fail_plan[_CUSTOM_17] = 1
@@ -323,6 +321,7 @@ def test_oom_evicts_idle_models_and_retries_once() -> None:
 
     assert factory.attempts.count(_CUSTOM_17) == 2
     assert _BASE_17 in factory.disposed
+    assert [e["variant_id"] for e in manager.status()["loaded_models"]] == [_CUSTOM_17]
 
 
 def test_persistent_oom_raises_out_of_memory_error() -> None:
@@ -647,11 +646,11 @@ def test_explicit_multi_model_limit_keeps_idle_models_warm() -> None:
     with _lease(manager, _BASE_17) as second:
         assert second is not None
 
-    assert _CUSTOM_17 not in factory.disposed
-    loaded = {
-        entry["variant_id"] for entry in manager.status()["loaded_models"]
-    }
-    assert loaded == {_CUSTOM_17, _BASE_17}
+    # Even if a stale max_loaded_models > 1 setting exists, global single-model
+    # residency guarantees at most one model is loaded at a time.
+    assert _CUSTOM_17 in factory.disposed
+    loaded = [entry["variant_id"] for entry in manager.status()["loaded_models"]]
+    assert loaded == [_BASE_17]
 
 
 # ---------------------------------------------------------------------------
@@ -661,18 +660,65 @@ def test_explicit_multi_model_limit_keeps_idle_models_warm() -> None:
 
 def test_cpu_model_loads_while_a_gpu_model_is_busy() -> None:
     manager, factory, _clock = _manager()
-    with _lease(manager, _CUSTOM_17, priority="job") as gpu_engine:
-        assert gpu_engine is not None
-        with _cpu_lease(manager, "dots_tts", _DOTS) as cpu_engine:
-            assert cpu_engine is not None
-            assert cpu_engine.device == "cpu"
+    previous_wait = residency_module.BUSY_WAIT_SECONDS
+    residency_module.BUSY_WAIT_SECONDS = 0.05
+    try:
+        with _lease(manager, _CUSTOM_17, priority="job") as gpu_engine:
+            assert gpu_engine is not None
+            # Strict single-model residency: never load a CPU model alongside an
+            # actively leased GPU model.
+            with pytest.raises(GpuBusyError):
+                with _cpu_lease(manager, "dots_tts", _DOTS):
+                    pass
+    finally:
+        residency_module.BUSY_WAIT_SECONDS = previous_wait
 
-    loaded = {
+    loaded = [
         (entry["variant_id"], entry["device"])
         for entry in manager.status()["loaded_models"]
-    }
-    assert (_CUSTOM_17, "cuda") in loaded
-    assert (_DOTS, "cpu") in loaded
+    ]
+    assert loaded == [(_CUSTOM_17, "cuda")]
+
+
+def test_preempt_hook_and_memory_events_fire_on_model_switch() -> None:
+    from abogen.application.events import EventBus
+
+    manager, factory, _clock = _manager()
+    bus = EventBus()
+    events = []
+    bus.subscribe(lambda env: events.append(env.type))
+    manager.set_event_bus(bus)
+
+    preempted = []
+    released = threading.Event()
+    active_holder = threading.Event()
+    allow_release = threading.Event()
+
+    def _hook(priority, engine_id, variant_id, device):
+        preempted.append((priority, engine_id, variant_id, device))
+        allow_release.set()
+
+    manager.register_preempt_hook(_hook)
+
+    def _reader_thread():
+        with _lease(manager, _CUSTOM_17, priority="reader"):
+            active_holder.set()
+            allow_release.wait(2.0)
+        released.set()
+
+    t = threading.Thread(target=_reader_thread)
+    t.start()
+    assert active_holder.wait(2.0)
+
+    with _lease(manager, _BASE_17, priority="preview") as engine:
+        assert engine is not None
+
+    assert released.wait(2.0)
+    t.join(2.0)
+    assert preempted == [("preview", "qwen3_tts", _BASE_17, "cuda")]
+    assert _CUSTOM_17 in factory.disposed
+    assert [e["variant_id"] for e in manager.status()["loaded_models"]] == [_BASE_17]
+    assert "memory.changed" in events
 
 
 def test_cpu_shortage_is_out_of_memory_not_gpu_busy() -> None:
@@ -838,9 +884,11 @@ def test_cpu_only_loader_does_not_evict_a_loaded_gpu_model() -> None:
     with _gpu_lease(manager, "pocket_tts", "pocket-tts-b6369a24") as engine:
         assert engine is not None
 
-    assert _CUSTOM_17 not in factory.disposed
-    loaded = {entry["variant_id"] for entry in manager.status()["loaded_models"]}
-    assert {_CUSTOM_17, "pocket-tts-b6369a24"} <= loaded
+    # Global single-model residency: even a zero-VRAM CPU-only loader evicts
+    # the previous idle model so two models are never resident at once.
+    assert _CUSTOM_17 in factory.disposed
+    loaded = [entry["variant_id"] for entry in manager.status()["loaded_models"]]
+    assert loaded == ["pocket-tts-b6369a24"]
 
 
 def test_tight_cpu_load_evicts_idle_gpu_worker_and_admits_when_total_ram_allows() -> None:

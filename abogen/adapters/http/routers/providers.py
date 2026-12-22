@@ -1251,6 +1251,11 @@ def set_default_provider(payload: SetDefaultProviderRequest, request: Request) -
     except Exception:
         pass
     runtime.settings_service.update(patch)
+    if runtime.ephemeral_reader is not None:
+        try:
+            runtime.ephemeral_reader.sync_narrator_settings(patch)
+        except Exception:
+            pass
     return build_providers_payload(runtime)
 
 

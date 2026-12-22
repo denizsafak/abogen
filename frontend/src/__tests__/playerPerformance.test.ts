@@ -221,4 +221,46 @@ test("SSE events coalesce invalidations and keep event contracts", () => {
   const reader = readSrc("pages/ReaderPage.tsx");
   assert.ok(reader.includes("if (activeBook?.jobId === jobId) return false;"), "reader does not duplicate the player manifest poll");
   assert.equal(reader.includes("api.getJobChapters"), false, "reader uses manifest chapters without a second chapters poll loop");
+  assert.ok(sse.includes('es.addEventListener("ephemeral.session_state"'), "subscribes to ephemeral.session_state");
+  assert.ok(sse.includes('es.addEventListener("memory.changed"'), "subscribes to memory.changed");
+});
+
+test("preview controller and book player coordinate single-model pause and never stick loading", () => {
+  const preview = readSrc("lib/voicePreviewPlayer.ts");
+  const player = readSrc("lib/bookPlayer.tsx");
+  const bar = readSrc("components/player/BookPlayerBar.tsx");
+
+  assert.ok(
+    preview.includes("runBeforePlayHook"),
+    "preview controller awaits beforePlayHook with timeout",
+  );
+  const hookCall = preview.indexOf("await this.runBeforePlayHook()");
+  const apiCall = preview.indexOf("api.previewVoice(");
+  assert.ok(hookCall > 0 && hookCall < apiCall, "beforePlayHook runs before the preview API call");
+
+  assert.ok(
+    player.includes("abogen:ephemeral-session"),
+    "book player reacts to server-side listen-only pause/preemption events",
+  );
+  assert.ok(
+    player.includes('activeListenSentence.status === "pending"') &&
+      player.includes('activeListenSentence.status === "generating"'),
+    "listenWaiting never stays true for errored sentences",
+  );
+  assert.ok(
+    player.includes("if (playing || waitingForChunk) void pause();"),
+    "clicking a spinning play button cancels waiting state",
+  );
+  assert.ok(
+    bar.includes("Pause loading"),
+    "player bar labels the loading state as cancellable",
+  );
+  assert.ok(
+    player.includes("if (!src || src !== listenBlobUrlRef.current) return;"),
+    "listen-only audio onError ignores empty/stale src errors from cleanupListenAudio",
+  );
+  assert.ok(
+    player.includes('if (!blobUrl || el.getAttribute("src") !== blobUrl)'),
+    "listen-only auto-play never calls play() while sentence audio fetch is still in flight",
+  );
 });

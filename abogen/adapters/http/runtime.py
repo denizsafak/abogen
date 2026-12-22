@@ -126,13 +126,19 @@ class AppRuntime:
             except Exception:
                 pass
             if self.ephemeral_reader is not None:
+                try:
+                    self.ephemeral_reader.unbind_residency()
+                except Exception:
+                    pass
                 self.ephemeral_reader.close_all()
             try:
                 from abogen.application.engines.residency import (
                     get_residency_manager,
                 )
 
-                get_residency_manager().unload_all(force=True)
+                residency = get_residency_manager()
+                residency.set_event_bus(None)
+                residency.unload_all(force=True)
             except Exception:
                 pass
             try:
@@ -254,6 +260,14 @@ def create_default_runtime(
         updater=settings_service.update,
     )
     ephemeral_reader = EphemeralReaderManager(event_bus)
+    try:
+        from abogen.application.engines.residency import get_residency_manager
+
+        residency = get_residency_manager()
+        residency.set_event_bus(event_bus)
+        ephemeral_reader.bind_residency(residency)
+    except Exception:
+        pass
     progress_store = PlaybackProgressStore(resolved_db.parent / "playback_progress.json")
     try:
         from abogen.application.engines.audiocpp_server import (

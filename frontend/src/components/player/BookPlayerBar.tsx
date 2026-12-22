@@ -262,13 +262,21 @@ export function BookPlayerBar() {
               type="button"
               onClick={togglePlay}
               disabled={duration <= 0 && !isLive}
-              title={playing ? "Pause (Space)" : "Play (Space)"}
-              aria-label={playing ? "Pause" : "Play"}
+              title={
+                waitingForChunk
+                  ? "Pause loading (Space)"
+                  : playing
+                    ? "Pause (Space)"
+                    : "Play (Space)"
+              }
+              aria-label={
+                waitingForChunk ? "Pause loading" : playing ? "Pause" : "Play"
+              }
               aria-busy={waitingForChunk}
               className={cn(
                 "flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
                 waitingForChunk
-                  ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                  ? "bg-[var(--c-accent)] text-white opacity-75 hover:opacity-90"
                   : playing
                     ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
                     : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",

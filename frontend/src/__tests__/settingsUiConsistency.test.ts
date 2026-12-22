@@ -365,7 +365,7 @@ test("preview and playback controls stay monochrome idle and use accent orange w
   const player = readSrc("components/player/BookPlayerBar.tsx");
   assert.ok(player.includes('bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]'), "player play stays black/white when idle");
   assert.ok(player.includes('bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]'), "player play turns orange while playing");
-  assert.ok(player.includes("cursor-wait bg-[var(--c-accent)] text-white opacity-60"), "player buffering is dimmed orange");
+  assert.ok(player.includes("bg-[var(--c-accent)] text-white opacity-75 hover:opacity-90"), "player buffering is dimmed orange and clickable to pause");
 
   const mixer = readSrc("components/voices/KokoroVoiceMixerModal.tsx");
   assert.ok(mixer.includes('mixerPreviewLoading || mixerPreviewPlaying ? "accent" : "secondary"'), "mixer preview stays neutral when idle");

@@ -77,6 +77,11 @@ def _assert_settings_paths_jailed(runtime: AppRuntime, values: Dict[str, Any]) -
             resolve_allowed_path(raw_path, runtime)
 
 
+_NARRATOR_SETTING_KEYS = frozenset(
+    {"tts_provider", "tts_model", "voice", "language", "speed"}
+)
+
+
 @router.patch("")
 def patch_settings(payload: SettingsPatchRequest, request: Request) -> dict:
     runtime = get_runtime(request)
@@ -87,6 +92,18 @@ def patch_settings(payload: SettingsPatchRequest, request: Request) -> dict:
         svc.update(values)
     except SettingsValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors) from exc
+    if runtime.ephemeral_reader is not None and _NARRATOR_SETTING_KEYS.intersection(values):
+        try:
+            current = svc.get_all()
+            patch_for_reader = {
+                key: current[key]
+                for key in _NARRATOR_SETTING_KEYS
+                if key in values and key in current
+            }
+            if patch_for_reader:
+                runtime.ephemeral_reader.sync_narrator_settings(patch_for_reader)
+        except Exception:
+            pass
     return {"settings": svc.get_public_all()}
 
 

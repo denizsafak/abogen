@@ -192,6 +192,15 @@ def models_unload(
     engine_id = (payload.engine_id.strip() if payload is not None else "") or None
     variant_id = (payload.variant_id.strip() if payload is not None else "") or None
     force = bool(payload.force) if payload is not None else False
+    try:
+        app_runtime = get_runtime(request)
+        if app_runtime.ephemeral_reader is not None:
+            app_runtime.ephemeral_reader.pause_all(
+                engine_id=engine_id,
+                reason="model_unloaded",
+            )
+    except Exception:
+        pass
     if engine_id or variant_id:
         unloaded = manager.unload(engine_id, variant_id, force=force)
     else:
