@@ -51,7 +51,11 @@ from abogen.domain.model_paths import (
     resolve_gguf_models_dir,
     resolve_runtimes_dir,
 )
-from abogen.domain.path_utils import disk_free_bytes as _probe_disk_free, normalize_path_key
+from abogen.domain.path_utils import (
+    disk_free_bytes as _probe_disk_free,
+    is_path_within,
+    normalize_path_key,
+)
 from abogen.tts_plugin.errors import (
     InvalidInputError,
     ModelLoadError,
@@ -63,6 +67,7 @@ _log = logging.getLogger("abogen.audiocpp")
 RUNTIME_STATE_NOT_INSTALLED = "not_installed"
 RUNTIME_STATE_INSTALLING = "installing"
 RUNTIME_STATE_INSTALLED = "installed"
+RUNTIME_STATE_UPDATE_REQUIRED = "update_required"
 RUNTIME_STATE_BROKEN = "broken"
 
 from abogen.domain.audiocpp_specs import (
@@ -75,7 +80,8 @@ AUDIOCPP_ESPEAK_FAMILIES: Tuple[str, ...] = _espeak_required_families() or (
     "kitten_tts",
 )
 AUDIOCPP_ESPEAK_ENGINES: Tuple[str, ...] = ("kokoro", "kitten_tts")
-AUDIOCPP_MIN_VERSION = "0.9.8"
+AUDIOCPP_PINNED_VERSION = native_runtime.AUDIOCPP_PINNED_VERSION
+AUDIOCPP_RELEASE_TAG = native_runtime.AUDIOCPP_RELEASE_TAG
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,10 @@ class RuntimeStatus:
     espeak_required: bool = False
     espeak_available: bool = True
     espeak_reason: str = ""
+    pinned_version: str = AUDIOCPP_PINNED_VERSION
+    release_tag: str = AUDIOCPP_RELEASE_TAG
+    managed: bool = True
+    update_required: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -135,6 +145,10 @@ class RuntimeStatus:
             "espeak_required": self.espeak_required,
             "espeak_available": self.espeak_available,
             "espeak_reason": self.espeak_reason,
+            "pinned_version": self.pinned_version,
+            "release_tag": self.release_tag,
+            "managed": self.managed,
+            "update_required": self.update_required,
         }
 
 
@@ -313,6 +327,8 @@ class AudioCppEngineManager:
         self._model_lock = threading.RLock()
         self._installing: set[str] = set()
         self._cancel_events: Dict[str, threading.Event] = {}
+        self._install_event: Optional[threading.Event] = None
+        self._install_error: Optional[BaseException] = None
         self._client: Optional[AudioCppServerClient] = None
         self._client_key: Tuple[Any, ...] = ()
         self._active_model_id: str = ""
@@ -927,22 +943,66 @@ class AudioCppEngineManager:
             return None
         return key in {item.strip().lower() for item in families}
 
+    def is_managed_binary(self, binary: Optional[Path] = None) -> bool:
+        """Return True when ``binary`` lives in Abogen's managed runtimes tree."""
+        if self.custom_binary_path() is not None:
+            return False
+        target = binary or self.binary_path()
+        if target is None:
+            return False
+        try:
+            resolved = Path(target).expanduser().resolve(strict=False)
+        except OSError:
+            resolved = Path(target).expanduser()
+        for root in self.runtimes_dirs():
+            managed_base = (Path(root).expanduser() / "audio-cpp").resolve(strict=False)
+            if is_path_within(resolved, managed_base):
+                return True
+        return False
+
+    def _validate_installed_version(
+        self,
+        binary: Path,
+        *,
+        custom: bool,
+        managed: bool,
+    ) -> str:
+        """Validate binary version and managed ``release_tag`` against the pin."""
+        version_text = self.binary_version(binary)
+        checked = ""
+        if version_text:
+            checked = native_runtime.require_pinned_version(
+                version_text,
+                source="audio.cpp",
+                custom_path=custom,
+            )
+        if managed:
+            meta = native_runtime.load_install_metadata(binary.parent)
+            if meta is not None:
+                meta_tag = str(meta.get("release_tag") or "").strip()
+                if meta_tag and meta_tag != AUDIOCPP_RELEASE_TAG:
+                    raise native_runtime.AudioCppVersionError(
+                        f"Installed audio.cpp runtime ({meta_tag}) does not match "
+                        f"pinned release {AUDIOCPP_RELEASE_TAG}. Update audio.cpp to "
+                        f"{AUDIOCPP_RELEASE_TAG} from Models."
+                    )
+        return checked
+
     def verify_binary(self, binary: Optional[Path] = None) -> Dict[str, Any]:
         target = binary or self.binary_path()
         if target is None:
             return {"ok": False, "message": "audio.cpp is not installed."}
         if not target.is_file():
             return {"ok": False, "message": f"The audio.cpp binary is missing: {target}"}
+        custom = self.custom_binary_path() is not None
+        managed = self.is_managed_binary(target)
         version_text = self.binary_version(target)
-        if version_text:
-            try:
-                checked = native_runtime.require_supported_version(
-                    version_text, source="audio.cpp"
-                )
-            except native_runtime.AudioCppVersionError as exc:
-                return {"ok": False, "message": str(exc), "version": version_text}
-        else:
-            checked = ""
+        try:
+            checked = self._validate_installed_version(
+                target, custom=custom, managed=managed
+            )
+        except native_runtime.AudioCppVersionError as exc:
+            return {"ok": False, "message": str(exc), "version": version_text}
         devices: List[Dict[str, Any]] = []
         try:
             devices = native_runtime.probe_audiocpp_devices(
@@ -995,7 +1055,38 @@ class AudioCppEngineManager:
                 espeak_required=requires_espeak,
                 espeak_available=espeak_available,
                 espeak_reason=espeak_reason,
+                managed=False,
+                update_required=False,
             )
+        if self.is_installing():
+            is_pinned = False
+            if binary is not None:
+                try:
+                    self._validate_installed_version(
+                        binary,
+                        custom=(custom is not None),
+                        managed=self.is_managed_binary(binary),
+                    )
+                    is_pinned = True
+                except native_runtime.AudioCppVersionError:
+                    is_pinned = False
+            if binary is None or not is_pinned:
+                return RuntimeStatus(
+                    engine_id=engine_key,
+                    state=RUNTIME_STATE_INSTALLING,
+                    installed=False,
+                    binary_path=str(binary) if binary is not None else "",
+                    source_dir=str(binary.parent) if binary is not None else "",
+                    version=self.binary_version(binary) if binary is not None else "",
+                    log_path=log_path,
+                    reason=f"Updating audio.cpp runtime to {AUDIOCPP_RELEASE_TAG}...",
+                    backend=backend,
+                    espeak_required=requires_espeak,
+                    espeak_available=espeak_available,
+                    espeak_reason=espeak_reason,
+                    managed=(custom is None),
+                    update_required=False,
+                )
         if binary is None:
             return RuntimeStatus(
                 engine_id=engine_key,
@@ -1007,29 +1098,33 @@ class AudioCppEngineManager:
                 espeak_required=requires_espeak,
                 espeak_available=espeak_available,
                 espeak_reason=espeak_reason,
+                managed=True,
+                update_required=False,
             )
+        is_custom = custom is not None
+        managed = self.is_managed_binary(binary)
         version_text = self.binary_version(binary)
-        if version_text:
-            try:
-                checked = native_runtime.require_supported_version(
-                    version_text, source="audio.cpp"
-                )
-            except native_runtime.AudioCppVersionError as exc:
-                return RuntimeStatus(
-                    engine_id=engine_key,
-                    state=RUNTIME_STATE_BROKEN,
-                    installed=False,
-                    binary_path=str(binary),
-                    version=version_text,
-                    log_path=log_path,
-                    reason=str(exc),
-                    backend=backend,
-                    espeak_required=requires_espeak,
-                    espeak_available=espeak_available,
-                    espeak_reason=espeak_reason,
-                )
-        else:
-            checked = ""
+        try:
+            checked = self._validate_installed_version(
+                binary, custom=is_custom, managed=managed
+            )
+        except native_runtime.AudioCppVersionError as exc:
+            return RuntimeStatus(
+                engine_id=engine_key,
+                state=RUNTIME_STATE_UPDATE_REQUIRED,
+                installed=False,
+                binary_path=str(binary),
+                source_dir=str(binary.parent),
+                version=version_text,
+                log_path=log_path,
+                reason=str(exc),
+                backend=backend,
+                espeak_required=requires_espeak,
+                espeak_available=espeak_available,
+                espeak_reason=espeak_reason,
+                managed=managed,
+                update_required=True,
+            )
         self._last_error = ""
         return RuntimeStatus(
             engine_id=engine_key,
@@ -1044,6 +1139,8 @@ class AudioCppEngineManager:
             espeak_required=requires_espeak,
             espeak_available=espeak_available,
             espeak_reason=espeak_reason,
+            managed=managed,
+            update_required=False,
         )
 
     def installed_backend(self) -> str:
@@ -1112,33 +1209,42 @@ class AudioCppEngineManager:
                 "Abogen uses another available backend."
             )
         binary = self.binary_path()
+        managed = self.is_managed_binary(binary) if binary is not None else False
+        version_mismatched = False
         if binary is not None and binary.is_file():
-            version_text = self.binary_version(binary)
-            if version_text:
-                try:
-                    native_runtime.require_supported_version(version_text, source="audio.cpp")
-                except native_runtime.AudioCppVersionError as exc:
+            try:
+                self._validate_installed_version(
+                    binary, custom=(custom is not None), managed=managed
+                )
+            except native_runtime.AudioCppVersionError as exc:
+                version_mismatched = True
+                if custom is not None or not managed:
                     reasons.append(str(exc))
-        families = self.supported_families()
-        engine_families = {
-            str(variant.family or "").strip().lower()
-            for variant in engine.variants
-            if str(variant.family or "").strip()
-        }
-        if (
-            families
-            and engine_families
-            and engine_families.isdisjoint(
-                {item.strip().lower() for item in families}
-            )
-        ):
-            names = ", ".join(sorted(engine_families))
-            reasons.append(
-                f"{engine.name} needs the audio.cpp model family "
-                f"'{names}', which the installed audio.cpp runtime does "
-                "not support. Update or repair the audio.cpp runtime from "
-                "Models to use this engine."
-            )
+                else:
+                    warnings.append(
+                        f"audio.cpp will update to {AUDIOCPP_RELEASE_TAG} before running this engine."
+                    )
+        if not (version_mismatched and managed):
+            families = self.supported_families()
+            engine_families = {
+                str(variant.family or "").strip().lower()
+                for variant in engine.variants
+                if str(variant.family or "").strip()
+            }
+            if (
+                families
+                and engine_families
+                and engine_families.isdisjoint(
+                    {item.strip().lower() for item in families}
+                )
+            ):
+                names = ", ".join(sorted(engine_families))
+                reasons.append(
+                    f"{engine.name} needs the audio.cpp model family "
+                    f"'{names}', which the installed audio.cpp runtime does "
+                    "not support. Update or repair the audio.cpp runtime from "
+                    "Models to use this engine."
+                )
         return CompatibilityReport(
             engine_id=engine.id,
             compatible=not reasons,
@@ -1163,13 +1269,17 @@ class AudioCppEngineManager:
     ) -> Path:
         """Download and publish the best ranked audio.cpp binary."""
         key = str(engine_id or "audio-cpp")
+        install_event = threading.Event()
         with self._lock:
-            if key in self._installing:
+            if self._installing:
                 raise RuntimeError("An audio.cpp runtime install is already running.")
             self._installing.add(key)
+            self._install_event = install_event
+            self._install_error = None
             if cancel_event is not None:
                 self._cancel_events[key] = cancel_event
         opened_log: Any = None
+        install_exc: Optional[BaseException] = None
         try:
             custom = self.custom_binary_path()
             if custom is not None:
@@ -1237,18 +1347,8 @@ class AudioCppEngineManager:
                     "apple_silicon": hardware.apple_silicon,
                 }
             )
-            existing_cuda = (
-                target_root
-                / "audio-cpp"
-                / native_runtime.AUDIOCPP_VERSION_DIR
-                / (native_runtime.platform_slug_for(hardware.system, hardware.machine) or "")
-                / "cuda"
-            )
-            existing_cuda_metadata = (
-                native_runtime.load_install_metadata(existing_cuda)
-                if existing_cuda.is_dir()
-                else None
-            )
+            slug = native_runtime.platform_slug_for(hardware.system, hardware.machine) or ""
+            search_roots = list(dict.fromkeys([target_root, *self.runtimes_dirs()]))
             last_error: Optional[BaseException] = None
             attempted: List[str] = []
             binary: Optional[Path] = None
@@ -1276,25 +1376,23 @@ class AudioCppEngineManager:
                             log_handle.flush()
                         except Exception:
                             pass
-                    reuse_cuda = (
-                        candidate.backend == "cuda"
-                        and existing_cuda.is_dir()
-                        and (
-                            existing_cuda_metadata is None
-                            or str(existing_cuda_metadata.get("cuda_version") or "")
-                            == candidate.cuda_version
+                    reuse_cuda_dir = (
+                        native_runtime.find_reusable_cudart_dir(
+                            search_roots,
+                            platform_slug=candidate.platform_slug or slug,
+                            cuda_version=candidate.cuda_version,
                         )
+                        if candidate.backend == "cuda" and candidate.cuda_version
+                        else None
                     )
                     binary = native_runtime.install_audiocpp_runtime(
                         target_root,
                         temp_root=temp_root,
-                        platform_slug=native_runtime.platform_slug_for(
-                            hardware.system, hardware.machine
-                        ),
+                        platform_slug=slug or None,
                         catalog=catalog,
                         candidate=candidate,
                         needs_cudart=needs_cudart,
-                        reuse_cudart_dir=existing_cuda if reuse_cuda else None,
+                        reuse_cudart_dir=reuse_cuda_dir,
                         hardware_signature=hardware_signature,
                         progress=progress,
                         cancel_event=cancel_event,
@@ -1335,14 +1433,18 @@ class AudioCppEngineManager:
                 raise RuntimeError(message) from last_error
             version_text = self.binary_version(binary)
             if version_text:
-                native_runtime.require_supported_version(
-                    version_text, source="audio.cpp"
+                native_runtime.require_pinned_version(
+                    version_text, source="audio.cpp", custom_path=False
                 )
-            self._probed_families = None
-            self._probed_binary = ""
-            self._miss_cache.clear()
-            native_runtime.invalidate_probe_cache()
             self._reset_client()
+            try:
+                native_runtime.prune_superseded_runtime_versions(
+                    search_roots,
+                    keep_version_dir=native_runtime.AUDIOCPP_VERSION_DIR,
+                )
+            except Exception as exc:
+                _log.warning("Could not prune superseded audio.cpp versions: %s", exc)
+            self.invalidate_caches()
             try:
                 get_cache_temp_service().sweep_after_operation("runtime_install", target_root)
             except Exception:
@@ -1352,6 +1454,9 @@ class AudioCppEngineManager:
             except Exception:
                 pass
             return binary
+        except BaseException as exc:
+            install_exc = exc
+            raise
         finally:
             if opened_log is not None:
                 try:
@@ -1359,8 +1464,10 @@ class AudioCppEngineManager:
                 except Exception:
                     pass
             with self._lock:
+                self._install_error = install_exc
                 self._installing.discard(key)
                 self._cancel_events.pop(key, None)
+            install_event.set()
 
     def remove(self, engine_id: str = "audio-cpp") -> bool:
         """Remove managed audio.cpp binaries."""
@@ -1380,12 +1487,79 @@ class AudioCppEngineManager:
         return removed
 
     def repair(self, engine_id: str = "audio-cpp", **kwargs: Any) -> Path:
-        self.remove(engine_id)
+        """Atomically reinstall the pinned runtime without deleting the live one first."""
         return self.install(engine_id, **kwargs)
+
+    def needs_managed_update(self) -> bool:
+        """Return True only when an existing managed runtime differs from the pin.
+
+        Fresh installations with no runtime on disk return False so Abogen never
+        starts unsolicited downloads on first run.
+        """
+        if self.custom_binary_path() is not None:
+            return False
+        has_managed_binary = any(
+            native_runtime.find_installed_audiocpp_binary(root) is not None
+            for root in self.runtimes_dirs()
+        )
+        if not has_managed_binary:
+            return False
+        return self.status().state == RUNTIME_STATE_UPDATE_REQUIRED
+
+    def wait_for_install(
+        self,
+        *,
+        cancel_event: Any = None,
+        timeout: Optional[float] = None,
+    ) -> None:
+        """Block until the active shared runtime install completes."""
+        with self._lock:
+            event = self._install_event
+        if event is None or event.is_set():
+            return
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
+        while not event.wait(0.1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeInstallCancelled("Native runtime install cancelled.")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Timed out waiting for audio.cpp runtime update.")
+        with self._lock:
+            err = self._install_error
+        if err is not None:
+            raise err
+
+    def ensure_pinned_runtime(
+        self,
+        *,
+        cancel_event: Any = None,
+        auto_update: bool = True,
+    ) -> Optional[Path]:
+        """Ensure any installed managed runtime matches the pinned release tag."""
+        if self.is_installing():
+            self.wait_for_install(cancel_event=cancel_event)
+        st = self.status()
+        if st.installed and st.binary_path:
+            return Path(st.binary_path)
+        if st.state == RUNTIME_STATE_UPDATE_REQUIRED and st.managed and auto_update:
+            from abogen.offline_mode import is_offline_mode
+
+            if is_offline_mode():
+                raise native_runtime.AudioCppVersionError(
+                    f"Abogen requires audio.cpp {AUDIOCPP_RELEASE_TAG}, but Strict "
+                    "Offline Mode paused automatic updates. Disable Strict Offline "
+                    "Mode once to update audio.cpp."
+                )
+            return self.install("audio-cpp", cancel_event=cancel_event)
+        if st.state == RUNTIME_STATE_UPDATE_REQUIRED:
+            raise native_runtime.AudioCppVersionError(st.reason)
+        return self.binary_path()
 
     def cancel(self, engine_id: str = "") -> bool:
         with self._lock:
-            event = self._cancel_events.get(engine_id or "audio-cpp")
+            key = engine_id or "audio-cpp"
+            event = self._cancel_events.get(key)
+            if event is None and key == "audio-cpp" and self._cancel_events:
+                event = next(iter(self._cancel_events.values()))
             if event is not None:
                 event.set()
                 return True
@@ -1498,6 +1672,8 @@ class AudioCppEngineManager:
                     pass
 
     def ensure_server(self) -> AudioCppServerClient:
+        if self.is_installing():
+            self.wait_for_install()
         client = self.server_client()
         client.start()
         return client
@@ -1896,11 +2072,14 @@ class AudioCppEngineManager:
             engine_id=engine_id,
             capability=capability,
         )
+        if self.is_installing() or self.binary_path() is not None:
+            self.ensure_pinned_runtime(cancel_event=cancel_event)
         self._validate_family_supported(spec)
         model_path = self.resolve_model_path(spec, explicit_path=path)
-        # Honor an explicit per-request device override (e.g. "cpu").
+        # Honor an explicit per-request device override (e.g. "cpu") and
+        # CPU-only model families (such as chotu_tts).
         normalized_device = str(device or "").strip().lower()
-        target_forced = "cpu" if normalized_device == "cpu" else ""
+        target_forced = "cpu" if (normalized_device == "cpu" or spec.cpu_only) else ""
         if target_forced != self._forced_backend:
             self._forced_backend = target_forced
         # Low-VRAM sequential alignment choreography: unload the active TTS
@@ -2138,8 +2317,11 @@ class AudioCppEngineManager:
         }
 
     def backend_payload(self) -> Dict[str, Any]:
+        from abogen.offline_mode import is_offline_mode
+
         hw = self.hardware()
         selection = self.select_backend(hw)
+        rt_status = self.status()
         return {
             "hardware": hw.to_dict(),
             "requested": selection.requested,
@@ -2149,7 +2331,11 @@ class AudioCppEngineManager:
             "binary_path": str(self.binary_path() or ""),
             "custom_binary_path": str(self.custom_binary_path() or ""),
             "version": self.binary_version(),
-            "min_version": AUDIOCPP_MIN_VERSION,
+            "pinned_version": AUDIOCPP_PINNED_VERSION,
+            "release_tag": AUDIOCPP_RELEASE_TAG,
+            "runtime": rt_status.to_dict(),
+            "updating": self.is_installing(),
+            "offline_mode": is_offline_mode(),
             "models_dir": str(self.models_dir),
             "espeak": self.espeak_status().to_dict(),
             "japanese": self.japanese_status(),
@@ -2190,11 +2376,13 @@ def reset_audiocpp_manager() -> None:
 __all__ = [
     "AUDIOCPP_ESPEAK_ENGINES",
     "AUDIOCPP_ESPEAK_FAMILIES",
-    "AUDIOCPP_MIN_VERSION",
+    "AUDIOCPP_PINNED_VERSION",
+    "AUDIOCPP_RELEASE_TAG",
     "RUNTIME_STATE_BROKEN",
     "RUNTIME_STATE_INSTALLED",
     "RUNTIME_STATE_INSTALLING",
     "RUNTIME_STATE_NOT_INSTALLED",
+    "RUNTIME_STATE_UPDATE_REQUIRED",
     "AudioCppEngineManager",
     "BackendSelection",
     "CompatibilityReport",

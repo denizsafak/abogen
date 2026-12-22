@@ -27,6 +27,7 @@ VOICE_DIRECTION_ENGINES = frozenset(
         "qwen3_tts",
         "omnivoice",
         "irodori_tts",
+        "irodori_tts_v5",
         "m5_tts",
         "ming3_tts",
         "moss_tts_v15",

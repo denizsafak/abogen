@@ -37,19 +37,19 @@ from abogen.application.engines.errors import AudioCppInstallCancelled
 from abogen.domain.path_utils import atomic_write_text, is_path_within, sha256_file
 
 AUDIOCPP_GH_REPO = "0xShug0/audio.cpp"
+AUDIOCPP_RELEASE_TAG = "v0.9.9"
+AUDIOCPP_VERSION = AUDIOCPP_RELEASE_TAG
+AUDIOCPP_PINNED_VERSION = AUDIOCPP_RELEASE_TAG.lstrip("v")
+AUDIOCPP_VERSION_DIR = AUDIOCPP_PINNED_VERSION
+AUDIOCPP_PINNED_VERSION_TUPLE: Tuple[int, int, int] = tuple(
+    int(part) for part in AUDIOCPP_PINNED_VERSION.split(".", 2)[:3]
+)  # type: ignore[assignment]
 AUDIOCPP_RELEASES_API_URL = (
-    f"https://api.github.com/repos/{AUDIOCPP_GH_REPO}/releases/latest"
+    f"https://api.github.com/repos/{AUDIOCPP_GH_REPO}/releases/tags/{AUDIOCPP_RELEASE_TAG}"
 )
 AUDIOCPP_RELEASE_DOWNLOAD_BASE = (
     f"https://github.com/{AUDIOCPP_GH_REPO}/releases/download"
 )
-AUDIOCPP_MIN_VERSION = "0.9.8"
-AUDIOCPP_MIN_VERSION_TUPLE = (0, 9, 8)
-AUDIOCPP_VERSION = "v0.9.8"
-AUDIOCPP_VERSION_DIR = (
-    AUDIOCPP_VERSION[1:] if AUDIOCPP_VERSION.startswith("v") else AUDIOCPP_VERSION
-)
-AUDIOCPP_RELEASE_TAG = "v0.9.8-mr3-acemusic"
 AUDIOCPP_DEFAULT_BACKEND: Dict[str, str] = {
     "linux-x64": "vulkan",
     "windows-x64": "vulkan",
@@ -101,42 +101,42 @@ _SOFTWARE_VULKAN_MARKERS = ("llvmpipe", "lavapipe", "swiftshader")
 #: refresh the catalog from the API (or an explicitly supplied catalog).
 _BOOTSTRAP_RELEASE_TAG = AUDIOCPP_RELEASE_TAG
 _BOOTSTRAP_ASSET_NAMES: Tuple[str, ...] = (
-    "audio-v0.9.8-mr3-acemusic-bin-macos-arm64-metal.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-macos-x64-cpu.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-cpu-portable.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-cpu.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-cuda12.8-colab.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-rocm10.0.0-rocblas-test.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-rocm10.0.0-test.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-vulkan-portable.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-ubuntu-x64-vulkan.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cpu-portable.zip",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cpu.zip",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cuda12.4.zip",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-cuda13.3.zip",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-rocm10.0.0-rocblas-test.zip",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-rocm10.0.0-test.zip",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-vulkan-portable.zip",
-    "audio-v0.9.8-mr3-acemusic-bin-windows-x64-vulkan.zip",
-    "audio-v0.9.8-mr3-acemusic-cudart-ubuntu-x64-cuda12.8.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-cudart-ubuntu-x64-cuda13.3.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-cudart-windows-x64-cuda12.4.zip",
-    "audio-v0.9.8-mr3-acemusic-cudart-windows-x64-cuda13.3.zip",
-    "audio-v0.9.8-mr3-acemusic-lib-macos-arm64-metal.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-macos-x64-cpu.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-ubuntu-x64-cpu-portable.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-ubuntu-x64-cpu.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-ubuntu-x64-cuda12.8.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-ubuntu-x64-cuda13.3.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-ubuntu-x64-vulkan-portable.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-ubuntu-x64-vulkan.tar.gz",
-    "audio-v0.9.8-mr3-acemusic-lib-windows-x64-cpu-portable.zip",
-    "audio-v0.9.8-mr3-acemusic-lib-windows-x64-cpu.zip",
-    "audio-v0.9.8-mr3-acemusic-lib-windows-x64-cuda12.4.zip",
-    "audio-v0.9.8-mr3-acemusic-lib-windows-x64-cuda13.3.zip",
-    "audio-v0.9.8-mr3-acemusic-lib-windows-x64-vulkan-portable.zip",
-    "audio-v0.9.8-mr3-acemusic-lib-windows-x64-vulkan.zip",
-    "audio-v0.9.8-mr3-acemusic-server-config-examples.zip",
+    "audio-v0.9.9-bin-macos-arm64-metal.tar.gz",
+    "audio-v0.9.9-bin-macos-x64-cpu.tar.gz",
+    "audio-v0.9.9-bin-ubuntu-x64-cpu-portable.tar.gz",
+    "audio-v0.9.9-bin-ubuntu-x64-cpu.tar.gz",
+    "audio-v0.9.9-bin-ubuntu-x64-cuda12.8-colab.tar.gz",
+    "audio-v0.9.9-bin-ubuntu-x64-rocm10.0.0-rocblas-test.tar.gz",
+    "audio-v0.9.9-bin-ubuntu-x64-rocm10.0.0-test.tar.gz",
+    "audio-v0.9.9-bin-ubuntu-x64-vulkan-portable.tar.gz",
+    "audio-v0.9.9-bin-ubuntu-x64-vulkan.tar.gz",
+    "audio-v0.9.9-bin-windows-x64-cpu-portable.zip",
+    "audio-v0.9.9-bin-windows-x64-cpu.zip",
+    "audio-v0.9.9-bin-windows-x64-cuda12.4.zip",
+    "audio-v0.9.9-bin-windows-x64-cuda13.3.zip",
+    "audio-v0.9.9-bin-windows-x64-rocm10.0.0-rocblas-test.zip",
+    "audio-v0.9.9-bin-windows-x64-rocm10.0.0-test.zip",
+    "audio-v0.9.9-bin-windows-x64-vulkan-portable.zip",
+    "audio-v0.9.9-bin-windows-x64-vulkan.zip",
+    "audio-v0.9.9-cudart-ubuntu-x64-cuda12.8.tar.gz",
+    "audio-v0.9.9-cudart-ubuntu-x64-cuda13.3.tar.gz",
+    "audio-v0.9.9-cudart-windows-x64-cuda12.4.zip",
+    "audio-v0.9.9-cudart-windows-x64-cuda13.3.zip",
+    "audio-v0.9.9-lib-macos-arm64-metal.tar.gz",
+    "audio-v0.9.9-lib-macos-x64-cpu.tar.gz",
+    "audio-v0.9.9-lib-ubuntu-x64-cpu-portable.tar.gz",
+    "audio-v0.9.9-lib-ubuntu-x64-cpu.tar.gz",
+    "audio-v0.9.9-lib-ubuntu-x64-cuda12.8.tar.gz",
+    "audio-v0.9.9-lib-ubuntu-x64-cuda13.3.tar.gz",
+    "audio-v0.9.9-lib-ubuntu-x64-vulkan-portable.tar.gz",
+    "audio-v0.9.9-lib-ubuntu-x64-vulkan.tar.gz",
+    "audio-v0.9.9-lib-windows-x64-cpu-portable.zip",
+    "audio-v0.9.9-lib-windows-x64-cpu.zip",
+    "audio-v0.9.9-lib-windows-x64-cuda12.4.zip",
+    "audio-v0.9.9-lib-windows-x64-cuda13.3.zip",
+    "audio-v0.9.9-lib-windows-x64-vulkan-portable.zip",
+    "audio-v0.9.9-lib-windows-x64-vulkan.zip",
+    "audio-v0.9.9-server-config-examples.zip",
 )
 
 #: Linux CUDA 12 runtime SONAMEs required by the published CUDA build.
@@ -649,11 +649,14 @@ def fetch_release_catalog(
     fetcher: Optional[Callable[[str, float], Mapping[str, Any]]] = None,
     cache_path: Optional[Path | str] = None,
 ) -> ReleaseCatalog:
-    """Load and classify the latest audio.cpp release from the GitHub API."""
+    """Load and classify the pinned audio.cpp release from the GitHub API."""
     global _RELEASE_CACHE
+    expected_tag = AUDIOCPP_RELEASE_TAG if url == AUDIOCPP_RELEASES_API_URL else ""
     with _RELEASE_CACHE_LOCK:
         if not refresh and _RELEASE_CACHE is not None:
-            return _RELEASE_CACHE
+            if not expected_tag or _RELEASE_CACHE.tag == expected_tag:
+                return _RELEASE_CACHE
+            _RELEASE_CACHE = None
 
     cache_file = Path(cache_path).expanduser() if cache_path else None
     cached_payload: Optional[Mapping[str, Any]] = None
@@ -661,12 +664,16 @@ def fetch_release_catalog(
         try:
             raw = json.loads(cache_file.read_text(encoding="utf-8"))
             if isinstance(raw, Mapping):
-                cached_payload = raw
-                if not refresh:
-                    catalog = parse_release_payload(raw, source="cache")
-                    with _RELEASE_CACHE_LOCK:
-                        _RELEASE_CACHE = catalog
-                    return catalog
+                cached_tag = str(raw.get("tag_name") or "").strip()
+                if expected_tag and cached_tag != expected_tag:
+                    cached_payload = None
+                else:
+                    cached_payload = raw
+                    if not refresh:
+                        catalog = parse_release_payload(raw, source="cache")
+                        with _RELEASE_CACHE_LOCK:
+                            _RELEASE_CACHE = catalog
+                        return catalog
         except Exception:
             cached_payload = None
 
@@ -891,28 +898,52 @@ def _cuda_version_tuple(value: Any) -> Optional[Tuple[int, ...]]:
 
 def version_at_least(
     value: Any,
-    minimum: Tuple[int, int, int] = AUDIOCPP_MIN_VERSION_TUPLE,
+    minimum: Tuple[int, int, int] = AUDIOCPP_PINNED_VERSION_TUPLE,
 ) -> bool:
     parsed = parse_version(value)
     return bool(parsed is not None and parsed >= minimum)
 
 
-def require_supported_version(value: Any, *, source: str = "audio.cpp") -> str:
-    """Raise an actionable error when a binary is older than v0.9.8."""
+def version_matches_pinned(
+    value: Any,
+    pinned: Tuple[int, int, int] = AUDIOCPP_PINNED_VERSION_TUPLE,
+) -> bool:
+    parsed = parse_version(value)
+    return bool(parsed is not None and parsed == pinned)
+
+
+def require_pinned_version(
+    value: Any,
+    *,
+    source: str = "audio.cpp",
+    custom_path: bool = False,
+) -> str:
+    """Raise an actionable error when a binary does not match the pinned release."""
     text = str(value or "").strip()
     parsed = parse_version(text)
     if parsed is None:
         raise AudioCppVersionError(
             f"Could not read the {source} version from its output. "
-            f"Install {AUDIOCPP_VERSION} or newer from Models."
+            f"Install {AUDIOCPP_RELEASE_TAG} from Models."
         )
-    if parsed < AUDIOCPP_MIN_VERSION_TUPLE:
+    if parsed != AUDIOCPP_PINNED_VERSION_TUPLE:
+        if custom_path:
+            raise AudioCppVersionError(
+                f"The custom {source} binary reports version {text}, but this version of "
+                f"Abogen is pinned to audio.cpp {AUDIOCPP_RELEASE_TAG}. "
+                f"Update the custom binary to {AUDIOCPP_RELEASE_TAG} or switch to the "
+                "managed runtime in Models."
+            )
+        if parsed < AUDIOCPP_PINNED_VERSION_TUPLE:
+            raise AudioCppVersionError(
+                f"{source} reports version {text}, but this version of Abogen requires "
+                f"the pinned audio.cpp {AUDIOCPP_RELEASE_TAG} runtime. "
+                f"Update audio.cpp to {AUDIOCPP_RELEASE_TAG} from Models."
+            )
         raise AudioCppVersionError(
-            f"{source} reports version {text}, but Abogen requires "
-            f"audio.cpp {AUDIOCPP_MIN_VERSION} or newer. Version {AUDIOCPP_MIN_VERSION} "
-            "includes the Issue #1147 forced-aligner sample-rate fix, server "
-            "management API and full model family support. Update the binary "
-            "or clear the custom binary path in Settings."
+            f"{source} reports version {text}, but this version of Abogen is pinned "
+            f"to audio.cpp {AUDIOCPP_RELEASE_TAG}. Reinstall audio.cpp "
+            f"{AUDIOCPP_RELEASE_TAG} from Models or update Abogen."
         )
     return text
 
@@ -2020,6 +2051,7 @@ def _write_install_metadata(
     metadata = {
         "schema_version": 1,
         "release_tag": catalog_tag,
+        "pinned_version": AUDIOCPP_PINNED_VERSION,
         "backend": candidate.backend,
         "variant": candidate.variant,
         "cuda_version": candidate.cuda_version,
@@ -2459,6 +2491,121 @@ def _scan_installed_audiocpp_binary(
     return matches[0]
 
 
+def find_reusable_cudart_dir(
+    runtimes_dirs: Iterable[Path] | Path,
+    *,
+    platform_slug: str,
+    cuda_version: str,
+) -> Optional[Path]:
+    """Find an existing managed CUDA directory with matching ``cudart`` libraries.
+
+    Checks the pinned version directory first, then sibling version directories
+    under ``audio-cpp/`` so upgrades do not re-download ~500 MB CUDA libraries
+    when the CUDA version is unchanged.
+    """
+    slug = str(platform_slug or "").strip()
+    cuda_ver = str(cuda_version or "").strip()
+    if not slug or not cuda_ver:
+        return None
+    roots: List[Path] = (
+        [Path(runtimes_dirs)]
+        if isinstance(runtimes_dirs, (Path, str))
+        else [Path(item) for item in runtimes_dirs]
+    )
+    required_names = cuda_runtime_library_names(cuda_ver, platform_slug=slug)
+    if not required_names:
+        return None
+
+    def _matches(cuda_dir: Path) -> bool:
+        cudart_sub = cuda_dir / "cudart"
+        if not cudart_sub.is_dir():
+            return False
+        metadata = load_install_metadata(cuda_dir)
+        if metadata is not None:
+            meta_cuda = str(metadata.get("cuda_version") or "").strip()
+            if meta_cuda and meta_cuda != cuda_ver:
+                return False
+        return bool(discover_library_dirs(cudart_sub, required_names))
+
+    # Prefer the current pinned version directory first.
+    for root in roots:
+        current = root.expanduser() / "audio-cpp" / AUDIOCPP_VERSION_DIR / slug / "cuda"
+        if current.is_dir() and _matches(current):
+            return current
+
+    # Then inspect sibling version directories (newest mtime first).
+    siblings: List[Tuple[int, Path]] = []
+    for root in roots:
+        base = root.expanduser() / "audio-cpp"
+        if not base.is_dir():
+            continue
+        try:
+            for child in base.iterdir():
+                if not child.is_dir() or child.name.startswith("."):
+                    continue
+                if child.name == AUDIOCPP_VERSION_DIR:
+                    continue
+                candidate = child / slug / "cuda"
+                if candidate.is_dir():
+                    try:
+                        mtime = candidate.stat().st_mtime_ns
+                    except OSError:
+                        mtime = 0
+                    siblings.append((mtime, candidate))
+        except OSError:
+            continue
+    siblings.sort(key=lambda item: item[0], reverse=True)
+    for _mtime, candidate in siblings:
+        if _matches(candidate):
+            return candidate
+    return None
+
+
+def prune_superseded_runtime_versions(
+    runtimes_dirs: Iterable[Path],
+    *,
+    keep_version_dir: str = AUDIOCPP_VERSION_DIR,
+) -> List[Path]:
+    """Delete old managed ``audio-cpp/<version>`` folders after a verified upgrade."""
+    removed: List[Path] = []
+    server_name = audiocpp_server_binary_name()
+    seen: set[str] = set()
+    for root in runtimes_dirs:
+        base = Path(root).expanduser() / "audio-cpp"
+        if not base.is_dir():
+            continue
+        try:
+            resolved_base = str(base.resolve())
+        except OSError:
+            resolved_base = str(base)
+        if resolved_base in seen:
+            continue
+        seen.add(resolved_base)
+        try:
+            children = list(base.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if child.name == keep_version_dir:
+                continue
+            is_version_dir = parse_version(child.name) is not None
+            has_runtime_files = False
+            if not is_version_dir:
+                try:
+                    has_runtime_files = any(
+                        child.rglob(INSTALL_METADATA_FILENAME)
+                    ) or any(child.rglob(server_name))
+                except OSError:
+                    has_runtime_files = False
+            if not (is_version_dir or has_runtime_files):
+                continue
+            shutil.rmtree(child, ignore_errors=True)
+            removed.append(child)
+    return removed
+
+
 def find_installed_audiocpp_cli(runtime_root: Path) -> Optional[Path]:
     server = find_installed_audiocpp_binary(runtime_root)
     if server is None:
@@ -2663,8 +2810,8 @@ __all__ = [
     "AUDIOCPP_DEFAULT_BACKEND",
     "AUDIOCPP_GH_REPO",
     "AUDIOCPP_GPU_PREFERENCE",
-    "AUDIOCPP_MIN_VERSION",
-    "AUDIOCPP_MIN_VERSION_TUPLE",
+    "AUDIOCPP_PINNED_VERSION",
+    "AUDIOCPP_PINNED_VERSION_TUPLE",
     "AUDIOCPP_RELEASES_API_URL",
     "AUDIOCPP_RELEASE_DOWNLOAD_BASE",
     "AUDIOCPP_RELEASE_TAG",
@@ -2697,6 +2844,7 @@ __all__ = [
     "fetch_release_catalog",
     "find_installed_audiocpp_binary",
     "find_installed_audiocpp_cli",
+    "find_reusable_cudart_dir",
     "install_audiocpp_runtime",
     "install_build_candidate",
     "install_metadata_path",
@@ -2711,14 +2859,16 @@ __all__ = [
     "probe_audiocpp_devices",
     "probe_runtime_spec_families",
     "probe_supported_families",
+    "prune_superseded_runtime_versions",
     "query_binary_version",
     "rank_build_candidates",
+    "require_pinned_version",
     "require_supported_platform",
-    "require_supported_version",
     "reset_release_cache",
     "runtime_library_dirs_for_binary",
     "runtime_library_env",
     "select_audiocpp_device",
     "supported_platform_description",
     "version_at_least",
+    "version_matches_pinned",
 ]

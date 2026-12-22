@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AudioLines,
@@ -50,6 +51,7 @@ import {
   resolveModelLanguages,
 } from "../lib/languageSystem";
 import {
+  findAudioCppRuntimeActivityProgress,
   findEngineActivityProgress,
   findSpacyActivityProgress,
   findVariantActivityProgress,
@@ -148,6 +150,7 @@ function patchSpacyInstalled(
  * - Text Segmentation (spaCy): built-in spaCy runtime with manual per-language model management
  */
 export function ModelsPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { confirm } = useDialog();
   const { success, error: toastError } = useToast();
@@ -162,6 +165,8 @@ export function ModelsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
   const [alignerStarting, setAlignerStarting] = useState(false);
+  const [runtimeUpdateStarting, setRuntimeUpdateStarting] = useState(false);
+  const [switchingToManaged, setSwitchingToManaged] = useState(false);
 
   // License gate modal before installing restricted models
   const [reviewLicense, setReviewLicense] = useState<EngineLicenseInfo | null>(null);
@@ -236,7 +241,10 @@ export function ModelsPage() {
     // SSE invalidation already refreshes this, and a short poll keeps the
     // inline progress smooth while an engine or shared model install runs.
     refetchInterval: (query) => {
-      if ((catalogData?.engines ?? []).some((engine) => engine.busy)) {
+      if (
+        catalogData?.audiocpp?.updating ||
+        (catalogData?.engines ?? []).some((engine) => engine.busy)
+      ) {
         return 2_000;
       }
       const items = query.state.data?.items ?? [];
@@ -244,6 +252,25 @@ export function ModelsPage() {
     },
   });
   const activityItems = activityData?.items ?? [];
+  const runtimeUpdateLive = useMemo(
+    () => findAudioCppRuntimeActivityProgress(activityItems),
+    [activityItems],
+  );
+  const audiocppUpdating = Boolean(
+    runtimeUpdateLive || catalogData?.audiocpp?.updating || runtimeUpdateStarting,
+  );
+  const prevRuntimeActiveRef = useRef(false);
+  useEffect(() => {
+    const isActive = Boolean(runtimeUpdateLive);
+    if (isActive || catalogData?.audiocpp?.installed) {
+      setRuntimeUpdateStarting(false);
+    }
+    if (prevRuntimeActiveRef.current && !isActive) {
+      void invalidateModels(queryClient);
+      void invalidateProviders(queryClient);
+    }
+    prevRuntimeActiveRef.current = isActive;
+  }, [runtimeUpdateLive, catalogData?.audiocpp?.installed, queryClient]);
   const alignerVariantId = catalogData?.aligner?.variant_id ?? "";
   const alignerLive = useMemo(
     () =>
@@ -597,10 +624,68 @@ export function ModelsPage() {
     (catalogData?.engines ?? []).some((engine) => engine.busy) || busyId !== null,
   );
 
+  const handleUpdateAudioCpp = async () => {
+    setRuntimeUpdateStarting(true);
+    try {
+      const res = await api.updateAudioCppRuntime();
+      if (res.started || res.already_running) {
+        success(res.message || "Updating audio.cpp runtime.");
+      } else {
+        setRuntimeUpdateStarting(false);
+        toastError(res.message || "Could not start the audio.cpp update.");
+      }
+      await refreshModels();
+    } catch (err) {
+      setRuntimeUpdateStarting(false);
+      toastError(
+        err instanceof Error
+          ? err.message
+          : "Could not start the audio.cpp update.",
+      );
+    }
+  };
+
+  const handleCancelAudioCppUpdate = async () => {
+    try {
+      await api.cancelAudioCppUpdate();
+      setRuntimeUpdateStarting(false);
+      await refreshModels();
+      success("Cancelled the audio.cpp runtime update.");
+    } catch (err) {
+      toastError(
+        err instanceof Error
+          ? err.message
+          : "Could not cancel the audio.cpp runtime update.",
+      );
+    }
+  };
+
+  const handleUseManagedAudioCpp = async () => {
+    setSwitchingToManaged(true);
+    try {
+      const res = await api.useManagedAudioCppRuntime();
+      success(res.message || "Switched to the managed audio.cpp runtime.");
+      await refreshModels();
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+    } catch (err) {
+      toastError(
+        err instanceof Error
+          ? err.message
+          : "Could not switch to the managed audio.cpp runtime.",
+      );
+    } finally {
+      setSwitchingToManaged(false);
+    }
+  };
+
   const handleRuntimeAction = async (
     engine: EngineCatalogEntry,
-    action: "repair" | "probe" | "remove",
+    action: "update" | "repair" | "probe" | "remove",
   ) => {
+    if (action === "update") {
+      await handleUpdateAudioCpp();
+      return;
+    }
     setRuntimeBusy(engine.id);
     try {
       if (action === "repair") {
@@ -1586,6 +1671,127 @@ export function ModelsPage() {
           </div>
         </div>
       )}
+
+      {(() => {
+        const audiocpp = catalogData?.audiocpp;
+        const releaseTag = audiocpp?.release_tag || (audiocpp?.pinned_version ? `v${audiocpp.pinned_version}` : "");
+        const installedVersion = audiocpp?.version
+          ? `v${String(audiocpp.version).replace(/^v/, "")}`
+          : "";
+        if (audiocppUpdating) {
+          return (
+            <Alert
+              tone="info"
+              title={`Updating audio.cpp runtime${releaseTag ? ` to ${releaseTag}` : ""}`}
+            >
+              <div className="space-y-1.5" role="status" aria-live="polite">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--c-ink-2)]">
+                    <Loader2
+                      className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate font-medium text-[var(--c-ink)]">
+                      {runtimeUpdateLive
+                        ? runtimeUpdateLive.label
+                        : `Downloading pinned audio.cpp${releaseTag ? ` ${releaseTag}` : ""}...`}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {runtimeUpdateLive && (
+                      <span className="shrink-0 rounded-full bg-[var(--c-surface)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
+                        {runtimeUpdateLive.percent}%
+                      </span>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void handleCancelAudioCppUpdate()}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+                <ProgressBar
+                  value={runtimeUpdateLive?.progress ?? 0}
+                  accent
+                  label="audio.cpp runtime update progress"
+                  className="h-1"
+                />
+              </div>
+            </Alert>
+          );
+        }
+        if (audiocpp?.state === "update_required") {
+          if (audiocpp.custom_binary_path) {
+            return (
+              <Alert
+                tone="warning"
+                title={`Custom audio.cpp binary does not match ${releaseTag || "pinned release"}`}
+              >
+                <p>{audiocpp.reason}</p>
+                {audiocpp.custom_binary_from_env && (
+                  <p className="mt-1 text-[11px]">
+                    <code>ABOGEN_AUDIOCPP_BINARY</code> is set in the environment. Unset it and
+                    restart Abogen to switch to the managed runtime.
+                  </p>
+                )}
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={switchingToManaged || Boolean(audiocpp.custom_binary_from_env)}
+                    onClick={() => void handleUseManagedAudioCpp()}
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    {switchingToManaged
+                      ? "Switching..."
+                      : `Switch to managed audio.cpp${releaseTag ? ` (${releaseTag})` : ""}`}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => navigate("/settings")}
+                  >
+                    <SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    Settings
+                  </Button>
+                </div>
+              </Alert>
+            );
+          }
+          return (
+            <Alert
+              tone="warning"
+              title={`audio.cpp ${releaseTag || "runtime"} update required`}
+            >
+              <p>
+                {installedVersion
+                  ? `Installed: ${installedVersion}. Required for this version of Abogen: ${releaseTag}. `
+                  : `This version of Abogen requires audio.cpp ${releaseTag}. `}
+                Downloaded models and saved voices stay untouched.
+              </p>
+              {audiocpp.offline_mode && (
+                <p className="mt-1 text-[11px]">
+                  Strict Offline Mode paused automatic updates. Disable it once in Settings to
+                  update audio.cpp.
+                </p>
+              )}
+              <div className="mt-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void handleUpdateAudioCpp()}
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  {`Update audio.cpp${releaseTag ? ` to ${releaseTag}` : ""}`}
+                </Button>
+              </div>
+            </Alert>
+          );
+        }
+        return null;
+      })()}
 
       {catalogData?.audiocpp?.espeak?.available && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--c-ink-3)]">

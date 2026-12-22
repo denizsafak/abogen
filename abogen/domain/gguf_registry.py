@@ -524,6 +524,7 @@ _CLONE_DIRECTION_ENGINES = frozenset(
         "voxcpm",
         "omnivoice",
         "irodori_tts",
+        "irodori_tts_v5",
         "m5_tts",
         "ming3_tts",
         "moss_tts_v15",
@@ -539,6 +540,7 @@ _EMOTION_TAG_ENGINES = frozenset(
         "neutts",
         "breeze_tts_2",
         "omnivoice",
+        "irodori_tts_v5",
     }
 )
 

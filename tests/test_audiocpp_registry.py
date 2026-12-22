@@ -54,8 +54,8 @@ def test_every_audio_cpp_tts_family_is_registered() -> None:
     }
     assert expected_families
     assert expected_families <= covered_families, sorted(expected_families - covered_families)
-    assert len(expected_families) == 67
-    assert len(ENGINE_MANIFESTS) == 66
+    assert len(expected_families) == 69
+    assert len(ENGINE_MANIFESTS) == 68
 
 
 def test_registry_projects_audio_cpp_voices_and_parameters() -> None:
@@ -248,7 +248,7 @@ def test_engine_service_catalog_exposes_dynamic_license_metadata() -> None:
 
     catalog = EngineService().catalog(refresh=True)
     engines = {engine["id"]: engine for engine in catalog["engines"]}
-    assert len(engines) == 66
+    assert len(engines) == 68
     piper = engines["piper_tts"]["license_info"]
     assert piper["requires_acceptance"] is False
     assert piper["acceptance_key"] == ""
@@ -313,7 +313,7 @@ def test_registry_hides_engines_unsupported_by_installed_runtime(
 def test_bundled_specs_are_limited_to_tts_design_and_aligner() -> None:
     provider = AudioCppSpecProvider()
     specs = provider.all_specs()
-    assert len(specs) == 68
+    assert len(specs) == 70
     for removed in (
         "voice_isolator.json",
         "vibevoice_asr.json",
@@ -381,7 +381,7 @@ def test_every_published_audio_cpp_tts_package_is_registered() -> None:
                 or (primary and primary in registered_files)
             ), (family_id, package_id)
             checked += 1
-    assert checked == 235
+    assert checked == 240
     assert gguf_registry.get_model("auk_qwen_q8_0") is None
     assert gguf_registry.get_model("vocos_mel_24khz") is None
 
@@ -446,8 +446,38 @@ def test_missing_audio_cpp_models_are_discovered_from_specs() -> None:
         assert spec is not None and spec.family == family
         assert spec.size_bytes > 0
 
-    assert get_engine("chotu_tts") is None
-    assert gguf_registry.get_model("chotu_tts_v0_3_f32") is None
+    chotu_engine = get_engine("chotu_tts")
+    assert chotu_engine is not None
+    chotu = gguf_registry.get_model("chotu_tts_v0_3_f32")
+    assert chotu is not None
+    assert chotu.cpu_only is True
+    assert chotu.requires_espeak is True
+    assert chotu.supports_seed is False
+    assert chotu.size_bytes == 3_691_648
+
+    irodori_v5_engine = get_engine("irodori_tts_v5")
+    assert irodori_v5_engine is not None
+    assert len(irodori_v5_engine.variants) == 4
+    irodori_v5_rf_q8 = gguf_registry.get_model("irodori_tts_v5_small_q8_0")
+    assert irodori_v5_rf_q8 is not None
+    assert irodori_v5_rf_q8.size_bytes == 1_917_885_920
+    assert irodori_v5_rf_q8.sample_rate == 48000
+    assert "voice_design" in irodori_v5_rf_q8.capabilities
+    assert "voice_cloning" in irodori_v5_rf_q8.capabilities
+    irodori_v5_rf_f16 = gguf_registry.get_model("irodori_tts_v5_small_f16")
+    assert irodori_v5_rf_f16 is not None
+    assert irodori_v5_rf_f16.size_bytes == 2_595_707_104
+    assert "voice_design" in irodori_v5_rf_f16.capabilities
+    irodori_v5_mf_q8 = gguf_registry.get_model("irodori_tts_v5_small_mf_q8_0")
+    assert irodori_v5_mf_q8 is not None
+    assert irodori_v5_mf_q8.size_bytes == 1_925_535_552
+    assert "voice_design" not in irodori_v5_mf_q8.capabilities
+    assert "voice_cloning" in irodori_v5_mf_q8.capabilities
+    irodori_v5_mf_f16 = gguf_registry.get_model("irodori_tts_v5_small_mf_f16")
+    assert irodori_v5_mf_f16 is not None
+    assert irodori_v5_mf_f16.size_bytes == 2_610_115_136
+    assert "voice_design" not in irodori_v5_mf_f16.capabilities
+    assert "voice_cloning" in irodori_v5_mf_f16.capabilities
     longcat = gguf_registry.get_model("longcat_audiodit2_nar_3_5b_dmdr_f16")
     assert longcat is not None
     assert longcat.requires_ref_transcript is True

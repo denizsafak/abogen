@@ -302,7 +302,7 @@ test("ModelVoiceClonerModal exposes an optional Voice direction and forwards it"
   assert.ok(cloner.includes("supportsCloneDirection"), "the modal derives direction support");
   assert.ok(
     cloner.includes(
-      'const CLONE_DIRECTION_ENGINES = new Set([\n  "breeze_tts_2",\n  "cosyvoice",\n  "index_tts",\n  "voxcpm",\n  "omnivoice",\n  "irodori_tts",\n  "m5_tts",\n  "ming3_tts",\n  "moss_tts_v15",\n  "moss_ttsd",\n]);',
+      'const CLONE_DIRECTION_ENGINES = new Set([\n  "breeze_tts_2",\n  "cosyvoice",\n  "index_tts",\n  "voxcpm",\n  "omnivoice",\n  "irodori_tts",\n  "irodori_tts_v5",\n  "m5_tts",\n  "ming3_tts",\n  "moss_tts_v15",\n  "moss_ttsd",\n]);',
     ),
     "the direction-capable engines are the fallback",
   );

@@ -1551,6 +1551,102 @@ IRODORI_DESIGN_SPEC = VoiceDesignSpec(
     ),
 )
 
+#: Irodori-TTS v5 uses Voice: <caption> for design (RF checkpoints) and
+#: native bracket/scope annotation tags ([笑い], [ため息], <whisper>, <slow>).
+IRODORI_V5_DESIGN_SPEC = VoiceDesignSpec(
+    mode="free_text",
+    presets=(
+        {
+            "id": "formal_man",
+            "label": "Formal Male",
+            "prompt": (
+                "\u843d\u3061\u7740\u3044\u305f\u5927\u4eba\u306e\u7537\u6027\u3002"
+                "\u6df1\u304f\u97ff\u304f\u58f0\u3067\u4e01\u5be7\u306b\u8a71\u3059\u3002"
+            ),
+        },
+        {
+            "id": "bright_woman",
+            "label": "Bright Female Clerk",
+            "prompt": (
+                "\u82e5\u304f\u5143\u6c17\u306a\u5973\u6027\u306e\u58f0\u3002"
+                "\u660e\u308b\u304f\u30cf\u30ad\u30cf\u30ad\u3068\u3057\u305f\u5c11\u3057\u9ad8\u3081\u306e\u30c8\u30fc\u30f3\u3002"
+            ),
+        },
+        {
+            "id": "calm_narrator",
+            "label": "Calm Narrator",
+            "prompt": (
+                "\u7a4f\u3084\u304b\u306a\u8a9e\u308a\u624b\u3002"
+                "\u805e\u304d\u53d6\u308a\u3084\u3059\u3044\u58f0\u3067\u3086\u3063\u304f\u308a\u3068\u7269\u8a9e\u3092\u8aad\u307f\u805e\u304b\u305b\u308b\u3002"
+            ),
+        },
+        {
+            "id": "gentle_young_woman",
+            "label": "Gentle Young Woman",
+            "prompt": (
+                "\u3084\u3055\u3057\u304f\u89aa\u3057\u307f\u3084\u3059\u3044\u82e5\u3044\u5973\u6027\u306e\u58f0\u3002"
+                "\u67d4\u3089\u304b\u3044\u606f\u9063\u3044\u3067\u7a4f\u3084\u304b\u306b\u8a71\u3059\u3002"
+            ),
+        },
+        {
+            "id": "deep_dramatic_male",
+            "label": "Deep Dramatic Male",
+            "prompt": (
+                "\u4f4e\u304f\u91cd\u539a\u306a\u7537\u6027\u306e\u58f0\u3002"
+                "\u9759\u304b\u306a\u7dca\u5f35\u611f\u3092\u542b\u3093\u3060\u91cd\u307f\u306e\u3042\u308b\u8a9e\u308a\u53e3\u3002"
+            ),
+        },
+        {
+            "id": "cheerful_elder",
+            "label": "Cheerful Elder",
+            "prompt": (
+                "\u660e\u308b\u304f\u5143\u6c17\u306a\u9ad8\u9f62\u306e\u7537\u6027\u3002"
+                "\u6e29\u304b\u307f\u306e\u3042\u308b\u53e3\u8abf\u3067\u697d\u3057\u305d\u3046\u306b\u8a71\u3059\u3002"
+            ),
+        },
+    ),
+    sample_presets=(
+        {
+            "id": "thanks_polite",
+            "label": "Polite greeting",
+            "text": (
+                "\u672c\u65e5\u306f\u304a\u8d8a\u3057\u3044\u305f\u3060\u304d\u3001"
+                "\u8aa0\u306b\u3042\u308a\u304c\u3068\u3046\u3054\u3056\u3044\u307e\u3059\u3002"
+            ),
+        },
+        {
+            "id": "waiting_sigh",
+            "label": "Sigh",
+            "text": (
+                "\u3069\u3046\u3057\u3066\u3082\u3063\u3068\u65e9\u304f\u6559\u3048\u3066\u304f\u308c\u306a\u304b\u3063\u305f\u306e\uff1f"
+                "[\u305f\u3081\u606f]\u79c1\u3001\u305a\u3063\u3068\u5f85\u3063\u3066\u305f\u306e\u306b\u3002"
+            ),
+        },
+        {
+            "id": "chuckle",
+            "label": "Laughter",
+            "text": (
+                "[\u7b11\u3044]\u305d\u308c\u306f\u307b\u3093\u3068\u3046\u306b\u610f\u5916\u3060\u3063\u305f\u306d\u3002"
+            ),
+        },
+        {
+            "id": "whisper_scope",
+            "label": "Whisper",
+            "text": (
+                "<whisper>\u3053\u306e\u8a71\u306f\u3001\u307b\u304b\u306e\u4eba\u306b\u306f\u79d8\u5bc6\u3060\u3088\u3002</whisper>"
+            ),
+        },
+        {
+            "id": "slow_scope",
+            "label": "Slow narration",
+            "text": (
+                "<slow>\u9759\u304b\u306a\u6e2f\u753a\u306b\u3001\u3084\u304c\u3066\u591c\u304c\u8a2a\u308c\u307e\u3057\u305f\u3002</slow>"
+            ),
+        },
+    ),
+    tag_hint="Annotation tags include: [\u7b11\u3044], [\u305f\u3081\u606f], [\u54b3], [\u6ce3\u304d], <whisper>, <slow>",
+)
+
 #: Ming 3.0 TTS examples follow the upstream cookbook's free-form and
 #: voice-design examples, plus its inline paralinguistic tags.
 MING3_DESIGN_SPEC = VoiceDesignSpec(
@@ -2184,7 +2280,7 @@ ENGINE_MANIFESTS: Tuple[EngineManifest, ...] = (
 ALIGNER_ENGINE = _engine_from_registry(
     engine_id="qwen3_forced_aligner",
     name="Qwen3 Forced Aligner 0.6B",
-    version="0.9.8",
+    version="0.9.9",
     description="Exact word-level timestamp alignment shared by every TTS engine.",
     author="audio.cpp",
     model_card_url="https://huggingface.co/audio-cpp/audio.cpp-gguf",
@@ -2203,6 +2299,7 @@ _CATALOG_DESIGN_SPECS: Dict[str, VoiceDesignSpec] = {
     "firered_audio": FIRERED_AUDIO_DESIGN_SPEC,
     "fireredtts3": FIREREDTTS3_DESIGN_SPEC,
     "irodori_tts": IRODORI_DESIGN_SPEC,
+    "irodori_tts_v5": IRODORI_V5_DESIGN_SPEC,
     "maya1": MAYA1_DESIGN_SPEC,
     "ming3_tts": MING3_DESIGN_SPEC,
     "moss_voicegen": MOSS_VOICEGEN_DESIGN_SPEC,
@@ -2383,6 +2480,7 @@ __all__ = [
     "FIRERED_AUDIO_DESIGN_SPEC",
     "FIREREDTTS3_DESIGN_SPEC",
     "IRODORI_DESIGN_SPEC",
+    "IRODORI_V5_DESIGN_SPEC",
     "MAYA1_DESIGN_SPEC",
     "MING3_DESIGN_SPEC",
     "MOSS_VOICEGEN_DESIGN_SPEC",

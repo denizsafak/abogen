@@ -438,6 +438,10 @@ _KOKORO_LANGUAGES: Mapping[str, str] = {
 
 FAMILY_RULES: Mapping[str, FamilyRule] = {
     "breeze_tts": FamilyRule(ref_text="required"),
+    "chotu_tts": FamilyRule(
+        espeak_mode="env",
+        language_map={"en": "en", "en-us": "en-us", "en-gb": "en-gb"},
+    ),
     "cosyvoice3": FamilyRule(
         ref_text="required",
         ref_fallback_options={"template_name": "cross_lingual"},
@@ -458,6 +462,9 @@ FAMILY_RULES: Mapping[str, FamilyRule] = {
         default_session_options={"higgs_audio_tts.reference_prefill_mode": "exact"},
     ),
     "index_tts2": FamilyRule(language_in_options=True),
+    "irodori_tts_v5": FamilyRule(
+        language_map={"ja": "ja"},
+    ),
     "inflect_v2": FamilyRule(espeak_mode="session"),
     "kale_tts": FamilyRule(espeak_mode="session", language_map={"en": "en-us"}),
     "kitten_tts": FamilyRule(espeak_mode="session"),

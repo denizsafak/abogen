@@ -575,7 +575,7 @@ class _FakeHttpClient:
     def __init__(
         self,
         *,
-        version: str = "0.9.8",
+        version: str = "0.9.9",
         delay_task: float = 0.0,
         fail_load_403: bool = False,
     ) -> None:
@@ -711,13 +711,13 @@ def test_server_client_health_model_switch_run_and_align_payloads(
 
 
 def test_server_client_rejects_old_binary_version(tmp_path: Path) -> None:
-    fake_http = _FakeHttpClient(version="0.9.7")
+    fake_http = _FakeHttpClient(version="0.9.8")
     client = AudioCppServerClient(
         models_dir=tmp_path / "models",
         base_url="http://127.0.0.1:9999",
         http_client_factory=lambda: fake_http,
     )
-    with pytest.raises(server_module.AudioCppVersionError, match="0.9.8"):
+    with pytest.raises(server_module.AudioCppVersionError, match="0.9.9"):
         client.start()
 
 
@@ -892,7 +892,7 @@ def test_manager_backend_fallback_and_espeak_gating(
         runtimes_dir=tmp_path / "runtimes",
         models_dir=tmp_path / "models",
         settings_provider=lambda: {},
-        version_probe=lambda _path: "0.9.8",
+        version_probe=lambda _path: "0.9.9",
     )
     old_nvidia = HardwareReport(
         system="linux",

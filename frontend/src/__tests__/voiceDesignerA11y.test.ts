@@ -380,6 +380,13 @@ test("sample tag hints parse into insertion tokens and reuse the caret", () => {
   const irodori = parseSampleTags("Emoji tags include: 👂 whisper, 😮‍💨 sigh");
   assert.deepEqual(irodori.map((item) => item.tag), ["👂", "😮‍💨"]);
   assert.equal(irodori[0].label, "👂 whisper");
+  const irodoriV5 = parseSampleTags(
+    "Annotation tags include: [笑い], [ため息], [咳], [泣き], <whisper>, <slow>",
+  );
+  assert.deepEqual(
+    irodoriV5.map((item) => item.tag),
+    ["[笑い]", "[ため息]", "[咳]", "[泣き]", "<whisper>", "<slow>"],
+  );
   const breeze = parseSampleTags(
     "Inline tags from the Breeze examples: (sigh), (clears throat), [叹气]",
   );

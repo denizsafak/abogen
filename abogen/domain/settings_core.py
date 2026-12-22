@@ -568,7 +568,7 @@ SETTINGS_REGISTRY: list[Setting] = [
             category="performance",
             label="Custom audio.cpp Server Binary",
             description="Optional path to an existing audiocpp_server executable",
-            help_text="Use this to point Abogen at a system, AUR or locally built audiocpp_server (v0.9.8 or newer) instead of downloading the managed release archive. Leave blank to use the managed binary.",
+            help_text="Use this to point Abogen at a system, AUR or locally built audiocpp_server (v0.9.9 or newer) instead of downloading the managed release archive. Leave blank to use the managed binary.",
             keywords=("audiocpp", "audio.cpp", "binary", "server", "path", "custom", "aur")),
     Setting("audiocpp_models_dir", str, "",
             normalizer=_norm_stripped_str,

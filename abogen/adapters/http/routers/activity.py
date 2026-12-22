@@ -154,7 +154,9 @@ def retry_activity(activity_id: str, request: Request) -> dict:
     engine_id = str(metadata.get("engine_id") or "")
     variant_id = str(metadata.get("variant_id") or "")
     model_id = str(metadata.get("model_id") or "")
-    if record.kind in {"runtime_install", "runtime_repair"} and engine_id:
+    if record.kind == "runtime_update":
+        result = runtime.engine_service.start_runtime_update(automatic=False)
+    elif record.kind in {"runtime_install", "runtime_repair"} and engine_id:
         result = runtime.engine_service.start_runtime_install(
             engine_id, repair=record.kind == "runtime_repair"
         )

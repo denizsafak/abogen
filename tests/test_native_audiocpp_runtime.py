@@ -30,7 +30,7 @@ def _fake_devices() -> list[dict]:
 
 
 def _release_payload() -> dict:
-    tag = "v0.9.8-mr3-acemusic"
+    tag = "v0.9.9"
     names = [
         "bin-macos-arm64-metal.tar.gz",
         "bin-macos-x64-cpu.tar.gz",
@@ -73,11 +73,11 @@ def _release_payload() -> dict:
 
 
 def test_release_catalog_parses_classifies_and_roundtrips() -> None:
-    assert native_runtime.AUDIOCPP_VERSION == "v0.9.8"
-    assert native_runtime.AUDIOCPP_RELEASE_TAG == "v0.9.8-mr3-acemusic"
+    assert native_runtime.AUDIOCPP_VERSION == "v0.9.9"
+    assert native_runtime.AUDIOCPP_RELEASE_TAG == "v0.9.9"
     assert native_runtime.AUDIOCPP_GH_REPO == "0xShug0/audio.cpp"
     catalog = native_runtime.parse_release_payload(_release_payload())
-    assert catalog.tag == "v0.9.8-mr3-acemusic"
+    assert catalog.tag == "v0.9.9"
     assert catalog.source == "api"
     kinds = {asset.kind for asset in catalog.assets}
     assert kinds == {"binary", "cudart", "library", "examples"}
@@ -99,7 +99,7 @@ def test_release_catalog_parses_classifies_and_roundtrips() -> None:
     assert cuda.cuda_version == "12.8"
     assert cuda.variant == "cuda12.8-colab"
     assert cuda.sha256 and len(cuda.sha256) == 64
-    assert cuda.release_tag == "v0.9.8-mr3-acemusic"
+    assert cuda.release_tag == "v0.9.9"
     assert catalog.cudart_for("linux-x64", "12.8") is not None
     assert catalog.cudart_for("linux-x64", "13.3") is not None
     assert catalog.cudart_for("windows-x64", "12.4") is not None
@@ -160,7 +160,7 @@ def test_fetch_release_catalog_uses_cache_and_refreshes(tmp_path: Path) -> None:
     assert cache.is_file()
     assert calls
     loaded = json.loads(cache.read_text(encoding="utf-8"))
-    assert loaded["tag_name"] == "v0.9.8-mr3-acemusic"
+    assert loaded["tag_name"] == "v0.9.9"
 
     native_runtime.reset_release_cache()
 
@@ -171,7 +171,7 @@ def test_fetch_release_catalog_uses_cache_and_refreshes(tmp_path: Path) -> None:
         refresh=True, fetcher=failing_fetcher, cache_path=cache
     )
     assert cached.source == "cache"
-    assert cached.tag == "v0.9.8-mr3-acemusic"
+    assert cached.tag == "v0.9.9"
     assert any(asset.kind == "cudart" for asset in cached.assets)
 
     # A fresh unrefreshed call uses the disk cache without hitting the network.
@@ -492,7 +492,7 @@ def test_zip_extraction_skips_links_and_rejects_absolute_paths(tmp_path: Path) -
 def test_find_installed_binary_uses_canonical_then_fallback(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(native_runtime, "current_platform_slug", lambda: "linux-x64")
     server_name = native_runtime.audiocpp_server_binary_name()
-    canonical = tmp_path / "audio-cpp" / "0.9.8" / "linux-x64" / server_name
+    canonical = tmp_path / "audio-cpp" / "0.9.9" / "linux-x64" / server_name
     canonical.parent.mkdir(parents=True)
     canonical.write_bytes(b"bin")
     assert native_runtime.find_installed_audiocpp_binary(tmp_path) == canonical
@@ -594,13 +594,13 @@ def test_runtime_install_propagates_version_error_without_name_error(
 
     def fail_install(*args, **kwargs):
         raise native_runtime.AudioCppVersionError(
-            "audio.cpp reports version 0.9.7, but Abogen requires 0.9.8 or newer."
+            "audio.cpp reports version 0.9.8, but Abogen requires 0.9.9 or newer."
         )
 
     monkeypatch.setattr(
         native_runtime, "install_audiocpp_runtime", fail_install
     )
-    with pytest.raises(native_runtime.AudioCppVersionError, match="0.9.7"):
+    with pytest.raises(native_runtime.AudioCppVersionError, match="0.9.8"):
         manager.install("kokoro")
     assert manager.is_installing("kokoro") is False
 
@@ -628,7 +628,7 @@ def test_manager_install_falls_back_to_next_ranked_backend(
             cuda_compute_capability="7.5",
             vulkan_available=True,
         ),
-        version_probe=lambda _path: "0.9.8",
+        version_probe=lambda _path: "0.9.9",
     )
     monkeypatch.setattr(
         native_runtime,
@@ -647,7 +647,7 @@ def test_manager_install_falls_back_to_next_ranked_backend(
         if candidate.backend == "cuda":
             raise RuntimeError("CUDA smoke test failed")
         published_dir = (
-            Path(target_root) / "audio-cpp" / "0.9.8" / "linux-x64" / candidate.backend
+            Path(target_root) / "audio-cpp" / "0.9.9" / "linux-x64" / candidate.backend
         )
         published_dir.mkdir(parents=True, exist_ok=True)
         server = published_dir / native_runtime.audiocpp_server_binary_name()
@@ -878,7 +878,7 @@ def test_compatibility_reports_family_missing_from_installed_runtime(
     server.write_bytes(b"server")
     monkeypatch.setattr(manager, "binary_path", lambda refresh=False: server)
     monkeypatch.setattr(manager, "custom_binary_path", lambda: None)
-    monkeypatch.setattr(manager, "binary_version", lambda binary=None: "v0.9.8")
+    monkeypatch.setattr(manager, "binary_version", lambda binary=None: "v0.9.9")
     monkeypatch.setattr(
         manager,
         "hardware",
@@ -966,3 +966,342 @@ def test_run_self_check_explains_missing_shared_library(
     )
     with pytest.raises(RuntimeError, match=r"libcublas\.so\.12"):
         native_runtime._run_self_check(server, None, None)
+
+
+def test_release_catalog_pins_tag_and_ignores_stale_cache(tmp_path: Path) -> None:
+    assert (
+        native_runtime.AUDIOCPP_RELEASES_API_URL
+        == f"https://api.github.com/repos/{native_runtime.AUDIOCPP_GH_REPO}/releases/tags/{native_runtime.AUDIOCPP_RELEASE_TAG}"
+    )
+    assert "/releases/latest" not in native_runtime.AUDIOCPP_RELEASES_API_URL
+    cache = tmp_path / "release-catalog.json"
+    cache.write_text(
+        json.dumps({"tag_name": "v0.9.8", "assets": []}),
+        encoding="utf-8",
+    )
+    native_runtime.reset_release_cache()
+    calls: list[str] = []
+
+    def fetcher(url: str, timeout: float) -> dict:
+        calls.append(url)
+        return _release_payload()
+
+    catalog = native_runtime.fetch_release_catalog(
+        refresh=False, fetcher=fetcher, cache_path=cache
+    )
+    assert calls == [native_runtime.AUDIOCPP_RELEASES_API_URL]
+    assert catalog.tag == native_runtime.AUDIOCPP_RELEASE_TAG
+    assert catalog.source == "api"
+
+    # A stale cached tag must not be returned when the API is unreachable.
+    cache.write_text(
+        json.dumps({"tag_name": "v0.9.8", "assets": []}),
+        encoding="utf-8",
+    )
+    native_runtime.reset_release_cache()
+
+    def offline(url: str, timeout: float) -> dict:
+        raise OSError("offline")
+
+    with pytest.raises(native_runtime.ReleaseCatalogError):
+        native_runtime.fetch_release_catalog(
+            refresh=True, fetcher=offline, cache_path=cache
+        )
+
+
+def test_require_pinned_version_messages_distinguish_managed_and_custom() -> None:
+    tag = native_runtime.AUDIOCPP_RELEASE_TAG
+    assert native_runtime.require_pinned_version(native_runtime.AUDIOCPP_PINNED_VERSION) == native_runtime.AUDIOCPP_PINNED_VERSION
+    assert native_runtime.require_pinned_version(tag) == tag
+    assert native_runtime.version_matches_pinned("0.9.9") is True
+    assert native_runtime.version_matches_pinned("0.9.8-mr3-acemusic") is False
+    assert native_runtime.version_matches_pinned("0.9.10") is False
+
+    with pytest.raises(native_runtime.AudioCppVersionError) as managed_old:
+        native_runtime.require_pinned_version("0.9.8-mr3-acemusic", custom_path=False)
+    assert tag in str(managed_old.value)
+    assert "custom" not in str(managed_old.value).lower()
+
+    with pytest.raises(native_runtime.AudioCppVersionError) as managed_new:
+        native_runtime.require_pinned_version("0.9.10", custom_path=False)
+    assert tag in str(managed_new.value)
+    assert "pinned" in str(managed_new.value).lower()
+
+    with pytest.raises(native_runtime.AudioCppVersionError) as custom_err:
+        native_runtime.require_pinned_version("0.9.8-mr3-acemusic", custom_path=True)
+    assert "custom" in str(custom_err.value).lower()
+    assert "managed" in str(custom_err.value).lower()
+
+
+def test_find_reusable_cudart_dir_across_versions(tmp_path: Path) -> None:
+    old_cuda = tmp_path / "audio-cpp" / "0.9.8" / "linux-x64" / "cuda"
+    cudart = old_cuda / "cudart"
+    cudart.mkdir(parents=True)
+    for name in native_runtime.cuda_runtime_library_names("12.8", platform_slug="linux-x64"):
+        (cudart / name).write_bytes(b"lib")
+    (old_cuda / native_runtime.INSTALL_METADATA_FILENAME).write_text(
+        json.dumps({"cuda_version": "12.8", "release_tag": "v0.9.8"}),
+        encoding="utf-8",
+    )
+
+    assert (
+        native_runtime.find_reusable_cudart_dir(
+            tmp_path, platform_slug="linux-x64", cuda_version="12.8"
+        )
+        == old_cuda
+    )
+    assert (
+        native_runtime.find_reusable_cudart_dir(
+            tmp_path, platform_slug="linux-x64", cuda_version="13.3"
+        )
+        is None
+    )
+
+
+def test_prune_superseded_runtime_versions_preserves_current_and_cache(tmp_path: Path) -> None:
+    base = tmp_path / "audio-cpp"
+    old_dir = base / "0.9.8" / "linux-x64" / "vulkan"
+    old_dir.mkdir(parents=True)
+    (old_dir / "audiocpp_server").write_bytes(b"old")
+    current_dir = base / native_runtime.AUDIOCPP_VERSION_DIR / "linux-x64" / "vulkan"
+    current_dir.mkdir(parents=True)
+    (current_dir / "audiocpp_server").write_bytes(b"new")
+    catalog_cache = base / native_runtime.RUNTIME_CACHE_FILENAME
+    catalog_cache.write_text("{}", encoding="utf-8")
+
+    removed = native_runtime.prune_superseded_runtime_versions([tmp_path])
+    assert base / "0.9.8" in removed
+    assert not (base / "0.9.8").exists()
+    assert current_dir.is_dir()
+    assert catalog_cache.is_file()
+
+
+def test_manager_repair_is_atomic_and_keeps_live_runtime_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.audiocpp_manager import (
+        AudioCppEngineManager,
+        HardwareReport,
+    )
+
+    runtimes_dir = tmp_path / "runtimes"
+    live_dir = (
+        runtimes_dir / "audio-cpp" / "0.9.8" / "linux-x64" / "vulkan"
+    )
+    live_dir.mkdir(parents=True)
+    live_bin = live_dir / native_runtime.audiocpp_server_binary_name()
+    live_bin.write_bytes(b"old-working")
+    manager = AudioCppEngineManager(
+        runtimes_dir=runtimes_dir,
+        models_dir=tmp_path / "models",
+        hardware=HardwareReport(
+            system="linux",
+            machine="x86_64",
+            cpu_count=8,
+            ram_gb=32.0,
+            disk_free_bytes=10**12,
+            vulkan_available=True,
+        ),
+        version_probe=lambda _p: "0.9.8",
+    )
+    monkeypatch.setattr(
+        native_runtime,
+        "fetch_release_catalog",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("network down")),
+    )
+    with pytest.raises(RuntimeError, match="network down"):
+        manager.repair("kokoro")
+    assert live_bin.is_file()
+    assert live_bin.read_bytes() == b"old-working"
+
+
+def test_status_and_compatibility_for_outdated_managed_vs_custom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.audiocpp_manager import (
+        AudioCppEngineManager,
+        HardwareReport,
+        RUNTIME_STATE_UPDATE_REQUIRED,
+    )
+
+    runtimes_dir = tmp_path / "runtimes"
+    old_dir = runtimes_dir / "audio-cpp" / "0.9.8" / "linux-x64" / "cpu"
+    old_dir.mkdir(parents=True)
+    old_bin = old_dir / native_runtime.audiocpp_server_binary_name()
+    old_bin.write_bytes(b"old")
+    (old_dir / native_runtime.INSTALL_METADATA_FILENAME).write_text(
+        json.dumps({"release_tag": "v0.9.8", "backend": "cpu"}),
+        encoding="utf-8",
+    )
+
+    hw = HardwareReport(
+        system="linux",
+        machine="x86_64",
+        cpu_count=8,
+        ram_gb=32.0,
+        disk_free_bytes=10**12,
+    )
+    managed_mgr = AudioCppEngineManager(
+        runtimes_dir=runtimes_dir,
+        models_dir=tmp_path / "models",
+        hardware=hw,
+        version_probe=lambda _p: "0.9.8-mr3-acemusic",
+        settings_provider=lambda: {},
+    )
+    monkeypatch.setattr(managed_mgr, "supported_families", lambda refresh=False: {"kokoro_tts"})
+    st = managed_mgr.status("supertonic")
+    assert st.state == RUNTIME_STATE_UPDATE_REQUIRED
+    assert st.installed is False
+    assert st.managed is True
+    assert st.update_required is True
+    assert "custom" not in st.reason.lower()
+    assert managed_mgr.needs_managed_update() is True
+
+    # Managed outdated runtime stays installable (compatibility is non-blocking).
+    compat = managed_mgr.compatibility("supertonic")
+    assert compat.compatible is True
+    assert any("update to v0.9.9" in w for w in compat.warnings)
+
+    # Custom outdated binary is blocked with a custom-binary message.
+    custom_bin = tmp_path / native_runtime.audiocpp_server_binary_name()
+    custom_bin.write_bytes(b"custom-old")
+    custom_mgr = AudioCppEngineManager(
+        runtimes_dir=runtimes_dir,
+        models_dir=tmp_path / "models",
+        hardware=hw,
+        version_probe=lambda _p: "0.9.8-mr3-acemusic",
+        settings_provider=lambda: {"audiocpp_binary_path": str(custom_bin)},
+    )
+    custom_st = custom_mgr.status("supertonic")
+    assert custom_st.state == RUNTIME_STATE_UPDATE_REQUIRED
+    assert custom_st.managed is False
+    assert custom_st.update_required is True
+    assert "custom" in custom_st.reason.lower()
+    assert custom_mgr.needs_managed_update() is False
+    assert custom_mgr.compatibility("supertonic").compatible is False
+
+
+def test_start_runtime_update_guards_and_switch_to_managed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from abogen.application.engines.audiocpp_manager import (
+        AudioCppEngineManager,
+        HardwareReport,
+    )
+    from abogen.application.engines.service import EngineService
+    import abogen.offline_mode as offline_mode
+
+    settings_store: dict[str, object] = {}
+    runtimes_dir = tmp_path / "runtimes"
+    hw = HardwareReport(
+        system="linux",
+        machine="x86_64",
+        cpu_count=8,
+        ram_gb=32.0,
+        disk_free_bytes=10**12,
+    )
+    rt = AudioCppEngineManager(
+        runtimes_dir=runtimes_dir,
+        models_dir=tmp_path / "models",
+        hardware=hw,
+        version_probe=lambda _p: "0.9.8",
+        settings_provider=lambda: dict(settings_store),
+    )
+    service = EngineService(
+        model_store=ModelStore(models_dir=tmp_path / "models"),
+        runtime_manager=rt,
+        settings_provider=lambda: dict(settings_store),
+        settings_updater=lambda patch: settings_store.update(patch),
+    )
+    monkeypatch.setattr(offline_mode, "is_offline_mode", lambda: False)
+    monkeypatch.setattr(
+        "abogen.application.engines.service.is_offline_mode", lambda: False
+    )
+
+    # Fresh install (no runtime on disk): automatic update must NOT download.
+    skipped = service.start_runtime_update(automatic=True)
+    assert skipped["started"] is False
+    assert skipped["skipped"] is True
+
+    # Outdated managed runtime on disk: automatic update starts.
+    old_dir = runtimes_dir / "audio-cpp" / "0.9.8" / "linux-x64" / "cpu"
+    old_dir.mkdir(parents=True)
+    (old_dir / native_runtime.audiocpp_server_binary_name()).write_bytes(b"old")
+    done = threading.Event()
+    calls: list[str] = []
+
+    def fake_install(engine_id="", **kwargs):
+        calls.append(engine_id)
+        done.set()
+        return old_dir / native_runtime.audiocpp_server_binary_name()
+
+    monkeypatch.setattr(rt, "install", fake_install)
+
+    # Strict Offline Mode blocks automatic updates.
+    monkeypatch.setattr(
+        "abogen.application.engines.service.is_offline_mode", lambda: True
+    )
+    offline_res = service.start_runtime_update(automatic=True)
+    assert offline_res["started"] is False
+    assert offline_res["reason"] == "offline_mode"
+
+    monkeypatch.setattr(
+        "abogen.application.engines.service.is_offline_mode", lambda: False
+    )
+    started = service.start_runtime_update(automatic=True)
+    assert started["started"] is True
+    assert done.wait(5.0)
+    assert calls == ["audio-cpp"]
+    op = service.operation_for("audio-cpp")
+    if op is not None:
+        op.thread.join(timeout=2.0)
+
+    # Custom binary path blocks automatic update; switch_to_managed clears it.
+    custom_bin = tmp_path / native_runtime.audiocpp_server_binary_name()
+    custom_bin.write_bytes(b"custom")
+    settings_store["audiocpp_binary_path"] = str(custom_bin)
+    monkeypatch.delenv("ABOGEN_AUDIOCPP_BINARY", raising=False)
+    blocked = service.start_runtime_update(automatic=True)
+    assert blocked["started"] is False
+    assert blocked["skipped"] is True
+    done.clear()
+    switched = service.switch_to_managed_runtime()
+    assert switched["switched"] is True
+    assert settings_store["audiocpp_binary_path"] == ""
+    assert switched["started"] is True
+    assert done.wait(5.0)
+
+
+def test_app_lifespan_triggers_startup_runtime_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from fastapi.testclient import TestClient
+    from abogen.adapters.http.app import create_api_app
+    from abogen.adapters.http.runtime import create_default_runtime
+
+    called = threading.Event()
+    recorded: list[bool] = []
+    runtime = create_default_runtime(
+        db_path=tmp_path / "test.db",
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    monkeypatch.setattr(
+        runtime.engine_service,
+        "start_runtime_update",
+        lambda *, automatic=False, backend=None: (
+            recorded.append(automatic) or called.set() or {"started": False}
+        ),
+    )
+    app = create_api_app(
+        runtime,
+        static_dir=tmp_path / "no_static",
+        auto_update_runtime=True,
+    )
+    with TestClient(app):
+        assert called.wait(3.0)
+    assert recorded == [True]

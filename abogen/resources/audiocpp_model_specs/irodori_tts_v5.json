@@ -1,0 +1,493 @@
+{
+  "schema_version": 1,
+  "family": "irodori_tts_v5",
+  "display_name": "Irodori-TTS v5",
+  "description": "Japanese TTS with RF and MeanFlow v5 checkpoints: voice and style captions, annotation tags, zero-shot voice cloning, automatic duration prediction and continuation of preceding speech.",
+  "category": "tts",
+  "status": "experimental",
+  "tasks": [
+    "tts",
+    "clone",
+    "design"
+  ],
+  "modes": [
+    "offline",
+    "streaming"
+  ],
+  "languages": [
+    "ja"
+  ],
+  "capabilities": {
+    "clone": [
+      "speaker_reference"
+    ],
+    "design": [
+      "voice_design"
+    ]
+  },
+  "options": {
+    "request": [
+      {
+        "name": "stream_frames_per_event",
+        "type": "int",
+        "description": "Codec latent frames per streaming audio event; default 12 (0.48 seconds at 25 Hz).",
+        "required": false,
+        "min": 1,
+        "default": 12
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "description": "Text language code; Irodori-TTS supports Japanese only.",
+        "required": false,
+        "default": "ja"
+      },
+      {
+        "name": "instruct",
+        "type": "string",
+        "description": "Voice caption: a natural-language description of the target voice. Cannot be combined with reference audio or a speaker embedding. caption and instruction are accepted as aliases.",
+        "required": false
+      },
+      {
+        "name": "style_instruct",
+        "type": "string",
+        "description": "Style caption: a natural-language description of the speaking style, emotion or pace; combines with any voice source.",
+        "required": false
+      },
+      {
+        "name": "no_ref",
+        "type": "bool",
+        "description": "Use no-reference generation; default true unless a speaker reference is provided.",
+        "required": false,
+        "default": true
+      },
+      {
+        "name": "speaker_embedding_file",
+        "type": "path",
+        "description": "Speaker Inversion embedding (*.speaker.safetensors written by Irodori-TTS training) used as the speaker condition instead of reference audio; use it with the base checkpoint it was trained on. Cannot be combined with reference audio or no_ref=true.",
+        "required": false
+      },
+      {
+        "name": "reference_duration_sec",
+        "type": "float",
+        "description": "Trim reference audio to its first reference_duration_sec seconds before encoding it, as Python Irodori-TTS does; default is the checkpoint's ref_max_seconds (30 when it has none); 0 keeps the whole reference.",
+        "required": false,
+        "min": 0.0
+      },
+      {
+        "name": "continuation_audio",
+        "type": "audio_path",
+        "description": "WAV file whose speech the generated audio continues; requires continuation_text. The request text is what is spoken next.",
+        "required": false
+      },
+      {
+        "name": "continuation_text",
+        "type": "string",
+        "description": "Transcript of continuation_audio.",
+        "required": false
+      },
+      {
+        "name": "t_schedule_mode",
+        "type": "string",
+        "description": "RF Euler timestep schedule: linear or sway; default linear.",
+        "required": false,
+        "default": "linear"
+      },
+      {
+        "name": "sway_coeff",
+        "type": "float",
+        "description": "Sway Sampling coefficient; must be finite and produce strictly decreasing timesteps. Default -1.0.",
+        "required": false,
+        "default": -1.0
+      },
+      {
+        "name": "num_inference_steps",
+        "type": "int",
+        "description": "Sampling steps; omitted uses 40 for RF checkpoints or 4 for MeanFlow checkpoints.",
+        "required": false,
+        "min": 1
+      },
+      {
+        "name": "duration_sec",
+        "type": "float",
+        "description": "Target duration in seconds; omitted or nonpositive values select predicted duration.",
+        "required": false
+      },
+      {
+        "name": "duration_scale",
+        "type": "float",
+        "description": "Predicted-duration multiplier; must be > 0 when set; default 1.0.",
+        "required": false,
+        "min": 0.0,
+        "default": 1.0
+      },
+      {
+        "name": "text_chunk_mode",
+        "type": "enum",
+        "description": "Text chunk policy; word_budget also accepts the legacy spelling default.",
+        "required": false,
+        "values": [
+          "word_budget",
+          "tag_aware",
+          "japanese",
+          "endline"
+        ],
+        "default": "endline"
+      },
+      {
+        "name": "text_chunk_size",
+        "type": "int",
+        "description": "Maximum characters per text chunk. Without it the whole text is generated in one pass of up to the training clip length (60 s), as in Python.",
+        "required": false,
+        "min": 1
+      },
+      {
+        "name": "min_duration_sec",
+        "type": "float",
+        "description": "Minimum generated duration in seconds; must be > 0 and no greater than max_duration_sec; default 0.5.",
+        "required": false,
+        "min": 0.0,
+        "default": 0.5
+      },
+      {
+        "name": "max_duration_sec",
+        "type": "float",
+        "description": "Maximum generated duration in seconds; must be at least min_duration_sec; default and cap: the training clip length (60 s).",
+        "required": false,
+        "min": 0.0,
+        "default": 60.0
+      },
+      {
+        "name": "text_guidance_scale",
+        "type": "float",
+        "description": "Text classifier-free guidance scale; default 3.0. Nonpositive values disable the branch.",
+        "required": false,
+        "default": 3
+      },
+      {
+        "name": "speaker_guidance_scale",
+        "type": "float",
+        "description": "Speaker classifier-free guidance scale; default 5.0. Nonpositive values disable the branch.",
+        "required": false,
+        "default": 5
+      },
+      {
+        "name": "caption_guidance_scale",
+        "type": "float",
+        "description": "Voice caption classifier-free guidance scale; default 3.0. Nonpositive values disable the branch.",
+        "required": false,
+        "default": 3
+      },
+      {
+        "name": "style_guidance_scale",
+        "type": "float",
+        "description": "Style caption classifier-free guidance scale; default 5.0. Nonpositive values disable the branch.",
+        "required": false,
+        "default": 5
+      },
+      {
+        "name": "tag_guidance_scale",
+        "type": "float",
+        "description": "RF only: guidance scale of the [...] and <...> annotation tags of the text, applied against the text without them; default 5.0. Must be nonnegative.",
+        "required": false,
+        "default": 5
+      },
+      {
+        "name": "guidance_scale",
+        "type": "float",
+        "description": "Override all classifier-free guidance scales when set, including the style and tag scales. Nonpositive values disable every branch.",
+        "required": false
+      },
+      {
+        "name": "guidance_mode",
+        "type": "enum",
+        "description": "Classifier-free guidance combination mode; default independent.",
+        "required": false,
+        "values": [
+          "independent",
+          "alternating"
+        ],
+        "default": "independent"
+      },
+      {
+        "name": "guidance_min_t",
+        "type": "float",
+        "description": "Minimum diffusion timestep where text and speaker guidance is active; default 0.5.",
+        "required": false,
+        "default": 0.5
+      },
+      {
+        "name": "guidance_max_t",
+        "type": "float",
+        "description": "Maximum diffusion timestep where guidance is active; default 1.0.",
+        "required": false,
+        "default": 1
+      },
+      {
+        "name": "caption_guidance_min_t",
+        "type": "float",
+        "description": "Minimum diffusion timestep where voice caption guidance is active; default 0.7.",
+        "required": false,
+        "default": 0.7
+      },
+      {
+        "name": "style_guidance_min_t",
+        "type": "float",
+        "description": "Minimum diffusion timestep where style caption guidance is active; default 0.7.",
+        "required": false,
+        "default": 0.7
+      },
+      {
+        "name": "tag_guidance_min_t",
+        "type": "float",
+        "description": "Minimum diffusion timestep where annotation tag guidance is active; default 0.7.",
+        "required": false,
+        "default": 0.7
+      },
+      {
+        "name": "seed",
+        "type": "int",
+        "description": "Unsigned 32-bit generation seed in [0, 4294967295]; omitted uses a random seed.",
+        "required": false,
+        "min": 0,
+        "max": 4294967295
+      },
+      {
+        "name": "trim_tail",
+        "type": "bool",
+        "description": "Trim trailing silence-like samples; default true.",
+        "required": false,
+        "default": true
+      }
+    ],
+    "session": [
+      {
+        "name": "lora",
+        "type": "path",
+        "description": "PEFT LoRA adapter directory or adapter_model.safetensors trained with Irodori-TTS on the same v5 checkpoint, including its saved modules such as the Duration Predictor.",
+        "required": false
+      },
+      {
+        "name": "lora_scale",
+        "type": "float",
+        "description": "Multiplier for the adapter's alpha/r scaling of the low-rank updates; saved modules always replace the base ones; default 1.",
+        "required": false,
+        "default": 1.0
+      },
+      {
+        "name": "weight_type",
+        "type": "enum",
+        "description": "Model weight storage type; default native.",
+        "required": false,
+        "preset": "weight_type_full",
+        "default": "native"
+      },
+      {
+        "name": "codec_weight_type",
+        "type": "enum",
+        "description": "DACVAE codec weight storage type; default native.",
+        "required": false,
+        "preset": "weight_type_codec_q8",
+        "default": "native"
+      },
+      {
+        "name": "codec_backend",
+        "type": "enum",
+        "description": "DACVAE codec execution backend. Use cpu as an opt-in workaround for backend-specific codec decoder issues; default same.",
+        "required": false,
+        "values": [
+          "same",
+          "cpu"
+        ],
+        "default": "same"
+      },
+      {
+        "name": "condition_graph_arena_mb",
+        "type": "int",
+        "description": "Condition encoder and Duration Predictor graph arena size in MiB; default 256.",
+        "required": false,
+        "min": 1,
+        "default": 256
+      },
+      {
+        "name": "rf_graph_arena_mb",
+        "type": "int",
+        "description": "Sampler graph arena size in MiB; default 768.",
+        "required": false,
+        "min": 1,
+        "default": 768
+      },
+      {
+        "name": "codec_graph_arena_mb",
+        "type": "int",
+        "description": "DACVAE codec graph arena size in MiB; default 512.",
+        "required": false,
+        "min": 1,
+        "default": 512
+      },
+      {
+        "name": "codec_decode_chunk_steps",
+        "type": "int",
+        "description": "Decode the latent in windows of this many frames (25 per second) so the codec's activation memory stops growing with the output length; 0 decodes the whole sequence at once (default).",
+        "required": false,
+        "min": 0,
+        "default": 0
+      },
+      {
+        "name": "codec_decode_overlap_steps",
+        "type": "int",
+        "description": "Latent frames of context decoded on each side of a window and then discarded; default 16.",
+        "required": false,
+        "min": 0,
+        "default": 16
+      },
+      {
+        "name": "codec_encode_chunk_steps",
+        "type": "int",
+        "description": "Encode reference audio in windows of this many latent frames (25 per second) so the codec's activation memory stops growing with the reference length; 0 encodes the whole reference at once (default).",
+        "required": false,
+        "min": 0,
+        "default": 0
+      },
+      {
+        "name": "codec_encode_overlap_steps",
+        "type": "int",
+        "description": "Latent frames of reference audio encoded as context on each side of a window and then discarded; default 16.",
+        "required": false,
+        "min": 0,
+        "default": 16
+      },
+      {
+        "name": "condition_weight_context_mb",
+        "type": "int",
+        "description": "Condition encoder and Duration Predictor weight context size in MiB; default 32.",
+        "required": false,
+        "min": 1,
+        "default": 32
+      },
+      {
+        "name": "rf_weight_context_mb",
+        "type": "int",
+        "description": "Sampler weight context size in MiB; default 32.",
+        "required": false,
+        "min": 1,
+        "default": 32
+      },
+      {
+        "name": "codec_weight_context_mb",
+        "type": "int",
+        "description": "DACVAE codec weight context size in MiB; default 32.",
+        "required": false,
+        "min": 1,
+        "default": 32
+      },
+      {
+        "name": "mem_saver",
+        "type": "bool",
+        "description": "Release staged runtime graphs after request phases; default true.",
+        "required": false,
+        "default": true
+      }
+    ],
+    "load": []
+  },
+  "dependencies": [],
+  "runtime": {
+    "tags": [
+      "gguf"
+    ]
+  },
+  "ui": {
+    "recommended_package": "irodori_tts_v5_small_q8_0",
+    "tags": [
+      "TTS",
+      "Clone",
+      "Design",
+      "GGUF"
+    ],
+    "docs": [
+      "docs/models/irodori_tts_v5.md",
+      "docs/tts.md",
+      "docs/gguf.md"
+    ]
+  },
+  "package_defaults": {
+    "download": {
+      "kind": "huggingface_snapshot",
+      "repo": "audio-cpp/audio.cpp-gguf",
+      "revision": "main",
+      "gated": false
+    }
+  },
+  "packages": [
+    {
+      "id": "irodori_tts_v5_small_q8_0",
+      "display_name": "Irodori-TTS v5 Small RF Q8_0 GGUF",
+      "default": true,
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-q8_0.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    },
+    {
+      "id": "irodori_tts_v5_small_f16",
+      "display_name": "Irodori-TTS v5 Small RF F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-f16.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    },
+    {
+      "id": "irodori_tts_v5_small_mf_q8_0",
+      "display_name": "Irodori-TTS v5 Small MeanFlow Q8_0 GGUF",
+      "format": "gguf",
+      "precision": "q8_0",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-mf-q8_0.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    },
+    {
+      "id": "irodori_tts_v5_small_mf_f16",
+      "display_name": "Irodori-TTS v5 Small MeanFlow F16 GGUF",
+      "format": "gguf",
+      "precision": "f16",
+      "target_directory": "Irodori-TTS-v5-Small-GGUF",
+      "files": [
+        "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-mf-f16.gguf"
+      ],
+      "strip_prefix": "Irodori-TTS-v5-Small-GGUF"
+    }
+  ],
+  "sources": [
+    {
+      "format": "gguf",
+      "roots": {
+        "model": ".",
+        "weights": "$gguf"
+      },
+      "files": {
+        "model_config": "model:model_config.json",
+        "pretrained_text_config": "model:text_encoder_config.json",
+        "tokenizer_json": "model:tokenizer/tokenizer.json"
+      },
+      "tensors": {
+        "model_weights": {
+          "source": "weights:",
+          "prefix": "model_weights"
+        },
+        "codec_weights": {
+          "source": "weights:",
+          "prefix": "codec_weights"
+        }
+      }
+    }
+  ]
+}

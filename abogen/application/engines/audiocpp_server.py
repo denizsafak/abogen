@@ -34,12 +34,12 @@ from typing import Any, Callable, Deque, Dict, Iterable, Iterator, List, Mapping
 from urllib.parse import urlsplit
 
 from abogen.application.engines.native_runtime import (
-    AUDIOCPP_MIN_VERSION,
+    AUDIOCPP_RELEASE_TAG,
     AudioCppVersionError,
     normalize_backend,
     parse_version,
     query_binary_version,
-    require_supported_version,
+    require_pinned_version,
 )
 
 _log = logging.getLogger("abogen.audiocpp.server")
@@ -947,7 +947,7 @@ class AudioCppServerClient:
             parsed = parse_version(candidate)
             if parsed is None:
                 continue
-            checked = require_supported_version(candidate, source="audio.cpp")
+            checked = require_pinned_version(candidate, source="audio.cpp")
             self._server_version = checked
             self._version_checked = True
             return checked
@@ -958,7 +958,7 @@ class AudioCppServerClient:
             if parsed is None:
                 raise AudioCppVersionError(
                     f"Could not read the audio.cpp server version from {version_text!r}. "
-                    f"Install audio.cpp v{AUDIOCPP_MIN_VERSION} or newer."
+                    f"Install audio.cpp {AUDIOCPP_RELEASE_TAG}."
                 )
         return version_text or binary_version
 
@@ -1520,6 +1520,13 @@ class AudioCppServerClient:
                 payload = response.get("payload")
                 content_text = response.get("content", b"").decode("utf-8", "replace")
                 message, code = _error_details(payload, content_text or f"HTTP {status}")
+                if status == 408:
+                    raise AudioCppRequestTimeout(
+                        message,
+                        status_code=status,
+                        code=code or "request_timeout",
+                        response_body=content_text,
+                    )
                 if status == 503:
                     lowered = (message + " " + code).lower()
                     if "insufficient_memory" in lowered or "memory" in lowered or "load" in lowered and "oom" in lowered:
@@ -1566,7 +1573,19 @@ class AudioCppServerClient:
                         response_body=content_text,
                     )
                 if "/v1/models/load" in path:
-                    if "unknown" in lowered_text or "unsupported" in lowered_text or "family" in lowered_text:
+                    if (
+                        "unknown family" in lowered_text
+                        or "unsupported family" in lowered_text
+                        or "unsupported model" in lowered_text
+                        or (
+                            (
+                                "unknown" in lowered_text
+                                or "unsupported" in lowered_text
+                                or "family" in lowered_text
+                            )
+                            and "option" not in lowered_text
+                        )
+                    ):
                         raise AudioCppUnsupportedModelError(
                             message,
                             status_code=status,
@@ -2237,7 +2256,7 @@ class AudioCppServerClient:
     def request_server_cancel(self, model_id: str = "") -> bool:
         """Best-effort call to a server-side task cancellation endpoint.
 
-        The v0.9.8 HTTP contract has no cancellation endpoint; client-side
+        The v0.9.9 HTTP contract has no cancellation endpoint; client-side
         disconnect cancels streaming runs. This helper is provided for builds
         that add one and returns ``False`` silently when unsupported.
         """

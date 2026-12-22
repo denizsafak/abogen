@@ -12,6 +12,7 @@ import {
   estimatedTimeLabelForBytes,
   extractBackendSetupSteps,
   extractInstallFailure,
+  findAudioCppRuntimeActivityProgress,
   findEngineActivityProgress,
   findSpacyActivityProgress,
   findVariantActivityProgress,
@@ -929,8 +930,10 @@ test("engine setup keeps one badge, one action per row and no step checklist", (
   assert.ok(dialog.includes("Use this folder"), "the one-time folder bar confirms the choice");
   assert.ok(dialog.includes("audio.cpp runtime:"), "the utility row names the runtime");
   assert.ok(
-    dialog.includes("{engine.runtime_required && (runtime.installed || runtime.state === \"broken\") && ("),
-    "the runtime bar only renders when the runtime is installed or broken",
+    dialog.includes('runtime.state === "update_required"') &&
+      dialog.includes('runtime.state === "broken"') &&
+      dialog.includes("runtime.installed"),
+    "the runtime bar renders when the runtime is installed, broken, updating or needs an update",
   );
   assert.ok(
     dialog.includes("border-t border-[var(--c-border)] pt-2.5"),
@@ -1124,4 +1127,42 @@ test("dynamic license fallback uses the catalog license summary", () => {
   assert.equal(fallback.engine_name, "sanoTTS Nano");
   assert.equal(fallback.summary, "sanoTTS Nano: GPL-3.0. Commercial use: Yes. Copyleft.");
   assert.deepEqual(fallback.restrictions, ["Copyleft."]);
+});
+
+test("shared audio.cpp runtime update activity matches active runtime_update items", () => {
+  const live = findAudioCppRuntimeActivityProgress([
+    activity({
+      id: "runtime_update:audio-cpp",
+      kind: "runtime_update",
+      title: "Updating audio.cpp to v0.9.9",
+      subtitle: "Updating from v0.9.8 to v0.9.9",
+      progress: 0.62,
+      metadata: { engine_id: "audio-cpp", release_tag: "v0.9.9" },
+    }),
+  ]);
+  assert.equal(live?.percent, 62);
+  assert.equal(live?.progress, 0.62);
+  assert.equal(live?.label, "Updating from v0.9.8 to v0.9.9");
+
+  assert.equal(
+    findAudioCppRuntimeActivityProgress([
+      activity({
+        id: "runtime_update:audio-cpp",
+        kind: "runtime_update",
+        state: "completed",
+        active: false,
+      }),
+    ]),
+    null,
+  );
+  assert.equal(
+    findAudioCppRuntimeActivityProgress([
+      activity({
+        id: "model_download:kokoro",
+        kind: "model_download",
+        metadata: { engine_id: "kokoro" },
+      }),
+    ]),
+    null,
+  );
 });

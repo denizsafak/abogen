@@ -1,6 +1,6 @@
 # Engine Runtime Architecture
 
-Abogen runs every local TTS engine and the shared forced aligner through one native `0xShug0/audio.cpp` runtime (minimum v0.9.8). There are no per-engine Python virtual environments, worker processes, PyTorch installers or Hugging Face snapshot caches.
+Abogen runs every local TTS engine and the shared forced aligner through one pinned native `0xShug0/audio.cpp` runtime (`AUDIOCPP_RELEASE_TAG`, currently `v0.9.9`). There are no per-engine Python virtual environments, worker processes, PyTorch installers or Hugging Face snapshot caches.
 
 ## Components
 
@@ -25,7 +25,13 @@ Abogen runs every local TTS engine and the shared forced aligner through one nat
 
 ## Native Runner
 
-The manager loads the latest audio.cpp release from the GitHub Releases API (using the on-disk catalogue cache when offline), classifies assets by exact archive family (`-bin-`, `-cudart-`, `-lib-` and `-server-config-examples`), verifies each download by byte size and published SHA-256, extracts it under the configured runtimes folder and exposes the shared server binary plus optional CLI. Install metadata records the release tag, backend, selected asset, paired CUDA runtime and hardware signature. A custom binary path can be configured in Settings. The manager rejects versions older than v0.9.8 and probes compiled model families when a CLI is present.
+The manager loads the pinned audio.cpp release tag from the GitHub Releases API (`/releases/tags/{AUDIOCPP_RELEASE_TAG}`), ignores any cached `release-catalog.json` whose tag does not match the pin, classifies assets by exact archive family (`-bin-`, `-cudart-`, `-lib-` and `-server-config-examples`), verifies each download by byte size and published SHA-256, extracts it under the configured runtimes folder and exposes the shared server binary plus optional CLI. Install metadata records the release tag, pinned version, backend, selected asset, paired CUDA runtime and hardware signature.
+
+Each Abogen release pins the exact `audio.cpp` version it was built and tested against:
+
+- **Automatic startup update:** When Abogen starts with an existing managed `audio.cpp` install whose version or `release_tag` does not match `AUDIOCPP_RELEASE_TAG`, Strict Offline Mode is off, and no custom binary path is set, Abogen automatically starts a background `runtime_update` activity tracked in `ActivityRegistry` and waits/joins cleanly if synthesis or a model install starts first. Brand-new installs with no runtime on disk never download anything automatically on startup.
+- **Cross-version `cudart` reuse and atomic swaps:** Upgrades reuse matching CUDA runtime libraries across sibling `audio-cpp/<version>/<platform>/cuda/cudart` folders so CUDA updates skip re-downloading ~500 MB libraries, stage and `--list-devices` self-check the new binary before swapping, keep the live runtime untouched on failure (`repair()` is atomic), and prune superseded `audio-cpp/<old-version>/` directories only after self-check and version validation pass.
+- **Custom binary paths:** Setting `audiocpp_binary_path` or `ABOGEN_AUDIOCPP_BINARY` disables automatic overwrites. When a custom binary does not match `AUDIOCPP_RELEASE_TAG`, Models displays a custom-binary notice with a one-click **Switch to managed audio.cpp** action (when not forced by env var) and a Settings link.
 
 Backend candidates are ranked CUDA, Vulkan, then CPU (Metal on Apple Silicon, explicit ROCm only when a loadable runtime is detected, and never ROCm test assets automatically). CUDA 13.x builds require a Turing (7.5) or newer GPU and a 580+ driver; CUDA 12.x keeps older GPU support and uses driver thresholds for its minor version. On Linux the CUDA 12.8 archive is paired automatically with the matching `cudart-ubuntu-x64-cuda12.8.tar.gz` when the required CUDA 12 libraries (`libcublas.so.12`, `libcublasLt.so.12`, `libcudart.so.12`, `libcufft.so.11`) are absent from the system loader path; Windows selects CUDA 13.3 on Turing+ systems with a new driver and CUDA 12.4 otherwise. CUDA libraries are injected into the sidecar and probe subprocess environment only, without changing the parent process. CPU and Vulkan builds prefer the standard build on AVX-512 CPUs and the `-portable` build otherwise. Each candidate runs a `--list-devices --json` smoke test before publishing; a failed candidate falls back to the next ranked backend. Hardware reports include CPU count, RAM, free disk space, AVX-512 support and accelerator details. Engine compatibility checks rerun when hardware or settings change and are cached briefly.
 
@@ -52,7 +58,7 @@ Every local engine is represented by an engine manifest and one or more GGUF var
 
 Media requests also pass their language into `resolve_variant_for_voice()`. Variants whose `languages` metadata omits that language are skipped, so when the `kokoro-82m-multilingual-q8_0` variant (bundled G2P, UniDic and eSpeak resources) is installed, Kokoro Japanese voices (including a blend whose first voice is Japanese) route to it, while English and other languages keep using the compact Q8_0/BF16 packages. When only a compact package is installed, Kokoro Japanese uses the automatic client-side supplied-phoneme fallback from the JSON `phonemes` option. The shared `PhonemizerEnvironmentResolver` provisions eSpeak NG (manual > static audio.cpp > system > `espeakng-loader`) and Japanese MeCab/UniDic (validated `libmecab` via `AUDIOCPP_MECAB_LIBRARY` plus embedded UniDic, or `fugashi` + `unidic-lite` client G2P).
 
-Only engines whose phonemizer uses eSpeak NG require `espeak-ng` (currently Kokoro, KittenTTS, Piper TTS, sanoTTS, Inflect v2, Kale TTS and ZipVoice). The manager reports eSpeak availability and setup instructions for those engines. All other engines and the shared aligner run without eSpeak.
+Only engines whose phonemizer uses eSpeak NG require `espeak-ng` (currently Kokoro, KittenTTS, Piper TTS, sanoTTS, Inflect v2, Kale TTS, Chotu-TTS v0.3 and ZipVoice). The manager reports eSpeak availability and setup instructions for those engines. All other engines and the shared aligner run without eSpeak.
 
 ## Forced Alignment and Word Timestamps
 

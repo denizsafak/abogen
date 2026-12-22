@@ -835,3 +835,206 @@ def test_batch_synthesis_yields_segments_in_order(harness) -> None:
     assert len(client.run_calls) == 3
     session.dispose()
     engine.dispose()
+
+
+def test_chotu_tts_omits_seed_and_unsupported_language_and_forces_cpu(
+    tmp_path: Path, harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from abogen.application.engines.audiocpp_manager import AudioCppEngineManager
+    from abogen.domain.audiocpp_specs import family_rule_for
+
+    client, manager = harness
+    engine = AudioCppEngine(
+        "chotu_tts", variant_id="chotu_tts_v0_3_f32", manager=manager
+    )
+    session = engine.createSession()
+    session.synthesize(
+        _request(
+            "Hello from Chotu.",
+            voice="af_heart",
+            params={"language": "fr-FR", "seed": 42, "split_pattern": None},
+        )
+    )
+    payload = client.run_calls[-1][1]
+    assert "seed" not in payload
+    assert "language" not in payload
+    assert payload["voice_id"] == "af_heart"
+    assert family_rule_for("chotu_tts").espeak_mode == "env"
+    session.dispose()
+    engine.dispose()
+
+    # AudioCppEngineManager must force CPU backend when loading a cpu_only model.
+    fake_model = tmp_path / "chotu-tts-v0.3-f32.gguf"
+    fake_model.write_bytes(b"gguf")
+    loaded: Dict[str, Any] = {}
+
+    class _FakeServer:
+        active_model_id = ""
+        is_running = True
+
+        def load_model(self, model_id, path, family, **kwargs):
+            loaded["model_id"] = model_id
+            loaded["family"] = family
+            loaded["forced_backend"] = real_manager._forced_backend
+            self.active_model_id = model_id
+
+        def unload_all_models(self):
+            return {"unloaded": []}
+
+        def touch_activity(self):
+            pass
+
+    real_manager = AudioCppEngineManager(
+        runtimes_dir=tmp_path / "runtimes",
+        models_dir=tmp_path / "models",
+    )
+    monkeypatch.setattr(real_manager, "supported_families", lambda refresh=False: {"chotu_tts"})
+    monkeypatch.setattr(real_manager, "ensure_server", lambda: _FakeServer())
+    monkeypatch.setattr(real_manager, "espeak_status", lambda refresh=False: type(
+        "E", (), {"available": True, "library_path": "", "data_path": "", "reason": "", "setup_instructions": ""}
+    )())
+    real_manager.prepare_model(
+        variant_id="chotu_tts_v0_3_f32",
+        engine_id="chotu_tts",
+        path=fake_model,
+        device="cuda",
+    )
+    assert real_manager._forced_backend == "cpu"
+    assert loaded["forced_backend"] == "cpu"
+
+
+def test_irodori_tts_v5_routes_clone_direction_to_style_instruct_and_filters_language(
+    tmp_path: Path, harness
+) -> None:
+    client, manager = harness
+    ref = tmp_path / "ref.wav"
+    ref.write_bytes(_wav_bytes(24000, 1.5))
+
+    engine = AudioCppEngine(
+        "irodori_tts_v5", variant_id="irodori_tts_v5_small_q8_0", manager=manager
+    )
+    session = engine.createSession()
+    # Cloning with direction must send style_instruct and omit instruct.
+    session.synthesize(
+        SynthesisRequest(
+            text="こんにちは。",
+            voice=VoiceSelection(source="clone", key="clone:sample"),
+            parameters=ParameterValues(
+                values={
+                    "language": "en-US",
+                    "clone_audio_path": str(ref),
+                    "instruct": "ゆっくり、落ち着いた口調で。",
+                    "split_pattern": None,
+                }
+            ),
+            format=AudioFormat(mime="audio/wav", extension="wav"),
+        )
+    )
+    clone_payload = client.run_calls[-1][1]
+    assert "language" not in clone_payload
+    assert "instruct" not in clone_payload
+    assert "instruct" not in clone_payload.get("options", {})
+    assert clone_payload["options"]["style_instruct"] == "ゆっくり、落ち着いた口調で。"
+
+    # Voice design (no reference clip) sends instruct at top level and ja language.
+    session.synthesize(
+        SynthesisRequest(
+            text="本日はお越しいただきありがとうございます。",
+            voice=VoiceSelection(source="design", key="design:__draft__"),
+            parameters=ParameterValues(
+                values={
+                    "language": "ja",
+                    "instruct": "落ち着いた大人の男性。",
+                    "split_pattern": None,
+                }
+            ),
+            format=AudioFormat(mime="audio/wav", extension="wav"),
+        )
+    )
+    design_payload = client.run_calls[-1][1]
+    assert design_payload["language"] == "ja"
+    assert design_payload["instruct"] == "落ち着いた大人の男性。"
+    session.dispose()
+    engine.dispose()
+
+
+def test_server_v099_http_408_and_400_error_classification(tmp_path: Path) -> None:
+    from abogen.application.engines.audiocpp_server import (
+        AudioCppModelLoadError,
+        AudioCppRequestTimeout,
+        AudioCppServerClient,
+        AudioCppUnsupportedModelError,
+    )
+
+    class _Resp:
+        def __init__(self, status_code: int, payload: Dict[str, Any]) -> None:
+            import json as _json
+
+            self.status_code = status_code
+            self._payload = payload
+            self.content = _json.dumps(payload).encode("utf-8")
+            self.headers = {"content-type": "application/json"}
+
+        def json(self) -> Dict[str, Any]:
+            return self._payload
+
+    class _Http:
+        def __init__(self, status_code: int, payload: Dict[str, Any]) -> None:
+            self._status = status_code
+            self._payload = payload
+
+        def get(self, url: str, **kwargs: Any) -> _Resp:
+            return _Resp(200, {"status": "ok", "version": "0.9.9"})
+
+        def post(self, url: str, **kwargs: Any) -> _Resp:
+            return _Resp(self._status, self._payload)
+
+    # HTTP 408 -> AudioCppRequestTimeout
+    client_408 = AudioCppServerClient(
+        models_dir=tmp_path / "models",
+        base_url="http://127.0.0.1:9999",
+        http_client_factory=lambda: _Http(408, {"error": {"message": "Request timed out"}}),
+    )
+    client_408.start()
+    with pytest.raises(AudioCppRequestTimeout):
+        client_408.run_task("kokoro-82m", {"text": "hi"})
+
+    # HTTP 400 unknown session option on /v1/models/load -> AudioCppModelLoadError (not UnsupportedModel)
+    client_opt = AudioCppServerClient(
+        models_dir=tmp_path / "models",
+        base_url="http://127.0.0.1:9999",
+        http_client_factory=lambda: _Http(
+            400, {"error": {"message": "unknown session option: foo.bar"}}
+        ),
+    )
+    client_opt.start()
+    with pytest.raises(AudioCppModelLoadError) as exc_info:
+        client_opt.load_model("test-id", tmp_path / "m.gguf", "kokoro_tts")
+    assert not isinstance(exc_info.value, AudioCppUnsupportedModelError)
+
+    # HTTP 400 unknown family on /v1/models/load -> AudioCppUnsupportedModelError
+    client_fam = AudioCppServerClient(
+        models_dir=tmp_path / "models",
+        base_url="http://127.0.0.1:9999",
+        http_client_factory=lambda: _Http(
+            400, {"error": {"message": "unknown family: bogus_tts"}}
+        ),
+    )
+    client_fam.start()
+    with pytest.raises(AudioCppUnsupportedModelError):
+        client_fam.load_model("test-id", tmp_path / "m.gguf", "bogus_tts")
+
+
+def test_session_maps_http_400_task_error_to_invalid_input(harness) -> None:
+    client, manager = harness
+
+    def fail_400(model_id, request, *, cancel_event=None):
+        raise AudioCppServerError("invalid option value", status_code=400)
+
+    client.run_task = fail_400
+    engine = AudioCppEngine("kokoro", manager=manager)
+    session = engine.createSession()
+    with pytest.raises(InvalidInputError, match="audio.cpp rejected the request"):
+        session.synthesize(_request("Hello.", params={"split_pattern": None}))
+    session.dispose()
+    engine.dispose()

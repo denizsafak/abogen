@@ -281,10 +281,12 @@ def audiocpp_language_for(
         "kitten_tts",
         "chatterbox",
         "chatterbox_turbo",
+        "chotu_tts",
         "voxcpm2",
         "audio8_tts",
         "dots_tts",
         "index_tts2",
+        "irodori_tts_v5",
         "omnivoice",
         "cosyvoice3",
         "moss_tts_nano",
@@ -1296,7 +1298,9 @@ class AudioCppSession(EngineSession, BatchSynthesizer, StreamingSynthesizer):
                 base_payload["language"] = language
                 if rule.language_in_options:
                     options.setdefault("language", language)
-            if merged.get("seed") is not None:
+            if merged.get("seed") is not None and spec.supports_seed and (
+                not allowed_options or "seed" in allowed_options
+            ):
                 base_payload["seed"] = merged.get("seed")
             if spec.family == "index_tts2" and instruct:
                 if "emotion_text" not in options and "emo_text" not in merged:
@@ -1334,9 +1338,18 @@ class AudioCppSession(EngineSession, BatchSynthesizer, StreamingSynthesizer):
                 if instruct and rule.instruct_options:
                     for opt_key, opt_val in rule.instruct_options.items():
                         options[opt_key] = opt_val
-                direction_key = _direction_payload_key(spec)
-                if instruct and direction_key:
-                    base_payload[direction_key] = instruct
+                if spec.family == "irodori_tts_v5":
+                    # Irodori-TTS v5 rejects voice captions (instruct) when a
+                    # speaker reference is supplied; style_instruct carries
+                    # delivery/style direction for both RF and MeanFlow.
+                    options.pop("instruct", None)
+                    explicit_style = str(req_context.get("style_instruct") or "").strip()
+                    if instruct and not explicit_style:
+                        options["style_instruct"] = instruct
+                else:
+                    direction_key = _direction_payload_key(spec)
+                    if instruct and direction_key:
+                        base_payload[direction_key] = instruct
             elif design_instruct:
                 if spec.family != "voxcpm2":
                     direction_key = _direction_payload_key(spec) or "instruct"
@@ -1653,6 +1666,8 @@ class AudioCppSession(EngineSession, BatchSynthesizer, StreamingSynthesizer):
         except AudioCppRequestTimeout as exc:
             raise EngineError(f"Synthesis timed out: {exc}") from exc
         except AudioCppServerError as exc:
+            if exc.status_code == 400:
+                raise InvalidInputError(f"audio.cpp rejected the request: {exc}") from exc
             raise EngineError(f"audio.cpp synthesis failed: {exc}") from exc
         except (ModelNotFoundError, InvalidInputError, EngineError, OutOfMemoryError, ModelLoadError):
             raise

@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -31,10 +32,13 @@ from abogen.application.engines.model_store import (
     get_model_store,
 )
 from abogen.application.engines.audiocpp_manager import (
+    AUDIOCPP_PINNED_VERSION,
+    AUDIOCPP_RELEASE_TAG,
     AudioCppEngineManager,
     RuntimeInstallCancelled,
     get_audiocpp_manager,
 )
+from abogen.offline_mode import is_offline_mode
 from abogen.domain import huggingface_token
 from abogen.domain.languages import describe_engine_languages, engine_language_count
 from abogen.domain.path_utils import is_path_within, same_path
@@ -55,6 +59,7 @@ from abogen.domain.model_paths import (
 )
 
 LOCK_REASON = "Remove all installed models before changing the models folder."
+SHARED_RUNTIME_OP_KEY = "audio-cpp"
 _log = logging.getLogger("abogen.runtime")
 
 #: Plain-language labels for the install stages reported in activity metadata.
@@ -974,6 +979,10 @@ class EngineService:
             json.dumps(storage_folders),
             str(active_folder),
             bool(storage_configured),
+            bool(self.is_runtime_busy()),
+            str(settings.get("audiocpp_binary_path") or ""),
+            str(settings.get("audiocpp_backend") or ""),
+            bool(settings.get("disable_kokoro_internet", False)),
         )
 
     def catalog(self, *, refresh: bool = False) -> Dict[str, Any]:
@@ -1252,6 +1261,7 @@ class EngineService:
             engines.append(engine_payload)
 
         aligner_info = self.runtime.aligner_payload()
+        shared_runtime = self.runtime.status()
         payload = {
             "engines": engines,
             "models": flat,
@@ -1260,7 +1270,20 @@ class EngineService:
             "models_dir": str(self.store.models_dir),
             "runtimes_dir": str(self.runtime.runtimes_dir),
             "audiocpp": {
-                "min_version": "0.9.8",
+                "pinned_version": AUDIOCPP_PINNED_VERSION,
+                "release_tag": AUDIOCPP_RELEASE_TAG,
+                "version": shared_runtime.version,
+                "state": shared_runtime.state,
+                "installed": shared_runtime.installed,
+                "managed": shared_runtime.managed,
+                "update_required": shared_runtime.update_required,
+                "updating": self.is_runtime_busy(),
+                "reason": shared_runtime.reason,
+                "custom_binary_path": str(self.runtime.custom_binary_path() or ""),
+                "custom_binary_from_env": bool(
+                    os.environ.get("ABOGEN_AUDIOCPP_BINARY", "").strip()
+                ),
+                "offline_mode": is_offline_mode(),
                 "backend": selected_backend,
                 "espeak": espeak_status,
                 "japanese": japanese_status,
@@ -1268,7 +1291,7 @@ class EngineService:
                     "espeak": espeak_status,
                     "japanese": japanese_status,
                 },
-                "binary_path": runtime_status.binary_path if engines else "",
+                "binary_path": shared_runtime.binary_path,
                 "aligner": aligner_info,
             },
             "aligner": aligner_info,
@@ -1420,6 +1443,11 @@ class EngineService:
     def operation_for(self, engine_id: str) -> Optional[_Operation]:
         with self._lock:
             return self._operations.get(engine_id)
+
+    def is_runtime_busy(self) -> bool:
+        with self._lock:
+            op_running = SHARED_RUNTIME_OP_KEY in self._operations
+        return op_running or self.runtime.is_installing()
 
     def is_busy(self, engine_id: str) -> bool:
         return self.operation_for(engine_id) is not None or bool(
@@ -1774,25 +1802,37 @@ class EngineService:
             )
             if needs_runtime:
                 stage = "runtime"
-                self._step_update(
-                    activity_id,
-                    steps,
-                    "runtime",
-                    "running",
-                    message=f"Creating the {engine.name} runtime",
-                    progress=0.02,
-                )
-                runtime_kwargs: Dict[str, Any] = {
-                    "progress": lambda ratio, message: self._activity_update(
+                if self.runtime.is_installing():
+                    self._step_update(
                         activity_id,
-                        progress=min(0.44, 0.01 + max(0.0, ratio) * 0.43),
-                        message=message,
-                    ),
-                    "cancel_event": cancel,
-                }
-                if target_folder:
-                    runtime_kwargs["target_folder"] = str(Path(target_folder) / "runtimes")
-                self.runtime.install(engine.id, **runtime_kwargs)
+                        steps,
+                        "runtime",
+                        "running",
+                        message=f"Waiting for the audio.cpp {AUDIOCPP_RELEASE_TAG} update to finish",
+                        progress=0.05,
+                    )
+                    self.runtime.wait_for_install(cancel_event=cancel)
+                    needs_runtime = not self.runtime.status(engine.id).installed
+                if needs_runtime:
+                    self._step_update(
+                        activity_id,
+                        steps,
+                        "runtime",
+                        "running",
+                        message=f"Updating the {engine.name} runtime to {AUDIOCPP_RELEASE_TAG}",
+                        progress=0.02,
+                    )
+                    runtime_kwargs: Dict[str, Any] = {
+                        "progress": lambda ratio, message: self._activity_update(
+                            activity_id,
+                            progress=min(0.44, 0.01 + max(0.0, ratio) * 0.43),
+                            message=message,
+                        ),
+                        "cancel_event": cancel,
+                    }
+                    if target_folder:
+                        runtime_kwargs["target_folder"] = str(Path(target_folder) / "runtimes")
+                    self.runtime.install(engine.id, **runtime_kwargs)
                 self._step_update(
                     activity_id,
                     steps,
@@ -1939,10 +1979,16 @@ class EngineService:
                 "reasons": blocking_reasons,
             }
         with self._lock:
-            if engine.id in self._operations or self._pending.get(engine.id):
+            if (
+                engine.id in self._operations
+                or self._pending.get(engine.id)
+                or SHARED_RUNTIME_OP_KEY in self._operations
+                or self.runtime.is_installing()
+            ):
                 return {
                     "started": False,
-                    "message": f"{engine.name} already has an install running.",
+                    "already_running": True,
+                    "message": f"{engine.name} already has a runtime install or update running.",
                 }
             cancel = threading.Event()
             activity_id = self._activity_start(
@@ -2024,7 +2070,10 @@ class EngineService:
             }
             if backend:
                 runtime_kwargs["backend"] = backend
-            self.runtime.install(engine.id, **runtime_kwargs)
+            if repair:
+                self.runtime.repair(engine.id, **runtime_kwargs)
+            else:
+                self.runtime.install(engine.id, **runtime_kwargs)
             self._step_update(
                 activity_id,
                 steps,
@@ -2061,6 +2110,185 @@ class EngineService:
                     pass
             self._invalidate_catalog()
             self._start_next_install(engine.id)
+
+    def start_runtime_update(
+        self,
+        *,
+        automatic: bool = False,
+        backend: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update the shared managed audio.cpp runtime to the pinned release tag."""
+        if automatic:
+            if is_offline_mode():
+                return {
+                    "started": False,
+                    "skipped": True,
+                    "reason": "offline_mode",
+                    "message": "Strict Offline Mode is enabled.",
+                }
+            if not self.runtime.needs_managed_update():
+                return {
+                    "started": False,
+                    "skipped": True,
+                    "reason": "up_to_date",
+                    "message": f"audio.cpp {AUDIOCPP_RELEASE_TAG} is up to date.",
+                }
+        if self.runtime.custom_binary_path() is not None:
+            return {
+                "started": False,
+                "custom_binary": True,
+                "message": (
+                    "A custom audio.cpp binary path is configured. Update it manually "
+                    "or switch to the managed runtime."
+                ),
+            }
+        if not automatic and is_offline_mode():
+            return {
+                "started": False,
+                "offline_mode": True,
+                "message": (
+                    "Strict Offline Mode is enabled. Disable Strict Offline Mode once "
+                    f"to download audio.cpp {AUDIOCPP_RELEASE_TAG}."
+                ),
+            }
+        with self._lock:
+            if SHARED_RUNTIME_OP_KEY in self._operations or self.runtime.is_installing():
+                existing = self._operations.get(SHARED_RUNTIME_OP_KEY)
+                return {
+                    "started": False,
+                    "already_running": True,
+                    "activity_id": existing.activity_id if existing is not None else "",
+                    "message": f"audio.cpp is already updating to {AUDIOCPP_RELEASE_TAG}.",
+                }
+            current_version = self.runtime.binary_version() or ""
+            cancel = threading.Event()
+            title = (
+                f"Updating audio.cpp to {AUDIOCPP_RELEASE_TAG}"
+                if current_version
+                else f"Installing audio.cpp {AUDIOCPP_RELEASE_TAG}"
+            )
+            subtitle = (
+                f"Updating from v{current_version.lstrip('v')} to {AUDIOCPP_RELEASE_TAG}"
+                if current_version
+                else f"Pinned audio.cpp runtime {AUDIOCPP_RELEASE_TAG}"
+            )
+            activity_id = self._activity_start(
+                kind="runtime_update",
+                title=title,
+                subtitle=subtitle,
+                engine_id=SHARED_RUNTIME_OP_KEY,
+                variant_id="",
+                metadata={
+                    "engine_id": SHARED_RUNTIME_OP_KEY,
+                    "automatic": automatic,
+                    "from_version": current_version,
+                    "target_version": AUDIOCPP_PINNED_VERSION,
+                    "release_tag": AUDIOCPP_RELEASE_TAG,
+                    "backend": backend or "",
+                },
+                log_path=str(self.runtime.log_path(SHARED_RUNTIME_OP_KEY)),
+            )
+            thread = threading.Thread(
+                target=self._run_shared_runtime_update,
+                args=(activity_id, cancel, backend),
+                name="abogen-runtime-update",
+                daemon=True,
+            )
+            operation = _Operation(
+                engine_id=SHARED_RUNTIME_OP_KEY,
+                variant_id="",
+                activity_id=activity_id,
+                cancel=cancel,
+                thread=thread,
+                started_at=time.time(),
+            )
+            self._operations[SHARED_RUNTIME_OP_KEY] = operation
+            self._register_cancel(activity_id, SHARED_RUNTIME_OP_KEY, cancel)
+            thread.start()
+        self._invalidate_catalog()
+        return {
+            "started": True,
+            "engine_id": SHARED_RUNTIME_OP_KEY,
+            "activity_id": activity_id,
+            "automatic": automatic,
+            "release_tag": AUDIOCPP_RELEASE_TAG,
+            "message": f"Updating audio.cpp to {AUDIOCPP_RELEASE_TAG}.",
+        }
+
+    def _run_shared_runtime_update(
+        self,
+        activity_id: str,
+        cancel: threading.Event,
+        backend: Optional[str] = None,
+    ) -> None:
+        try:
+            self._activity_update(
+                activity_id,
+                progress=0.02,
+                message=f"Downloading pinned audio.cpp {AUDIOCPP_RELEASE_TAG}",
+            )
+            runtime_kwargs: Dict[str, Any] = {
+                "progress": lambda ratio, message: self._activity_update(
+                    activity_id,
+                    progress=min(0.995, 0.01 + max(0.0, ratio) * 0.98),
+                    message=message,
+                ),
+                "cancel_event": cancel,
+            }
+            if backend:
+                runtime_kwargs["backend"] = backend
+            self.runtime.install(SHARED_RUNTIME_OP_KEY, **runtime_kwargs)
+            self._activity_finish(
+                activity_id,
+                message=f"audio.cpp {AUDIOCPP_RELEASE_TAG} is ready",
+                result_summary=f"Updated to audio.cpp {AUDIOCPP_RELEASE_TAG}.",
+                actions=["open", "dismiss"],
+            )
+        except RuntimeInstallCancelled:
+            self._activity_cancel(activity_id)
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            self._activity_fail(
+                activity_id,
+                message=f"Could not update audio.cpp to {AUDIOCPP_RELEASE_TAG}",
+                error=error,
+            )
+        finally:
+            with self._lock:
+                current = self._operations.get(SHARED_RUNTIME_OP_KEY)
+                if current is not None and current.activity_id == activity_id:
+                    self._operations.pop(SHARED_RUNTIME_OP_KEY, None)
+            if self._activity is not None:
+                try:
+                    self._activity.unregister_cancel(activity_id)
+                except Exception:
+                    pass
+            self._invalidate_catalog()
+
+    def switch_to_managed_runtime(self) -> Dict[str, Any]:
+        """Clear a custom binary path setting and install the pinned managed runtime."""
+        if os.environ.get("ABOGEN_AUDIOCPP_BINARY", "").strip():
+            return {
+                "started": False,
+                "env_override": True,
+                "message": (
+                    "ABOGEN_AUDIOCPP_BINARY is set in the environment. "
+                    "Unset it and restart Abogen to use the managed runtime."
+                ),
+            }
+        self._update_settings({"audiocpp_binary_path": ""})
+        self.runtime.invalidate_caches()
+        self._invalidate_catalog()
+        if self.runtime.status().installed:
+            return {
+                "started": False,
+                "switched": True,
+                "already_installed": True,
+                "message": f"Switched to the managed audio.cpp {AUDIOCPP_RELEASE_TAG} runtime.",
+            }
+        result = self.start_runtime_update(automatic=False)
+        result["switched"] = True
+        return result
 
     def cancel(self, engine_or_variant: str) -> Dict[str, Any]:
         key = (engine_or_variant or "").strip()

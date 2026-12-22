@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -63,11 +65,31 @@ def create_api_app(
     static_dir: Optional[Path] = None,
     enforce_host: bool = True,
     own_runtime: bool = False,
+    auto_update_runtime: Optional[bool] = None,
 ) -> FastAPI:
     """Create and configure the FastAPI app bound to ``runtime``."""
 
+    _api_log = logging.getLogger("abogen.http")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        should_auto_update = (
+            auto_update_runtime
+            if auto_update_runtime is not None
+            else not bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        )
+        if should_auto_update:
+            def _startup_runtime_check() -> None:
+                try:
+                    runtime.engine_service.start_runtime_update(automatic=True)
+                except Exception as exc:
+                    _api_log.debug("audio.cpp startup update check skipped: %s", exc)
+
+            threading.Thread(
+                target=_startup_runtime_check,
+                name="abogen-audiocpp-startup-check",
+                daemon=True,
+            ).start()
         try:
             yield
         finally:
@@ -83,7 +105,6 @@ def create_api_app(
         lifespan=lifespan,
     )
     app.state.runtime = runtime
-    _api_log = logging.getLogger("abogen.http")
 
     @app.exception_handler(Exception)
     async def _log_unhandled_exception(request: Request, exc: Exception):

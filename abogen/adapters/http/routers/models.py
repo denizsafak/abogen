@@ -647,6 +647,36 @@ def audiocpp_install(
     return result
 
 
+@router.post("/audiocpp/update")
+def audiocpp_update(
+    request: Request,
+    payload: Optional[AudioCppInstallRequest] = None,
+) -> dict:
+    """Update the shared managed audio.cpp runtime to the pinned release tag."""
+    backend = payload.backend if payload is not None else ""
+    result = get_runtime(request).engine_service.start_runtime_update(
+        automatic=False, backend=backend or None
+    )
+    if not result.get("started") and not result.get("already_running"):
+        raise HTTPException(status_code=409, detail=result.get("message") or result)
+    return result
+
+
+@router.post("/audiocpp/use-managed")
+def audiocpp_use_managed(request: Request) -> dict:
+    """Clear a custom binary path setting and switch to the managed runtime."""
+    result = get_runtime(request).engine_service.switch_to_managed_runtime()
+    if not result.get("started") and not result.get("switched"):
+        raise HTTPException(status_code=409, detail=result.get("message") or result)
+    return result
+
+
+@router.post("/audiocpp/cancel")
+def audiocpp_cancel_update(request: Request) -> dict:
+    """Cancel an in-flight shared audio.cpp runtime update."""
+    return get_runtime(request).engine_service.cancel("audio-cpp")
+
+
 @router.post("/spacy/{model_name}/install")
 def install_spacy_language_model(model_name: str, request: Request) -> dict:
     runtime = get_runtime(request)

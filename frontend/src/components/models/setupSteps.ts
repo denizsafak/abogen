@@ -49,7 +49,11 @@ export const RUNTIME_ESTIMATE_BYTES = Math.round(90 * 1024 ** 2);
 /** Extra disk headroom while a download is extracted into place. */
 export const DISK_HEADROOM = 1.15;
 
-const RUNTIME_ACTIVITY_KINDS = ["runtime_install", "runtime_repair"];
+const RUNTIME_ACTIVITY_KINDS = [
+  "runtime_install",
+  "runtime_repair",
+  "runtime_update",
+];
 const MODEL_ACTIVITY_KINDS = ["model_download", "huggingface"];
 
 /** Kinds that describe an install in flight, in either stage. */
@@ -142,6 +146,30 @@ export function findEngineActivityProgress(params: {
   if (!live || !live.active) return null;
   const progress = Math.max(0, Math.min(1, live.progress ?? 0));
   const label = (live.subtitle || live.title || "Installing").trim();
+  return {
+    activity: live,
+    progress,
+    percent: Math.round(progress * 100),
+    label,
+  };
+}
+
+export function findAudioCppRuntimeActivityProgress(
+  activityItems?: ActivityItem[],
+): EngineActivityProgress | null {
+  const matches = (activityItems ?? []).filter((item) => {
+    if (!RUNTIME_ACTIVITY_KINDS.includes(item.kind)) return false;
+    if (item.kind === "runtime_update") return true;
+    const meta = (item.metadata ?? {}) as Record<string, unknown>;
+    return String(meta.engine_id ?? "") === "audio-cpp";
+  });
+  const live = [...matches].sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return b.updated_at - a.updated_at;
+  })[0];
+  if (!live || !live.active) return null;
+  const progress = Math.max(0, Math.min(1, live.progress ?? 0));
+  const label = (live.subtitle || live.title || "Updating audio.cpp").trim();
   return {
     activity: live,
     progress,

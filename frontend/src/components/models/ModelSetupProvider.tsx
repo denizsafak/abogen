@@ -261,11 +261,18 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
 
   const handleRuntimeAction = async (
     engine: EngineCatalogEntry,
-    action: "repair" | "probe" | "remove",
+    action: "update" | "repair" | "probe" | "remove",
   ) => {
     setRuntimeBusy(engine.id);
     try {
-      if (action === "repair") {
+      if (action === "update") {
+        const res = await api.updateAudioCppRuntime();
+        if (res.started || res.already_running) {
+          success(res.message || "Updating audio.cpp runtime.");
+        } else {
+          toastError(res.message || "Could not start the audio.cpp update.");
+        }
+      } else if (action === "repair") {
         const res = await api.repairRuntime(engine.id);
         success(res.message || `Repairing the ${engine.name} runtime.`);
       } else if (action === "probe") {

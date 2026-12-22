@@ -818,11 +818,15 @@ export interface ModelCatalogEntry {
 
 export interface EngineRuntimeStatus {
   engine_id: string;
-  state: "not_installed" | "installing" | "installed" | "broken";
+  state: "not_installed" | "installing" | "installed" | "update_required" | "broken";
   installed: boolean;
   binary_path?: string;
   source_dir: string;
   version: string;
+  pinned_version?: string;
+  release_tag?: string;
+  managed?: boolean;
+  update_required?: boolean;
   log_path: string;
   self_test: Record<string, unknown>;
   reason: string;
@@ -881,7 +885,11 @@ export interface AudioCppStatus {
   binary_path: string;
   custom_binary_path: string;
   version: string;
-  min_version: string;
+  pinned_version: string;
+  release_tag: string;
+  runtime?: EngineRuntimeStatus;
+  updating?: boolean;
+  offline_mode?: boolean;
   models_dir: string;
   espeak: EspeakStatus;
   japanese?: JapaneseBackendStatus;
@@ -1186,7 +1194,18 @@ export interface ModelsCatalogResponse {
   preferences?: Record<string, Record<string, string>>;
   spacy_models?: SpacyModelCatalogEntry[];
   audiocpp?: {
-    min_version?: string;
+    pinned_version?: string;
+    release_tag?: string;
+    version?: string;
+    state?: EngineRuntimeStatus["state"];
+    installed?: boolean;
+    managed?: boolean;
+    update_required?: boolean;
+    updating?: boolean;
+    reason?: string;
+    custom_binary_path?: string;
+    custom_binary_from_env?: boolean;
+    offline_mode?: boolean;
     backend?: AudioCppBackendSelection;
     espeak?: EspeakStatus;
     japanese?: JapaneseBackendStatus;

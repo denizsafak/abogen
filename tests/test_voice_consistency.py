@@ -399,6 +399,7 @@ def test_design_schema_carries_model_specific_examples_and_tag_hints() -> None:
         "firered_audio",
         "fireredtts3",
         "irodori_tts",
+        "irodori_tts_v5",
         "ming3_tts",
         "moss_voicegen",
     ):
@@ -413,7 +414,7 @@ def test_design_schema_carries_model_specific_examples_and_tag_hints() -> None:
     assert "Speak in a warm, intimate storytelling voice, unhurried." in {
         preset["prompt"] for preset in engines["ming3_tts"]["presets"]
     }
-    for engine_id in ("maya1", "omnivoice", "breeze_tts_2", "irodori_tts", "ming3_tts"):
+    for engine_id in ("maya1", "omnivoice", "breeze_tts_2", "irodori_tts", "irodori_tts_v5", "ming3_tts"):
         entry = engines[engine_id]
         assert entry["sample_presets"], f"{engine_id} has model-specific sample lines"
         assert entry["tag_hint"], f"{engine_id} names its inline tags"
@@ -436,10 +437,12 @@ def test_design_schema_carries_model_specific_examples_and_tag_hints() -> None:
         "fireredtts3_base_q8_0",
         "irodori_tts_500m_v3_q8_0",
         "irodori_tts_500m_v3_f16",
+        "irodori_tts_v5_small_mf_q8_0",
+        "irodori_tts_v5_small_mf_f16",
         "voxcpm2_vocalrender_pro",
     ):
         assert "voice_design" not in gguf_registry.get_model(variant_id).capabilities
-    for engine_id in ("maya1", "breeze_tts_2", "omnivoice", "irodori_tts", "ming3_tts"):
+    for engine_id in ("maya1", "breeze_tts_2", "omnivoice", "irodori_tts", "irodori_tts_v5", "ming3_tts"):
         engine = get_engine(engine_id)
         assert any(variant.supports_emotion_tags for variant in engine.variants), engine_id
     # MOSS-VoiceGenerator is design-only and must load with the design task.

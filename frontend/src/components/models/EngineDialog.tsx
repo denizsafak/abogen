@@ -67,7 +67,7 @@ export interface EngineDialogProps {
   onCancel: (engine: EngineCatalogEntry) => void;
   onRuntimeAction: (
     engine: EngineCatalogEntry,
-    action: "repair" | "probe" | "remove",
+    action: "update" | "repair" | "probe" | "remove",
   ) => void;
   /**
    * Open the separate license acceptance pop-up for a gated variant.
@@ -372,7 +372,11 @@ export function EngineDialog({
     ? `audio.cpp runtime: ${
         runtime.version ? `v${String(runtime.version).replace(/^v/, "")}` : "ready"
       }${runtime.backend ? ` (${String(runtime.backend).toUpperCase()})` : ""}`
-    : `audio.cpp runtime: ${runtime.reason || "install required"}`;
+    : runtime.state === "update_required"
+      ? `audio.cpp runtime: update to ${runtime.release_tag || "the pinned release"} required${
+          runtime.version ? ` (installed: v${String(runtime.version).replace(/^v/, "")})` : ""
+        }`
+      : `audio.cpp runtime: ${runtime.reason || "install required"}`;
   const espeakBlocked = Boolean(
     engine.espeak_required && engine.espeak && !engine.espeak.available,
   );
@@ -872,7 +876,11 @@ export function EngineDialog({
           </div>
         </div>
 
-        {engine.runtime_required && (runtime.installed || runtime.state === "broken") && (
+        {engine.runtime_required &&
+          (runtime.installed ||
+            runtime.state === "broken" ||
+            runtime.state === "update_required" ||
+            runtime.state === "installing") && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--c-border)] pt-2.5">
             <span className="inline-flex min-w-0 items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
               <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -881,6 +889,30 @@ export function EngineDialog({
               </span>
             </span>
             <div className="flex flex-wrap items-center justify-end gap-1">
+              {runtime.state === "update_required" && runtime.managed !== false && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="min-h-[44px] sm:min-h-0"
+                  disabled={runtimeBusy}
+                  onClick={() => onRuntimeAction(engine, "update")}
+                >
+                  <Download className="h-3 w-3" aria-hidden="true" />
+                  Update runtime
+                </Button>
+              )}
+              {runtime.state === "broken" && runtime.managed !== false && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="min-h-[44px] sm:min-h-0"
+                  disabled={runtimeBusy}
+                  onClick={() => onRuntimeAction(engine, "repair")}
+                >
+                  <Wrench className="h-3 w-3" aria-hidden="true" />
+                  Repair
+                </Button>
+              )}
               {runtime.installed && (
                 <>
                   <Button

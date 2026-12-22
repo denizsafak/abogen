@@ -1,12 +1,12 @@
 # New Engines, Model Evaluation, and Runtime Architecture Report
 
-Date: 2026-12-19  
+Date: 2026-12-22  
 Branch: `single-core`  
 Scope: current local engine catalogue, shared native runtime, model download architecture and licensing gates. This document is not legal advice; see [docs/licensing-and-terms.md](licensing-and-terms.md) for the audited terms.
 
 ## 1. Integrated Local Engines and API Providers
 
-All 66 local engine entries (covering all 67 bundled audio.cpp TTS/voice-design model families, including MOSS-VoiceGenerator) run through one shared `0xShug0/audio.cpp` native runner (minimum v0.9.8) with GGUF weights downloaded directly from Hugging Face into one configurable models folder. The shared Qwen3 Forced Aligner 0.6B provides word-level timestamps for every engine. The original 14 curated engines below keep their tuned variants; the remaining 52 audio.cpp engines come from the dynamically discovered models in the 68 bundled TTS/voice-design/aligner specs and the curated metadata overrides in `abogen/resources/audiocpp_tts_catalog.json`, with their license gates recorded in [docs/licensing-and-terms.md](licensing-and-terms.md). Non-TTS audio.cpp specs such as ASR, music, separation and voice isolation are not bundled.
+All 68 local engine entries (covering all 69 bundled audio.cpp TTS/voice-design model families, including MOSS-VoiceGenerator, Chotu-TTS v0.3 and Irodori-TTS v5) run through one shared `0xShug0/audio.cpp` native runner (minimum v0.9.9) with GGUF weights downloaded directly from Hugging Face into one configurable models folder. The shared Qwen3 Forced Aligner 0.6B provides word-level timestamps for every engine. The original 14 curated engines below keep their tuned variants; the remaining 54 audio.cpp engines come from the dynamically discovered models in the 70 bundled TTS/voice-design/aligner specs and the curated metadata overrides in `abogen/resources/audiocpp_tts_catalog.json`, with their license gates recorded in [docs/licensing-and-terms.md](licensing-and-terms.md). Non-TTS audio.cpp specs such as ASR, music, separation and voice isolation are not bundled.
 
 | Engine / Capability | Kind | License / Terms | Abogen Status |
 |---|---|---|---|
@@ -33,8 +33,8 @@ Model weights are never bundled. Downloads start only on explicit user action, a
 
 The runtime layer lives in `abogen/application/engines/` and `abogen/domain/`:
 
-- `audiocpp_manager.py` discovers, verifies and provisions the shared `audiocpp_server` binary, selects a Metal/CUDA/ROCm/Vulkan/CPU backend, probes supported model families and reports compatibility. Engines whose phonemizer uses eSpeak NG (currently Kokoro, KittenTTS, Piper TTS, sanoTTS, Inflect v2, Kale TTS and ZipVoice) require espeak-ng; all others run without it.
-- `native_runtime.py` verifies the pinned audio.cpp release archives (minimum v0.9.8) by byte size and SHA-256, extracts them atomically and builds platform asset names.
+- `audiocpp_manager.py` discovers, verifies and provisions the shared `audiocpp_server` binary, selects a Metal/CUDA/ROCm/Vulkan/CPU backend, probes supported model families and reports compatibility. Engines whose phonemizer uses eSpeak NG (currently Kokoro, KittenTTS, Piper TTS, sanoTTS, Inflect v2, Kale TTS, Chotu-TTS v0.3 and ZipVoice) require espeak-ng; all others run without it.
+- `native_runtime.py` verifies the pinned audio.cpp release archives (minimum v0.9.9) by byte size and SHA-256, extracts them atomically and builds platform asset names.
 - `audiocpp_server.py` supervises the persistent shared server process and exposes synthesis, model loading and shutdown.
 - `gguf_downloader.py` performs resumable direct Hugging Face GGUF downloads with progress, cancellation and checksum verification.
 - `model_store.py` stores install records, verifies installed files, supports multiple model storage folders, moves models between folders safely and removes installed weights.

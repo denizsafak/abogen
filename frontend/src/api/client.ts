@@ -623,6 +623,29 @@ export const api = {
       "/api/models/audiocpp/sync-specs",
       { method: "POST" },
     ),
+  updateAudioCppRuntime: (backend?: string) =>
+    apiFetch<{
+      started: boolean;
+      already_running?: boolean;
+      activity_id?: string;
+      message: string;
+    }>("/api/models/audiocpp/update", {
+      method: "POST",
+      body: JSON.stringify({ backend: backend || "" }),
+    }),
+  useManagedAudioCppRuntime: () =>
+    apiFetch<{
+      started: boolean;
+      switched?: boolean;
+      already_installed?: boolean;
+      activity_id?: string;
+      message: string;
+    }>("/api/models/audiocpp/use-managed", { method: "POST" }),
+  cancelAudioCppUpdate: () =>
+    apiFetch<{ cancelled: boolean; message?: string }>(
+      "/api/models/audiocpp/cancel",
+      { method: "POST" },
+    ),
   getModelConfigSchema: (
     modelId: string,
     variantId = "",

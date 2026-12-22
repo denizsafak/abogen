@@ -1,6 +1,6 @@
 """Load and cache audio.cpp model specs for dynamic engine metadata.
 
-Abogen ships a snapshot of the audio.cpp v0.9.8 model specs under
+Abogen ships a snapshot of the audio.cpp v0.9.9 model specs under
 ``abogen/resources/audiocpp_model_specs`` so the Models and Voices surfaces
 work offline before any runtime or model is installed. An operator can point
 ``ABOGEN_AUDIOCPP_SPECS_DIR`` at a newer ``model_specs`` directory, and specs

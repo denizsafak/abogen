@@ -62,6 +62,7 @@ MULTILINE_KEYS = frozenset(
     {
         "instruct",
         "instruction",
+        "style_instruct",
         "reference_text",
         "prompt_text",
         "emotion_text",
@@ -82,6 +83,7 @@ VOICE_STYLE_KEYS = frozenset(
         "dialect",
         "instruct",
         "instruction",
+        "style_instruct",
         "prompt",
         "prompt_text",
         "reference_text",

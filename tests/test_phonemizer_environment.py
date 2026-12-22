@@ -172,7 +172,7 @@ def test_manager_environment_is_injected_into_server_client(
         models_dir=tmp_path / "models",
         settings_provider=lambda: {},
     )
-    binary = _touch(tmp_path / "runtimes" / "audio-cpp" / "0.9.8" / "audiocpp_server")
+    binary = _touch(tmp_path / "runtimes" / "audio-cpp" / "0.9.9" / "audiocpp_server")
     monkeypatch.setattr(
         manager,
         "_phonemizer_resolver",
