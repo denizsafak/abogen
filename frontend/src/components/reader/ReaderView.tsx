@@ -61,7 +61,9 @@ import {
   formatPlaybackRate,
   formatWordSpacing,
   groupCuesIntoParagraphs,
+  isReadableCueText,
   paceCueWords,
+  sanitizeReaderText,
   splitTextHighlightSegments,
   wordSearchMatchMask,
   wordsMatchCueText,
@@ -160,6 +162,8 @@ export interface ReaderViewProps {
   onSkipBy: (delta: number) => void;
   onOpenChapterVoicePicker: (chapterIndex: number) => void;
   onRegenerateChapter: (chapterIndex: number) => void;
+  onCancelLiveJob?: () => void;
+  cancellingLiveJob?: boolean;
   onSavePronunciation: (
     word: string,
     pronunciation: string,
@@ -263,17 +267,23 @@ const CueSegment = memo(function CueSegment({
   onOpenFixModal,
   onRegisterCue,
 }: CueSegmentProps) {
+  const cleanText = useMemo(() => sanitizeReaderText(cue.text), [cue.text]);
   const formattedWords = useMemo(() => {
     if (!wordHighlight) return null;
-    const timed =
-      cue.words && cue.words.length > 0 ? formatWordSpacing(cue.words) : null;
-    if (timed && timed.length >= 1 && wordsMatchCueText(timed, cue.text)) {
+    const rawTimed =
+      cue.words && cue.words.length > 0
+        ? cue.words
+            .map((w) => ({ ...w, text: sanitizeReaderText(w.text) }))
+            .filter((w) => w.text.length > 0)
+        : null;
+    const timed = rawTimed && rawTimed.length > 0 ? formatWordSpacing(rawTimed) : null;
+    if (timed && timed.length >= 1 && wordsMatchCueText(timed, cleanText)) {
       return timed;
     }
-    const paced = paceCueWords(cue.text, cue.start, cue.end);
+    const paced = paceCueWords(cleanText, cue.start, cue.end);
     if (paced.length > 0) return paced;
     return timed;
-  }, [wordHighlight, cue.words, cue.text, cue.start, cue.end]);
+  }, [wordHighlight, cue.words, cleanText, cue.start, cue.end]);
   const wordSearchMask = useMemo(
     () =>
       formattedWords && normalizedSearch
@@ -284,15 +294,15 @@ const CueSegment = memo(function CueSegment({
   const isMatch = useMemo(
     () =>
       normalizedSearch.length > 0 &&
-      cue.text.toLowerCase().includes(normalizedSearch),
-    [cue.text, normalizedSearch],
+      cleanText.toLowerCase().includes(normalizedSearch),
+    [cleanText, normalizedSearch],
   );
   const highlightSegments = useMemo(
     () =>
       !formattedWords && normalizedSearch
-        ? splitTextHighlightSegments(cue.text, normalizedSearch)
+        ? splitTextHighlightSegments(cleanText, normalizedSearch)
         : null,
-    [cue.text, formattedWords, normalizedSearch],
+    [cleanText, formattedWords, normalizedSearch],
   );
 
   const activeWordIdx =
@@ -304,10 +314,10 @@ const CueSegment = memo(function CueSegment({
 
   const activeCueClass =
     highlightStyle === "underline"
-      ? "underline decoration-2 decoration-[var(--c-accent)] underline-offset-4"
+      ? "reader-cue-active underline decoration-2 decoration-[var(--c-accent)] underline-offset-[5px]"
       : highlightStyle === "pill"
-        ? "rounded-xs bg-[var(--c-accent)]/16 px-1 -mx-0.5"
-        : "rounded-2xs bg-[var(--c-accent)]/10";
+        ? "reader-cue-active reader-cue-active-pill"
+        : "reader-cue-active reader-cue-active-fill";
 
   const openFirstWordFix = useCallback(() => {
     const targetWord = cue.text.split(/\s+/)[0] || cue.text;
@@ -360,10 +370,10 @@ const CueSegment = memo(function CueSegment({
           : "Click to listen from here"
       }
       className={cn(
-        "rounded-2xs transition-all duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none cursor-pointer hover:bg-current/[0.06] ds-focus",
+        "rounded-2xs cursor-pointer hover:bg-current/[0.05] ds-focus",
         isActive && activeCueClass,
-        isGenerating && "abogen-sentence-loading",
-        dimFocus && "opacity-55",
+        isGenerating && "reader-cue-generating abogen-sentence-loading",
+        dimFocus && "opacity-40",
         isMatch && !isActive && "bg-[var(--c-warning)]/20",
         isFocusedMatch && "outline outline-1 outline-[var(--c-accent)]",
       )}
@@ -386,12 +396,11 @@ const CueSegment = memo(function CueSegment({
                     );
                   }}
                   className={cn(
-                    "rounded-2xs transition-colors duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
                     wActive &&
                       (highlightStyle === "underline"
-                        ? "bg-[var(--c-accent)]/18"
-                        : "bg-[var(--c-accent)]/28"),
-                    !wActive && wSearchMatch && "bg-[var(--c-warning)]/30",
+                        ? "reader-word-active reader-word-active-underline"
+                        : "reader-word-active reader-word-active-solid"),
+                    !wActive && wSearchMatch && "bg-[var(--c-warning)]/30 rounded-2xs",
                   )}
                 >
                   {w.text}
@@ -412,7 +421,7 @@ const CueSegment = memo(function CueSegment({
                 <span key={si}>{seg.text}</span>
               ),
             )
-          : cue.text}
+          : cleanText}
     </span>
   );
 });
@@ -453,7 +462,7 @@ const ChapterSection = memo(function ChapterSection({
   onRegisterCue: (id: number, node: HTMLSpanElement | null) => void;
 }) {
   const visibleCues = useMemo(
-    () => group.cues.filter((c) => !c.is_heading),
+    () => group.cues.filter((c) => !c.is_heading && isReadableCueText(c.text)),
     [group.cues],
   );
   const paragraphs = useMemo(
@@ -547,6 +556,8 @@ export function ReaderView({
   onSkipBy,
   onOpenChapterVoicePicker,
   onRegenerateChapter,
+  onCancelLiveJob,
+  cancellingLiveJob = false,
   onSavePronunciation,
 }: ReaderViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1101,7 +1112,7 @@ export function ReaderView({
   };
 
   const backTarget = isListenOnly
-    ? "/new"
+    ? "/reader"
     : manifest.job_id
       ? `/books/${encodeURIComponent(manifest.job_id)}`
       : "/library";
@@ -1631,6 +1642,74 @@ export function ReaderView({
         )}
       </header>
 
+      {/* Calm live-generation bar with direct Cancel control */}
+      {manifest.is_live && !isListenOnly && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-2 text-xs sm:px-5"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-[var(--c-ink-2)]">
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <span className="truncate tabular-nums">
+              Generating audio: {Math.round(manifest.progress * 100)}% complete
+              {sidebarChapters[activeChapterIdx]?.title
+                ? ` - ${sidebarChapters[activeChapterIdx].title}`
+                : ""}
+            </span>
+          </div>
+          {onCancelLiveJob && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={cancellingLiveJob}
+              onClick={onCancelLiveJob}
+              className="min-h-11 sm:min-h-0"
+            >
+              {cancellingLiveJob ? "Cancelling..." : "Cancel"}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Clear terminal status notice when a conversion was cancelled or failed */}
+      {!isListenOnly &&
+        (manifest.status === "cancelled" || manifest.status === "failed") && (
+          <div className="shrink-0 border-b border-[var(--c-border)] bg-[var(--c-surface)] px-4 py-2.5 sm:px-5">
+            <Alert
+              tone={manifest.status === "cancelled" ? "warning" : "danger"}
+              title={
+                manifest.status === "cancelled"
+                  ? "Conversion cancelled"
+                  : "Conversion failed"
+              }
+              action={
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to="/library"
+                    className="inline-flex h-8 items-center rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 text-xs font-medium text-[var(--c-ink)] hover:bg-[var(--c-hover)] ds-focus"
+                  >
+                    Back to Library
+                  </Link>
+                  <Link
+                    to="/new"
+                    className="inline-flex h-8 items-center rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 text-xs font-medium text-[var(--c-ink)] hover:bg-[var(--c-hover)] ds-focus"
+                  >
+                    Open Create
+                  </Link>
+                </div>
+              }
+            >
+              {manifest.status === "cancelled"
+                ? "Background generation stopped. No further audio will be created."
+                : manifest.error || "An error stopped this conversion before it finished."}
+            </Alert>
+          </div>
+        )}
+
       {/* Main Split Studio: Left Collapsible Chapters + Independently Scrollable Canvas */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Left Chapters Sidebar */}
@@ -1835,7 +1914,9 @@ export function ReaderView({
                 <div className="flex flex-col items-center justify-center py-20 text-center space-y-3">
                   <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--c-accent-soft)] text-[var(--c-accent)]">
                     {manifest.is_live ? (
-                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" />
+                    ) : manifest.status === "cancelled" || manifest.status === "failed" ? (
+                      <X className="h-5 w-5" />
                     ) : (
                       <Headphones className="h-5 w-5" />
                     )}
@@ -1844,7 +1925,11 @@ export function ReaderView({
                   <p className="max-w-md text-sm opacity-75">
                     {manifest.is_live
                       ? "Preparing the opening passage. Audio and synced text will appear here automatically."
-                      : "Audio is ready in the player bar below. Subtitles are required for synchronized reading."}
+                      : manifest.status === "cancelled"
+                        ? "This conversion was cancelled before any readable text was ready."
+                        : manifest.status === "failed"
+                          ? manifest.error || "This conversion failed before any readable text was ready."
+                          : "Audio is ready in the player bar below. Subtitles are required for synchronized reading."}
                   </p>
                 </div>
               ) : (

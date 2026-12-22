@@ -46,6 +46,10 @@ class ConversionEvents(Protocol):
         """
         ...
 
+    def register_cancel_hook(self, callback: Callable[[], None]) -> None:
+        """Optional hook called immediately when cancellation is requested."""
+        ...
+
 
 def check_conversion_control(
     events: Any,

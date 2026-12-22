@@ -11,7 +11,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  Upload,
 } from "lucide-react";
 import { api, type ChapterEntry, type DraftDTO } from "../api/client";
 import { FileBrowserModal } from "../components/FileBrowserModal";
@@ -24,6 +23,7 @@ import { StagedBookCard } from "../components/studio/StagedBookCard";
 import {
   Alert,
   Badge,
+  BookDropzone,
   Button,
   ButtonLink,
   EmptyState,
@@ -49,6 +49,10 @@ import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useSettings } from "../lib/settings";
 import { clearStudioDraft, getStudioSession, updateStudioSession } from "../lib/studioSession";
 import { useToast } from "../lib/toast";
+import {
+  resolveCommitOverrides,
+  type SaveDestination,
+} from "../lib/workflowUtils";
 
 type IntakeTab = "upload" | "calibre" | "paste";
 
@@ -216,16 +220,19 @@ export function NewAudiobookPage() {
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  void fileInputRef;
 
   const savedSession = useMemo(() => getStudioSession(), []);
   const initialTabParam =
     searchParams.get("source") === "calibre" ? "calibre" : savedSession.intakeTab;
   const [intakeTab, setIntakeTab] = useState<IntakeTab>(initialTabParam);
   useScrollMemoryKey(`new-book:${intakeTab}`);
-  const [dragOver, setDragOver] = useState(false);
   const [stagedDraft, setStagedDraft] = useState<DraftDTO | null>(savedSession.stagedDraft);
   const [stagingBusy, setStagingBusy] = useState(false);
-  const [submitting, setSubmitting] = useState<"listen" | "live" | "queue" | null>(null);
+  const [submitting, setSubmitting] = useState<"live" | "queue" | null>(null);
+  const [destination, setDestination] = useState<SaveDestination>("library");
+  const [selectedLibraryFolder, setSelectedLibraryFolder] = useState<string>("");
+  const [creatingLibraryFolder, setCreatingLibraryFolder] = useState(false);
 
   const [pasteTitle, setPasteTitle] = useState(savedSession.pasteTitle);
   const [pasteText, setPasteText] = useState(savedSession.pasteText);
@@ -264,6 +271,21 @@ export function NewAudiobookPage() {
     queryFn: api.getCapabilities,
     staleTime: 60_000,
   });
+
+  const { data: foldersData } = useQuery({
+    queryKey: ["book-folders"],
+    queryFn: api.listBookFolders,
+    staleTime: 30_000,
+  });
+  const folders = useMemo(() => foldersData?.folders ?? [], [foldersData]);
+
+  useEffect(() => {
+    if (folders.length > 0 && !folders.some((f) => f.path === selectedLibraryFolder)) {
+      setSelectedLibraryFolder(folders[0].path);
+    } else if (folders.length === 0) {
+      setDestination("custom");
+    }
+  }, [folders, selectedLibraryFolder]);
 
   // The feed endpoint answers 400 until a Calibre OPDS base URL is saved,
   // so never call it unconfigured: opening this tab (or refocusing the
@@ -451,9 +473,6 @@ export function NewAudiobookPage() {
         if (d.options && Object.keys(d.options).length > 0) {
           setOptions((prev) => ({ ...prev, ...(d.options as Partial<StudioOptionsState>) }));
         }
-        if (!d.is_subtitle && !d.is_timestamp_text && d.chapters.length > 0) {
-          setChapterModalOpen(true);
-        }
       })
       .catch((err) => {
         if (!cancelled) toastError(err instanceof Error ? err.message : "Failed to load draft");
@@ -507,9 +526,6 @@ export function NewAudiobookPage() {
     setSpeakerMode(draft.speaker_mode || "single");
     setSpeakers(draft.speakers ?? {});
     setManualOverridesText("");
-    if (!draft.is_subtitle && !draft.is_timestamp_text && draft.chapters.length > 0) {
-      setChapterModalOpen(true);
-    }
   };
 
   const handleStageFile = async (file: File) => {
@@ -538,10 +554,6 @@ export function NewAudiobookPage() {
     }
   };
 
-  const handlePickFile = () => {
-    fileInputRef.current?.click();
-  };
-
   const handleStagePastedText = async () => {
     if (!pasteText.trim() || stagingBusy || submitting !== null) return;
     setStagingBusy(true);
@@ -565,52 +577,28 @@ export function NewAudiobookPage() {
     setStagedDraft(updated);
   };
 
-  const buildOverridesPayload = (): Record<string, unknown> => ({
-    ...options,
-    output_folder:
-      options.save_mode === "choose_output_folder" && options.output_folder
-        ? options.output_folder
-        : null,
-  });
+  const buildOverridesPayload = (): Record<string, unknown> =>
+    resolveCommitOverrides(
+      options,
+      destination,
+      destination === "library" ? selectedLibraryFolder : null,
+    );
 
-  const handleListenOnly = async () => {
-    if (!stagedDraft || submitting !== null) return;
-    setSubmitting("listen");
+  const handleCreateDefaultFolder = async () => {
+    if (creatingLibraryFolder) return;
+    setCreatingLibraryFolder(true);
     try {
-      const enabled = stagedDraft.chapters.filter((c) => c.enabled);
-      const sourceChapters = enabled.length > 0 ? enabled : stagedDraft.chapters;
-      const title = String(
-        stagedDraft.metadata_tags?.title ||
-          stagedDraft.original_filename.replace(/\.[^.]+$/, "") ||
-          "Listen Only"
-      );
-      const author = String(
-        stagedDraft.metadata_tags?.artist ||
-          stagedDraft.metadata_tags?.album_artist ||
-          ""
-      );
-      const session = await api.createListenOnlySession({
-        title,
-        author,
-        chapters: sourceChapters.map((c, idx) => ({
-          title: c.title || `Chapter ${idx + 1}`,
-          text: c.text,
-        })),
-        tts_provider: options.tts_provider,
-        tts_model: options.tts_model,
-        voice: options.voice,
-        language: options.language,
-        speed: options.speed,
-        auto_start: true,
-      });
-      await api.deleteDraft(stagedDraft.id).catch(() => {});
-      clearStudioDraft();
-      setStagedDraft(null);
-      navigate(`/listen/${encodeURIComponent(session.session_id)}`);
+      const res = await api.createDefaultLibraryFolder();
+      await invalidateLibrary(queryClient);
+      if (res.folder) {
+        setSelectedLibraryFolder(res.folder);
+        setDestination("library");
+      }
+      success("Created and linked your default Library folder.");
     } catch (err) {
-      toastError(err instanceof Error ? err.message : "Failed to start Listen Only");
+      toastError(err instanceof Error ? err.message : "Could not create Library folder.");
     } finally {
-      setSubmitting(null);
+      setCreatingLibraryFolder(false);
     }
   };
 
@@ -652,7 +640,7 @@ export function NewAudiobookPage() {
             onClick: () => window.dispatchEvent(new CustomEvent("abogen:open-activity")),
           },
         });
-        if (draftId) navigate("/", { replace: true });
+        if (draftId) navigate("/new", { replace: true });
       }
     } catch (err) {
       toastError(err instanceof Error ? err.message : "Failed to queue audiobook");
@@ -667,7 +655,7 @@ export function NewAudiobookPage() {
     }
     clearStudioDraft();
     setStagedDraft(null);
-    if (draftId) navigate("/", { replace: true });
+    if (draftId) navigate("/new", { replace: true });
   };
 
   const detectSpeakers = async () => {
@@ -696,6 +684,7 @@ export function NewAudiobookPage() {
       options={options}
       defaults={defaultOptions}
       providers={providers}
+      hideSaveLocation={Boolean(stagedDraft && destination === "library" && folders.length > 0)}
       onChange={setOption}
       onResetField={resetOption}
       onOpenVoicePicker={() => setVoicePickerOpen(true)}
@@ -743,7 +732,13 @@ export function NewAudiobookPage() {
               activeVoiceLabel={activeVoiceLabel}
               speed={options.speed}
               submitting={submitting}
-              onListenOnly={() => void handleListenOnly()}
+              destination={destination}
+              onDestinationChange={setDestination}
+              folders={folders}
+              selectedLibraryFolder={selectedLibraryFolder}
+              onSelectedLibraryFolderChange={setSelectedLibraryFolder}
+              onCreateDefaultFolder={handleCreateDefaultFolder}
+              creatingFolder={creatingLibraryFolder}
               onStartLive={() => void handleCommit("live")}
               onAddToQueue={() => void handleCommit("queue")}
               onOpenChapters={() => setChapterModalOpen(true)}
@@ -775,80 +770,23 @@ export function NewAudiobookPage() {
               />
 
               {intakeTab === "upload" && (
-                <div
-                  role="group"
-                  aria-labelledby="studio-upload-heading"
-                  aria-busy={stagingBusy || undefined}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-                    setDragOver(true);
-                  }}
-                  onDragLeave={(e) => {
-                    // Only clear when the pointer truly leaves the box, not
-                    // when it moves onto a child element.
-                    if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragOver(false);
-                    if (stagingBusy) return;
-                    const file = e.dataTransfer.files?.[0];
+                <BookDropzone
+                  headingId="studio-upload-heading"
+                  title={STRINGS.studio.dropTitle}
+                  subtitle="Drop a file here, or choose a file from your computer to review chapters and create an audiobook."
+                  accept=".epub,.pdf,.txt,.md,.markdown,.srt,.ass,.vtt"
+                  busy={stagingBusy}
+                  busyTitle="Analyzing chapters and text..."
+                  busyLabel="Analyzing..."
+                  primaryLabel={STRINGS.studio.chooseFile}
+                  shimmer
+                  icon={<FileText className="h-5 w-5" aria-hidden="true" />}
+                  onFiles={(files) => {
+                    const file = files[0];
                     if (file) void handleStageFile(file);
                   }}
-                  className={cn(
-                    "abogen-shimmer-layer group flex flex-col items-center justify-center rounded-lg border border-dashed bg-[var(--c-surface)] px-6 py-12 text-center transition-colors duration-[var(--duration-normal)] motion-reduce:transition-none",
-                    dragOver
-                      ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)]/40"
-                      : "border-[var(--c-border-strong)] hover:border-[var(--c-ink-3)] hover:bg-[var(--c-hover)]"
-                  )}
-                >
-                  <span className="abogen-shimmer-sweep" aria-hidden="true" />
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".epub,.pdf,.txt,.md,.markdown,.srt,.ass,.vtt"
-                    className="hidden"
-                    disabled={stagingBusy}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void handleStageFile(file);
-                      e.target.value = "";
-                    }}
-                  />
-                  <div
-                    className={cn(
-                      "mb-4 flex h-12 w-12 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
-                      dragOver && "bg-[var(--c-accent)] text-white"
-                    )}
-                  >
-                    {stagingBusy ? (
-                      <Sparkles className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                    ) : (
-                      <Upload className="h-5 w-5" aria-hidden="true" />
-                    )}
-                  </div>
-                  <h2
-                    id="studio-upload-heading"
-                    className="text-[15px] font-semibold text-[var(--c-ink)]"
-                  >
-                    {stagingBusy ? "Analyzing chapters and text..." : STRINGS.studio.dropTitle}
-                  </h2>
-                  <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-[var(--c-ink-2)]">
-                    Drop a file here, or choose a file from your computer. Chapters
-                    open for review before anything starts.
-                  </p>
-                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                    <Button
-                      variant="accent"
-                      disabled={stagingBusy}
-                      className="min-h-11 sm:min-h-0"
-                      onClick={() => void handlePickFile()}
-                    >
-                      <FileText className="h-4 w-4" aria-hidden="true" />
-                      {stagingBusy ? "Analyzing..." : STRINGS.studio.chooseFile}
-                    </Button>
-                    {(caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0) && (
+                  secondaryAction={
+                    caps?.local_machine || (caps?.fs_roots.length ?? 0) > 0 ? (
                       <Button
                         variant="secondary"
                         disabled={stagingBusy}
@@ -858,9 +796,9 @@ export function NewAudiobookPage() {
                         <FolderOpen className="h-4 w-4" aria-hidden="true" />
                         {STRINGS.studio.browseFolders}
                       </Button>
-                    )}
-                  </div>
-                </div>
+                    ) : undefined
+                  }
+                />
               )}
 
               {intakeTab === "calibre" && (
@@ -1119,37 +1057,6 @@ export function NewAudiobookPage() {
                     aria-label="Book text"
                   />
                   <div className="flex flex-wrap items-center justify-end gap-2">
-                    <Button
-                      variant="secondary"
-                      disabled={stagingBusy || submitting !== null || !pasteText.trim()}
-                      aria-busy={submitting === "listen" || undefined}
-                      className="min-h-11 sm:min-h-0"
-                      onClick={async () => {
-                        if (submitting !== null || stagingBusy || !pasteText.trim()) return;
-                        setSubmitting("listen");
-                        try {
-                          const session = await api.createListenOnlySession({
-                            title: pasteTitle.trim() || "Listen Only",
-                            chapters: [{ title: pasteTitle.trim() || "Section 1", text: pasteText }],
-                            tts_provider: options.tts_provider,
-                            tts_model: options.tts_model,
-                            voice: options.voice,
-                            language: options.language,
-                            speed: options.speed,
-                            auto_start: true,
-                          });
-                          navigate(`/listen/${encodeURIComponent(session.session_id)}`);
-                        } catch (err) {
-                          toastError(
-                            err instanceof Error ? err.message : "Failed to start Listen Only"
-                          );
-                        } finally {
-                          setSubmitting(null);
-                        }
-                      }}
-                    >
-                      {submitting === "listen" ? "Opening..." : "Listen Only"}
-                    </Button>
                     <Button
                       variant="accent"
                       disabled={stagingBusy || submitting !== null || !pasteText.trim()}

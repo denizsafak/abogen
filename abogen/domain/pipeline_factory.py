@@ -254,6 +254,16 @@ class PipelinePool:
         self._pipelines[cache_key] = pipeline
         return pipeline
 
+    def cancel_all(self) -> None:
+        """Best-effort abort of any active synthesis on cached pipelines."""
+        for pipeline in list(self._pipelines.values()):
+            cancel_fn = getattr(pipeline, "cancel", None)
+            if callable(cancel_fn):
+                try:
+                    cancel_fn()
+                except Exception:
+                    pass
+
     def dispose_all(self) -> None:
         """Release leases and dispose pipelines that are not residency-managed."""
         owned = {

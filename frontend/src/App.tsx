@@ -17,6 +17,9 @@ const ActivityPage = lazy(() =>
 const BookDetailPage = lazy(() =>
   import("./pages/BookDetailPage").then((m) => ({ default: m.BookDetailPage })),
 );
+const HomePage = lazy(() =>
+  import("./pages/HomePage").then((m) => ({ default: m.HomePage })),
+);
 const LibraryPage = lazy(() =>
   import("./pages/LibraryPage").then((m) => ({ default: m.LibraryPage })),
 );
@@ -57,10 +60,12 @@ function AppRoutes({ connected }: { connected: boolean }) {
       <ScrollManager />
       <Suspense fallback={<RouteLoadingFallback />}>
         <Routes>
-          <Route path="/" element={<NewAudiobookPage />} />
+          <Route path="/" element={<HomePage />} />
           {/* Routes render only behind the connection gate (see App). */}
+          <Route path="/reader" element={<ReaderPage />} />
           <Route path="/new" element={<NewAudiobookPage />} />
           <Route path="/new/:draftId" element={<NewAudiobookPage />} />
+          <Route path="/studio/:draftId" element={<NewAudiobookPage />} />
           <Route path="/library" element={<LibraryPage />} />
           <Route path="/library/reader" element={<ReaderPage />} />
           <Route path="/listen/:sessionId" element={<ReaderPage mode="listen-only" />} />

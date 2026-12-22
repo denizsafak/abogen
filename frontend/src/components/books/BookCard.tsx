@@ -4,26 +4,40 @@ import {
   BookOpen,
   Check,
   CheckCheck,
+  FolderOpen,
   Headphones,
   Loader2,
   Pause,
   Play,
   PlusCircle,
+  Radio,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
 import { STRINGS, t } from "../../i18n/strings";
 import { formatDuration, formatShortDate } from "../../lib/format";
 import { BookCover } from "./BookCover";
-import { Badge, Button, ButtonLink, ProgressBar, StatusBadge, cn } from "../ui";
+import {
+  ActionMenu,
+  Badge,
+  Button,
+  ButtonLink,
+  ProgressBar,
+  StatusBadge,
+  cn,
+  type ActionMenuItem,
+} from "../ui";
 
 export interface BookCardModel {
   id: string;
   bookId: string;
+  path?: string;
   source: "job" | "folder_audiobook" | "folder_source";
   title: string;
   author?: string;
   coverUrl?: string | null;
   status: string;
+  extension?: string;
   progress?: number;
   playbackProgress?: number;
   lastPlayedAt?: number;
@@ -43,11 +57,15 @@ export interface BookCardModel {
   readerUrl?: string;
   hasAudio?: boolean;
   isStaging?: boolean;
+  isOpeningLive?: boolean;
   finished?: boolean;
   finishedBusy?: boolean;
   onToggleFinished?: () => void;
   onPlay?: () => void;
+  onReadLive?: () => void;
   onStage?: () => void;
+  onReveal?: () => void;
+  onDelete?: () => void;
   onRetry?: () => void;
 }
 
@@ -144,30 +162,51 @@ export const BookCard = React.memo(function BookCard({
     return <span className={className}>{book.title}</span>;
   };
 
-  const renderFinishedToggle = (fullWidth = false) => {
-    if (!book.onToggleFinished) return null;
-    return (
-      <Button
-        size="sm"
-        variant={book.finished ? "secondary" : "ghost"}
-        className={cn(fullWidth && "flex-1")}
-        disabled={book.finishedBusy}
-        aria-pressed={Boolean(book.finished)}
-        aria-label={book.finished ? STRINGS.library.unmarkFinished : STRINGS.library.markFinished}
-        title={book.finished ? STRINGS.library.unmarkFinished : STRINGS.library.markFinished}
-        onClick={book.onToggleFinished}
-      >
-        {book.finishedBusy ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        ) : book.finished ? (
+  const buildOverflowItems = (): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = [];
+    if (book.source === "folder_source" && book.onStage) {
+      items.push({
+        id: "stage",
+        label: STRINGS.library.stageInStudio,
+        icon: <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: book.onStage,
+        disabled: book.isStaging,
+      });
+    }
+    if (book.onToggleFinished) {
+      items.push({
+        id: "finished",
+        label: book.finished ? STRINGS.library.unmarkFinished : STRINGS.library.markFinished,
+        icon: book.finished ? (
           <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
         ) : (
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
-        )}
-        {book.finished ? STRINGS.library.finished : STRINGS.library.markFinished}
-      </Button>
-    );
+        ),
+        onSelect: book.onToggleFinished,
+        disabled: book.finishedBusy,
+      });
+    }
+    if (book.onReveal) {
+      items.push({
+        id: "reveal",
+        label: "Reveal in Folder",
+        icon: <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: book.onReveal,
+      });
+    }
+    if (book.onDelete) {
+      items.push({
+        id: "delete",
+        label: STRINGS.library.removeFromLibrary,
+        icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: book.onDelete,
+        destructive: true,
+      });
+    }
+    return items;
   };
+
+  const overflowItems = buildOverflowItems();
 
   const renderPrimaryPlayButton = (fullWidth = false) => {
     if (!book.hasAudio || !book.onPlay) return null;
@@ -205,6 +244,9 @@ export const BookCard = React.memo(function BookCard({
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               {titleLink("truncate text-[14px] font-medium text-[var(--c-ink)]")}
+              {book.source === "folder_source" && book.extension && (
+                <Badge>{book.extension.replace(".", "").toUpperCase()}</Badge>
+              )}
               {book.finished && (
                 <Badge tone="success">
                   <CheckCheck className="h-3 w-3" aria-hidden="true" />
@@ -290,12 +332,26 @@ export const BookCard = React.memo(function BookCard({
             </ButtonLink>
           )}
           {renderPrimaryPlayButton(false)}
-          {renderFinishedToggle(false)}
           {isReady && book.readerUrl && (
             <ButtonLink to={book.readerUrl} size="sm" variant="secondary">
               <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
               {STRINGS.library.readBook}
             </ButtonLink>
+          )}
+          {book.source === "folder_source" && book.onReadLive && (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={book.isOpeningLive}
+              onClick={book.onReadLive}
+            >
+              {book.isOpeningLive ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {book.isOpeningLive ? "Opening..." : STRINGS.library.readLive}
+            </Button>
           )}
           {book.source === "folder_source" && book.onStage && (
             <Button
@@ -309,7 +365,7 @@ export const BookCard = React.memo(function BookCard({
               ) : (
                 <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              {book.isStaging ? "Opening..." : STRINGS.library.stageInStudio}
+              {book.isStaging ? "Opening..." : STRINGS.library.convertBook}
             </Button>
           )}
           {(book.status === "failed" || book.status === "cancelled") && book.onRetry && (
@@ -317,6 +373,13 @@ export const BookCard = React.memo(function BookCard({
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               {STRINGS.library.retry}
             </Button>
+          )}
+          {overflowItems.length > 0 && (
+            <ActionMenu
+              items={overflowItems}
+              ariaLabel={`More actions for ${book.title}`}
+              orientation="vertical"
+            />
           )}
         </div>
       </div>
@@ -333,12 +396,17 @@ export const BookCard = React.memo(function BookCard({
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 space-y-1">
                 {titleLink("line-clamp-2 text-[14.5px] font-semibold leading-snug text-[var(--c-ink)]")}
-                {book.finished && (
-                  <Badge tone="success">
-                    <CheckCheck className="h-3 w-3" aria-hidden="true" />
-                    {STRINGS.library.finished}
-                  </Badge>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {book.source === "folder_source" && book.extension && (
+                    <Badge>{book.extension.replace(".", "").toUpperCase()}</Badge>
+                  )}
+                  {book.finished && (
+                    <Badge tone="success">
+                      <CheckCheck className="h-3 w-3" aria-hidden="true" />
+                      {STRINGS.library.finished}
+                    </Badge>
+                  )}
+                </div>
               </div>
               {isProcessing && <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin motion-reduce:animate-none text-[var(--c-accent)]" aria-hidden="true" />}
               {(isPausedJob || book.status === "failed" || book.status === "cancelled") && (
@@ -413,12 +481,27 @@ export const BookCard = React.memo(function BookCard({
           </ButtonLink>
         )}
         {renderPrimaryPlayButton(true)}
-        {renderFinishedToggle(true)}
         {isReady && book.readerUrl && (
           <ButtonLink to={book.readerUrl} size="sm" variant="secondary">
             <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
             {STRINGS.library.readBook}
           </ButtonLink>
+        )}
+        {book.source === "folder_source" && book.onReadLive && (
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={book.isOpeningLive}
+            onClick={book.onReadLive}
+            className="flex-1"
+          >
+            {book.isOpeningLive ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            ) : (
+              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {book.isOpeningLive ? "Opening..." : STRINGS.library.readLive}
+          </Button>
         )}
         {book.source === "folder_source" && book.onStage && (
           <Button
@@ -426,14 +509,13 @@ export const BookCard = React.memo(function BookCard({
             variant="secondary"
             disabled={book.isStaging}
             onClick={book.onStage}
-            className="w-full"
           >
             {book.isStaging ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
               <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            {book.isStaging ? "Opening..." : STRINGS.library.stageInStudio}
+            {book.isStaging ? "Opening..." : STRINGS.library.convertBook}
           </Button>
         )}
         {(book.status === "failed" || book.status === "cancelled") && book.onRetry && (
@@ -446,6 +528,13 @@ export const BookCard = React.memo(function BookCard({
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             {STRINGS.library.retry}
           </Button>
+        )}
+        {overflowItems.length > 0 && (
+          <ActionMenu
+            items={overflowItems}
+            ariaLabel={`More actions for ${book.title}`}
+            orientation="horizontal"
+          />
         )}
       </div>
     </article>

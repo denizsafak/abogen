@@ -272,17 +272,97 @@ def _build_metadata_payload(
     return normalized
 
 
+_PDF_BULLET_GLYPHS = r"\uE000-\uF8FF\u2022\u25CF\u25AA\u25E6\u25A0\u2023\u2043"
+_PDF_LEADING_BULLET_RE = re.compile(rf"^\s*[{_PDF_BULLET_GLYPHS}]+(?:\s*|\t+)")
+_PDF_STRAY_CTRL_RE = re.compile(r"[\uE000-\uF8FF\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200d\ufeff]")
+_PDF_HYPHEN_WRAP_RE = re.compile(r"([A-Za-z])-\n([a-z])")
+_PDF_NUMBERED_HEADING_RE = re.compile(r"^\d+(?:\.\d+)*\.?\s+[A-Z]")
+
+
+def _normalize_pdf_layout(raw: str) -> str:
+    """Normalize PDF page layout before general cleaning.
+
+    Converts Private Use Area and typographic bullet glyphs to a canonical
+    bullet prefix, strips stray control glyphs, merges orphan bullet lines and
+    hyphenated wraps, and preserves paragraph/bullet/heading boundaries while
+    re-joining mid-sentence wrapped lines.
+    """
+    text = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _PDF_HYPHEN_WRAP_RE.sub(r"\1\2", text)
+
+    normalized_lines: List[str] = []
+    for line in text.split("\n"):
+        if _PDF_LEADING_BULLET_RE.match(line):
+            rest = _PDF_LEADING_BULLET_RE.sub("", line).strip()
+            rest = _PDF_STRAY_CTRL_RE.sub("", rest).strip()
+            normalized_lines.append(f"\u2022 {rest}" if rest else "\u2022")
+        else:
+            cleaned_line = _PDF_STRAY_CTRL_RE.sub("", line)
+            cleaned_line = re.sub(r"[^\S\n]+", " ", cleaned_line).strip()
+            normalized_lines.append(cleaned_line)
+
+    merged_lines: List[str] = []
+    idx = 0
+    total = len(normalized_lines)
+    while idx < total:
+        line = normalized_lines[idx]
+        if line == "\u2022":
+            look = idx + 1
+            while look < total and not normalized_lines[look]:
+                look += 1
+            if look < total:
+                next_line = normalized_lines[look]
+                if next_line.startswith("\u2022"):
+                    merged_lines.append(line)
+                    idx += 1
+                    continue
+                merged_lines.append(f"\u2022 {next_line}")
+                idx = look + 1
+                continue
+        merged_lines.append(line)
+        idx += 1
+
+    paragraphs: List[str] = []
+    current: List[str] = []
+
+    def _flush() -> None:
+        if current:
+            paragraphs.append(" ".join(current))
+            current.clear()
+
+    for line in merged_lines:
+        if not line:
+            _flush()
+            continue
+        is_bullet = line.startswith("\u2022 ")
+        is_heading = bool(_PDF_NUMBERED_HEADING_RE.match(line))
+        if is_bullet or is_heading:
+            _flush()
+            current.append(line)
+            if is_heading and len(line) <= 80 and not line.endswith((".", "!", "?", "…")):
+                _flush()
+            continue
+        if current and current[-1].endswith(":"):
+            _flush()
+        current.append(line)
+    _flush()
+
+    return "\n\n".join(paragraphs)
+
+
 def _clean_pdf_text(
     text: str,
     *,
     cleaner: Callable[[str], str] = clean_text,
     strip: bool = True,
 ) -> str:
-    cleaned = cleaner(text)
+    layout = _normalize_pdf_layout(text)
+    cleaned = cleaner(layout)
     cleaned = re.sub(r"\[\s*\d+\s*\]", "", cleaned)
     cleaned = re.sub(r"^\s*\d+\s*$", "", cleaned, flags=re.MULTILINE)
     cleaned = re.sub(r"\s+\d+\s*$", "", cleaned, flags=re.MULTILINE)
     cleaned = re.sub(r"\s+[-–—]\s*\d+\s*[-–—]?\s*$", "", cleaned, flags=re.MULTILINE)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip() if strip else cleaned
 
 

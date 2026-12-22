@@ -57,6 +57,10 @@ export interface BookSettingsPanelProps {
   onChange: <K extends keyof StudioOptionsState>(key: K, value: StudioOptionsState[K]) => void;
   onResetField: <K extends keyof StudioOptionsState>(key: K) => void;
   onOpenVoicePicker: () => void;
+  /** "voice-only" hides output/subtitle/chapter controls while reading live. */
+  mode?: "full" | "voice-only";
+  /** When true, Save Location is controlled by the staged Library destination picker. */
+  hideSaveLocation?: boolean;
 }
 
 function FieldHeader({
@@ -102,6 +106,8 @@ export function BookSettingsPanel({
   onChange,
   onResetField,
   onOpenVoicePicker,
+  mode = "full",
+  hideSaveLocation = false,
 }: BookSettingsPanelProps) {
   const { error: toastError } = useToast();
   const { confirm } = useDialog();
@@ -425,12 +431,14 @@ export function BookSettingsPanel({
       </div>
 
       {/* Output files */}
+      {mode === "full" && (
+        <>
       <div>
         <SettingsGroupHeading>{categoryTitle("output", "Output")}</SettingsGroupHeading>
         <div>
           {overrideField("output_format", "output_format")}
-          {overrideField("save_mode", "save_mode")}
-          {overrideField("output_folder", "output_folder")}
+          {!hideSaveLocation && overrideField("save_mode", "save_mode")}
+          {!hideSaveLocation && overrideField("output_folder", "output_folder")}
           {overrideField("save_chapters_separately", "save_chapters_separately")}
           {overrideField("merge_chapters_at_end", "merge_chapters_at_end")}
           {overrideField("separate_chapters_format", "separate_chapters_format")}
@@ -469,6 +477,8 @@ export function BookSettingsPanel({
           {overrideField("silence_between_chapters", "silence_between_chapters")}
         </div>
       </div>
+        </>
+      )}
     </section>
   );
 }

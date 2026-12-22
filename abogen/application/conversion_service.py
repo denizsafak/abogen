@@ -26,11 +26,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from abogen.application.conversion_executor import execute_conversion
 from abogen.application.conversion_models import ConversionPlan, OutputLayout
 from abogen.application.conversion_planner import build_conversion_plan
-from abogen.application.conversion_ports import ConversionEvents
+from abogen.application.conversion_ports import ConversionCancelled, ConversionEvents
 from abogen.application.conversion_request import ConversionRequest
 from abogen.application.conversion_result import ConversionResult
 from abogen.application.subtitle_executor import execute_subtitle_conversion
 from abogen.domain.normalization import build_tts_context
+from abogen.tts_plugin.errors import CancelledError as EngineCancelledError
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -276,6 +277,12 @@ def run_conversion(
 
     pool = PipelinePool()
     voice_cache = VoiceCache()
+    register_hook = getattr(events, "register_cancel_hook", None)
+    if callable(register_hook):
+        try:
+            register_hook(pool.cancel_all)
+        except Exception:
+            pass
 
     try:
         # Stage 0: Create voice resolver
@@ -359,11 +366,23 @@ def run_conversion(
         logging.info("[app] run_conversion completed successfully")
         return result
 
+    except (ConversionCancelled, EngineCancelledError) as exc:
+        events.log("Conversion cancelled", level="warning")
+        logging.info("[app] run_conversion cancelled: %s", exc)
+        if isinstance(exc, EngineCancelledError):
+            raise ConversionCancelled("Job cancelled") from exc
+        raise
     except Exception as e:
         events.log(f"Conversion failed: {e}", level="error")
         logging.exception("[app] run_conversion failed: %s", e)
         raise
     finally:
+        clear_hooks = getattr(events, "clear_cancel_hooks", None)
+        if callable(clear_hooks):
+            try:
+                clear_hooks()
+            except Exception:
+                pass
         pool.dispose_all()
         voice_cache.clear()
 

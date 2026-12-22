@@ -230,6 +230,8 @@ class _ManagedJobEvents:
         *,
         is_heading: bool = False,
     ) -> None:
+        if self._job.cancel_event.is_set() or self._job.state.cancel_requested:
+            return
         if self._live_recorder is not None:
             self._live_recorder.add_segment(
                 chapter_index,
@@ -247,6 +249,8 @@ class _ManagedJobEvents:
         chapter_index: Optional[int] = None,
         start_time: Optional[float] = None,
     ) -> None:
+        if self._job.cancel_event.is_set() or self._job.state.cancel_requested:
+            return
         if self._live_recorder is not None:
             self._live_recorder.add_silence(
                 duration_sec,
@@ -255,10 +259,20 @@ class _ManagedJobEvents:
             )
 
     def on_live_flush(self, mark_complete: bool = False) -> None:
+        if self._job.cancel_event.is_set() or self._job.state.cancel_requested:
+            return
         if self._live_recorder is not None:
             self._live_recorder.flush(mark_complete=mark_complete)
 
+    def register_cancel_hook(self, callback: Callable[[], None]) -> None:
+        self._manager.register_cancel_hook(self._job.id, callback)
+
+    def clear_cancel_hooks(self) -> None:
+        self._manager.clear_cancel_hooks(self._job.id)
+
     def progress(self, pct: int, etr: str) -> None:
+        if self._job.cancel_event.is_set() or self._job.state.cancel_requested:
+            return
         pct_clamped = max(0, min(100, int(pct)))
         self._job.state.progress = min(pct_clamped / 100.0, 0.999) if pct_clamped < 100 else 1.0
         self._job.state.etr_str = str(etr)
@@ -331,6 +345,7 @@ class JobManager:
         self._jobs: Dict[str, ManagedJob] = {}
         self._queue: List[str] = []
         self._live_recorders: Dict[str, LiveStreamRecorder] = {}
+        self._cancel_hooks: Dict[str, List[Callable[[], None]]] = {}
         self._final_live_manifests: Dict[str, Dict[str, Any]] = {}
         self._ephemeral_sources: Dict[str, Path] = {}
         self._memory_events: Dict[str, Deque[Dict[str, Any]]] = {}
@@ -603,7 +618,23 @@ class JobManager:
             self._record_log(job_id, "Resume requested", level="info")
             return True
 
+    def register_cancel_hook(self, job_id: str, callback: Callable[[], None]) -> None:
+        with self._lock:
+            self._cancel_hooks.setdefault(job_id, []).append(callback)
+            job = self._jobs.get(job_id)
+            already_cancelled = bool(job is not None and job.cancel_event.is_set())
+        if already_cancelled:
+            try:
+                callback()
+            except Exception:
+                pass
+
+    def clear_cancel_hooks(self, job_id: str) -> None:
+        with self._lock:
+            self._cancel_hooks.pop(job_id, None)
+
     def cancel(self, job_id: str) -> bool:
+        hooks: List[Callable[[], None]] = []
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None or job.state.status in TERMINAL_STATUSES:
@@ -613,6 +644,7 @@ class JobManager:
             job.state.pause_requested = False
             job.cancel_event.set()
             job.pause_event.set()  # Unblock paused worker immediately
+            hooks = list(self._cancel_hooks.get(job_id, ()))
 
             if job.state.status == JobStatus.PENDING or (
                 job.state.status == JobStatus.PAUSED and job.state.started_at is None
@@ -629,8 +661,15 @@ class JobManager:
                 return True
 
             self._persist_job_locked(job)
+            self._publish_status(job_id, JobStatus.CANCELLED)
             self._record_log(job_id, "Cancellation requested", level="warning")
-            return True
+
+        for hook in hooks:
+            try:
+                hook()
+            except Exception:
+                pass
+        return True
 
     def retry(self, job_id: str) -> Optional[ManagedJob]:
         with self._lock:
@@ -834,6 +873,8 @@ class JobManager:
         self._record_log(job.id, "Job started", level="info")
 
         def _publish_live_chunk(payload: Dict[str, Any]) -> None:
+            if job.cancel_event.is_set() or job.state.cancel_requested:
+                return
             self._bus.publish(
                 LiveChunkEvent(
                     job_id=str(payload["job_id"]),

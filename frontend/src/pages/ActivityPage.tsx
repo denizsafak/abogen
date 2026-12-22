@@ -711,6 +711,25 @@ export function ActivityPage() {
         }
         shouldRefresh = true;
         await api.cancelActivity(item.id);
+        const jobId =
+          item.kind === "audiobook" && item.metadata?.job_id
+            ? String(item.metadata.job_id)
+            : "";
+        if (jobId) {
+          queryClient.setQueryData(
+            ["reader-manifest", jobId],
+            (prev: Record<string, unknown> | undefined) =>
+              prev ? { ...prev, status: "cancelled", is_live: false } : prev,
+          );
+          window.dispatchEvent(
+            new CustomEvent("abogen:job-status", {
+              detail: { job_id: jobId, status: "cancelled" },
+            }),
+          );
+          void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+          void queryClient.invalidateQueries({ queryKey: ["job", jobId] });
+          void queryClient.invalidateQueries({ queryKey: ["reader-manifest", jobId] });
+        }
         success(`Cancelled "${item.title}".`);
       } catch (err) {
         toastError(errorMessage(err, "Could not cancel this task."));

@@ -156,8 +156,34 @@ export function useAbogenEvents(queryClient: QueryClient) {
     const handleStatus = (raw: MessageEvent) => {
       try {
         const env = JSON.parse(raw.data) as SseEnvelope;
+        const nextStatus = typeof env.data?.status === "string" ? env.data.status : "";
         scheduleLibraryRefresh();
         if (env.job_id) {
+          if (
+            nextStatus === "cancelled" ||
+            nextStatus === "failed" ||
+            nextStatus === "completed"
+          ) {
+            queryClient.setQueryData<ReaderManifest>(
+              ["reader-manifest", env.job_id],
+              (prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      status: nextStatus,
+                      is_live: false,
+                      ...(typeof env.data?.error === "string"
+                        ? { error: env.data.error }
+                        : {}),
+                    }
+                  : prev,
+            );
+            window.dispatchEvent(
+              new CustomEvent("abogen:job-status", {
+                detail: { job_id: env.job_id, status: nextStatus },
+              }),
+            );
+          }
           scheduleJobKey(["job", env.job_id]);
           scheduleJobKey(["job-chapters", env.job_id]);
           scheduleJobKey(["job-events", env.job_id]);

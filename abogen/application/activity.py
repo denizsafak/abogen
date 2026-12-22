@@ -730,8 +730,11 @@ class ActivityRegistry:
             data = getattr(envelope, "data", {}) or {}
             if envelope.type == "job.status":
                 status = str(data.get("status") or "")
+                existing = self.get(activity_id)
                 if status == "running":
-                    if not self.has(activity_id):
+                    if existing is not None and existing.state == STATE_CANCELLED:
+                        return
+                    if existing is None:
                         self.start(
                             kind="audiobook",
                             title="",
@@ -751,11 +754,16 @@ class ActivityRegistry:
                         actions=["retry", "details", "open", "dismiss"],
                     )
                 elif status in {"cancelled", "deleted"}:
-                    self.update(activity_id, state=STATE_CANCELLED, message="Cancelled")
+                    self.update(activity_id, state=STATE_CANCELLED, message="Cancelled", actions=["dismiss", "open"])
                 elif status == "paused":
+                    if existing is not None and existing.state == STATE_CANCELLED:
+                        return
                     self.update(activity_id, state=STATE_PAUSED, message="Paused")
             elif envelope.type == "job.progress":
-                if not self.has(activity_id):
+                existing = self.get(activity_id)
+                if existing is not None and existing.state in {STATE_CANCELLED, STATE_COMPLETED, STATE_FAILED}:
+                    return
+                if existing is None:
                     self.start(
                         kind="audiobook",
                         title="",

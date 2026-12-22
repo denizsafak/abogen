@@ -11,3 +11,4 @@ export * from "./ToastContainer";
 export * from "./SelectionPill";
 export * from "./PresetButtons";
 export * from "./CopyButton";
+export * from "./BookDropzone";

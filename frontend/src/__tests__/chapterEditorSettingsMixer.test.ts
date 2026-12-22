@@ -195,9 +195,13 @@ test("getSettingOptions is the single derivation for option lists on every page"
 });
 
 test("drop box shimmer classes are restored and honour reduced motion", () => {
+  const dropzone = readSrc("../components/ui/BookDropzone.tsx");
+  assert.ok(dropzone.includes("abogen-shimmer-layer"), "BookDropzone carries the shimmer layer class");
+  assert.ok(dropzone.includes("abogen-shimmer-sweep"), "BookDropzone renders the shimmer sweep element");
+
   const page = readSrc("../pages/NewAudiobookPage.tsx");
-  assert.ok(page.includes("abogen-shimmer-layer"), "drop box carries the shimmer layer class");
-  assert.ok(page.includes("abogen-shimmer-sweep"), "drop box renders the shimmer sweep element");
+  assert.ok(page.includes("<BookDropzone"), "NewAudiobookPage uses the shared BookDropzone");
+  assert.ok(page.includes("shimmer"), "NewAudiobookPage enables shimmer on BookDropzone");
 
   const css = readSrc("../styles/globals.css");
   assert.ok(css.includes("@keyframes abogen-shimmer"), "shimmer keyframes still exist");

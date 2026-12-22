@@ -340,10 +340,10 @@ html.dark {
 @keyframes abogen-text-blink {
   0%,
   100% {
-    opacity: 1;
+    opacity: 0.96;
   }
   50% {
-    opacity: 0.36;
+    opacity: 0.68;
   }
 }
 
@@ -589,7 +589,47 @@ html.dark .abogen-shimmer-sweep {
 }
 
 .abogen-sentence-loading {
-  animation: abogen-text-blink 2.2s ease-in-out infinite;
+  border-bottom: 1px dotted color-mix(in srgb, var(--c-accent) 60%, transparent);
+  animation: abogen-text-blink 2.4s ease-in-out infinite;
+}
+
+.reader-cue-active,
+.reader-word-active,
+.reader-cue-generating {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* Editorial, zero-shift highlighting: never alter padding, margin, or font-weight. */
+.reader-cue-active-fill {
+  background-color: color-mix(in srgb, var(--c-accent) 11%, transparent);
+  border-radius: 3px;
+  padding-block: 2px;
+}
+
+.reader-cue-active-pill {
+  background-color: color-mix(in srgb, var(--c-accent) 15%, transparent);
+  border-radius: 4px;
+  padding-block: 2px;
+}
+
+.reader-word-active-solid {
+  background-color: color-mix(in srgb, var(--c-accent) 28%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: color-mix(in srgb, var(--c-accent) 80%, transparent);
+  text-underline-offset: 4px;
+}
+
+.reader-word-active-underline {
+  background-color: color-mix(in srgb, var(--c-accent) 14%, transparent);
+  border-radius: 2px;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--c-accent);
+  text-underline-offset: 5px;
 }
 
 .reader-prose {

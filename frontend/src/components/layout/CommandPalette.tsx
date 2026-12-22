@@ -3,7 +3,9 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  BookOpen,
   Cpu,
+  Home,
   Library,
   Mic2,
   Moon,
@@ -69,7 +71,9 @@ export function CommandPalette({
 
   const actions = useMemo(
     () => [
-      { id: "new", label: STRINGS.nav.newAudiobook, icon: Plus, run: () => navigate("/") },
+      { id: "home", label: STRINGS.nav.home, icon: Home, run: () => navigate("/") },
+      { id: "reader", label: STRINGS.nav.reader, icon: BookOpen, run: () => navigate("/reader") },
+      { id: "new", label: STRINGS.nav.newAudiobook, icon: Plus, run: () => navigate("/new") },
       { id: "library", label: STRINGS.nav.library, icon: Library, run: () => navigate("/library") },
       { id: "voices", label: STRINGS.nav.voices, icon: Mic2, run: () => navigate("/voices") },
       { id: "models", label: STRINGS.nav.models, icon: Cpu, run: () => navigate("/models") },

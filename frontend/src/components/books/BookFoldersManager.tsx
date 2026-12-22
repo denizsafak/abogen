@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FolderOpen, Loader2, Trash2 } from "lucide-react";
+import { FolderOpen, FolderPlus, Loader2, Trash2 } from "lucide-react";
 import { api, type BookFolderInfo } from "../../api/client";
 import { STRINGS } from "../../i18n/strings";
 import { invalidateLibrary } from "../../lib/queryInvalidation";
@@ -38,6 +38,7 @@ export function BookFoldersManager({
   const pickerLabelId = `book-folder-picker-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [newFolderPath, setNewFolderPath] = useState("");
   const [adding, setAdding] = useState(false);
+  const [creatingDefault, setCreatingDefault] = useState(false);
   const [removingPath, setRemovingPath] = useState<string | null>(null);
   const [actionError, setActionError] = useState<{
     title: string;
@@ -60,6 +61,24 @@ export function BookFoldersManager({
       toastError(message);
     } finally {
       setAdding(false);
+    }
+  };
+
+  const handleCreateDefaultFolder = async () => {
+    if (creatingDefault || adding) return;
+    setCreatingDefault(true);
+    setActionError(null);
+    try {
+      await api.createDefaultLibraryFolder();
+      await invalidateLibrary(queryClient);
+      success("Created and linked your default Library folder.");
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to create Library folder";
+      setActionError({ title: "Could not create folder", message });
+      toastError(message);
+    } finally {
+      setCreatingDefault(false);
     }
   };
 
@@ -139,8 +158,27 @@ export function BookFoldersManager({
       {loading ? (
         <LoadingState label="Loading book folders..." className="py-6" />
       ) : error && folders.length === 0 ? null : folders.length === 0 ? (
-        <div className="border-y border-[var(--c-border)] py-6 text-center text-xs text-[var(--c-ink-3)]">
-          No book folders selected yet.
+        <div className="space-y-3 border-y border-[var(--c-border)] py-6 text-center">
+          <p className="text-xs text-[var(--c-ink-3)]">
+            No book folders selected yet.
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={creatingDefault}
+            aria-busy={creatingDefault || undefined}
+            onClick={() => void handleCreateDefaultFolder()}
+          >
+            {creatingDefault ? (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : (
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {STRINGS.library.createDefaultLibrary}
+          </Button>
         </div>
       ) : (
         <ul

@@ -622,6 +622,7 @@ export interface ReaderWordTiming {
 export interface ReaderCue {
   id: number;
   chapter_index: number;
+  paragraph_index?: number;
   chunk_index?: number;
   start: number;
   end: number;
@@ -662,6 +663,7 @@ export interface ReaderManifest {
   title: string;
   author?: string;
   status: string;
+  error?: string | null;
   progress: number;
   is_live: boolean;
   audio_url: string | null;
@@ -677,6 +679,7 @@ export interface ReaderManifest {
 export interface EphemeralSentenceDTO {
   id: number;
   chapter_index: number;
+  paragraph_index?: number;
   text: string;
   status: "pending" | "generating" | "ready" | "error";
   duration?: number | null;

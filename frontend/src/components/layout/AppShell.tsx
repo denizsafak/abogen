@@ -3,8 +3,10 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  BookOpen,
   Command,
   Cpu,
+  Home,
   Library,
   MemoryStick,
   Menu,
@@ -79,45 +81,81 @@ function readStoredCollapsed(): boolean {
 const NAV_ITEMS = [
   {
     to: "/",
+    label: STRINGS.nav.home,
+    icon: Home,
+    mobileBar: true,
+    match: (path: string) => path === "/",
+  },
+  {
+    to: "/reader",
+    label: STRINGS.nav.reader,
+    icon: BookOpen,
+    mobileBar: true,
+    match: (path: string) =>
+      path === "/reader" ||
+      path === "/library/reader" ||
+      path.startsWith("/listen/") ||
+      /^\/books\/[^/]+\/reader\/?$/.test(path),
+  },
+  {
+    to: "/new",
     label: STRINGS.nav.newAudiobook,
     icon: PlusCircle,
-    match: (path: string) => path === "/" || path.startsWith("/new"),
+    mobileBar: true,
+    match: (path: string) => path.startsWith("/new") || path.startsWith("/studio"),
   },
   {
     to: "/library",
     label: STRINGS.nav.library,
     icon: Library,
-    match: (path: string) => path.startsWith("/library") || path.startsWith("/books"),
+    mobileBar: true,
+    match: (path: string) =>
+      path === "/library" ||
+      (path.startsWith("/books") && !/^\/books\/[^/]+\/reader\/?$/.test(path)),
   },
   {
     to: "/voices",
     label: STRINGS.nav.voices,
     icon: Mic2,
+    mobileBar: false,
     match: (path: string) => path.startsWith("/voices"),
   },
   {
     to: "/models",
     label: STRINGS.nav.models,
     icon: Cpu,
+    mobileBar: false,
     match: (path: string) => path.startsWith("/models"),
   },
   {
     to: "/activity",
     label: STRINGS.nav.activity,
     icon: Activity,
+    mobileBar: true,
     match: (path: string) => path.startsWith("/activity"),
   },
   {
     to: "/settings",
     label: STRINGS.nav.settings,
     icon: Settings,
+    mobileBar: false,
     match: (path: string) => path.startsWith("/settings"),
   },
 ];
 
 function getHeaderTitle(pathname: string): string {
-  if (pathname === "/" || pathname.startsWith("/new")) return STRINGS.nav.newAudiobook;
-  if (pathname.includes("/reader") || pathname.startsWith("/listen/")) return "Reader";
+  if (pathname === "/") return STRINGS.nav.home;
+  if (
+    pathname === "/reader" ||
+    pathname === "/library/reader" ||
+    pathname.startsWith("/listen/") ||
+    /^\/books\/[^/]+\/reader\/?$/.test(pathname)
+  ) {
+    return STRINGS.nav.reader;
+  }
+  if (pathname.startsWith("/new") || pathname.startsWith("/studio")) {
+    return STRINGS.nav.newAudiobook;
+  }
   if (pathname.startsWith("/library")) return STRINGS.nav.library;
   if (pathname.startsWith("/voices")) return STRINGS.nav.voices;
   if (pathname.startsWith("/models")) return STRINGS.nav.models;
@@ -470,6 +508,17 @@ export function AppShell({
                 queryKey: ["providers"],
                 queryFn: api.getProviders,
                 staleTime: 60_000,
+              });
+            } else if (item.to === "/library" || item.to === "/reader") {
+              void queryClient.prefetchQuery({
+                queryKey: ["book-folders"],
+                queryFn: api.listBookFolders,
+                staleTime: 30_000,
+              });
+              void queryClient.prefetchQuery({
+                queryKey: ["library-books", "all"],
+                queryFn: () => api.listLibraryBooks(),
+                staleTime: 30_000,
               });
             } else if (item.to === "/voices") {
               void queryClient.prefetchQuery({
@@ -830,12 +879,12 @@ export function AppShell({
         {/* Persistent Spotify-like Audiobook Player Bar (above mobile nav) */}
         <BookPlayerBar />
 
-        {/* Mobile Bottom Nav */}
+        {/* Mobile Bottom Nav (5 core destinations; Voices/Models/Settings live in the drawer) */}
         <nav
           className="grid grid-flow-col auto-cols-fr md:hidden shrink-0 items-stretch border-t border-[var(--c-border)] bg-[var(--c-surface)] px-1 py-1.5"
           aria-label="Mobile navigation"
         >
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => item.mobileBar).map((item) => {
             const Icon = item.icon;
             const isActive = item.match(location.pathname);
             return (

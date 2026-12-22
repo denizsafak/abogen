@@ -185,6 +185,30 @@ export const api = {
       "/api/library/books/finished",
       { method: "PUT", body: JSON.stringify({ path, finished }) }
     ),
+  createDefaultLibraryFolder: () =>
+    apiFetch<{ folder: string; folders: BookFolderInfo[] }>(
+      "/api/library/folders/default",
+      { method: "POST" }
+    ),
+  importLibraryBook: (file: File, folder?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (folder) form.append("folder", folder);
+    return apiFetch<{ path: string; folder: string; name: string; kind: "source" | "audiobook" }>(
+      "/api/library/books/import",
+      { method: "POST", body: form }
+    );
+  },
+  importDraftToLibrary: (draftId: string, folder?: string) =>
+    apiFetch<{ path: string; folder: string; name: string; kind: "source" | "audiobook" }>(
+      "/api/library/books/import-draft",
+      { method: "POST", body: JSON.stringify({ draft_id: draftId, folder: folder || null }) }
+    ),
+  deleteLibraryBook: (path: string) =>
+    apiFetch<{ deleted: boolean; path: string }>(
+      `/api/library/books?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" }
+    ),
   getFolderReaderManifest: (path: string) =>
     apiFetch<ReaderManifest>(
       `/api/library/folders/reader/manifest?path=${encodeURIComponent(path)}`
@@ -901,6 +925,30 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  uploadListenOnly: (
+    file: File,
+    options: {
+      tts_provider: string;
+      tts_model?: string;
+      voice: string;
+      language?: string;
+      speed?: number;
+      auto_start?: boolean;
+    }
+  ) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("tts_provider", options.tts_provider);
+    if (options.tts_model !== undefined) form.append("tts_model", options.tts_model);
+    form.append("voice", options.voice);
+    if (options.language) form.append("language", options.language);
+    if (options.speed !== undefined) form.append("speed", String(options.speed));
+    form.append("auto_start", options.auto_start === false ? "false" : "true");
+    return apiFetch<EphemeralSessionManifest>("/api/listen-only/upload", {
+      method: "POST",
+      body: form,
+    });
+  },
   getListenOnlySession: (sessionId: string) =>
     apiFetch<EphemeralSessionManifest>(
       `/api/listen-only/sessions/${encodeURIComponent(sessionId)}`

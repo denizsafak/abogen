@@ -237,6 +237,8 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   const listenPausedRef = useRef(false);
   const listenAudioRef = useRef<HTMLAudioElement | null>(null);
   const listenBlobUrlRef = useRef<string | null>(null);
+  const listenBlobCacheRef = useRef<Map<number, string>>(new Map());
+  const listenPrefetchingRef = useRef<Set<number>>(new Set());
   const listenFetchAbortRef = useRef<AbortController | null>(null);
   const loadedSentenceIdRef = useRef<number | null>(null);
   const listenErrorKeyRef = useRef<string | null>(null);
@@ -245,26 +247,51 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   listenCursorRef.current = listenCursor;
   listenPausedRef.current = listenPaused;
 
-  const cleanupListenAudio = useCallback(() => {
-    listenFetchAbortRef.current?.abort();
-    listenFetchAbortRef.current = null;
-    const el = listenAudioRef.current;
-    if (el) {
-      try {
-        el.pause();
-        el.removeAttribute("src");
-        el.load();
-      } catch {
-        // ignore
+  const clearListenBlobCache = useCallback(() => {
+    for (const url of listenBlobCacheRef.current.values()) {
+      URL.revokeObjectURL(url);
+    }
+    listenBlobCacheRef.current.clear();
+    listenPrefetchingRef.current.clear();
+  }, []);
+
+  const cleanupListenAudio = useCallback(
+    (clearCache = false) => {
+      listenFetchAbortRef.current?.abort();
+      listenFetchAbortRef.current = null;
+      const el = listenAudioRef.current;
+      if (el) {
+        try {
+          el.pause();
+          el.removeAttribute("src");
+          el.load();
+        } catch {
+          // ignore
+        }
       }
-    }
-    if (listenBlobUrlRef.current) {
-      URL.revokeObjectURL(listenBlobUrlRef.current);
-      listenBlobUrlRef.current = null;
-    }
-    loadedSentenceIdRef.current = null;
-    clockStore.setListenSentenceTime(0);
-  }, [clockStore]);
+      if (clearCache) {
+        clearListenBlobCache();
+        listenBlobUrlRef.current = null;
+      } else if (
+        listenBlobUrlRef.current &&
+        ![...listenBlobCacheRef.current.values()].includes(listenBlobUrlRef.current)
+      ) {
+        URL.revokeObjectURL(listenBlobUrlRef.current);
+        listenBlobUrlRef.current = null;
+      } else {
+        listenBlobUrlRef.current = null;
+      }
+      loadedSentenceIdRef.current = null;
+      clockStore.setListenSentenceTime(0);
+    },
+    [clockStore, clearListenBlobCache],
+  );
+
+  useEffect(() => {
+    return () => {
+      clearListenBlobCache();
+    };
+  }, [clearListenBlobCache]);
 
   const { data: progressData } = useQuery({
     queryKey: ["playback-progress"],
@@ -336,6 +363,30 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   );
 
   const isLive = isListenOnly || Boolean(manifest?.is_live ?? activeBook?.isLive);
+
+  // Stop spinning and pause immediately if the active job is cancelled or fails.
+  useEffect(() => {
+    if (!jobId) return;
+    const stopForTerminalStatus = (status: string | undefined) => {
+      if (status !== "cancelled" && status !== "failed") return;
+      wantsPlayRef.current = false;
+      setWaitingForChunk(false);
+      setPlaying(false);
+      audioRef.current?.pause();
+      setActiveBook((prev) =>
+        prev && prev.jobId === jobId && prev.isLive ? { ...prev, isLive: false } : prev,
+      );
+    };
+    stopForTerminalStatus(manifest?.status);
+    const onJobStatus = (evt: Event) => {
+      const detail = (evt as CustomEvent).detail as
+        | { job_id?: string; status?: string }
+        | undefined;
+      if (detail?.job_id === jobId) stopForTerminalStatus(detail.status);
+    };
+    window.addEventListener("abogen:job-status", onJobStatus);
+    return () => window.removeEventListener("abogen:job-status", onJobStatus);
+  }, [jobId, manifest?.status]);
   const resolvedAudioUrl = manifest?.audio_url ?? activeBook?.audioUrl ?? null;
   const liveChunks: ReaderLiveChunk[] = useMemo(
     () => manifest?.live_chunks ?? [],
@@ -459,10 +510,8 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
           listenAudioRef.current.removeAttribute("src");
           listenAudioRef.current.load();
         }
-        if (listenBlobUrlRef.current) {
-          URL.revokeObjectURL(listenBlobUrlRef.current);
-          listenBlobUrlRef.current = null;
-        }
+        clearListenBlobCache();
+        listenBlobUrlRef.current = null;
         loadedSentenceIdRef.current = null;
         listenErrorKeyRef.current = null;
         clockStore.setListenSentenceTime(0);
@@ -594,6 +643,56 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     };
   }, [isListenOnly, listenSession?.session_id, listenWaiting, cleanupListenAudio, toastError]);
 
+  // Prefetch upcoming ready Listen-Only sentences and evict old Blob URLs
+  // so sentence transitions stay gapless without leaking memory.
+  useEffect(() => {
+    const sid = listenSession?.session_id;
+    if (!isListenOnly || !sid || !listenSession) return;
+    const keepStart = Math.max(0, listenCursor - 1);
+    const keepEnd = listenCursor + 3;
+    for (const [id, url] of listenBlobCacheRef.current.entries()) {
+      if (id < keepStart || id > keepEnd) {
+        if (listenBlobUrlRef.current !== url) {
+          URL.revokeObjectURL(url);
+        }
+        listenBlobCacheRef.current.delete(id);
+      }
+    }
+    if (listenPaused) return;
+    const targets = [listenCursor + 1, listenCursor + 2];
+    for (const targetId of targets) {
+      const sent = listenSession.sentences[targetId];
+      if (!sent || sent.status !== "ready") continue;
+      if (
+        listenBlobCacheRef.current.has(targetId) ||
+        listenPrefetchingRef.current.has(targetId)
+      ) {
+        continue;
+      }
+      listenPrefetchingRef.current.add(targetId);
+      api
+        .fetchListenOnlySentenceAudio(sid, targetId)
+        .then((blob) => {
+          if (listenSessionRef.current?.session_id !== sid) return;
+          if (targetId < listenCursorRef.current - 1 || targetId > listenCursorRef.current + 3) {
+            return;
+          }
+          const url = URL.createObjectURL(blob);
+          const prevUrl = listenBlobCacheRef.current.get(targetId);
+          if (prevUrl && prevUrl !== url && listenBlobUrlRef.current !== prevUrl) {
+            URL.revokeObjectURL(prevUrl);
+          }
+          listenBlobCacheRef.current.set(targetId, url);
+        })
+        .catch(() => {
+          // ignore prefetch miss; playback path will fetch or re-synthesize
+        })
+        .finally(() => {
+          listenPrefetchingRef.current.delete(targetId);
+        });
+    }
+  }, [isListenOnly, listenSession, listenCursor, listenPaused]);
+
   // Auto-play active Listen Only sentence when ready
   useEffect(() => {
     const sid = listenSession?.session_id;
@@ -627,6 +726,29 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       return;
     }
 
+    const cachedUrl = listenBlobCacheRef.current.get(activeListenSentence.id);
+    if (cachedUrl && listenAudioRef.current) {
+      listenFetchAbortRef.current?.abort();
+      listenFetchAbortRef.current = null;
+      loadedSentenceIdRef.current = activeListenSentence.id;
+      listenBlobUrlRef.current = cachedUrl;
+      clockStore.setListenSentenceTime(0);
+      const el = listenAudioRef.current;
+      if (el.getAttribute("src") !== cachedUrl) {
+        el.src = cachedUrl;
+      }
+      el.playbackRate = playbackRate;
+      el.volume = muted ? 0 : volume;
+      void el.play().catch((err: unknown) => {
+        const name = err && typeof err === "object" ? (err as { name?: string }).name : "";
+        if (name === "AbortError") return;
+        listenPausedRef.current = true;
+        setListenPaused(true);
+        setPlaying(false);
+      });
+      return;
+    }
+
     cleanupListenAudio();
     loadedSentenceIdRef.current = activeListenSentence.id;
     const ctrl = new AbortController();
@@ -637,6 +759,11 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       .then((blob) => {
         if (ctrl.signal.aborted || listenPausedRef.current || !listenAudioRef.current) return;
         const url = URL.createObjectURL(blob);
+        const prevUrl = listenBlobCacheRef.current.get(activeListenSentence.id);
+        if (prevUrl && prevUrl !== url && listenBlobUrlRef.current !== prevUrl) {
+          URL.revokeObjectURL(prevUrl);
+        }
+        listenBlobCacheRef.current.set(activeListenSentence.id, url);
         listenBlobUrlRef.current = url;
         const el = listenAudioRef.current;
         el.src = url;
@@ -683,6 +810,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     volume,
     muted,
     cleanupListenAudio,
+    clockStore,
   ]);
 
   const buildProgressPayload = useCallback(
@@ -1012,7 +1140,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     }) => {
       const sess = listenSessionRef.current;
       if (!sess) return null;
-      cleanupListenAudio();
+      cleanupListenAudio(true);
       const next = await api.updateListenOnlyConfig(sess.session_id, cfg);
       setListenSession(next);
       return next;
@@ -1023,7 +1151,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   const loadListenOnlySession = useCallback(
     (session: EphemeralSessionManifest) => {
       if (listenSessionRef.current && listenSessionRef.current.session_id !== session.session_id) {
-        cleanupListenAudio();
+        cleanupListenAudio(true);
         void api.closeListenOnlySession(listenSessionRef.current.session_id).catch(() => {});
       }
       audioRef.current?.pause();
@@ -1395,7 +1523,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
   const closePlayer = useCallback(() => {
     if (listenSessionRef.current) {
       const sid = listenSessionRef.current.session_id;
-      cleanupListenAudio();
+      cleanupListenAudio(true);
       setListenSession(null);
       setListenPaused(false);
       setListenCursor(0);
@@ -1560,11 +1688,32 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
     if (nextIdx >= sess.sentences.length) {
       setListenPaused(true);
       setPlaying(false);
-      cleanupListenAudio();
+      cleanupListenAudio(true);
       void api.pauseListenOnlySession(sess.session_id, true).catch(() => {});
       return;
     }
-    cleanupListenAudio();
+    const cachedNextUrl = listenBlobCacheRef.current.get(nextIdx);
+    const el = listenAudioRef.current;
+    if (cachedNextUrl && el && !listenPausedRef.current) {
+      // Seamless handoff: swap src directly without removeAttribute/load reset pop.
+      listenFetchAbortRef.current?.abort();
+      listenFetchAbortRef.current = null;
+      loadedSentenceIdRef.current = nextIdx;
+      listenBlobUrlRef.current = cachedNextUrl;
+      clockStore.setListenSentenceTime(0);
+      el.src = cachedNextUrl;
+      el.playbackRate = playbackRate;
+      el.volume = muted ? 0 : volume;
+      void el.play().catch((err: unknown) => {
+        const name = err && typeof err === "object" ? (err as { name?: string }).name : "";
+        if (name === "AbortError") return;
+        listenPausedRef.current = true;
+        setListenPaused(true);
+        setPlaying(false);
+      });
+    } else {
+      cleanupListenAudio();
+    }
     setListenCursor(nextIdx);
     setPlaybackTime(nextIdx);
     void api
@@ -1574,7 +1723,7 @@ export function BookPlayerProvider({ children }: { children: React.ReactNode }) 
       })
       .then((next) => setListenSession(next))
       .catch(() => {});
-  }, [cleanupListenAudio, setPlaybackTime]);
+  }, [cleanupListenAudio, setPlaybackTime, clockStore, playbackRate, muted, volume]);
 
   const coreValue = useMemo<BookPlayerCoreValue>(
     () => ({

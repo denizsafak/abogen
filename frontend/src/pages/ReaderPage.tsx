@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BookOpen } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { api } from "../api/client";
 import type { JobChapterDTO, ReaderManifest } from "../api/types";
+import { ReaderLaunchpad } from "../components/reader/ReaderLaunchpad";
 import { ReaderView } from "../components/reader/ReaderView";
 import { Alert, Button, EmptyState, LoadingState } from "../components/ui";
 import { VoicePickerModal } from "../components/voices/VoicePickerModal";
@@ -61,6 +62,7 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
 
   const [voiceChapterIdx, setVoiceChapterIdx] = useState<number | null>(null);
   const [listenVoiceModalOpen, setListenVoiceModalOpen] = useState(false);
+  const [cancellingLiveJob, setCancellingLiveJob] = useState(false);
   const loadedTrackKeyRef = useRef<string | null>(null);
 
   // Settings query so Reader appearance/typography/layout preferences load cleanly
@@ -83,10 +85,14 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     enabled: !isListenOnly && Boolean(jobId),
     // Once the player owns this book it already polls the same manifest
     // query key, so the reader does not schedule a second poll loop.
-    refetchInterval: (query) => {
-      if (activeBook?.jobId === jobId) return false;
-      return query.state.data?.is_live ? 3000 : false;
-    },
+      refetchInterval: (query) => {
+        if (activeBook?.jobId === jobId) return false;
+        const status = query.state.data?.status;
+        if (status === "cancelled" || status === "failed" || status === "completed") {
+          return false;
+        }
+        return query.state.data?.is_live ? 3000 : false;
+      },
   });
 
   const {
@@ -221,14 +227,14 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     };
   }, [isListenOnly, sessionId, listenSession?.session_id, loadListenOnlySession]);
 
-  // Navigate back to New when user exits Listen Only via the player bar X button
+  // Navigate back to Reader launchpad when user exits Listen Only via the player bar X button
   useEffect(() => {
     if (!isListenOnly || !sessionId) return;
     const onClosed = (evt: Event) => {
       const detail = (evt as CustomEvent).detail as { session_id?: string } | undefined;
       if (!detail?.session_id || detail.session_id === sessionId) {
         closingListenIdRef.current = sessionId;
-        navigate("/new");
+        navigate("/reader");
       }
     };
     window.addEventListener("abogen:listen-closed", onClosed);
@@ -241,6 +247,7 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     const cues = listenSession.sentences.map((s) => ({
       id: s.id,
       chapter_index: s.chapter_index,
+      paragraph_index: s.paragraph_index,
       start: 0,
       end: typeof s.duration === "number" && s.duration > 0 ? s.duration : 0,
       text: s.text,
@@ -308,8 +315,8 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
             {listenError || "This listen-only session is no longer available."}
           </Alert>
           <div className="flex flex-wrap justify-center gap-2">
-            <Button variant="primary" onClick={() => navigate("/new")}>
-              Back to New
+            <Button variant="primary" onClick={() => navigate("/reader")}>
+              Back to Reader
             </Button>
             <Button variant="secondary" onClick={() => navigate("/library")}>
               Back to Library
@@ -412,25 +419,7 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
   const refetchStandard = jobId ? refetchJobManifest : refetchFolderManifest;
 
   if (!hasReaderTarget) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center px-6 py-16">
-        <EmptyState
-          icon={<BookOpen className="h-5 w-5" aria-hidden="true" />}
-          title="No book selected"
-          description="Open a book from your Library or start a new audiobook to begin reading and listening."
-          action={
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="primary" onClick={() => navigate("/library")}>
-                Back to Library
-              </Button>
-              <Button variant="secondary" onClick={() => navigate("/new")}>
-                New Audiobook
-              </Button>
-            </div>
-          }
-        />
-      </div>
-    );
+    return <ReaderLaunchpad />;
   }
 
   if (standardLoading || (standardFetching && !standardManifest)) {
@@ -540,6 +529,37 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
         onSeek={(sec) => seek(sec, true)}
         onSkipBy={skipBy}
         onOpenChapterVoicePicker={(idx) => setVoiceChapterIdx(idx)}
+        onCancelLiveJob={
+          jobId && standardManifest.is_live
+            ? async () => {
+                if (cancellingLiveJob) return;
+                setCancellingLiveJob(true);
+                try {
+                  await api.cancelJob(jobId);
+                  queryClient.setQueryData<ReaderManifest>(
+                    ["reader-manifest", jobId],
+                    (prev) =>
+                      prev ? { ...prev, status: "cancelled", is_live: false } : prev,
+                  );
+                  window.dispatchEvent(
+                    new CustomEvent("abogen:job-status", {
+                      detail: { job_id: jobId, status: "cancelled" },
+                    }),
+                  );
+                  void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+                  void queryClient.invalidateQueries({ queryKey: ["activity"] });
+                  success("Conversion cancelled.");
+                } catch (err) {
+                  toastError(
+                    err instanceof Error ? err.message : "Could not cancel conversion.",
+                  );
+                } finally {
+                  setCancellingLiveJob(false);
+                }
+              }
+            : undefined
+        }
+        cancellingLiveJob={cancellingLiveJob}
         onRegenerateChapter={async (idx) => {
           if (!jobId) return;
           try {

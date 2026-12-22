@@ -1042,10 +1042,30 @@ def _normalize_roman_numerals(text: str, language: str) -> str:
                 if numeric_value is not None:
                     convert = False
                     if len(token) >= 2:
-                        if token.isupper():
+                        if _has_cardinal_leading_context(tokens, index) or _should_render_ordinal(
+                            tokens, index, numeric_value
+                        ):
                             convert = True
-                        elif numeric_value <= 200 and _has_cardinal_leading_context(
-                            tokens, index
+                        elif (
+                            token.isupper()
+                            and len(token) >= 3
+                            and candidate
+                            in {
+                                "III",
+                                "VII",
+                                "VIII",
+                                "XII",
+                                "XIII",
+                                "XIV",
+                                "XVI",
+                                "XVII",
+                                "XVIII",
+                                "XIX",
+                                "XXI",
+                                "XXII",
+                                "XXIII",
+                                "XXIV",
+                            }
                         ):
                             convert = True
                     elif len(token) == 1:
@@ -2442,7 +2462,20 @@ def normalize_for_pipeline(
     cfg = build_apostrophe_config(settings=runtime_settings, base=base_config)
 
     mode = str(runtime_settings.get("normalization_apostrophe_mode", "spacy")).lower()
-    normalized = text
+    normalized = text or ""
+    # Strip Private Use Area glyphs, control chars, and standalone/leading bullets
+    # so TTS engines never try to vocalize PDF bullet symbols.
+    normalized = re.sub(
+        r"[\uE000-\uF8FF\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200d\ufeff]",
+        "",
+        normalized,
+    )
+    normalized = re.sub(r"(?m)^\s*[•●▪◦■‣⁃]+\.?\s*", "", normalized)
+    normalized = re.sub(r"\s*[•●▪◦■‣⁃]+\.?\s+", " ", normalized)
+    normalized = re.sub(r"[•●▪◦■‣⁃]+", "", normalized)
+    normalized = re.sub(r"[^\S\n]+", " ", normalized).strip()
+    if not normalized or not re.search(r"[^\W_]", normalized, flags=re.UNICODE):
+        return ""
 
     # Pre-normalization that must happen before number/url parsing.
     if runtime_settings.get("normalization_numbers", True):

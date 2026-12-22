@@ -2,16 +2,83 @@
 
 from __future__ import annotations
 
+import os
+import uuid
+from functools import partial
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from abogen.adapters.http.deps import get_runtime, no_store_headers
+from abogen.adapters.http.security import get_ephemeral_upload_dir, resolve_allowed_path
+from abogen.application.draft_service import analyze_source
 from abogen.application.ephemeral_reader import ListenOnlyLimitError
 from abogen.domain.voice_profiles import resolve_web_effective_language
 
 router = APIRouter(prefix="/api/listen-only", tags=["listen-only"])
+
+
+def _env_cap_mb(name: str, default_mb: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, "") or default_mb))
+    except (TypeError, ValueError):
+        return default_mb
+
+
+_MAX_UPLOAD_BYTES = _env_cap_mb("ABOGEN_MAX_UPLOAD_MB", 2048) * 1024 * 1024
+
+
+async def _stream_upload_to_path(
+    upload: UploadFile, dest: Path, max_bytes: int
+) -> int:
+    """Stream an upload to disk in chunks, enforcing a hard byte cap."""
+    await run_in_threadpool(partial(dest.parent.mkdir, parents=True, exist_ok=True))
+    handle = await run_in_threadpool(dest.open, "wb")
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail="Uploaded file is too large")
+            await run_in_threadpool(handle.write, chunk)
+        await run_in_threadpool(handle.flush)
+        return total
+    finally:
+        await run_in_threadpool(handle.close)
+
+
+def _word_substitutions_from_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "enabled": bool(settings.get("word_substitutions_enabled", False)),
+        "substitutions_list": str(settings.get("word_substitutions_list") or ""),
+        "case_sensitive": bool(settings.get("case_sensitive_substitutions", False)),
+        "replace_caps": bool(settings.get("replace_all_caps", False)),
+        "replace_numerals": bool(settings.get("replace_numerals", False)),
+        "fix_punctuation": bool(settings.get("fix_nonstandard_punctuation", False)),
+    }
+
+
+def _extract_chapters_from_dicts(raw_chapters: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Build listen-only chapter entries from dict chapter lists, falling back if none enabled."""
+    enabled_entries: List[Dict[str, Any]] = []
+    all_non_empty: List[Dict[str, Any]] = []
+    for idx, ch in enumerate(raw_chapters):
+        text = str(ch.get("text") or "")
+        entry = {
+            "title": str(ch.get("title") or f"Chapter {idx + 1}"),
+            "text": text,
+        }
+        if text.strip():
+            all_non_empty.append(entry)
+        if ch.get("enabled", True) and text.strip():
+            enabled_entries.append(entry)
+    return enabled_entries if enabled_entries else all_non_empty
 
 
 class ListenOnlyChapterInput(BaseModel):
@@ -21,6 +88,7 @@ class ListenOnlyChapterInput(BaseModel):
 
 class CreateListenOnlyRequest(BaseModel):
     draft_id: Optional[str] = None
+    source_path: Optional[str] = None
     title: str = ""
     author: str = ""
     chapters: List[ListenOnlyChapterInput] = Field(default_factory=list)
@@ -55,7 +123,9 @@ class UpdateListenOnlySettingsRequest(BaseModel):
 
 
 @router.post("/sessions", status_code=201)
-def create_listen_only_session(payload: CreateListenOnlyRequest, request: Request) -> Dict[str, Any]:
+async def create_listen_only_session(
+    payload: CreateListenOnlyRequest, request: Request
+) -> Dict[str, Any]:
     runtime = get_runtime(request)
     title = payload.title
     author = payload.author
@@ -67,20 +137,48 @@ def create_listen_only_session(payload: CreateListenOnlyRequest, request: Reques
         draft = runtime.draft_service.get(payload.draft_id)
         if draft is None:
             raise HTTPException(status_code=404, detail="Draft not found")
+        if draft.is_subtitle or draft.is_timestamp_text:
+            raise HTTPException(
+                status_code=400,
+                detail="Subtitle files cannot be opened in Live Read mode. Use Create to convert subtitles.",
+            )
+        tags = draft.metadata_tags or {}
         if not title:
-            title = str(draft.metadata.get("title") or draft.original_filename or "Listen Only")
+            title = str(tags.get("title") or draft.original_filename or "Listen Only")
         if not author:
-            author = str(draft.metadata.get("author") or "")
+            author = str(
+                tags.get("artist")
+                or tags.get("album_artist")
+                or tags.get("author")
+                or ""
+            )
         if not chapters_input:
-            for idx, ch in enumerate(draft.chapters):
-                if not ch.enabled:
-                    continue
-                chapters_input.append(
-                    {
-                        "title": ch.title or f"Chapter {idx + 1}",
-                        "text": ch.text,
-                    }
-                )
+            chapters_input = _extract_chapters_from_dicts(draft.chapters)
+    elif payload.source_path:
+        path = resolve_allowed_path(payload.source_path, runtime)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Source file not found")
+        try:
+            analysis = await run_in_threadpool(analyze_source, path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if analysis.is_subtitle or analysis.is_timestamp_text:
+            raise HTTPException(
+                status_code=400,
+                detail="Subtitle files cannot be opened in Live Read mode. Use Create to convert subtitles.",
+            )
+        tags = analysis.metadata or {}
+        if not title:
+            title = str(tags.get("title") or path.stem or "Listen Only")
+        if not author:
+            author = str(
+                tags.get("artist")
+                or tags.get("album_artist")
+                or tags.get("author")
+                or ""
+            )
+        if not chapters_input:
+            chapters_input = _extract_chapters_from_dicts(analysis.chapters)
     elif not chapters_input and payload.text.strip():
         chapters_input = [{"title": title or "Chapter 1", "text": payload.text}]
 
@@ -104,7 +202,107 @@ def create_listen_only_session(payload: CreateListenOnlyRequest, request: Reques
             speed=payload.speed,
             supertonic_total_steps=payload.supertonic_total_steps,
             auto_start=payload.auto_start,
-            use_gpu=bool(settings.get("use_gpu", True)),
+            use_gpu=True if settings.get("use_gpu") is None else bool(settings.get("use_gpu")),
+            replace_single_newlines=(
+                True
+                if settings.get("replace_single_newlines") is None
+                else bool(settings.get("replace_single_newlines"))
+            ),
+            word_substitutions=_word_substitutions_from_settings(settings),
+            normalize_chapter_opening_caps=bool(
+                settings.get("normalize_chapter_opening_caps", False)
+            ),
+        )
+    except ListenOnlyLimitError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return session.to_manifest()
+
+
+@router.post("/upload", status_code=201)
+async def upload_listen_only_session(
+    request: Request,
+    file: UploadFile = File(...),
+    tts_provider: str = Form("kokoro"),
+    tts_model: str = Form(""),
+    voice: str = Form("af_heart"),
+    language: Optional[str] = Form(None),
+    speed: float = Form(1.0),
+    supertonic_total_steps: int = Form(8),
+    auto_start: bool = Form(True),
+) -> Dict[str, Any]:
+    """Parse an uploaded book strictly into a RAM-only Listen-Only session.
+
+    The temporary upload file is always unlinked in ``finally`` so zero user
+    files remain on disk.
+    """
+    runtime = get_runtime(request)
+    raw_name = Path(file.filename or "upload.txt").name
+    dest = get_ephemeral_upload_dir() / f"listen_{uuid.uuid4().hex}_{raw_name}"
+    try:
+        await _stream_upload_to_path(file, dest, _MAX_UPLOAD_BYTES)
+        try:
+            analysis = await run_in_threadpool(analyze_source, dest)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400, detail="Could not parse the uploaded file."
+            ) from exc
+    finally:
+        dest.unlink(missing_ok=True)
+
+    if analysis.is_subtitle or analysis.is_timestamp_text:
+        raise HTTPException(
+            status_code=400,
+            detail="Subtitle files cannot be opened in Live Read mode. Use Create to convert subtitles.",
+        )
+
+    chapters_input = _extract_chapters_from_dicts(analysis.chapters)
+    if not chapters_input:
+        raise HTTPException(status_code=400, detail="No readable text found in file")
+
+    tags = analysis.metadata or {}
+    raw_stem = Path(raw_name).stem
+    meta_title = str(tags.get("title") or "").strip()
+    title = (
+        meta_title
+        if meta_title and meta_title != dest.stem
+        else (raw_stem or "Listen Only")
+    )
+    author = str(
+        tags.get("artist")
+        or tags.get("album_artist")
+        or tags.get("author")
+        or ""
+    )
+
+    settings = runtime.settings_service.get_all()
+    effective_language = resolve_web_effective_language(
+        language,
+        settings.get("language"),
+    )
+    try:
+        session = runtime.ephemeral_reader.create_session(
+            title=title,
+            author=author,
+            chapters=chapters_input,
+            tts_provider=tts_provider,
+            tts_model=tts_model,
+            voice=voice,
+            language=effective_language,
+            speed=speed,
+            supertonic_total_steps=supertonic_total_steps,
+            auto_start=auto_start,
+            use_gpu=True if settings.get("use_gpu") is None else bool(settings.get("use_gpu")),
+            replace_single_newlines=(
+                True
+                if settings.get("replace_single_newlines") is None
+                else bool(settings.get("replace_single_newlines"))
+            ),
+            word_substitutions=_word_substitutions_from_settings(settings),
+            normalize_chapter_opening_caps=bool(
+                settings.get("normalize_chapter_opening_caps", False)
+            ),
         )
     except ListenOnlyLimitError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

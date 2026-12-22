@@ -537,6 +537,25 @@ class Pipeline:
             return resolver(voice_spec)
         return voice_spec
 
+    def cancel(self) -> None:
+        """Best-effort abort of any active session or server-side synthesis."""
+        session = self._session
+        if session is not None:
+            cancel_fn = getattr(session, "cancel", None)
+            if callable(cancel_fn):
+                try:
+                    cancel_fn()
+                except Exception:
+                    pass
+        engine = self._engine
+        if engine is not None:
+            cancel_active = getattr(engine, "cancel_active", None)
+            if callable(cancel_active):
+                try:
+                    cancel_active()
+                except Exception:
+                    pass
+
     def dispose(self) -> None:
         if self._session is not None:
             try:

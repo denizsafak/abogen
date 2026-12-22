@@ -8,7 +8,9 @@ import {
   formatPlaybackRate,
   formatWordSpacing,
   groupCuesIntoParagraphs,
+  isReadableCueText,
   paceCueWords,
+  sanitizeReaderText,
   splitTextHighlightSegments,
   wordSearchMatchMask,
   wordsMatchCueText,
@@ -159,6 +161,25 @@ test("readerSearch formatWordSpacing and groupCuesIntoParagraphs produce clean p
   assert.equal(paras.length, 2);
   assert.equal(paras[0].length, 2);
   assert.equal(paras[1].length, 1);
+
+  // Explicit paragraph_index overrides timing heuristics (e.g. Live Read cues with start=0).
+  const indexed = groupCuesIntoParagraphs([
+    { start: 0, end: 0, text: "1. Objective", paragraph_index: 0 },
+    { start: 0, end: 0, text: "First sentence.", paragraph_index: 1 },
+    { start: 0, end: 0, text: "Second sentence.", paragraph_index: 1 },
+    { start: 0, end: 0, text: "• Bullet item.", paragraph_index: 2 },
+  ]);
+  assert.equal(indexed.length, 3);
+  assert.deepEqual(indexed.map((p) => p.length), [1, 2, 1]);
+
+  assert.equal(
+    sanitizeReaderText("Your project must: \uf06c. Integrate both DIP   operations."),
+    "Your project must: Integrate both DIP operations.",
+  );
+  assert.equal(sanitizeReaderText("• Demonstrate methodology."), "Demonstrate methodology.");
+  assert.equal(isReadableCueText("•"), false);
+  assert.equal(isReadableCueText("\uf06c."), false);
+  assert.equal(isReadableCueText("Hello world."), true);
 });
 
 test("paceCueWords highlights written words when timed token text is missing or mismatched", () => {

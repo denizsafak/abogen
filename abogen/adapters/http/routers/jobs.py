@@ -870,11 +870,15 @@ def reader_manifest(job_id: str, request: Request) -> dict:
         except Exception:
             pass
 
-    is_live = job.state.status in {JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED}
+    effective_status = (
+        JobStatus.CANCELLED if job.state.cancel_requested else job.state.status
+    )
+    is_live = effective_status in {JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED}
     return {
         "job_id": job.id,
         "title": job.request.metadata_tags.get("title") or job.request.original_filename or "Untitled Book",
-        "status": job.state.status.value,
+        "status": effective_status.value,
+        "error": job.state.error,
         "progress": job.state.progress,
         "is_live": is_live,
         "audio_url": f"/api/jobs/{job.id}/artifacts/audio" if job.result.audio_path else None,

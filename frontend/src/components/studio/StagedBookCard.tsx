@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import {
   ChevronRight,
   Clock,
+  FolderPlus,
   Headphones,
   ImagePlus,
   Layers,
@@ -9,23 +10,36 @@ import {
   Loader2,
   Mic2,
   Pencil,
-  Radio,
   SlidersHorizontal,
   Trash2,
   Users,
 } from "lucide-react";
-import { api, type DraftDTO } from "../../api/client";
+import { api, type BookFolderInfo, type DraftDTO } from "../../api/client";
 import { STRINGS, t } from "../../i18n/strings";
+import type { SaveDestination } from "../../lib/workflowUtils";
 import { BookCover } from "../books/BookCover";
-import { Alert, Badge, Button, Input } from "../ui";
+import {
+  Alert,
+  Badge,
+  Button,
+  Input,
+  SegmentedControl,
+  Select,
+} from "../ui";
 import { estimateDurationSeconds, formatEstimatedDuration } from "./chapterUtils";
 
 export interface StagedBookCardProps {
   draft: DraftDTO;
   activeVoiceLabel: string;
   speed: number;
-  submitting: "listen" | "live" | "queue" | null;
-  onListenOnly: () => void;
+  submitting: "live" | "queue" | null;
+  destination: SaveDestination;
+  onDestinationChange: (dest: SaveDestination) => void;
+  folders: BookFolderInfo[];
+  selectedLibraryFolder: string;
+  onSelectedLibraryFolderChange: (path: string) => void;
+  onCreateDefaultFolder: () => Promise<void>;
+  creatingFolder?: boolean;
   onStartLive: () => void;
   onAddToQueue: () => void;
   onOpenChapters: () => void;
@@ -37,17 +51,23 @@ export interface StagedBookCardProps {
 }
 
 /**
- * Minimal, row-oriented Book View displayed after a book is added.
- * Keeps every configuration option on its own scannable row alongside
- * Listen Only (zero storage), Start & Listen Live (in-memory stream + save),
- * and Add to Queue actions.
+ * Clean, single-purpose Book View for the Create studio.
+ * Focuses strictly on preparing and saving an audiobook: cover/metadata,
+ * save destination (Library vs custom location), preparation rows, and
+ * two clear actions (Create & Open Reader or Add to Queue).
  */
 export function StagedBookCard({
   draft,
   activeVoiceLabel,
   speed,
   submitting,
-  onListenOnly,
+  destination,
+  onDestinationChange,
+  folders,
+  selectedLibraryFolder,
+  onSelectedLibraryFolderChange,
+  onCreateDefaultFolder,
+  creatingFolder = false,
   onStartLive,
   onAddToQueue,
   onOpenChapters,
@@ -84,6 +104,8 @@ export function StagedBookCard({
   const coverUrl = draft.cover_image_path
     ? `/api/drafts/${encodeURIComponent(draft.id)}/cover?v=${coverStamp}`
     : null;
+
+  const isSubtitle = draft.is_subtitle || draft.is_timestamp_text;
 
   const handleMetaUpdate = async (nextTitle: string, nextAuthor: string) => {
     const updated = await api.updateDraft(draft.id, {
@@ -231,9 +253,79 @@ export function StagedBookCard({
         </div>
       </div>
 
-      {/* Row-by-Row Book Options */}
+      {/* Save Destination */}
+      <div className="space-y-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-[var(--c-ink-2)]">
+            Where should this audiobook be saved?
+          </span>
+          <SegmentedControl
+            ariaLabel="Save destination"
+            size="sm"
+            className="w-auto"
+            value={destination}
+            onChange={(val) => onDestinationChange(val as SaveDestination)}
+            options={[
+              { value: "library", label: "Save in Library" },
+              { value: "custom", label: "Custom location" },
+            ]}
+          />
+        </div>
+
+        {destination === "library" && (
+          folders.length > 0 ? (
+            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+              <label
+                htmlFor="staged-library-folder"
+                className="text-xs font-medium text-[var(--c-ink-2)]"
+              >
+                Library folder
+              </label>
+              <Select
+                id="staged-library-folder"
+                value={selectedLibraryFolder}
+                onChange={(e) => onSelectedLibraryFolderChange(e.target.value)}
+                aria-label="Target library folder"
+                className="sm:w-72"
+              >
+                {folders.map((folder) => (
+                  <option key={folder.path} value={folder.path}>
+                    {folder.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-[var(--c-ink-2)]">
+                No Library folder is set up yet. Create a default folder to keep your audiobooks organized.
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={creatingFolder}
+                aria-busy={creatingFolder || undefined}
+                onClick={() => void onCreateDefaultFolder()}
+                className="min-h-11 sm:min-h-0"
+              >
+                {creatingFolder ? (
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {STRINGS.library.createDefaultLibrary}
+              </Button>
+            </div>
+          )
+        )}
+      </div>
+
+      {/* Row-by-Row Book Preparation Options */}
       <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-        {!draft.is_subtitle && !draft.is_timestamp_text && (
+        {!isSubtitle && (
           <button
             type="button"
             onClick={onOpenChapters}
@@ -305,45 +397,44 @@ export function StagedBookCard({
         </button>
       </div>
 
-      {/* Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      {/* Focused 2-Action Bar */}
+      <div className="flex flex-wrap items-center justify-end gap-2.5">
         <Button
           size="md"
           variant="secondary"
-          disabled={submitting !== null || draft.is_subtitle || draft.is_timestamp_text}
-          aria-busy={submitting === "listen" || undefined}
+          disabled={submitting !== null}
+          aria-busy={submitting === "queue" || undefined}
           className="min-h-11 sm:min-h-0"
-          onClick={onListenOnly}
-          title="Open in Reader immediately without saving any audio, text, or history"
+          onClick={onAddToQueue}
         >
-          <Radio className="h-4 w-4 text-[var(--c-accent)]" aria-hidden="true" />
-          {submitting === "listen" ? "Opening..." : "Listen Only"}
-        </Button>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="md"
-            variant="secondary"
-            disabled={submitting !== null}
-            aria-busy={submitting === "queue" || undefined}
-            className="min-h-11 sm:min-h-0"
-            onClick={onAddToQueue}
-          >
+          {submitting === "queue" ? (
+            <Loader2
+              className="h-4 w-4 animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ) : (
             <ListPlus className="h-4 w-4" aria-hidden="true" />
-            {submitting === "queue" ? "Queueing..." : STRINGS.studio.addToQueue}
-          </Button>
-          <Button
-            size="md"
-            variant="accent"
-            disabled={submitting !== null}
-            aria-busy={submitting === "live" || undefined}
-            className="min-h-11 sm:min-h-0"
-            onClick={onStartLive}
-          >
+          )}
+          {submitting === "queue" ? "Queueing..." : STRINGS.studio.addToQueue}
+        </Button>
+        <Button
+          size="md"
+          variant="accent"
+          disabled={submitting !== null}
+          aria-busy={submitting === "live" || undefined}
+          className="min-h-11 sm:min-h-0"
+          onClick={onStartLive}
+        >
+          {submitting === "live" ? (
+            <Loader2
+              className="h-4 w-4 animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ) : (
             <Headphones className="h-4 w-4" aria-hidden="true" />
-            {submitting === "live" ? "Starting..." : STRINGS.studio.startListenLive}
-          </Button>
-        </div>
+          )}
+          {submitting === "live" ? "Starting..." : "Create & Open Reader"}
+        </Button>
       </div>
     </section>
   );

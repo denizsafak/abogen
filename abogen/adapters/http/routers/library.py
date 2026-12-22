@@ -5,13 +5,17 @@ from __future__ import annotations
 import asyncio
 import bisect
 import mimetypes
+import os
+import shutil
 import threading
 import urllib.parse
 import weakref
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -29,10 +33,12 @@ from abogen.application.book_folders import (
 )
 from abogen.application.book_sidecar import (
     read_book_sidecar,
+    sidecar_path_for_audio,
     stable_book_id_for_path,
     update_book_sidecar_finished,
 )
 from abogen.application.events import LibraryChangedEvent
+from abogen.domain.output_paths import resolve_unique_path, sanitize_output_stem
 from abogen.domain.path_utils import (
     is_path_within,
     normalize_path_key,
@@ -80,6 +86,81 @@ class AddBookFolderRequest(BaseModel):
 class BookFinishedRequest(BaseModel):
     path: str
     finished: bool
+
+
+class ImportDraftToLibraryRequest(BaseModel):
+    draft_id: str
+    folder: Optional[str] = None
+
+
+def _env_cap_mb(name: str, default_mb: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, "") or default_mb))
+    except (TypeError, ValueError):
+        return default_mb
+
+
+_MAX_UPLOAD_BYTES = _env_cap_mb("ABOGEN_MAX_UPLOAD_MB", 2048) * 1024 * 1024
+
+
+async def _stream_upload_to_path(
+    upload: UploadFile, dest: Path, max_bytes: int
+) -> int:
+    """Copy an upload to disk in chunks, enforcing a hard byte cap."""
+    await run_in_threadpool(partial(dest.parent.mkdir, parents=True, exist_ok=True))
+    handle = await run_in_threadpool(dest.open, "wb")
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail="Uploaded file is too large")
+            await run_in_threadpool(handle.write, chunk)
+        await run_in_threadpool(handle.flush)
+        return total
+    finally:
+        await run_in_threadpool(handle.close)
+
+
+def _ensure_default_library_folder(runtime: AppRuntime) -> Path:
+    """Create and register the default Library folder under outputs_dir if missing."""
+    default_dir = (runtime.outputs_dir / "Library").resolve()
+    default_dir.mkdir(parents=True, exist_ok=True)
+    current = _get_folders(runtime)
+    default_str = str(default_dir)
+    default_norm = normalize_path_key(default_str)
+    if not any(normalize_path_key(item) == default_norm for item in current):
+        current.append(default_str)
+        runtime.settings_service.update({"book_folders": current})
+    runtime.event_bus.publish(LibraryChangedEvent(reason="folders_updated"))
+    invalidate_library_scan_cache()
+    return default_dir
+
+
+def _resolve_target_library_folder(
+    runtime: AppRuntime, requested_folder: Optional[str] = None
+) -> Path:
+    """Pick the target folder inside configured Library roots, creating default if empty."""
+    cleaned = str(requested_folder or "").strip()
+    if cleaned:
+        target = _assert_inside_library_roots(
+            _resolve_user_path(cleaned, runtime), runtime
+        )
+        if not target.exists() or not target.is_dir():
+            raise HTTPException(status_code=404, detail="Library folder not found")
+        return target
+    folders = _jailed_folders(runtime, _get_folders(runtime))
+    for item in folders:
+        try:
+            candidate = Path(item).expanduser().resolve()
+            if candidate.is_dir():
+                return candidate
+        except OSError:
+            continue
+    return _ensure_default_library_folder(runtime)
 
 
 def _get_folders(runtime: AppRuntime) -> List[str]:
@@ -265,6 +346,164 @@ async def remove_book_folder(request: Request, path: str = Query(...)) -> Dict[s
             _sanitize_folder_dict(info.to_dict(), runtime) for info in infos
         ]
     }
+
+
+@router.post("/folders/default", status_code=201)
+async def create_default_library_folder(request: Request) -> Dict[str, Any]:
+    """Create and link the default managed Library folder in outputs_dir."""
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
+    default_dir = await asyncio.to_thread(_ensure_default_library_folder, runtime)
+    folders = _jailed_folders(runtime, _get_folders(runtime))
+    infos = await asyncio.to_thread(summarize_book_folders, folders)
+    return {
+        "folder": _public_library_path(default_dir, runtime),
+        "folders": [
+            _sanitize_folder_dict(info.to_dict(), runtime) for info in infos
+        ],
+    }
+
+
+@router.post("/books/import", status_code=201)
+async def import_library_book(
+    request: Request,
+    file: UploadFile = File(...),
+    folder: Optional[str] = Form(default=None),
+) -> Dict[str, Any]:
+    """Upload a book or audiobook file directly into a Library folder."""
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
+    raw_name = Path(file.filename or "").name
+    ext = Path(raw_name).suffix.lower()
+    if not raw_name or ext not in ALL_LIBRARY_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Upload an EPUB, PDF, TXT, Markdown, subtitle, or audio file.",
+        )
+    target_dir = await asyncio.to_thread(_resolve_target_library_folder, runtime, folder)
+    stem = sanitize_output_stem(raw_name)
+    unique_base = resolve_unique_path(
+        str(target_dir), stem, "", allowed_extensions={ext.lstrip(".")}
+    )
+    dest = Path(f"{unique_base}{ext}")
+    try:
+        await _stream_upload_to_path(file, dest, _MAX_UPLOAD_BYTES)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=500, detail="Could not save the uploaded file to the library."
+        ) from exc
+
+    runtime.event_bus.publish(LibraryChangedEvent(reason="book_imported"))
+    invalidate_library_scan_cache()
+    return {
+        "path": _public_library_path(dest, runtime),
+        "folder": _public_library_path(target_dir, runtime),
+        "name": dest.name,
+        "kind": "audiobook" if ext in SUPPORTED_AUDIO_EXTENSIONS else "source",
+    }
+
+
+@router.post("/books/import-draft", status_code=201)
+async def import_draft_to_library(
+    payload: ImportDraftToLibraryRequest, request: Request
+) -> Dict[str, Any]:
+    """Save a staged draft's source file or text directly into a Library folder."""
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
+    draft = runtime.draft_service.get(payload.draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+
+    target_dir = await asyncio.to_thread(
+        _resolve_target_library_folder, runtime, payload.folder
+    )
+    source_path = draft.source_path
+    if (
+        source_path is not None
+        and source_path.is_file()
+        and source_path.suffix.lower() in ALL_LIBRARY_EXTENSIONS
+    ):
+        ext = source_path.suffix.lower()
+        name_hint = draft.original_filename or source_path.name
+        stem = sanitize_output_stem(name_hint)
+        unique_base = resolve_unique_path(
+            str(target_dir), stem, "", allowed_extensions={ext.lstrip(".")}
+        )
+        dest = Path(f"{unique_base}{ext}")
+        await asyncio.to_thread(shutil.copy2, source_path, dest)
+    else:
+        ext = ".txt"
+        tags = draft.metadata_tags or {}
+        name_hint = str(
+            tags.get("title") or draft.original_filename or "Book"
+        )
+        if not name_hint.lower().endswith(".txt"):
+            name_hint = f"{name_hint}.txt"
+        stem = sanitize_output_stem(name_hint)
+        unique_base = resolve_unique_path(
+            str(target_dir), stem, "", allowed_extensions={"txt"}
+        )
+        dest = Path(f"{unique_base}{ext}")
+        enabled = [
+            ch for ch in draft.chapters if ch.get("enabled", True) and str(ch.get("text") or "").strip()
+        ]
+        if enabled:
+            text_body = "\n\n".join(str(ch.get("text") or "").strip() for ch in enabled)
+        elif draft.direct_text:
+            text_body = draft.direct_text
+        else:
+            text_body = "\n\n".join(
+                str(ch.get("text") or "").strip()
+                for ch in draft.chapters
+                if str(ch.get("text") or "").strip()
+            )
+        await asyncio.to_thread(dest.write_text, text_body, encoding="utf-8")
+
+    runtime.draft_service.delete(payload.draft_id)
+    runtime.event_bus.publish(LibraryChangedEvent(reason="book_imported"))
+    invalidate_library_scan_cache()
+    return {
+        "path": _public_library_path(dest, runtime),
+        "folder": _public_library_path(target_dir, runtime),
+        "name": dest.name,
+        "kind": "audiobook" if ext in SUPPORTED_AUDIO_EXTENSIONS else "source",
+    }
+
+
+@router.delete("/books")
+async def delete_library_book(
+    request: Request, path: str = Query(...)
+) -> Dict[str, Any]:
+    """Delete a book or audiobook file (and its adjacent sidecar) from a Library folder."""
+    runtime = get_runtime(request)
+    _bind_library_cache_invalidation(runtime)
+    candidate = _assert_inside_library_roots(
+        _resolve_user_path(path, runtime), runtime
+    )
+    if not candidate.is_file() or candidate.suffix.lower() not in ALL_LIBRARY_EXTENSIONS:
+        raise HTTPException(status_code=404, detail="Book not found")
+
+    public_path = _public_library_path(candidate, runtime)
+    sidecar = sidecar_path_for_audio(candidate)
+    try:
+        candidate.unlink()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not delete file: {exc}") from exc
+
+    try:
+        if sidecar.is_file():
+            jailed_sidecar = _assert_inside_library_roots(sidecar, runtime)
+            jailed_sidecar.unlink(missing_ok=True)
+    except (HTTPException, OSError):
+        pass
+
+    runtime.event_bus.publish(LibraryChangedEvent(reason="book_deleted"))
+    invalidate_library_scan_cache()
+    return {"deleted": True, "path": public_path}
 
 
 @router.get("/folders/books")

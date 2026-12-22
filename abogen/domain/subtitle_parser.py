@@ -105,11 +105,26 @@ def _parse_plain_ass_time(raw: str) -> float:
     return 0
 
 
+_NOISE_GLYPHS_RE = re.compile(
+    r"[\uE000-\uF8FF\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200d\ufeff]"
+)
+_BULLET_DOT_RE = re.compile(r"(?:^|\s)[•●▪◦■‣⁃]+\.?(?=\s|$)")
+_ORPHAN_LEADING_DOT_RE = re.compile(r"^\s*\.(?=\s)")
+_SPEAKABLE_TEXT_RE = re.compile(r"[^\W_]", flags=re.UNICODE)
+
+
 def _clean_text(text: str) -> str:
     cleaned = text.replace("\\N", " ").replace("\\n", " ")
     cleaned = _HTML_TAG_RE.sub("", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned.strip()
+    cleaned = _NOISE_GLYPHS_RE.sub("", cleaned)
+    cleaned = _BULLET_DOT_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = _ORPHAN_LEADING_DOT_RE.sub("", cleaned).strip()
+    # Collapse double punctuation artifacts created by removed bullet glyphs (e.g. ": . Integrate").
+    cleaned = re.sub(r"([:;,\-–—])\s+\.(?=\s)", r"\1", cleaned)
+    if not _SPEAKABLE_TEXT_RE.search(cleaned):
+        return ""
+    return cleaned
 
 
 def _default_marker_cleaner(text: str) -> str:
@@ -268,8 +283,8 @@ def _parse_ass_karaoke(
         w_start = cursor
         w_end = min(end, cursor + dur) if end > start else cursor + dur
         cursor = w_end
-        stripped = seg_text_clean.strip()
-        if stripped:
+        stripped = _NOISE_GLYPHS_RE.sub("", seg_text_clean).strip()
+        if stripped and _SPEAKABLE_TEXT_RE.search(stripped):
             words.append(
                 {
                     "text": stripped,

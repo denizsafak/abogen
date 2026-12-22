@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -25,7 +25,11 @@ from abogen.application.events import (
 )
 from abogen.application.live_stream import _extract_words
 from abogen.domain.engine_manifest import get_engine
-from abogen.application.memory_audio import encode_pcm_to_wav_bytes
+from abogen.application.memory_audio import (
+    _apply_cosine_fades,
+    encode_pcm_to_wav_bytes,
+    polish_sentence_pcm,
+)
 from abogen.domain.audio_helpers import to_float32
 from abogen.domain.device import select_device as _select_device
 from abogen.domain.enums import Language
@@ -43,6 +47,40 @@ MAX_TOTAL_TEXT_CHARS = 2_000_000
 
 _logger = logging.getLogger("abogen.listen_only")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…。！？])\s+")
+_CJK_SENTENCE_END_RE = re.compile(r"(?<=[。！？…])")
+_PUA_AND_CTRL_RE = re.compile(
+    r"[\uE000-\uF8FF\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200d\ufeff]"
+)
+_BULLET_LINE_RE = re.compile(r"^[•●▪◦■‣⁃]\s+")
+_BULLET_PREFIX_TTS_RE = re.compile(r"^[•●▪◦■‣⁃\*]+\s+")
+_NUMBERED_HEADING_RE = re.compile(r"^\d+(?:\.\d+)*\.?\s+[A-Z]")
+_SPEAKABLE_RE = re.compile(r"[^\W_]", flags=re.UNICODE)
+_ABBREVIATIONS = frozenset(
+    {
+        "mr.",
+        "mrs.",
+        "ms.",
+        "dr.",
+        "prof.",
+        "sr.",
+        "jr.",
+        "st.",
+        "vs.",
+        "etc.",
+        "e.g.",
+        "i.e.",
+        "fig.",
+        "no.",
+        "vol.",
+        "ch.",
+        "p.",
+        "pp.",
+        "u.s.",
+        "u.k.",
+    }
+)
+_NUMBER_TOKEN_RE = re.compile(r"^\d+(?:\.\d+)*\.$")
+_SINGLE_INITIAL_RE = re.compile(r"^[A-Z]\.$")
 
 
 class ListenOnlyLimitError(ValueError):
@@ -51,6 +89,79 @@ class ListenOnlyLimitError(ValueError):
     def __init__(self, message: str, *, status_code: int = 429) -> None:
         super().__init__(message)
         self.status_code = int(status_code)
+
+
+def _clean_display_text(text: str) -> str:
+    """Strip Private Use Area/control characters and normalize horizontal spaces."""
+    raw = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw = _PUA_AND_CTRL_RE.sub("", raw)
+    lines = [re.sub(r"[^\S\n]+", " ", line).strip() for line in raw.split("\n")]
+    return "\n".join(lines)
+
+
+def _has_speakable_content(text: str) -> bool:
+    """Return True only when text contains at least one letter or digit."""
+    return bool(text and _SPEAKABLE_RE.search(text))
+
+
+def _strip_bullet_prefix_for_tts(text: str) -> str:
+    """Remove stray glyphs and leading bullet symbols before speech synthesis."""
+    cleaned = _PUA_AND_CTRL_RE.sub("", text or "")
+    cleaned = re.sub(r"[^\S\n]+", " ", cleaned).strip()
+    cleaned = _BULLET_PREFIX_TTS_RE.sub("", cleaned).strip()
+    return cleaned
+
+
+def _should_keep_together(token: str, *, is_start_of_buffer: bool = False) -> bool:
+    """Return True when a period-terminated token should not end a sentence."""
+    stripped = token.lstrip("\"'“”‘’([{").rstrip("\"'“”‘’)]}")
+    if not stripped:
+        return False
+    lower = stripped.lower()
+    if lower in _ABBREVIATIONS:
+        return True
+    if is_start_of_buffer and _NUMBER_TOKEN_RE.match(stripped):
+        return True
+    if _SINGLE_INITIAL_RE.match(stripped):
+        return True
+    return False
+
+
+def _split_paragraph_sentences(paragraph: str) -> List[str]:
+    """Split a paragraph into sentences without breaking numbering or abbreviations."""
+    para = " ".join((paragraph or "").split())
+    if not para:
+        return []
+    # First split strictly on CJK sentence terminators that do not require spaces.
+    cjk_pieces: List[str] = []
+    for piece in _CJK_SENTENCE_END_RE.split(para):
+        cleaned = piece.strip()
+        if cleaned:
+            cjk_pieces.append(cleaned)
+
+    out: List[str] = []
+    for piece in cjk_pieces:
+        raw_parts = _SENTENCE_SPLIT_RE.split(piece)
+        buf = ""
+        for part in raw_parts:
+            seg = part.strip()
+            if not seg:
+                continue
+            if not buf:
+                buf = seg
+                continue
+            buf_tokens = buf.split(" ")
+            last_token = buf_tokens[-1]
+            if last_token.endswith(".") and _should_keep_together(
+                last_token, is_start_of_buffer=(len(buf_tokens) == 1)
+            ):
+                buf = f"{buf} {seg}"
+            else:
+                out.append(buf)
+                buf = seg
+        if buf:
+            out.append(buf)
+    return out
 
 
 def _split_long_sentence(text: str, limit: int = _MAX_SENTENCE_CHARS) -> List[str]:
@@ -80,16 +191,66 @@ def _split_long_sentence(text: str, limit: int = _MAX_SENTENCE_CHARS) -> List[st
     return parts
 
 
+def split_chapter_into_paragraph_sentences(
+    text: str, *, replace_single_newlines: bool = True
+) -> List[Tuple[str, int]]:
+    """Split chapter prose into ``(sentence, paragraph_index)`` pairs.
+
+    Preserves paragraph boundaries across blank lines, bullet items, numbered
+    headings, and colon-introduced lists while avoiding false breaks on list
+    numbers and common abbreviations.
+    """
+    cleaned = _clean_display_text(text)
+    if not cleaned:
+        return []
+
+    raw_blocks = re.split(r"\n\s*\n+", cleaned)
+    logical_paragraphs: List[str] = []
+
+    for block in raw_blocks:
+        lines = [line.strip() for line in block.split("\n") if line.strip()]
+        if not lines:
+            continue
+        if not replace_single_newlines:
+            logical_paragraphs.extend(lines)
+            continue
+        current: List[str] = []
+        for line in lines:
+            is_bullet = bool(_BULLET_LINE_RE.match(line))
+            is_heading = bool(_NUMBERED_HEADING_RE.match(line))
+            if is_bullet or is_heading:
+                if current:
+                    logical_paragraphs.append(" ".join(current))
+                    current.clear()
+                current.append(line)
+                if is_heading and len(line) <= 80 and not line.endswith((".", "!", "?", "…")):
+                    logical_paragraphs.append(" ".join(current))
+                    current.clear()
+                continue
+            if current and current[-1].endswith(":"):
+                logical_paragraphs.append(" ".join(current))
+                current.clear()
+            current.append(line)
+        if current:
+            logical_paragraphs.append(" ".join(current))
+
+    results: List[Tuple[str, int]] = []
+    para_idx = 0
+    for para in logical_paragraphs:
+        emitted_in_para = False
+        for piece in _split_paragraph_sentences(para):
+            for chunk in _split_long_sentence(piece):
+                if _has_speakable_content(chunk):
+                    results.append((chunk, para_idx))
+                    emitted_in_para = True
+        if emitted_in_para:
+            para_idx += 1
+    return results
+
+
 def split_chapter_into_sentences(text: str) -> List[str]:
     """Split chapter prose into playable sentences without losing text order."""
-    sentences: List[str] = []
-    for raw_para in (text or "").splitlines():
-        para = " ".join(raw_para.split())
-        if not para:
-            continue
-        for piece in _SENTENCE_SPLIT_RE.split(para):
-            sentences.extend(_split_long_sentence(piece))
-    return sentences
+    return [sent for sent, _ in split_chapter_into_paragraph_sentences(text)]
 
 
 def _parse_language(raw: str) -> Language:
@@ -109,6 +270,7 @@ class EphemeralSentence:
     id: int
     chapter_index: int
     text: str
+    paragraph_index: int = 0
     status: str = "pending"  # pending | generating | ready | error
     duration: Optional[float] = None
     words: Optional[List[Dict[str, Any]]] = None
@@ -119,6 +281,7 @@ class EphemeralSentence:
         return {
             "id": self.id,
             "chapter_index": self.chapter_index,
+            "paragraph_index": self.paragraph_index,
             "text": self.text,
             "status": self.status,
             "duration": self.duration,
@@ -145,6 +308,9 @@ class EphemeralSession:
     generation_epoch: int = 1
     closed: bool = False
     use_gpu: bool = True
+    replace_single_newlines: bool = True
+    word_substitutions: Optional[Dict[str, Any]] = None
+    normalize_chapter_opening_caps: bool = False
     total_chars: int = 0
     last_activity_at: float = 0.0
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -190,6 +356,7 @@ class _SessionRuntime:
     resident: bool = False
     pipeline: Any = None
     shared_pipeline: bool = False
+    tts_context: Optional[Any] = None
 
 
 def _session_runtime_signature(session: EphemeralSession) -> Tuple[Any, ...]:
@@ -263,6 +430,14 @@ def _build_session_runtime(
     split_pattern = get_split_pattern(lang, "Disabled")
     lang_value = lang.value if hasattr(lang, "value") else str(lang)
 
+    tts_context: Optional[Any] = None
+    try:
+        from abogen.domain.normalization import build_tts_context
+
+        tts_context = build_tts_context(language=lang, subtitle="Disabled")
+    except Exception:
+        tts_context = None
+
     manifest_engine = get_engine(provider)
     if manifest_engine is not None:
         device = _select_device() if use_gpu else "cpu"
@@ -297,6 +472,7 @@ def _build_session_runtime(
             kind="resident",
             selection=selection,
             resident=True,
+            tts_context=tts_context,
         )
 
     if provider == "kokoro":
@@ -331,6 +507,7 @@ def _build_session_runtime(
             kind="kokoro",
             pipeline=pipeline,
             shared_pipeline=True,
+            tts_context=tts_context,
         )
 
     if provider == "supertonic":
@@ -351,6 +528,7 @@ def _build_session_runtime(
             device="cpu",
             kind="supertonic",
             pipeline=pipeline,
+            tts_context=tts_context,
         )
 
     device = "cpu"
@@ -382,6 +560,7 @@ def _build_session_runtime(
         device=device,
         kind="direct",
         pipeline=pipeline,
+        tts_context=tts_context,
     )
 
 
@@ -420,15 +599,36 @@ def _prepare_sentence_text(
 ) -> str:
     if cancel_event.is_set():
         raise InterruptedError("Synthesis cancelled")
-    source_text = text
-    if runtime.provider == "kokoro":
+    source_text = _strip_bullet_prefix_for_tts(text)
+    if not _has_speakable_content(source_text):
+        return ""
+    if runtime.tts_context is not None:
+        try:
+            source_text = runtime.tts_context.normalize(source_text)
+        except Exception:
+            pass
+    elif runtime.provider == "kokoro":
         try:
             from abogen.domain.normalization.kokoro_text_normalization import normalize_for_pipeline
 
             source_text = normalize_for_pipeline(source_text)
         except Exception:
-            source_text = text
+            pass
+    source_text = _PUA_AND_CTRL_RE.sub("", source_text).strip()
+    if not _has_speakable_content(source_text):
+        return ""
     return source_text
+
+
+def _silent_sentence_result(
+    provider: str, duration_s: float = 0.15
+) -> Tuple[bytes, float, Optional[List[Dict[str, Any]]]]:
+    from abogen.domain.gguf_registry import sample_rate_for_engine
+
+    sample_rate = sample_rate_for_engine(provider) or 24000
+    n_samples = max(1, int(round(sample_rate * max(0.05, duration_s))))
+    wav_bytes = encode_pcm_to_wav_bytes(np.zeros(n_samples, dtype=np.float32), sample_rate)
+    return wav_bytes, round(n_samples / float(sample_rate), 3), None
 
 
 def _call_payload(runtime: _SessionRuntime, text: str) -> Dict[str, Any]:
@@ -551,20 +751,22 @@ def _segments_to_result(
 
             seg_audio = resample_audio_array(seg_audio, seg_rate, sample_rate)
         seg_dur = seg_audio.shape[0] / float(sample_rate)
+        seg_gap = 0.04 if audio_parts else 0.0
+        seg_start = cursor_time + seg_gap
         seg_tokens = list(getattr(seg, "tokens", []) or [])
         if seg_tokens:
             raw_tokens = [
                 {
                     "text": getattr(t, "text", ""),
                     "start": (
-                        cursor_time + float(t.start_ts)
+                        seg_start + float(t.start_ts)
                         if getattr(t, "start_ts", None) is not None
-                        else cursor_time
+                        else seg_start
                     ),
                     "end": (
-                        cursor_time + float(t.end_ts)
+                        seg_start + float(t.end_ts)
                         if getattr(t, "end_ts", None) is not None
-                        else cursor_time + seg_dur
+                        else seg_start + seg_dur
                     ),
                     "whitespace": getattr(t, "whitespace", None),
                 }
@@ -583,20 +785,33 @@ def _segments_to_result(
             else:
                 extracted = _extract_words(
                     raw_tokens,
-                    global_start=cursor_time,
-                    global_end=cursor_time + seg_dur,
+                    global_start=seg_start,
+                    global_end=seg_start + seg_dur,
                 )
                 if extracted:
                     words_out.extend(extracted)
         audio_parts.append(seg_audio)
-        cursor_time += seg_dur
+        cursor_time = seg_start + seg_dur
 
     if cancel_event.is_set():
         raise InterruptedError("Synthesis cancelled")
     if not audio_parts:
         raise RuntimeError("No audio synthesized for sentence")
 
-    merged = audio_parts[0] if len(audio_parts) == 1 else np.concatenate(audio_parts)
+    if len(audio_parts) == 1:
+        merged = audio_parts[0]
+    else:
+        gap = np.zeros(max(1, int(round(sample_rate * 0.04))), dtype=np.float32)
+        faded_parts: List[np.ndarray] = []
+        for idx, part in enumerate(audio_parts):
+            faded_parts.append(
+                _apply_cosine_fades(part, sample_rate, fade_in_ms=4.0, fade_out_ms=4.0)
+            )
+            if idx + 1 < len(audio_parts):
+                faded_parts.append(gap)
+        merged = np.concatenate(faded_parts)
+
+    merged = polish_sentence_pcm(merged, sample_rate)
     wav_bytes = encode_pcm_to_wav_bytes(merged, sample_rate)
     duration = round(merged.shape[0] / float(sample_rate), 3)
     if display_text and display_text.strip():
@@ -624,6 +839,8 @@ def _synthesize_single_runtime(
     cancel_event: threading.Event,
 ) -> Tuple[bytes, float, Optional[List[Dict[str, Any]]]]:
     source_text = _prepare_sentence_text(sentence.text, runtime, cancel_event)
+    if not source_text:
+        return _silent_sentence_result(runtime.provider)
     grouped = _execute_runtime_calls(
         runtime,
         [_call_payload(runtime, source_text)],
@@ -656,17 +873,24 @@ def _synthesize_sentences_default(
 
     if len(sentences) > 1:
         try:
-            calls = [
-                _call_payload(
-                    runtime, _prepare_sentence_text(sent.text, runtime, cancel_event)
-                )
+            prepared_texts = [
+                _prepare_sentence_text(sent.text, runtime, cancel_event)
                 for sent in sentences
             ]
-            grouped = _execute_runtime_calls(
-                runtime, calls, session, cancel_event, batch=True
-            )
+            active_indices = [i for i, txt in enumerate(prepared_texts) if txt]
+            grouped: Dict[int, List[Any]] = {}
+            if active_indices:
+                calls = [_call_payload(runtime, prepared_texts[i]) for i in active_indices]
+                raw_grouped = _execute_runtime_calls(
+                    runtime, calls, session, cancel_event, batch=True
+                )
+                for batch_pos, orig_idx in enumerate(active_indices):
+                    grouped[orig_idx] = raw_grouped.get(batch_pos, [])
             outcomes: List[Any] = []
             for index, sent in enumerate(sentences):
+                if not prepared_texts[index]:
+                    outcomes.append(_silent_sentence_result(runtime.provider))
+                    continue
                 try:
                     outcomes.append(
                         _segments_to_result(
@@ -950,6 +1174,9 @@ class EphemeralReaderManager:
         supertonic_total_steps: int = 8,
         auto_start: bool = True,
         use_gpu: bool = True,
+        replace_single_newlines: bool = True,
+        word_substitutions: Optional[Dict[str, Any]] = None,
+        normalize_chapter_opening_caps: bool = False,
     ) -> EphemeralSession:
         self.cleanup_expired()
         total_chars = sum(len(str(raw_ch.get("text") or "")) for raw_ch in chapters)
@@ -962,19 +1189,69 @@ class EphemeralReaderManager:
         norm_chapters: List[Dict[str, Any]] = []
         sentences: List[EphemeralSentence] = []
 
+        ws_cfg = dict(word_substitutions) if isinstance(word_substitutions, Mapping) else None
+        ws_enabled = bool(ws_cfg and ws_cfg.get("enabled"))
+
         for ch_idx, raw_ch in enumerate(chapters):
             ch_title = str(raw_ch.get("title") or f"Chapter {ch_idx + 1}")
             ch_text = str(raw_ch.get("text") or "")
-            split = split_chapter_into_sentences(ch_text)
-            if not split and ch_title.strip():
-                split = [ch_title.strip()]
+
+            if ws_enabled and ws_cfg is not None and ch_text.strip():
+                try:
+                    from abogen.domain.normalization.word_substitution import (
+                        apply_word_substitutions,
+                    )
+
+                    ch_text = apply_word_substitutions(
+                        ch_text,
+                        str(ws_cfg.get("substitutions_list") or ""),
+                        bool(ws_cfg.get("case_sensitive", False)),
+                        bool(ws_cfg.get("replace_caps", False)),
+                        bool(ws_cfg.get("replace_numerals", False)),
+                        bool(ws_cfg.get("fix_punctuation", False)),
+                    )
+                except Exception:
+                    pass
+
+            if ch_text.strip() and ch_title.strip():
+                try:
+                    from abogen.domain.chapter_titles import (
+                        apply_chapter_text_transforms,
+                        headings_equivalent,
+                    )
+
+                    first_line = next(
+                        (ln.strip() for ln in ch_text.splitlines() if ln.strip()),
+                        "",
+                    )
+                    should_strip = bool(first_line and headings_equivalent(first_line, ch_title))
+                    if should_strip or normalize_chapter_opening_caps:
+                        transformed, _removed, _caps = apply_chapter_text_transforms(
+                            ch_text,
+                            heading_text=ch_title,
+                            raw_title=ch_title,
+                            strip_heading=should_strip,
+                            normalize_caps=bool(normalize_chapter_opening_caps),
+                        )
+                        if transformed.strip():
+                            ch_text = transformed
+                except Exception:
+                    pass
+
+            split = split_chapter_into_paragraph_sentences(
+                ch_text,
+                replace_single_newlines=bool(replace_single_newlines),
+            )
+            if not split and ch_title.strip() and _has_speakable_content(ch_title):
+                split = [(ch_title.strip(), 0)]
             first_id = len(sentences)
-            for sent_text in split:
+            for sent_text, para_idx in split:
                 sentences.append(
                     EphemeralSentence(
                         id=len(sentences),
                         chapter_index=ch_idx,
                         text=sent_text,
+                        paragraph_index=para_idx,
                     )
                 )
             norm_chapters.append(
@@ -1001,6 +1278,9 @@ class EphemeralReaderManager:
             cursor_index=0,
             paused=not auto_start,
             use_gpu=bool(use_gpu),
+            replace_single_newlines=bool(replace_single_newlines),
+            word_substitutions=ws_cfg,
+            normalize_chapter_opening_caps=bool(normalize_chapter_opening_caps),
             total_chars=total_chars,
             last_activity_at=self._clock(),
         )
@@ -1488,5 +1768,6 @@ __all__ = [
     "MAX_ACTIVE_SESSIONS",
     "MAX_TOTAL_TEXT_CHARS",
     "SESSION_IDLE_TTL_SECONDS",
+    "split_chapter_into_paragraph_sentences",
     "split_chapter_into_sentences",
 ]

@@ -16,6 +16,7 @@ import {
   Search,
 } from "lucide-react";
 import { api } from "../api/client";
+import { AddToLibraryModal } from "../components/books/AddToLibraryModal";
 import { BookCard, type BookCardModel } from "../components/books/BookCard";
 import { BookCover } from "../components/books/BookCover";
 import { BookFoldersManager } from "../components/books/BookFoldersManager";
@@ -33,7 +34,9 @@ import {
   SkeletonRows,
   UnderlineTabs,
   cn,
+  useDialog,
 } from "../components/ui";
+import { useLiveReaderLauncher } from "../hooks/useLiveReaderLauncher";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayerCore } from "../lib/bookPlayer";
 import { errorMessage } from "../lib/errors";
@@ -41,13 +44,17 @@ import { formatDuration } from "../lib/format";
 import { invalidateLibrary } from "../lib/queryInvalidation";
 import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useToast } from "../lib/toast";
+import { sortLibraryBooks, type LibrarySortOption } from "../lib/workflowUtils";
 
-type StatusFilter = "all" | "active" | "ready" | "source";
+type StatusFilter = "all" | "active" | "ready" | "source" | "finished";
 
 const BOOK_CARD_CALLBACK_KEYS = new Set([
   "onToggleFinished",
   "onPlay",
+  "onReadLive",
   "onStage",
+  "onReveal",
+  "onDelete",
   "onRetry",
 ]);
 
@@ -73,16 +80,26 @@ export function LibraryPage() {
   const { activeBook, playing, togglePlay, loadBook, getBookProgress } =
     useBookPlayerCore();
   const { success, error: toastError } = useToast();
+  const { confirm } = useDialog();
+  const { busyKey: liveBusyKey, launchPath } = useLiveReaderLauncher();
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   useScrollMemoryKey(`library:${statusFilter}`);
   const [folderFilter, setFolderFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<LibrarySortOption>("recent");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [foldersModalOpen, setFoldersModalOpen] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
   const [stagingPath, setStagingPath] = useState<string | null>(null);
   const [finishedBusyPath, setFinishedBusyPath] = useState<string | null>(null);
   const cardCacheRef = useRef(new Map<string, BookCardModel>());
+
+  const { data: caps } = useQuery({
+    queryKey: ["capabilities"],
+    queryFn: api.getCapabilities,
+    staleTime: 60_000,
+  });
 
   const {
     data: jobsData,
@@ -156,10 +173,13 @@ export function LibraryPage() {
     activeBook,
     playing,
     folderBooks,
+    caps,
     togglePlay,
     loadBook,
+    launchPath,
     navigate,
     queryClient,
+    confirm,
     success,
     toastError,
     setFinishedBusyPath,
@@ -169,10 +189,13 @@ export function LibraryPage() {
     activeBook,
     playing,
     folderBooks,
+    caps,
     togglePlay,
     loadBook,
+    launchPath,
     navigate,
     queryClient,
+    confirm,
     success,
     toastError,
     setFinishedBusyPath,
@@ -187,7 +210,12 @@ export function LibraryPage() {
       data: BookCardModel,
       buildCallbacks: () => Pick<
         BookCardModel,
-        "onToggleFinished" | "onPlay" | "onStage"
+        | "onToggleFinished"
+        | "onPlay"
+        | "onReadLive"
+        | "onStage"
+        | "onReveal"
+        | "onDelete"
       > = () => ({}),
     ): BookCardModel => {
       const previous = previousCache.get(data.id);
@@ -305,11 +333,13 @@ export function LibraryPage() {
       const data: BookCardModel = {
         id: `fs:${fb.path}`,
         bookId,
+        path: fb.path,
         source: isAudio ? "folder_audiobook" : "folder_source",
         title: fb.title || fb.name,
         author: fb.author,
         coverUrl: fb.cover_url ?? null,
         status: isAudio ? "ready" : "folder_source",
+        extension: fb.extension,
         playbackProgress: playbackRatio,
         lastPlayedAt: saved?.last_played_at,
         savedChapterTitle: saved?.chapter_title,
@@ -327,6 +357,7 @@ export function LibraryPage() {
         finished: Boolean(fb.finished),
         finishedBusy: finishedBusyPath === fb.path,
         isStaging: stagingPath === fb.path,
+        isOpeningLive: liveBusyKey === `path:${fb.path}`,
       };
       items.push(
         remember(data, () => ({
@@ -392,6 +423,11 @@ export function LibraryPage() {
                 }
               }
             : undefined,
+          onReadLive: !isAudio
+            ? () => {
+                void latestLibraryRef.current.launchPath(fb.path);
+              }
+            : undefined,
           onStage: !isAudio
             ? async () => {
                 const latest = latestLibraryRef.current;
@@ -408,6 +444,39 @@ export function LibraryPage() {
                 }
               }
             : undefined,
+          onReveal: caps?.local_machine
+            ? async () => {
+                const latest = latestLibraryRef.current;
+                try {
+                  await api.openPath(fb.path);
+                } catch (err) {
+                  latest.toastError(
+                    err instanceof Error ? err.message : "Could not open file location.",
+                  );
+                }
+              }
+            : undefined,
+          onDelete: async () => {
+            const latest = latestLibraryRef.current;
+            const title = fb.title || fb.name;
+            const confirmed = await latest.confirm({
+              title: `Remove "${title}" from Library?`,
+              description:
+                "This deletes the file from your book folder on disk. This cannot be undone.",
+              confirmLabel: STRINGS.library.removeFromLibrary,
+              destructive: true,
+            });
+            if (!confirmed) return;
+            try {
+              await api.deleteLibraryBook(fb.path);
+              await invalidateLibrary(latest.queryClient);
+              latest.success(`Removed "${title}" from Library.`);
+            } catch (err) {
+              latest.toastError(
+                err instanceof Error ? err.message : "Could not remove book.",
+              );
+            }
+          },
         })),
       );
     }
@@ -423,7 +492,9 @@ export function LibraryPage() {
     activeBook?.jobId,
     activeBook?.audioPath,
     playing,
+    caps?.local_machine,
     stagingPath,
+    liveBusyKey,
     finishedBusyPath,
   ]);
 
@@ -443,22 +514,33 @@ export function LibraryPage() {
     [bookModels],
   );
 
+  const statusCounts = useMemo(() => {
+    const ready = bookModels.filter((b) => ["completed", "ready"].includes(b.status)).length;
+    const source = bookModels.filter((b) => b.status === "folder_source").length;
+    const active = bookModels.filter((b) => ["pending", "running", "paused"].includes(b.status)).length;
+    const finished = bookModels.filter((b) => Boolean(b.finished)).length;
+    return { all: bookModels.length, ready, source, active, finished };
+  }, [bookModels]);
+
   const filteredBooks = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return bookModels.filter((b) => {
+    const matched = bookModels.filter((b) => {
       if (statusFilter === "active") {
         if (!["pending", "running", "paused"].includes(b.status)) return false;
       } else if (statusFilter === "ready") {
         if (!["completed", "ready"].includes(b.status)) return false;
       } else if (statusFilter === "source") {
         if (b.status !== "folder_source") return false;
+      } else if (statusFilter === "finished") {
+        if (!b.finished) return false;
       }
       if (!q) return true;
       const hay =
         `${b.title} ${b.author || ""} ${b.voiceLabel || ""} ${b.folderName || ""}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [bookModels, search, statusFilter]);
+    return sortLibraryBooks(matched, sortBy);
+  }, [bookModels, search, statusFilter, sortBy]);
 
   const isLoading =
     (folderBooksLoading && !libraryBooksData) ||
@@ -508,10 +590,14 @@ export function LibraryPage() {
                 </span>
               )}
             </Button>
-            <ButtonLink to="/" size="sm" variant="accent">
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => setAddModalOpen(true)}
+            >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              {STRINGS.nav.newAudiobook}
-            </ButtonLink>
+              {STRINGS.library.addBooks}
+            </Button>
           </>
         }
       />
@@ -748,21 +834,26 @@ export function LibraryPage() {
             value={statusFilter}
             onChange={(v) => setStatusFilter(v as StatusFilter)}
             options={[
-              { value: "all", label: STRINGS.library.filterAll },
-              { value: "ready", label: STRINGS.library.filterReady },
-              { value: "active", label: STRINGS.library.filterInProgress },
-              { value: "source", label: "Books" },
+              { value: "all", label: `${STRINGS.library.filterAll} (${statusCounts.all})` },
+              { value: "ready", label: `${STRINGS.library.filterReady} (${statusCounts.ready})` },
+              { value: "source", label: `${STRINGS.library.filterBooks} (${statusCounts.source})` },
+              ...(statusCounts.active > 0
+                ? [{ value: "active", label: `${STRINGS.library.filterInProgress} (${statusCounts.active})` }]
+                : []),
+              ...(statusCounts.finished > 0
+                ? [{ value: "finished", label: `${STRINGS.library.filterFinished} (${statusCounts.finished})` }]
+                : []),
             ]}
           />
         </div>
 
-        <div className="flex items-center gap-2 py-3">
+        <div className="flex flex-wrap items-center gap-2 py-3">
           {folders.length > 1 && (
             <Select
               value={folderFilter}
               onChange={(e) => setFolderFilter(e.target.value)}
               aria-label="Filter by book folder"
-              className="w-56 shrink-0"
+              className="w-48 shrink-0"
             >
               <option value="all">{STRINGS.library.allSources}</option>
               {folders.map((f) => (
@@ -772,6 +863,17 @@ export function LibraryPage() {
               ))}
             </Select>
           )}
+
+          <Select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as LibrarySortOption)}
+            aria-label="Sort library"
+            className="w-40 shrink-0"
+          >
+            <option value="recent">Recently updated</option>
+            <option value="title">Title (A-Z)</option>
+            <option value="author">Author (A-Z)</option>
+          </Select>
 
           <SegmentedControl
             ariaLabel="Library view"
@@ -811,14 +913,14 @@ export function LibraryPage() {
           description={STRINGS.library.emptyDescription}
           action={
             <div className="flex flex-wrap justify-center gap-2.5">
-              <Button variant="accent" onClick={() => setFoldersModalOpen(true)}>
+              <Button variant="accent" onClick={() => setAddModalOpen(true)}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {STRINGS.library.addBooks}
+              </Button>
+              <Button variant="secondary" onClick={() => setFoldersModalOpen(true)}>
                 <FolderOpen className="h-4 w-4" aria-hidden="true" />
                 {STRINGS.library.linkFolder}
               </Button>
-              <ButtonLink to="/" variant="secondary">
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                {STRINGS.library.createFirst}
-              </ButtonLink>
             </div>
           }
         />
@@ -841,10 +943,10 @@ export function LibraryPage() {
           description="Add EPUB, PDF, text files, or saved audiobooks to your linked folders, or create a new audiobook."
           action={
             <div className="flex flex-wrap justify-center gap-2.5">
-              <ButtonLink to="/" variant="accent">
+              <Button variant="accent" onClick={() => setAddModalOpen(true)}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
-                {STRINGS.library.createFirst}
-              </ButtonLink>
+                {STRINGS.library.addBooks}
+              </Button>
               <Button variant="secondary" onClick={() => setFoldersModalOpen(true)}>
                 <FolderOpen className="h-4 w-4" aria-hidden="true" />
                 {STRINGS.library.foldersButton}
@@ -889,7 +991,7 @@ export function LibraryPage() {
         open={foldersModalOpen}
         onClose={() => setFoldersModalOpen(false)}
         title="Main Book Folders"
-        subtitle="Abogen scans only these folders for your books and audiobooks. Nothing is copied into app storage."
+        subtitle="Abogen scans these folders for your books and audiobooks. You can also upload books directly via Add Books."
         maxWidth="max-w-xl"
       >
         <BookFoldersManager
@@ -906,6 +1008,22 @@ export function LibraryPage() {
           }}
         />
       </Modal>
+
+      <AddToLibraryModal
+        open={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        folders={folders}
+        foldersLoading={foldersLoading && !foldersData}
+        foldersError={
+          foldersError
+            ? errorMessage(foldersQueryError, "Failed to load book folders.")
+            : null
+        }
+        onRetryFolders={() => void refetchFolders()}
+        onFolderRemoved={(path) => {
+          if (folderFilter === path) setFolderFilter("all");
+        }}
+      />
     </div>
   );
 }

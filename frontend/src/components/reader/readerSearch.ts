@@ -25,6 +25,32 @@ export interface TimedChapterRange {
   end?: number;
 }
 
+const DISPLAY_NOISE_GLYPHS_RE =
+  /[\uE000-\uF8FF\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200d\ufeff]/g;
+const DISPLAY_BULLET_DOT_RE = /(?:^|\s)[•●▪◦■‣⁃]+\.?(?=\s|$)/g;
+const DISPLAY_SPEAKABLE_RE = /[\p{L}\p{N}]/u;
+
+/**
+ * Strip invisible Private Use Area glyphs, orphan bullet symbols, and repeated
+ * spaces from cue text so existing and new audiobooks read cleanly.
+ */
+export function sanitizeReaderText(raw: string): string {
+  if (!raw) return "";
+  let cleaned = raw
+    .replace(DISPLAY_NOISE_GLYPHS_RE, "")
+    .replace(DISPLAY_BULLET_DOT_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  cleaned = cleaned.replace(/^\.(?=\s|$)/, "").trim();
+  cleaned = cleaned.replace(/([:;,\-–—])\s+\.(?=\s|$)/g, "$1");
+  return cleaned;
+}
+
+export function isReadableCueText(raw: string): boolean {
+  const cleaned = sanitizeReaderText(raw);
+  return cleaned.length > 0 && DISPLAY_SPEAKABLE_RE.test(cleaned);
+}
+
 /**
  * Format a playback rate once for every player surface so speed readouts
  * never drift between the reader and the bottom player bar.
@@ -289,7 +315,7 @@ export function wordSearchMatchMask(
  * gaps and sentence cadence so chapters read cleanly like formatted book prose.
  */
 export function groupCuesIntoParagraphs<
-  T extends { start: number; end: number; text: string },
+  T extends { start: number; end: number; text: string; paragraph_index?: number },
 >(cues: T[]): T[][] {
   if (cues.length === 0) return [];
   const paragraphs: T[][] = [];
@@ -299,17 +325,24 @@ export function groupCuesIntoParagraphs<
     const cue = cues[i];
     if (current.length > 0) {
       const prev = current[current.length - 1];
-      const gap = cue.start - prev.end;
-      const endsWithParagraphPunct = /[.!?…”»"]$/.test(prev.text.trim());
-      const startsWithDialogue = /^[“"‘'—\-]/.test(cue.text.trim());
+      if (cue.paragraph_index !== undefined && prev.paragraph_index !== undefined) {
+        if (cue.paragraph_index !== prev.paragraph_index) {
+          paragraphs.push(current);
+          current = [];
+        }
+      } else {
+        const gap = cue.start - prev.end;
+        const endsWithParagraphPunct = /[.!?…”»"]$/.test(prev.text.trim());
+        const startsWithDialogue = /^[“"‘'—\-]/.test(cue.text.trim());
 
-      if (
-        gap >= 0.72 ||
-        (startsWithDialogue && endsWithParagraphPunct) ||
-        (current.length >= 4 && endsWithParagraphPunct)
-      ) {
-        paragraphs.push(current);
-        current = [];
+        if (
+          gap >= 0.72 ||
+          (startsWithDialogue && endsWithParagraphPunct) ||
+          (current.length >= 4 && endsWithParagraphPunct)
+        ) {
+          paragraphs.push(current);
+          current = [];
+        }
       }
     }
     current.push(cue);
