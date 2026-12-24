@@ -1,4 +1,5 @@
 # Unreleased
+- Fixed times such as 9:05 and 10:00 being read as "nine: five" and "ten: zero". They are now read as "nine oh five" and "ten o'clock".
 - Fixed cancelling in the desktop app: the remaining chapters were still processed in the background, and the next queued item could start.
 - Conversions with Kokoro on NVIDIA GPUs are now several times faster. Segments are synthesized in large batches instead of one at a time, and audio is encoded in the background instead of pausing synthesis.
 - Fixed the desktop app crashing with a stack overflow when many progress updates arrived at once.
