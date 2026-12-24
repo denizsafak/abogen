@@ -172,6 +172,18 @@ _TIME_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Clock readings such as 9:05 or 10:00. The guards skip H:MM:SS durations.
+_LEADING_ZERO_TIME_RE = re.compile(
+    r"(?<![\w:.,])(?P<hour>[01]?\d|2[0-3]):0(?P<minute>\d)(?![\w:]|[.,]\d)"
+    r"(?=(?P<meridian>\s*[ap]\.?m\b)?)",
+    re.IGNORECASE,
+)
+_TIME_RANGE_DASH_RE = re.compile(
+    r"(?<![\d:])(?P<start>\d{1,2}:[0-5]\d(?:\s*[ap]m\b)?)"
+    r"\s*[-‐‑–—−]\s*(?=\d{1,2}:[0-5]\d(?![\d:]))",
+    re.IGNORECASE,
+)
+
 _ADDRESS_ABBR_RE = re.compile(
     r"(?P<prefix>\b\w+\s+)(?P<abbr>St|Rd|Ave|Blvd|Ln|Dr)\.(?=\s*(?:,|\.|!|\?|$))"
 )
@@ -323,6 +335,33 @@ def _normalize_times(text: str) -> str:
         return f"{hour} {meridian}"
 
     return _TIME_RE.sub(_replace, text)
+
+
+def _spell_leading_zero_times(text: str, language: str) -> str:
+    """Spell times whose minutes start with a zero.
+
+    The number pass reads "05" as plain "five" and "00" as "zero", which turns
+    9:05 into "nine: five" and 10:00 into "ten: zero".
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        hour = int(match.group("hour"))
+        minute = int(match.group("minute"))
+        hour_words = _int_to_words(hour, language)
+        if hour_words is None:
+            return match.group(0)
+        if minute:
+            minute_words = _int_to_words(minute, language)
+            return f"{hour_words} oh {minute_words}"
+        if match.group("meridian"):
+            return hour_words
+        if 1 <= hour <= 12:
+            return f"{hour_words} o'clock"
+        return f"{hour_words} hundred"
+
+    # "9:00-10:00" must keep its "to" once the digits next to the dash are words.
+    text = _TIME_RANGE_DASH_RE.sub(r"\g<start> to ", text)
+    return _LEADING_ZERO_TIME_RE.sub(_replace, text)
 
 
 def _normalize_address_abbreviations(text: str) -> str:
@@ -2042,6 +2081,8 @@ def _normalize_grouped_numbers(text: str, cfg: ApostropheConfig) -> str:
         normalized = _CURRENCY_RE.sub(_replace_currency, normalized)
 
     if cfg.convert_numbers:
+        if language.lower().startswith("en"):
+            normalized = _spell_leading_zero_times(normalized, language)
         normalized = _NUMBER_RANGE_RE.sub(
             lambda m: _replace_number_range(m, language), normalized
         )
