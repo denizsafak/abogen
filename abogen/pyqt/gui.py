@@ -950,6 +950,8 @@ class abogen(QWidget):
         # Max log lines
         self.log_window_max_lines = self.config.get("log_window_max_lines", _d["log_window_max_lines"])
         self.selected_chapters = set()
+        self.save_chapters_separately = None
+        self.merge_chapters_at_end = None
         self.last_opened_book_path = None  # Track the last opened book path
         self.last_output_path = None
         self.char_count = 0
@@ -2417,11 +2419,16 @@ class abogen(QWidget):
                 self, "selected_chapters"
             ):
                 self.conversion_thread.chapter_count = len(self.selected_chapters)
-                # Pass save_chapters_separately flag if available
-                self.conversion_thread.save_chapters_separately = getattr(
-                    self, "save_chapters_separately", False
+            # Only pass explicit chapter options (also for queued .txt items).
+            # Passing None would skip the dialog and silently merge chapters.
+            save_chapters_separately = getattr(self, "save_chapters_separately", None)
+            if save_chapters_separately is not None and (
+                from_queue
+                or self.selected_file_type in ["epub", "pdf", "md", "markdown"]
+            ):
+                self.conversion_thread.save_chapters_separately = (
+                    save_chapters_separately
                 )
-                # Pass merge_chapters_at_end flag if available
                 self.conversion_thread.merge_chapters_at_end = getattr(
                     self, "merge_chapters_at_end", True
                 )
@@ -3301,6 +3308,8 @@ class abogen(QWidget):
 
         if dialog.exec() == QDialog.DialogCode.Accepted:
             options = dialog.get_options()
+            self.save_chapters_separately = options["save_chapters_separately"]
+            self.merge_chapters_at_end = options["merge_chapters_at_end"]
             if (
                 hasattr(self, "conversion_thread")
                 and self.conversion_thread.isRunning()
