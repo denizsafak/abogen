@@ -1,3 +1,4 @@
+import html
 import re
 from abogen.utils import detect_encoding, load_config
 from abogen.constants import SAMPLE_VOICE_TEXTS
@@ -193,6 +194,9 @@ def parse_vtt_file(file_path):
             # Clean text of any styling tags and cue settings using pre-compiled patterns
             text = _HTML_TAG_PATTERN.sub("", text)
             text = _VOICE_TAG_PATTERN.sub("", text)  # Remove voice tags
+            # WebVTT writes "&" and "<" as "&amp;" and "&lt;". Decode them after the
+            # tags are gone, otherwise the voice reads "Q&amp;A" instead of "Q&A".
+            text = html.unescape(text)
             # Remove chapter markers and metadata tags
             text = clean_subtitle_text(text)
 

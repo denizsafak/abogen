@@ -57,6 +57,16 @@ class TestParseSubtitleFile:
         assert result[0][2] == "Hello"
         assert result[1][2] == "World"
 
+    def test_parse_vtt_decodes_character_references(self, tmp_path):
+        vtt = tmp_path / "test.vtt"
+        vtt.write_text(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n"
+            "<i>Q&amp;A</i>: 2 &lt; 3 &gt; 1, &amp;lt; it&#39;s\n",
+            encoding="utf-8",
+        )
+        result = parse_subtitle_file(str(vtt))
+        assert result == [(1.0, 3.0, "Q&A: 2 < 3 > 1, &lt; it's")]
+
     def test_parse_vtt(self, tmp_path):
         vtt = tmp_path / "test.vtt"
         vtt.write_text(
