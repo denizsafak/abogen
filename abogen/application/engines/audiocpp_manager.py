@@ -1451,8 +1451,8 @@ class AudioCppEngineManager:
                 pass
             try:
                 self.sync_model_specs()
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.warning("Could not sync audio.cpp model specs after install: %s", exc)
             return binary
         except BaseException as exc:
             install_exc = exc

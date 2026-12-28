@@ -22,8 +22,6 @@ RUN apt-get update \
     python3-pip \
     ffmpeg \
     libsndfile1 \
-    libgl1 \
-    libglib2.0-0 \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
@@ -40,9 +38,8 @@ RUN pip install uv
 COPY abogen ./abogen
 COPY --from=frontend-build /build/abogen/adapters/http/static /app/abogen/adapters/http/static
 
-RUN uv pip install --system . \
-    https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
-  && uv pip install --system "mutagen>=1.47.0"
+RUN uv pip install . \
+    https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 
 ENV ABOGEN_HOST=0.0.0.0 \
   ABOGEN_PORT=8808

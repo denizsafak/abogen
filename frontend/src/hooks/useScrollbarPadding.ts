@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 let cachedScrollbarWidth: number | null = null;
 
@@ -57,9 +57,33 @@ export function useScrollbarPadding<T extends HTMLElement>(basePadding: number, 
     node.style.paddingRight = `${Math.max(0, basePadding - scrollbarWidth)}px`;
   }, [node, basePadding, enabled, clear]);
 
+  const pendingFramesRef = useRef<{ outer: number | null; inner: number | null }>({
+    outer: null,
+    inner: null,
+  });
+
+  const cancelPendingFrames = useCallback(() => {
+    const frames = pendingFramesRef.current;
+    if (frames.outer !== null) {
+      cancelAnimationFrame(frames.outer);
+      frames.outer = null;
+    }
+    if (frames.inner !== null) {
+      cancelAnimationFrame(frames.inner);
+      frames.inner = null;
+    }
+  }, []);
+
   const update = useCallback(() => {
-    requestAnimationFrame(() => requestAnimationFrame(apply));
-  }, [apply]);
+    cancelPendingFrames();
+    pendingFramesRef.current.outer = requestAnimationFrame(() => {
+      pendingFramesRef.current.outer = null;
+      pendingFramesRef.current.inner = requestAnimationFrame(() => {
+        pendingFramesRef.current.inner = null;
+        apply();
+      });
+    });
+  }, [apply, cancelPendingFrames]);
 
   useLayoutEffect(() => {
     if (!node) return;
@@ -69,9 +93,7 @@ export function useScrollbarPadding<T extends HTMLElement>(basePadding: number, 
     }
 
     apply();
-    const frameId = requestAnimationFrame(() => {
-      requestAnimationFrame(apply);
-    });
+    update();
     window.addEventListener("resize", apply);
 
     let ro: ResizeObserver | null = null;
@@ -81,12 +103,12 @@ export function useScrollbarPadding<T extends HTMLElement>(basePadding: number, 
     }
 
     return () => {
-      cancelAnimationFrame(frameId);
+      cancelPendingFrames();
       window.removeEventListener("resize", apply);
       ro?.disconnect();
       clear();
     };
-  }, [node, apply, enabled, clear]);
+  }, [node, apply, update, cancelPendingFrames, enabled, clear]);
 
   return { ref, update };
 }

@@ -714,6 +714,12 @@ class ActivityRegistry:
             text = text[-max_chars:]
         return text
 
+    def _peek_state(self, activity_id: str) -> Optional[str]:
+        """Return an activity's current state without deep-copying the record."""
+        with self._lock:
+            record = self._records.get(activity_id)
+            return record.state if record is not None else None
+
     def bind_job_events(self, event_bus: Any) -> Callable[[], None]:
         """Mirror job events into activity records.
 
@@ -730,11 +736,11 @@ class ActivityRegistry:
             data = getattr(envelope, "data", {}) or {}
             if envelope.type == "job.status":
                 status = str(data.get("status") or "")
-                existing = self.get(activity_id)
+                existing_state = self._peek_state(activity_id)
                 if status == "running":
-                    if existing is not None and existing.state == STATE_CANCELLED:
+                    if existing_state == STATE_CANCELLED:
                         return
-                    if existing is None:
+                    if existing_state is None:
                         self.start(
                             kind="audiobook",
                             title="",
@@ -756,14 +762,14 @@ class ActivityRegistry:
                 elif status in {"cancelled", "deleted"}:
                     self.update(activity_id, state=STATE_CANCELLED, message="Cancelled", actions=["dismiss", "open"])
                 elif status == "paused":
-                    if existing is not None and existing.state == STATE_CANCELLED:
+                    if existing_state == STATE_CANCELLED:
                         return
                     self.update(activity_id, state=STATE_PAUSED, message="Paused")
             elif envelope.type == "job.progress":
-                existing = self.get(activity_id)
-                if existing is not None and existing.state in {STATE_CANCELLED, STATE_COMPLETED, STATE_FAILED}:
+                existing_state = self._peek_state(activity_id)
+                if existing_state in {STATE_CANCELLED, STATE_COMPLETED, STATE_FAILED}:
                     return
-                if existing is None:
+                if existing_state is None:
                     self.start(
                         kind="audiobook",
                         title="",

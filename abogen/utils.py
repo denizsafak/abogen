@@ -71,7 +71,9 @@ def _load_environment() -> None:
 
 _load_environment()
 
-warnings.filterwarnings("ignore")
+# Narrow warning filters to known noisy third-party deprecations instead of
+# silencing all Python ResourceWarning/DeprecationWarning diagnostics globally.
+warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"(ebooklib|pkg_resources|fitz)")
 
 # --- Console log colorization via rich (mirrors AutoSubSync's approach) ---
 
@@ -110,28 +112,13 @@ _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 if RichHandler is not None:
 
     class RichConsoleHandler(RichHandler):
-        """RichHandler with default settings, except raw ANSI escapes are
-        stripped from messages first (werkzeug colorizes its own log lines
-        when attached to a TTY; without this they render as literal "[36m"
-        fragments)."""
+        """RichHandler that strips raw ANSI escape sequences before rendering."""
 
         def emit(self, record):
-            # Werkzeug logs its dev-server banner at INFO but hardcodes a
-            # "WARNING: " prefix into the message text. Promote the record so
-            # the level tag matches the content.
-            try:
-                message = _ANSI_ESCAPE_RE.sub("", record.getMessage())
-            except Exception:  # pragma: no cover - defensive
-                message = ""
-            if record.levelno < logging.WARNING and message.startswith("WARNING: "):
-                record.levelno = logging.WARNING
-                record.levelname = "WARNING"
             super().emit(record)
 
         def render_message(self, record, message):
             message = _ANSI_ESCAPE_RE.sub("", message)
-            if message.startswith("WARNING: "):
-                message = message[len("WARNING: ") :]
             return super().render_message(record, message)
 
 else:  # pragma: no cover - rich unavailable fallback
@@ -278,11 +265,6 @@ def timed_log(label, logger=None, level=logging.INFO):
 
 def detect_encoding(file_path):
     try:
-        import chardet  # type: ignore[import-not-found]
-    except ImportError:  # pragma: no cover - optional dependency
-        chardet = None  # type: ignore[assignment]
-
-    try:
         import charset_normalizer  # type: ignore[import-not-found]
     except ImportError:  # pragma: no cover - optional dependency
         charset_normalizer = None  # type: ignore[assignment]
@@ -292,16 +274,13 @@ def detect_encoding(file_path):
     with open(file_path, "rb") as f:
         raw_data = f.read(1024 * 1024)
     detected_encoding = None
-    for detectors in (charset_normalizer, chardet):
-        if detectors is None:
-            continue
+    if charset_normalizer is not None:
         try:
-            result = detectors.detect(raw_data)["encoding"]
+            result = charset_normalizer.detect(raw_data)["encoding"]
+            if result is not None:
+                detected_encoding = result
         except Exception:
-            continue
-        if result is not None:
-            detected_encoding = result
-            break
+            pass
     encoding = detected_encoding if detected_encoding else "utf-8"
     return encoding.lower()
 
@@ -632,8 +611,7 @@ def create_process(cmd, stdin=None, text=True, capture_output=False):
             # blocks forever. Echoing can fail, e.g. sys.stdout is None in the
             # desktop app (pythonw), or the console can't encode a character.
             while True:
-                # Read one at a time for real-time output
-                chunk = stream.read(1)
+                chunk = stream.readline()
                 if not chunk:
                     break
                 try:
@@ -737,7 +715,8 @@ def save_config(config):
         from abogen.infrastructure.json_store import write_json
 
         write_json(get_user_config_path(), config, indent=2)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to save config.json: %s", exc)
         return
     _clear_settings_dependent_caches()
 
@@ -785,6 +764,7 @@ def prevent_sleep_start():
             0x80000000 | 0x00000001 | 0x00000040
         )
     elif system == "Darwin":
+        prevent_sleep_end()
         _sleep_procs["Darwin"] = create_process(["caffeinate"])
     elif system == "Linux":
         # Add program name and reason for inhibition
@@ -792,6 +772,7 @@ def prevent_sleep_start():
         reason = "Prevent sleep during abogen process"
         # Only attempt to use systemd-inhibit if it's available on the system.
         if shutil.which("systemd-inhibit"):
+            prevent_sleep_end()
             _sleep_procs["Linux"] = create_process(
                 [
                     "systemd-inhibit",
@@ -821,6 +802,11 @@ def prevent_sleep_end():
         if proc:
             try:
                 proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
             except Exception:
                 pass
             finally:

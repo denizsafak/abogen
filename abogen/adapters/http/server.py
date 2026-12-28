@@ -204,7 +204,7 @@ def run_http_server(
 
     own_runtime = runtime is None
     resolved_auth_token: Optional[str] = None
-    if runtime is None:
+    if own_runtime:
         settings_dir_for_token = Path(
             os.environ.get("ABOGEN_SETTINGS_DIR") or get_user_settings_dir()
         )
@@ -216,6 +216,34 @@ def run_http_server(
             disable_auth=disable_auth,
         )
         auth_token = resolved_auth_token
+
+    # Fail closed before creating the runtime: a server reachable from other
+    # machines must never silently run without authentication or leak a
+    # half-initialized runtime on startup validation failure.
+    _effective_token = resolved_auth_token if own_runtime else runtime.auth_token
+    if not is_loopback:
+        if _effective_token and len(_effective_token) < 16:
+            raise ValueError(
+                f"Auth token is too short ({len(_effective_token)} chars) for a "
+                f"non-loopback bind ({host}). Use at least 16 characters "
+                "(32+ recommended), e.g. --random-auth-token or ABOGEN_AUTH_TOKEN."
+            )
+        if not _effective_token and not disable_auth:
+            raise ValueError(
+                f"Refusing to bind {host} without authentication: anyone who can "
+                "reach this server could use it. Configure a sign-in token "
+                "(--auth-token, ABOGEN_AUTH_TOKEN, --auth-token-file, or "
+                "--random-auth-token), bind 127.0.0.1 for local-only use, or "
+                "pass --no-auth to explicitly accept the risk."
+            )
+        if disable_auth:
+            logging.getLogger("abogen.runtime").warning(
+                "WARNING: authentication explicitly disabled (--no-auth) while "
+                "binding %s - anyone who can reach this server has full control.",
+                host,
+            )
+
+    if runtime is None:
         if auth_token and len(auth_token) < 16:
             logging.getLogger("abogen.runtime").warning(
                 "Auth token is short (%d chars); use at least 16 characters for LAN exposure.",
@@ -244,34 +272,6 @@ def run_http_server(
             loopback_auto_login=resolve_loopback_auto_login(loopback_auto_login),
             allowed_hosts=allowed,
         )
-
-    # Fail closed: a server reachable from other machines must never
-    # silently run without authentication. Loopback binds are exempt
-    # (local launcher, local-only use); off-loopback binds require a
-    # sign-in token unless the operator explicitly passed --no-auth,
-    # and short tokens are rejected outright instead of warned about.
-    _effective_token = resolved_auth_token if own_runtime else runtime.auth_token
-    if not is_loopback:
-        if _effective_token and len(_effective_token) < 16:
-            raise ValueError(
-                f"Auth token is too short ({len(_effective_token)} chars) for a "
-                f"non-loopback bind ({host}). Use at least 16 characters "
-                "(32+ recommended), e.g. --random-auth-token or ABOGEN_AUTH_TOKEN."
-            )
-        if not _effective_token and not disable_auth:
-            raise ValueError(
-                f"Refusing to bind {host} without authentication: anyone who can "
-                "reach this server could use it. Configure a sign-in token "
-                "(--auth-token, ABOGEN_AUTH_TOKEN, --auth-token-file, or "
-                "--random-auth-token), bind 127.0.0.1 for local-only use, or "
-                "pass --no-auth to explicitly accept the risk."
-            )
-        if disable_auth:
-            logging.getLogger("abogen.runtime").warning(
-                "WARNING: authentication explicitly disabled (--no-auth) while "
-                "binding %s - anyone who can reach this server has full control.",
-                host,
-            )
 
     unsubscribe = attach_event_bus_logger(runtime.event_bus)
     try:

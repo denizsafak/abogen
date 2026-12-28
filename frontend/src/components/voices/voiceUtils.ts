@@ -77,13 +77,6 @@ export function readCloneVariantMeta(variant: unknown): CloneVariantMeta {
   };
 }
 
-/** Plain "5-15s recommended" label for a clone variant's clip length. */
-export function formatCloneLengthAdvice(meta: CloneVariantMeta): string {
-  if (!meta.recommendedSeconds) return "10-20s recommended";
-  const [min, max] = meta.recommendedSeconds;
-  return `${Math.round(min)}-${Math.round(max)}s recommended`;
-}
-
 export interface VoiceProviderGroup {
   provider: ProviderDescriptor;
   displayName: string;

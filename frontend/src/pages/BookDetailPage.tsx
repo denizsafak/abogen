@@ -125,7 +125,7 @@ export function BookDetailPage() {
 
   if (!jobId) {
     return (
-      <div className="mx-auto max-w-4xl space-y-6 animate-fade-up">
+      <div className="mx-auto max-w-4xl space-y-6">
         <div className="flex items-center justify-between gap-2">{backLink}</div>
         <Alert tone="danger" title="Audiobook not found">
           <p>No audiobook was selected. Return to the Library and choose a book.</p>
@@ -150,7 +150,7 @@ export function BookDetailPage() {
       ? "This audiobook could not be found. It may have been removed or never existed."
       : errorMessage(jobQueryError, "This audiobook could not be loaded.");
     return (
-      <div className="mx-auto max-w-4xl space-y-6 animate-fade-up">
+      <div className="mx-auto max-w-4xl space-y-6">
         <div className="flex items-center justify-between gap-2">{backLink}</div>
         <Alert
           tone="danger"
@@ -428,7 +428,7 @@ export function BookDetailPage() {
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6 animate-fade-up">
+    <div className="mx-auto max-w-4xl space-y-6">
       {/* Top Breadcrumb */}
       <div className="flex items-center justify-between gap-2">{backLink}</div>
 
@@ -449,7 +449,9 @@ export function BookDetailPage() {
                 <StatusBadge status={st} />
               )}
               <Badge>{String(job.request.output_format ?? "m4b").toUpperCase()}</Badge>
-              {meta?.voice_label && <Badge>{meta.voice_label}</Badge>}
+              {meta?.voice_label && (
+                <Badge>{meta.voice_label.replace(/^(?:profile|speaker):/, "")}</Badge>
+              )}
             </div>
 
             <div>
@@ -474,7 +476,11 @@ export function BookDetailPage() {
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {(job.result.audio_path || st === "running" || st === "paused") && (
                 <Button
-                  variant={isPlayingThis ? "primary" : "accent"}
+                  variant="primary"
+                  className={cn(
+                    isPlayingThis &&
+                      "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]",
+                  )}
                   onClick={() => {
                     if (isPlayingThis) {
                       togglePlay();
@@ -510,7 +516,7 @@ export function BookDetailPage() {
               {(st === "completed" || st === "running" || st === "paused") && (
                 <ButtonLink
                   to={`/books/${encodeURIComponent(job.id)}/reader`}
-                  variant="primary"
+                  variant="secondary"
                 >
                   <BookOpen className="h-4 w-4" aria-hidden="true" />
                   {STRINGS.library.readBook}
@@ -591,7 +597,7 @@ export function BookDetailPage() {
                         className="h-3.5 w-3.5 text-[var(--c-ink-2)]"
                         aria-hidden="true"
                       />
-                      Download Word Timestamps (JSON)
+                      Download word timing data (JSON)
                     </a>
                   )}
                   {(job.result.epub_path || job.result.artifacts.epub3) && (
@@ -605,7 +611,7 @@ export function BookDetailPage() {
                         className="h-3.5 w-3.5 text-[var(--c-ink-2)]"
                         aria-hidden="true"
                       />
-                      Download Synced EPUB 3
+                      Download interactive E-Book (EPUB 3)
                     </a>
                   )}
                   {caps?.local_machine && job.result.audio_path && (
@@ -783,7 +789,7 @@ export function BookDetailPage() {
                 {(job.state.progress * 100).toFixed(1)}%
                 {job.state.current_chapter ? ` · ${job.state.current_chapter}` : ""}
               </span>
-              <span>{job.state.etr_str ? `ETR ${job.state.etr_str}` : ""}</span>
+              <span>{job.state.etr_str ? `${job.state.etr_str} left` : ""}</span>
             </div>
           </div>
         )}

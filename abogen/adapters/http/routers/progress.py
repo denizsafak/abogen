@@ -123,7 +123,7 @@ def _resolve_audio_path_for_progress(
     if not job_id and payload.book_id.startswith("job:"):
         job_id = payload.book_id[4:]
     if payload.audio_path:
-        from abogen.application.book_folders import SUPPORTED_AUDIO_EXTENSIONS
+        from abogen.application.book_folders import ALL_LIBRARY_EXTENSIONS
 
         raw_audio = str(payload.audio_path)
         cache_key = ("audio", roots_key, raw_audio)
@@ -139,7 +139,7 @@ def _resolve_audio_path_for_progress(
         if (
             inside
             and resolved.is_file()
-            and resolved.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+            and resolved.suffix.lower() in ALL_LIBRARY_EXTENSIONS
         ):
             _lookup_store(cache_key, resolved)
             if payload.book_id:
@@ -161,10 +161,10 @@ def _resolve_audio_path_for_progress(
     if cached_book is not None:
         return cached_book
 
-    # Search configured folders for matching book_id
+    # Search configured folders for matching book_id (audiobooks and source books)
     folders = [str(p) for p in roots]
     if folders:
-        scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
+        scan = scan_book_folders_detailed(folders, kind_filter=None)
         for item in scan.books:
             if item.book_id == payload.book_id or (job_id and item.job_id == job_id):
                 return _lookup_store(book_cache_key, Path(item.path))
@@ -181,18 +181,28 @@ def _find_audio_for_book_id(runtime: AppRuntime, book_id: str) -> Optional[Path]
     folders = [str(p) for p in roots]
     if not folders:
         return None
-    scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
+    scan = scan_book_folders_detailed(folders, kind_filter=None)
     for item in scan.books:
         if item.book_id == book_id:
             return _lookup_store(cache_key, Path(item.path))
     return None
 
 
+def _public_progress_entry(entry: Dict[str, Any], runtime: AppRuntime) -> Dict[str, Any]:
+    if runtime.local_machine:
+        return entry
+    cleaned = dict(entry)
+    audio_path = cleaned.get("audio_path")
+    if isinstance(audio_path, str) and audio_path:
+        cleaned["audio_path"] = Path(audio_path).name
+    return cleaned
+
+
 def _collect_folder_progress(runtime: AppRuntime) -> Dict[str, Dict[str, Any]]:
     folders = [str(p) for p in _library_roots(runtime)]
     items: Dict[str, Dict[str, Any]] = {}
     if folders:
-        scan = scan_book_folders_detailed(folders, kind_filter="audiobook")
+        scan = scan_book_folders_detailed(folders, kind_filter=None)
         for book in scan.books:
             if book.progress:
                 entry = dict(book.progress)
@@ -200,14 +210,14 @@ def _collect_folder_progress(runtime: AppRuntime) -> Dict[str, Dict[str, Any]]:
                     {
                         "book_id": book.book_id,
                         "title": book.title,
-                        "audio_path": book.path,
+                        "audio_path": book.path if runtime.local_machine else Path(book.path).name,
                         "job_id": book.job_id,
                     }
                 )
                 items[book.book_id] = entry
     with runtime.ephemeral_progress_lock:
         for book_id, entry in runtime.ephemeral_progress.items():
-            items.setdefault(book_id, dict(entry))
+            items.setdefault(book_id, _public_progress_entry(entry, runtime))
     return items
 
 
@@ -239,15 +249,19 @@ async def save_progress(payload: ProgressUpsertRequest, request: Request) -> Dic
     audio_path = await asyncio.to_thread(_resolve_audio_path_for_progress, runtime, payload)
 
     if audio_path is not None:
+        from abogen.application.book_folders import SUPPORTED_AUDIO_EXTENSIONS
+
+        fallback_meta: Dict[str, Any] = {
+            "title": payload.title or audio_path.stem,
+            "job_id": payload.job_id,
+        }
+        if audio_path.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
+            fallback_meta["duration_seconds"] = payload.duration_seconds
         saved, warn = await asyncio.to_thread(
             update_book_sidecar_progress,
             audio_path,
             norm,
-            fallback_meta={
-                "title": payload.title or audio_path.stem,
-                "duration_seconds": payload.duration_seconds,
-                "job_id": payload.job_id,
-            },
+            fallback_meta=fallback_meta,
         )
         if warn and saved is None:
             raise HTTPException(status_code=400, detail=warn)
@@ -255,21 +269,26 @@ async def save_progress(payload: ProgressUpsertRequest, request: Request) -> Dic
             **(saved or norm),
             "book_id": book_id,
             "title": payload.title or audio_path.stem,
-            "audio_path": str(audio_path),
+            "audio_path": str(audio_path) if runtime.local_machine else audio_path.name,
             "job_id": payload.job_id,
         }
         return {"progress": result}
 
     # In-memory only for synthetic or still-streaming items without a saved audio file.
-    # Never write book progress to app storage.
+    # Never write book progress to app storage. Cap size to prevent unbounded growth.
     entry = {
         **norm,
         "book_id": book_id,
         "title": payload.title,
-        "audio_path": payload.audio_path,
+        "audio_path": payload.audio_path if runtime.local_machine else (Path(payload.audio_path).name if payload.audio_path else None),
         "job_id": payload.job_id,
     }
     with runtime.ephemeral_progress_lock:
+        if book_id in runtime.ephemeral_progress:
+            runtime.ephemeral_progress.pop(book_id, None)
+        elif len(runtime.ephemeral_progress) >= 500:
+            oldest_key = next(iter(runtime.ephemeral_progress))
+            runtime.ephemeral_progress.pop(oldest_key, None)
         runtime.ephemeral_progress[book_id] = entry
     return {"progress": entry}
 

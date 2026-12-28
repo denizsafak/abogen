@@ -1,4 +1,4 @@
-import type { SettingSchemaItem } from "../api/types";
+import type { SettingSchemaItem, SettingsSectionDef } from "../api/types";
 
 /**
  * Pure helpers for the shared settings system. No React, no DOM, no
@@ -50,8 +50,82 @@ export function isSettingVisible(
   if (!rule) return true;
   const parentValue = valuesByKey[rule.key];
   if ("equals" in rule && rule.equals !== undefined) return parentValue === rule.equals;
-  if ("not_equals" in rule && rule.not_equals !== undefined) return parentValue !== rule.not_equals;
+  if ("not_equals" in rule && rule.not_equals !== undefined) {
+    if (rule.not_equals === "") {
+      return String(parentValue ?? "").trim().length > 0;
+    }
+    return parentValue !== rule.not_equals;
+  }
   return true;
+}
+
+/**
+ * Return non-hidden settings whose current value differs from the schema
+ * default and that are currently visible given parent dependency rules.
+ */
+export function getModifiedSettings(
+  items: SettingSchemaItem[],
+  values: Record<string, unknown>,
+): SettingSchemaItem[] {
+  return items.filter(
+    (item) =>
+      !item.hidden_in_settings &&
+      isSettingVisible(item, values) &&
+      isModifiedFromDefault(item, values[item.key]),
+  );
+}
+
+/**
+ * Count modified, visible, non-hidden settings per Settings section id.
+ */
+export function countModifiedBySection(
+  sections: SettingsSectionDef[],
+  items: SettingSchemaItem[],
+  values: Record<string, unknown>,
+): Record<string, number> {
+  const sectionByCategory = new Map<string, string>();
+  for (const section of sections) {
+    for (const category of section.categories) {
+      sectionByCategory.set(category, section.id);
+    }
+  }
+  const counts: Record<string, number> = {};
+  for (const section of sections) {
+    counts[section.id] = 0;
+  }
+  for (const item of getModifiedSettings(items, values)) {
+    const sectionId = sectionByCategory.get(item.category);
+    if (!sectionId) continue;
+    counts[sectionId] = (counts[sectionId] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * Build a settings patch that resets every modified, visible, non-hidden
+ * setting in a section back to its schema default. When the narrator voice
+ * is included and modified, resets provider and model alongside it so the
+ * narrator selection stays consistent.
+ */
+export function buildSectionResetPatch(
+  sectionItems: SettingSchemaItem[],
+  values: Record<string, unknown>,
+  allSchemaByKey?: Map<string, SettingSchemaItem>,
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  for (const item of sectionItems) {
+    if (item.hidden_in_settings) continue;
+    if (!isSettingVisible(item, values)) continue;
+    if (!isModifiedFromDefault(item, values[item.key])) continue;
+    patch[item.key] = item.default;
+    if (item.key === "voice" && allSchemaByKey) {
+      for (const companionKey of ["tts_provider", "tts_model"] as const) {
+        const companion = allSchemaByKey.get(companionKey);
+        if (companion) patch[companionKey] = companion.default;
+      }
+    }
+  }
+  return patch;
 }
 
 /** True when `value` differs from the schema default for `item`. */

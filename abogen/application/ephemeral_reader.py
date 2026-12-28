@@ -311,6 +311,8 @@ class EphemeralSession:
     replace_single_newlines: bool = True
     word_substitutions: Optional[Dict[str, Any]] = None
     normalize_chapter_opening_caps: bool = False
+    source_path: Optional[str] = None
+    book_id: Optional[str] = None
     total_chars: int = 0
     last_activity_at: float = 0.0
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -320,7 +322,7 @@ class EphemeralSession:
 
     def to_manifest(self) -> Dict[str, Any]:
         with self.lock:
-            return {
+            payload: Dict[str, Any] = {
                 "session_id": self.session_id,
                 "title": self.title,
                 "author": self.author,
@@ -334,6 +336,11 @@ class EphemeralSession:
                 "chapters": [dict(c) for c in self.chapters],
                 "sentences": [s.to_dto() for s in self.sentences],
             }
+            if self.source_path is not None:
+                payload["source_path"] = self.source_path
+            if self.book_id is not None:
+                payload["book_id"] = self.book_id
+            return payload
 
 
 @dataclass
@@ -1177,6 +1184,9 @@ class EphemeralReaderManager:
         replace_single_newlines: bool = True,
         word_substitutions: Optional[Dict[str, Any]] = None,
         normalize_chapter_opening_caps: bool = False,
+        source_path: Optional[str] = None,
+        book_id: Optional[str] = None,
+        start_cursor_index: int = 0,
     ) -> EphemeralSession:
         self.cleanup_expired()
         total_chars = sum(len(str(raw_ch.get("text") or "")) for raw_ch in chapters)
@@ -1263,6 +1273,11 @@ class EphemeralReaderManager:
                 }
             )
 
+        initial_cursor = (
+            max(0, min(int(start_cursor_index or 0), len(sentences) - 1))
+            if sentences
+            else 0
+        )
         session = EphemeralSession(
             session_id=session_id,
             title=str(title or "Listen Only"),
@@ -1275,12 +1290,14 @@ class EphemeralReaderManager:
             supertonic_total_steps=int(supertonic_total_steps or 8),
             chapters=norm_chapters,
             sentences=sentences,
-            cursor_index=0,
+            cursor_index=initial_cursor,
             paused=not auto_start,
             use_gpu=bool(use_gpu),
             replace_single_newlines=bool(replace_single_newlines),
             word_substitutions=ws_cfg,
             normalize_chapter_opening_caps=bool(normalize_chapter_opening_caps),
+            source_path=source_path,
+            book_id=book_id,
             total_chars=total_chars,
             last_activity_at=self._clock(),
         )
@@ -1543,6 +1560,8 @@ class EphemeralReaderManager:
             for sent in session.sentences:
                 sent.audio_bytes = None
                 sent.words = None
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=2.0)
         if worker is None or not worker.is_alive():
             _dispose_session_runtime(session)
         return True

@@ -160,7 +160,7 @@ def resolve_output_directory(
         return stored_path.parent
     if save_mode in (SaveMode.CHOOSE_OUTPUT_FOLDER, "Choose output folder") and output_folder:
         return Path(output_folder)
-    if save_mode in (SaveMode.DEFAULT_OUTPUT, "Use default save location") and user_output_path:
+    if save_mode in (SaveMode.DEFAULT_OUTPUT, "Use configured save location", "Use default save location") and user_output_path:
         return user_output_path
     return user_cache_outputs or Path(".")
 

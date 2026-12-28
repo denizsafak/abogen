@@ -316,21 +316,6 @@ export function validateConfigValues(
   return errors;
 }
 
-export function explicitOverrides(
-  options: ModelOptionDescriptor[],
-  values: Record<string, unknown>,
-): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-  for (const option of options) {
-    if (!(option.key in values)) continue;
-    const value = values[option.key];
-    if (value === undefined) continue;
-    if (value === null && !option.required) continue;
-    result[option.key] = value;
-  }
-  return result;
-}
-
 export function hasSessionOptionChanges(
   previous: Record<string, unknown> | undefined | null,
   next: Record<string, unknown>,

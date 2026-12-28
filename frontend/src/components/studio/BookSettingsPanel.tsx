@@ -10,7 +10,7 @@ import { presentVoicePreviewFailure } from "../../lib/voicePreviewErrors";
 import { useVoicePreview } from "../../lib/voicePreviewPlayer";
 import { useModelSetup } from "../models/ModelSetupProvider";
 import { SettingsField, SettingsGroupHeading } from "../settings/SettingsField";
-import { RestoreDefaultButton, cn, useDialog } from "../ui";
+import { Badge, Card, RestoreDefaultButton, cn, useDialog } from "../ui";
 import {
   ApiVoiceBadge,
   CustomMixLabel,
@@ -28,27 +28,9 @@ import {
   type KokoroProfileEntry,
 } from "../voices/voiceUtils";
 import { isOptionCustomized } from "./chapterUtils";
+import { countBookOverrides, type StudioOptionsState } from "./studioOptions";
 
-export interface StudioOptionsState {
-  tts_provider: string;
-  tts_model: string;
-  voice: string;
-  language: string;
-  speed: number;
-  output_format: string;
-  silence_between_chapters: number;
-  generate_epub3: boolean;
-  save_chapters_separately: boolean;
-  merge_chapters_at_end: boolean;
-  separate_chapters_format: string;
-  subtitle_mode: string;
-  subtitle_format: string;
-  replace_single_newlines: boolean;
-  use_spacy_segmentation: boolean;
-  word_substitutions_enabled: boolean;
-  save_mode: string;
-  output_folder: string;
-}
+export type { StudioOptionsState };
 
 export interface BookSettingsPanelProps {
   options: StudioOptionsState;
@@ -56,6 +38,7 @@ export interface BookSettingsPanelProps {
   providers: ProviderDescriptor[];
   onChange: <K extends keyof StudioOptionsState>(key: K, value: StudioOptionsState[K]) => void;
   onResetField: <K extends keyof StudioOptionsState>(key: K) => void;
+  onResetAllOverrides?: () => void;
   onOpenVoicePicker: () => void;
   /** "voice-only" hides output/subtitle/chapter controls while reading live. */
   mode?: "full" | "voice-only";
@@ -105,6 +88,7 @@ export function BookSettingsPanel({
   providers,
   onChange,
   onResetField,
+  onResetAllOverrides,
   onOpenVoicePicker,
   mode = "full",
   hideSaveLocation = false,
@@ -266,39 +250,62 @@ export function BookSettingsPanel({
     );
   };
 
+  const overrideCount =
+    mode === "full" ? countBookOverrides(options, defaults, { hideSaveLocation }) : 0;
+
   return (
-    <section className="space-y-6 border-t border-[var(--c-border)] pt-6">
-      <div>
-        <h2 className="text-sm font-semibold text-[var(--c-ink)]">
-          Audiobook Creation Settings
-        </h2>
-        <p className="max-w-xl text-xs leading-relaxed text-[var(--c-ink-3)]">
-          Narrator voice, language, and speed are your shared settings and
-          change everywhere. The other fields are per-book overrides for this
-          book only: the restore button next to an override returns it to your
-          saved global value, while shared settings restore to their factory
-          default.
-        </p>
+    <section className="space-y-6 border-t border-[var(--c-border)] pt-7">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[var(--c-ink)]">
+            {mode === "full" ? "Audiobook Settings" : "Narrator Voice"}
+          </h2>
+          <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-[var(--c-ink-3)]">
+            {mode === "full"
+              ? "Voice, language, and speed update everywhere. Choices below apply to this audiobook."
+              : "Pick the voice, language, and speed for your audiobooks."}
+          </p>
+        </div>
+        {mode === "full" && overrideCount > 0 && (
+          <div className="flex items-center gap-2">
+            <Badge tone="accent" className="tabular-nums">
+              {overrideCount} custom
+            </Badge>
+            {onResetAllOverrides && (
+              <button
+                type="button"
+                onClick={onResetAllOverrides}
+                className="cursor-pointer rounded-md px-2 py-1 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Narrator voice (provider-driven options, custom card) */}
-      <div className="space-y-1.5">
-        <FieldHeader
-          label={settingLabel("voice", "Voice")}
-          customized={
-            isOptionCustomized(options.voice, defaults.voice) ||
-            isOptionCustomized(options.tts_provider, defaults.tts_provider) ||
-            isOptionCustomized(options.tts_model, defaults.tts_model)
-          }
-          onReset={() => {
-            onResetField("tts_provider");
-            onResetField("tts_model");
-            onResetField("voice");
-          }}
-        />
-        {/* Voice panel: the preview button and the voice-picker button are
-            siblings, never nested interactive controls. */}
-        <div className="group flex items-center gap-2.5 rounded-lg border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 py-2.5 transition-colors hover:border-[var(--c-ink-3)]">
+      {/* Group 1: Narrator & Speech */}
+      <div>
+        <SettingsGroupHeading>{categoryTitle("voice", "Narrator & Speech")}</SettingsGroupHeading>
+        <Card className="px-5 py-4 space-y-4">
+          {/* Narrator voice (provider-driven options, custom card) */}
+          <div className="space-y-1.5">
+            <FieldHeader
+              label={settingLabel("voice", "Voice")}
+              customized={
+                isOptionCustomized(options.voice, defaults.voice) ||
+                isOptionCustomized(options.tts_provider, defaults.tts_provider) ||
+                isOptionCustomized(options.tts_model, defaults.tts_model)
+              }
+              onReset={() => {
+                onResetField("tts_provider");
+                onResetField("tts_model");
+                onResetField("voice");
+              }}
+            />
+            {/* Voice panel: the preview button and the voice-picker button are
+                siblings, never nested interactive controls. */}
+            <div className="group flex items-center gap-2.5 rounded-lg border border-[var(--c-border)] bg-[var(--c-canvas)]/50 px-3 py-2.5 transition-colors hover:border-[var(--c-border-strong)]">
           <button
             type="button"
             onClick={() => void handleTogglePreview()}
@@ -314,10 +321,10 @@ export function BookSettingsPanel({
             className={cn(
               "group/play flex h-11 w-11 shrink-0 items-center justify-center rounded-full cursor-pointer ds-focus transition-[background-color,color,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none sm:h-9 sm:w-9",
               isPreviewLoading
-                ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                ? "cursor-wait bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-60"
                 : isPreviewPlaying
-                  ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
-                  : "bg-[var(--c-accent)] text-white hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]",
+                  ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]"
+                  : "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]",
             )}
           >
             <span
@@ -411,72 +418,49 @@ export function BookSettingsPanel({
         </div>
       </div>
 
-      {/* Voice & speed: both language and speed render through the shared
-          SettingsField bound to the global store; languageOptions scopes the
-          choice list to the active provider when available. */}
-      <div>
-        <SettingsGroupHeading>{categoryTitle("voice", "Voice")}</SettingsGroupHeading>
-        <div>
-          {schemaByKey.get("language") && (
-            <SettingsField
-              item={schemaByKey.get("language")!}
-              languageOptions={languageOptions}
-            />
-          )}
+      {/* Voice & speed inside the Narrator & Speech card */}
+          <div className="border-t border-[var(--c-border)] pt-4">
+            {schemaByKey.get("language") && (
+              <SettingsField
+                item={schemaByKey.get("language")!}
+                languageOptions={languageOptions}
+              />
+            )}
 
-          {schemaByKey.get("speed") && (
-            <SettingsField item={schemaByKey.get("speed")!} />
-          )}
-        </div>
+            {schemaByKey.get("speed") && (
+              <SettingsField item={schemaByKey.get("speed")!} />
+            )}
+          </div>
+        </Card>
       </div>
 
-      {/* Output files */}
+      {/* Always-visible per-book output, chapter, subtitle and text settings */}
       {mode === "full" && (
         <>
-      <div>
-        <SettingsGroupHeading>{categoryTitle("output", "Output")}</SettingsGroupHeading>
-        <div>
-          {overrideField("output_format", "output_format")}
-          {!hideSaveLocation && overrideField("save_mode", "save_mode")}
-          {!hideSaveLocation && overrideField("output_folder", "output_folder")}
-          {overrideField("save_chapters_separately", "save_chapters_separately")}
-          {overrideField("merge_chapters_at_end", "merge_chapters_at_end")}
-          {overrideField("separate_chapters_format", "separate_chapters_format")}
-          {overrideField("generate_epub3", "generate_epub3")}
-        </div>
-      </div>
+          <div>
+            <SettingsGroupHeading>{categoryTitle("output", "Output & Chapters")}</SettingsGroupHeading>
+            <Card className="px-5 py-4">
+              {overrideField("output_format", "output_format")}
+              {!hideSaveLocation && overrideField("save_mode", "save_mode")}
+              {!hideSaveLocation && overrideField("output_folder", "output_folder")}
+              {overrideField("save_chapters_separately", "save_chapters_separately")}
+              {overrideField("merge_chapters_at_end", "merge_chapters_at_end")}
+              {overrideField("separate_chapters_format", "separate_chapters_format")}
+              {overrideField("generate_epub3", "generate_epub3")}
+              {overrideField("silence_between_chapters", "silence_between_chapters")}
+            </Card>
+          </div>
 
-      {/* Subtitles, text and substitutions (registry categories) */}
-      <div>
-        <SettingsGroupHeading>{categoryTitle("subtitles", "Subtitles")}</SettingsGroupHeading>
-        <div>
-          {overrideField("subtitle_mode", "subtitle_mode")}
-          {overrideField("subtitle_format", "subtitle_format")}
-        </div>
-      </div>
-      <div>
-        <SettingsGroupHeading>{categoryTitle("text", "Text")}</SettingsGroupHeading>
-        <div>
-          {overrideField("replace_single_newlines", "replace_single_newlines")}
-          {overrideField("use_spacy_segmentation", "use_spacy_segmentation")}
-        </div>
-      </div>
-      <div>
-        <SettingsGroupHeading>
-          {categoryTitle("substitutions", "Substitutions")}
-        </SettingsGroupHeading>
-        <div>{overrideField("word_substitutions_enabled", "word_substitutions_enabled")}</div>
-      </div>
-
-      {/* Chapters & pauses. GPU acceleration is one global setting
-          (Settings > System & Performance), so it is not overridable
-          per book here. */}
-      <div>
-        <SettingsGroupHeading>{categoryTitle("chapters", "Chapters")}</SettingsGroupHeading>
-        <div>
-          {overrideField("silence_between_chapters", "silence_between_chapters")}
-        </div>
-      </div>
+          <div>
+            <SettingsGroupHeading>{categoryTitle("subtitles", "Subtitles & Text")}</SettingsGroupHeading>
+            <Card className="px-5 py-4">
+              {overrideField("subtitle_mode", "subtitle_mode")}
+              {overrideField("subtitle_format", "subtitle_format")}
+              {overrideField("replace_single_newlines", "replace_single_newlines")}
+              {overrideField("use_spacy_segmentation", "use_spacy_segmentation")}
+              {overrideField("word_substitutions_enabled", "word_substitutions_enabled")}
+            </Card>
+          </div>
         </>
       )}
     </section>

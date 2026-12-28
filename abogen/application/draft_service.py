@@ -524,7 +524,7 @@ class DraftService:
         if draft.is_subtitle or draft.is_timestamp_text:
             subtitle_input = SubtitleInputConfig(
                 is_timestamp_text=draft.is_timestamp_text,
-                use_silent_gaps=bool(opts.get("use_silent_gaps", False)),
+                use_silent_gaps=bool(opts.get("use_silent_gaps", True)),
                 subtitle_speed_method=str(opts.get("subtitle_speed_method", "tts") or "tts"),
             )
 
@@ -563,7 +563,7 @@ class DraftService:
         default_lang = opts.get("language") or "en-US"
         default_provider = opts.get("tts_provider") or "kokoro"
         default_model = opts.get("tts_model") or ""
-        default_voice = opts.get("voice") or "M1"
+        default_voice = opts.get("voice") or "af_heart"
         chunk_level = str(opts.get("chunk_level") or draft.chunk_level or "paragraph")
         if chunk_level not in ("paragraph", "sentence"):
             chunk_level = "paragraph"
@@ -592,14 +592,14 @@ class DraftService:
             supertonic_total_steps=int(opts.get("supertonic_total_steps", 8)),
             output_format=_parse_output_format(opts.get("output_format", "m4b")),
             silence_between_chapters=float(opts.get("silence_between_chapters", 2.0)),
-            chapter_intro_delay=float(opts.get("chapter_intro_delay", 0.0)),
+            chapter_intro_delay=float(opts.get("chapter_intro_delay", 0.5)),
             replace_single_newlines=bool(opts.get("replace_single_newlines", True)),
             use_spacy_segmentation=bool(opts.get("use_spacy_segmentation", True)),
             read_title_intro=bool(opts.get("read_title_intro", False)),
             read_closing_outro=bool(opts.get("read_closing_outro", True)),
             auto_prefix_chapter_titles=bool(opts.get("auto_prefix_chapter_titles", True)),
             normalize_chapter_opening_caps=bool(
-                opts.get("normalize_chapter_opening_caps", False)
+                opts.get("normalize_chapter_opening_caps", True)
             ),
             metadata_tags=dict(draft.metadata_tags),
             subtitle=SubtitleConfig(

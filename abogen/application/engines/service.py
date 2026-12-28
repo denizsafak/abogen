@@ -603,14 +603,14 @@ class EngineService:
                 try:
                     self._settings_updater(patch)
                     return
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log.warning("Settings updater hook failed, falling back to save_settings: %s", exc)
             try:
                 from abogen.domain.settings_core import save_settings
 
                 save_settings(patch)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log.warning("Fallback save_settings failed: %s", exc)
         finally:
             self._invalidate_catalog()
 

@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -21,11 +23,20 @@ import {
 } from "../../lib/engineLicenses";
 import { useSettings } from "../../lib/settings";
 import { useToast } from "../../lib/toast";
-import { EngineLicenseAcceptanceModal } from "../voices/EngineLicenseAcceptanceModal";
 import { Alert, LoadingState, Modal, useDialog } from "../ui";
 import { capabilityVisual } from "./CapabilityList";
-import { EngineAboutModal } from "./EngineAboutModal";
-import { EngineDialog } from "./EngineDialog";
+
+const LazyEngineDialog = lazy(() =>
+  import("./EngineDialog").then((m) => ({ default: m.EngineDialog })),
+);
+const LazyEngineAboutModal = lazy(() =>
+  import("./EngineAboutModal").then((m) => ({ default: m.EngineAboutModal })),
+);
+const LazyEngineLicenseAcceptanceModal = lazy(() =>
+  import("../voices/EngineLicenseAcceptanceModal").then((m) => ({
+    default: m.EngineLicenseAcceptanceModal,
+  })),
+);
 
 export interface OpenEngineSetupOptions {
   /** Variant to highlight when the pop-up opens (for example a missing preset). */
@@ -357,96 +368,106 @@ export function ModelSetupProvider({ children }: { children: ReactNode }) {
       ) : null}
 
       {resolvedEngine ? (
-        <EngineDialog
-          open={open && dialogEngine !== null}
-          engine={resolvedEngine}
-          mode="setup"
-          runtimeBusy={runtimeBusy === resolvedEngine.id}
-          acceptedLicenses={acceptedLicenseKeys(
-            settingValues.accepted_engine_licenses,
-          )}
-          activityItems={activityItems}
-          modelStorageConfigured={catalogData?.model_storage_configured}
-          onClose={closeSetup}
-          onOpenAbout={(engine) => {
-            setTarget(null);
-            setAboutEngine(engine);
-          }}
-          onInstall={(variantIds) => void handleInstallMany(variantIds)}
-          onInstallOne={(variantId) => void handleInstallMany([variantId])}
-          onLicenseRequired={(variant) => {
-            const catalogEngine = (catalogData?.engines ?? []).find(
-              (item) => item.id === variant.engine_id,
-            );
-            const info: EngineLicenseInfo =
-              licenseInfoForEngine(
-                variant.engine_id,
-                licenseFallbackForVariant(
-                  catalogEngine?.license_info,
-                  variant,
-                  catalogEngine?.name,
-                ),
-              ) ?? {
-                engineId: variant.engine_id,
-                engineName: catalogEngine?.name || variant.name,
-                licenseName: variant.license_name,
-                licenseUrl: variant.license_url,
-                requiresAcceptance: true,
-                acceptanceKey: variant.acceptance_key,
-                summary: catalogEngine?.license_info?.summary || variant.quality_notes,
-                restrictions: catalogEngine?.license_info?.restrictions ?? [],
-              };
-            setPendingInstallBatch({ ids: [variant.id] });
-            setReviewLicense(info);
-          }}
-          onRemove={handleRemoveVariant}
-          onCancel={(engine) => void handleCancelEngine(engine)}
-          onRuntimeAction={(engine, action) =>
-            void handleRuntimeAction(engine, action)
-          }
-          onSetCapabilityPreference={(engine, capability, variant) => {
-            void handleSetCapabilityPreference(engine, capability, variant);
-          }}
-          onVerifyVariant={handleVerifyVariant}
-          verifyingVariantId={verifyingVariantId}
-        />
+        <Suspense fallback={null}>
+          <LazyEngineDialog
+            open={open && dialogEngine !== null}
+            engine={resolvedEngine}
+            mode="setup"
+            runtimeBusy={runtimeBusy === resolvedEngine.id}
+            acceptedLicenses={acceptedLicenseKeys(
+              settingValues.accepted_engine_licenses,
+            )}
+            activityItems={activityItems}
+            modelStorageConfigured={catalogData?.model_storage_configured}
+            onClose={closeSetup}
+            onOpenAbout={(engine) => {
+              setTarget(null);
+              setAboutEngine(engine);
+            }}
+            onInstall={(variantIds) => void handleInstallMany(variantIds)}
+            onInstallOne={(variantId) => void handleInstallMany([variantId])}
+            onLicenseRequired={(variant) => {
+              const catalogEngine = (catalogData?.engines ?? []).find(
+                (item) => item.id === variant.engine_id,
+              );
+              const info: EngineLicenseInfo =
+                licenseInfoForEngine(
+                  variant.engine_id,
+                  licenseFallbackForVariant(
+                    catalogEngine?.license_info,
+                    variant,
+                    catalogEngine?.name,
+                  ),
+                ) ?? {
+                  engineId: variant.engine_id,
+                  engineName: catalogEngine?.name || variant.name,
+                  licenseName: variant.license_name,
+                  licenseUrl: variant.license_url,
+                  requiresAcceptance: true,
+                  acceptanceKey: variant.acceptance_key,
+                  summary: catalogEngine?.license_info?.summary || variant.quality_notes,
+                  restrictions: catalogEngine?.license_info?.restrictions ?? [],
+                };
+              setPendingInstallBatch({ ids: [variant.id] });
+              setReviewLicense(info);
+            }}
+            onRemove={handleRemoveVariant}
+            onCancel={(engine) => void handleCancelEngine(engine)}
+            onRuntimeAction={(engine, action) =>
+              void handleRuntimeAction(engine, action)
+            }
+            onSetCapabilityPreference={(engine, capability, variant) => {
+              void handleSetCapabilityPreference(engine, capability, variant);
+            }}
+            onVerifyVariant={handleVerifyVariant}
+            verifyingVariantId={verifyingVariantId}
+          />
+        </Suspense>
       ) : null}
 
-      <EngineAboutModal
-        open={aboutEngine !== null}
-        engine={aboutEngine}
-        onClose={() => setAboutEngine(null)}
-        onSetup={(engine) => {
-          setAboutEngine(null);
-          openEngineSetup(engine.id);
-        }}
-      />
+      {aboutEngine !== null && (
+        <Suspense fallback={null}>
+          <LazyEngineAboutModal
+            open
+            engine={aboutEngine}
+            onClose={() => setAboutEngine(null)}
+            onSetup={(engine) => {
+              setAboutEngine(null);
+              openEngineSetup(engine.id);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <EngineLicenseAcceptanceModal
-        info={reviewLicense}
-        open={reviewLicense !== null}
-        accepted={false}
-        onClose={() => {
-          setReviewLicense(null);
-          setPendingInstallBatch(null);
-        }}
-        onAccept={async () => {
-          if (!reviewLicense) return;
-          const next = Array.from(
-            new Set([
-              ...acceptedLicenseKeys(settingValues.accepted_engine_licenses),
-              reviewLicense.acceptanceKey,
-            ]),
-          );
-          const batch = pendingInstallBatch;
-          setReviewLicense(null);
-          setPendingInstallBatch(null);
-          await setSetting("accepted_engine_licenses", next, { notify: false });
-          if (batch) {
-            void runInstallBatch(batch.ids);
-          }
-        }}
-      />
+      {reviewLicense !== null && (
+        <Suspense fallback={null}>
+          <LazyEngineLicenseAcceptanceModal
+            info={reviewLicense}
+            open
+            accepted={false}
+            onClose={() => {
+              setReviewLicense(null);
+              setPendingInstallBatch(null);
+            }}
+            onAccept={async () => {
+              if (!reviewLicense) return;
+              const next = Array.from(
+                new Set([
+                  ...acceptedLicenseKeys(settingValues.accepted_engine_licenses),
+                  reviewLicense.acceptanceKey,
+                ]),
+              );
+              const batch = pendingInstallBatch;
+              setReviewLicense(null);
+              setPendingInstallBatch(null);
+              await setSetting("accepted_engine_licenses", next, { notify: false });
+              if (batch) {
+                void runInstallBatch(batch.ids);
+              }
+            }}
+          />
+        </Suspense>
+      )}
     </ModelSetupContext.Provider>
   );
 }

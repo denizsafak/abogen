@@ -315,21 +315,16 @@ test("anchored popovers include the vertical border in their max height", () => 
   assert.ok(measure.includes("panel.scrollHeight + borderHeight"), "max height covers the full border box");
 });
 
-test("Settings applies the surface container to the category rail, not the sections", () => {
+test("Settings keeps the category rail clean on canvas and groups sections in Cards", () => {
   const settings = readSrc("pages/SettingsPage.tsx");
   const navIndex = settings.indexOf('aria-label="Settings categories"');
   assert.ok(navIndex >= 0, "category navigation exists");
-  const navCard = settings.lastIndexOf("<Card", navIndex);
-  assert.ok(navCard >= 0, "category navigation is wrapped in a Card");
-  assert.ok(
-    navCard < navIndex && settings.indexOf("</Card>", navIndex) > navIndex,
-    "the Card wraps the category list",
-  );
   const bodyIndex = settings.indexOf("Active Section Body");
   assert.ok(bodyIndex > navIndex, "active section body follows the rail");
+  const rail = settings.slice(navIndex - 120, bodyIndex);
+  assert.equal(rail.includes("<Card"), false, "category rail sits cleanly on the canvas");
   const body = settings.slice(bodyIndex);
-  assert.equal(body.includes("<Card"), false, "settings sections render flat without a container Card");
-  assert.equal((settings.match(/<Card\b/g) ?? []).length, 1, "the settings page uses one surface container for categories");
+  assert.ok(body.includes("<Card"), "settings sections render in grouped Cards");
 });
 
 test("VoiceCatalog reveals selected voices once and remembers page expansion across tabs", () => {
@@ -344,28 +339,28 @@ test("VoiceCatalog reveals selected voices once and remembers page expansion acr
 });
 
 
-test("preview and playback controls stay monochrome idle and use accent orange while playing/loading", () => {
+test("preview and playback controls stay monochrome idle and use green while playing/loading", () => {
   const catalog = readSrc("components/voices/VoiceCatalog.tsx");
   assert.ok(
     catalog.includes('bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]'),
-    "voice catalog preview button is black/white when idle",
+    "voice catalog preview button is monochrome when idle",
   );
-  assert.ok(catalog.includes('bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]'), "voice catalog preview button turns orange while playing");
-  assert.ok(catalog.includes("cursor-wait bg-[var(--c-accent)] text-white opacity-60"), "voice catalog loading is dimmed orange");
+  assert.ok(catalog.includes('bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]'), "voice catalog preview button turns green while playing");
+  assert.ok(catalog.includes("cursor-wait bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-60"), "voice catalog loading is dimmed green");
 
   const panel = readSrc("components/studio/BookSettingsPanel.tsx");
-  assert.ok(panel.includes('bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]'), "selected narrator preview uses the orange theme");
-  assert.ok(panel.includes("cursor-wait bg-[var(--c-accent)] text-white opacity-60"), "narrator preview loading is dimmed orange");
+  assert.ok(panel.includes('bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]'), "selected narrator preview uses green while playing");
+  assert.ok(panel.includes("cursor-wait bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-60"), "narrator preview loading is dimmed green");
 
   const reader = readSrc("components/reader/ReaderView.tsx");
-  assert.ok(reader.includes('bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]'), "reader play stays black/white when idle");
-  assert.ok(reader.includes('bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]'), "reader play turns orange while playing");
-  assert.ok(reader.includes("cursor-wait bg-[var(--c-accent)] text-white opacity-60"), "reader loading is dimmed orange");
+  assert.ok(reader.includes('bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]'), "reader play stays monochrome when idle");
+  assert.ok(reader.includes('bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]'), "reader play turns green while playing");
+  assert.ok(reader.includes("cursor-wait bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-60"), "reader loading is dimmed green");
 
   const player = readSrc("components/player/BookPlayerBar.tsx");
-  assert.ok(player.includes('bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]'), "player play stays black/white when idle");
-  assert.ok(player.includes('bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]'), "player play turns orange while playing");
-  assert.ok(player.includes("bg-[var(--c-accent)] text-white opacity-75 hover:opacity-90"), "player buffering is dimmed orange and clickable to pause");
+  assert.ok(player.includes('bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]'), "player play stays monochrome when idle");
+  assert.ok(player.includes('bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]'), "player play turns green while playing");
+  assert.ok(player.includes("bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-75 hover:opacity-90"), "player buffering is dimmed green and clickable to pause");
 
   const mixer = readSrc("components/voices/KokoroVoiceMixerModal.tsx");
   assert.ok(mixer.includes('mixerPreviewLoading || mixerPreviewPlaying ? "accent" : "secondary"'), "mixer preview stays neutral when idle");
@@ -381,12 +376,12 @@ test("preview and playback controls stay monochrome idle and use accent orange w
     "designer take play stays neutral when idle",
   );
   assert.ok(
-    designer.includes('bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]'),
-    "designer take play turns orange while playing",
+    designer.includes('bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]'),
+    "designer take play turns green while playing",
   );
   assert.ok(
-    designer.includes("cursor-wait bg-[var(--c-accent)] text-white opacity-60"),
-    "designer take loading is dimmed orange",
+    designer.includes("cursor-wait bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-60"),
+    "designer take loading is dimmed green",
   );
   const pronunciations = readSrc("pages/settings/PronunciationsCategory.tsx");
   assert.ok(
@@ -398,7 +393,7 @@ test("preview and playback controls stay monochrome idle and use accent orange w
 test("text boxes use one subdued border for both hover and active focus", () => {
   const css = readSrc("styles/globals.css");
   assert.ok(css.includes("--c-field-border-active:"), "one shared field outline token is defined");
-  assert.ok(css.includes("rgba(15, 15, 15, 0.24)"), "light field outline is subdued");
+  assert.ok(css.includes("rgba(0, 0, 0, 0.28)"), "light field outline is subdued");
   assert.ok(css.includes("rgba(255, 255, 255, 0.28)"), "dark field outline is subdued");
   const primitives = readSrc("components/ui/primitives.tsx");
   for (const [name, snippet] of [

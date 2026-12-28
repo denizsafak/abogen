@@ -225,8 +225,9 @@ def _error_response(exc: Exception) -> JSONResponse:
     try:
         status_code, payload = map_tts_exception(exc)
     except Exception:
+        _log.exception("Unhandled error in voices route")
         status_code = 500
-        payload = {"detail": str(exc) or type(exc).__name__}
+        payload = {"detail": "Internal server error"}
     return JSONResponse(status_code=status_code, content=payload)
 
 
@@ -719,11 +720,21 @@ async def preview_draft_cloned_voice(
             trim_start=trim_start,
             trim_end=trim_end if trim_end > 0 else None,
         )
-        with tempfile.NamedTemporaryFile(
-            prefix="abogen-draft-clone-", suffix=".wav", delete=False
-        ) as handle:
-            handle.write(processed_wav)
-            tmp_wav_path = Path(handle.name)
+        from abogen.adapters.http.security import get_ephemeral_upload_dir
+
+        ephemeral_dir = await run_in_threadpool(get_ephemeral_upload_dir)
+
+        def _write_temp_wav() -> Path:
+            with tempfile.NamedTemporaryFile(
+                prefix="abogen-draft-clone-",
+                suffix=".wav",
+                dir=str(ephemeral_dir),
+                delete=False,
+            ) as handle:
+                handle.write(processed_wav)
+                return Path(handle.name)
+
+        tmp_wav_path = await run_in_threadpool(_write_temp_wav)
 
         merged_extra["clone_audio_path"] = str(tmp_wav_path)
         if transcript.strip():
@@ -769,7 +780,7 @@ async def preview_draft_cloned_voice(
         return _error_response(exc)
     finally:
         if tmp_wav_path is not None:
-            tmp_wav_path.unlink(missing_ok=True)
+            await run_in_threadpool(tmp_wav_path.unlink, missing_ok=True)
 
     return Response(
         content=preview_wav,

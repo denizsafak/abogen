@@ -15,7 +15,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { STRINGS, t } from "../../i18n/strings";
-import { formatDuration, formatShortDate } from "../../lib/format";
+import { resolveBookTheme } from "../../lib/bookTheme";
+import { formatDuration } from "../../lib/format";
 import { BookCover } from "./BookCover";
 import {
   ActionMenu,
@@ -69,8 +70,11 @@ export interface BookCardModel {
   onRetry?: () => void;
 }
 
+const SOFT_BUTTON_CLASS =
+  "border-transparent bg-[var(--c-hover)] text-[var(--c-ink)] hover:bg-[var(--c-border-strong)]/40";
+
 /**
- * Minimal, scannable Library row (default) or grid item.
+ * Minimal, borderless Library bookshelf item (grid) or clean row (list).
  * Shows an inline loading indicator strictly while a book is actively processing.
  */
 export const BookCard = React.memo(function BookCard({
@@ -85,15 +89,15 @@ export const BookCard = React.memo(function BookCard({
   const isActive = isProcessing || isPausedJob;
   const isReady = book.status === "completed" || book.status === "ready";
   const hasResume =
+    !book.finished &&
     typeof book.playbackProgress === "number" &&
-    book.playbackProgress > 0.005 &&
-    book.playbackProgress < 0.99;
+    book.playbackProgress > 0 &&
+    book.playbackProgress < 1;
 
   const durationLabel =
     book.durationSeconds && book.durationSeconds > 0
       ? formatDuration(book.durationSeconds)
       : "";
-  const dateLabel = formatShortDate(book.createdAt);
   const chaptersLabel =
     book.chapterCount && book.chapterCount > 1
       ? t(STRINGS.library.chaptersCount, { count: book.chapterCount })
@@ -101,24 +105,36 @@ export const BookCard = React.memo(function BookCard({
         ? STRINGS.library.oneChapter
         : "";
 
+  const formatTag =
+    book.source === "folder_source" && book.extension
+      ? book.extension.replace(".", "").toUpperCase()
+      : "";
   const metaParts = [
-    durationLabel,
-    chaptersLabel,
-    book.voiceLabel,
-    book.folderName,
-    dateLabel,
+    book.author,
+    durationLabel || chaptersLabel,
+    formatTag,
   ].filter(Boolean);
+  const bookTheme = resolveBookTheme({
+    title: book.title,
+    author: book.author,
+    extension: book.extension,
+    kind: book.source,
+  });
 
   const progressPct = Math.round((book.progress ?? 0) * 100);
   const playbackPct = Math.round((book.playbackProgress ?? 0) * 100);
 
-  const coverNode = (size: "sm" | "md") => {
+  const coverNode = (size: "list" | "fill", className?: string) => {
     const cover = (
       <BookCover
         title={book.title}
         author={book.author}
         coverUrl={book.coverUrl}
+        extension={book.extension}
+        kind={book.source}
+        themeId={bookTheme.id}
         size={size}
+        className={className}
         decorative
       />
     );
@@ -127,7 +143,10 @@ export const BookCard = React.memo(function BookCard({
       return (
         <Link
           to={targetUrl}
-          className="shrink-0 rounded-xs ds-focus"
+          className={cn(
+            "block shrink-0 rounded-md ds-focus transition-opacity group-hover:opacity-95",
+            size === "fill" && "w-full",
+          )}
           tabIndex={-1}
           aria-hidden="true"
         >
@@ -135,7 +154,7 @@ export const BookCard = React.memo(function BookCard({
         </Link>
       );
     }
-    return <div className="shrink-0">{cover}</div>;
+    return <div className={cn("shrink-0", size === "fill" && "w-full")}>{cover}</div>;
   };
 
   const titleLink = (className: string) => {
@@ -208,7 +227,7 @@ export const BookCard = React.memo(function BookCard({
 
   const overflowItems = buildOverflowItems();
 
-  const renderPrimaryPlayButton = (fullWidth = false) => {
+  const renderPrimaryPlayButton = (compact = false) => {
     if (!book.hasAudio || !book.onPlay) return null;
     if (book.isPlayingThis) {
       return (
@@ -216,7 +235,10 @@ export const BookCard = React.memo(function BookCard({
           size="sm"
           variant="primary"
           onClick={book.onPlay}
-          className={cn(fullWidth && "flex-1")}
+          className={cn(
+            "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]",
+            compact && "flex-1 px-2.5",
+          )}
         >
           <Pause className="h-3.5 w-3.5" aria-hidden="true" />
           Pause
@@ -226,9 +248,9 @@ export const BookCard = React.memo(function BookCard({
     return (
       <Button
         size="sm"
-        variant={hasResume ? "accent" : "primary"}
+        variant="ghost"
         onClick={book.onPlay}
-        className={cn(fullWidth && "flex-1")}
+        className={cn(SOFT_BUTTON_CLASS, compact && "flex-1 px-2.5")}
       >
         <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
         {hasResume ? STRINGS.library.resume : STRINGS.library.playBook}
@@ -238,15 +260,15 @@ export const BookCard = React.memo(function BookCard({
 
   if (viewMode === "list") {
     return (
-      <div className="group flex flex-wrap items-center justify-between gap-4 rounded-md px-3 py-3 -mx-3 transition-colors hover:bg-[var(--c-hover)]">
-        <div className="flex min-w-0 flex-1 items-center gap-3.5">
-          {coverNode("sm")}
-          <div className="min-w-0 flex-1 space-y-1">
+      <div
+        data-book-theme={bookTheme.id}
+        className="group flex flex-wrap items-center justify-between gap-4 rounded-md px-2 py-3 transition-colors hover:bg-[var(--c-hover)]"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-4">
+          {coverNode("list")}
+          <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              {titleLink("truncate text-[14px] font-medium text-[var(--c-ink)]")}
-              {book.source === "folder_source" && book.extension && (
-                <Badge>{book.extension.replace(".", "").toUpperCase()}</Badge>
-              )}
+              {titleLink("truncate text-[14.5px] font-semibold text-[var(--c-ink)]")}
               {book.finished && (
                 <Badge tone="success">
                   <CheckCheck className="h-3 w-3" aria-hidden="true" />
@@ -254,12 +276,12 @@ export const BookCard = React.memo(function BookCard({
                 </Badge>
               )}
               {isProcessing && (
-                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--c-accent)]">
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--c-ink-2)]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  <span>
+                  <span className="tabular-nums">
                     {book.status === "pending"
-                      ? "Waiting in queue"
-                      : `Adding to library · ${progressPct}%`}
+                      ? "Queued"
+                      : `${progressPct}%`}
                   </span>
                 </span>
               )}
@@ -269,18 +291,14 @@ export const BookCard = React.memo(function BookCard({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--c-ink-3)]">
-              {book.author && (
-                <span className="truncate text-[var(--c-ink-2)]">{book.author}</span>
-              )}
-              {book.author && metaParts.length > 0 && <span aria-hidden="true">·</span>}
-              {metaParts.length > 0 && (
-                <span className="truncate tabular-nums">{metaParts.join(" · ")}</span>
-              )}
-            </div>
+            {metaParts.length > 0 && (
+              <div className="truncate text-xs tabular-nums text-[var(--c-ink-3)]">
+                {metaParts.join(" · ")}
+              </div>
+            )}
 
             {isActive && (
-              <div className="pt-1 space-y-1 max-w-md">
+              <div className="max-w-sm space-y-1 pt-1.5">
                 <ProgressBar
                   value={book.progress ?? 0}
                   accent
@@ -299,41 +317,42 @@ export const BookCard = React.memo(function BookCard({
             )}
 
             {!isActive && hasResume && (
-              <div className="pt-1 flex items-center gap-2.5 max-w-xs">
-                <div className="flex-1">
+              <div className="flex max-w-sm items-center gap-2.5 pt-1.5">
+                <div className="w-28 shrink-0">
                   <ProgressBar
                     value={book.playbackProgress ?? 0}
                     accent
-                    label={`Listening progress for ${book.title}`}
-                    valueText={`${playbackPct}% listened`}
-                    className="h-1"
+                    label={`Reading progress for ${book.title}`}
+                    valueText={`${playbackPct}%`}
+                    className="h-1.5"
                   />
                 </div>
-                <span className="text-[11px] font-mono tabular-nums text-[var(--c-ink-3)]">
+                <span className="truncate text-[11.5px] font-medium tabular-nums text-[var(--c-ink-2)]">
                   {playbackPct}%
+                  {book.savedChapterTitle ? ` · ${book.savedChapterTitle}` : ""}
                 </span>
               </div>
             )}
 
             {book.warning && (
-              <p className="text-[11px] text-[var(--c-warning)] line-clamp-1">{book.warning}</p>
+              <p className="line-clamp-1 pt-0.5 text-[11px] text-[var(--c-warning)]">{book.warning}</p>
             )}
             {book.error && (
-              <p className="text-xs text-[var(--c-danger)] line-clamp-1">{book.error}</p>
+              <p className="line-clamp-1 pt-0.5 text-xs text-[var(--c-danger)]">{book.error}</p>
             )}
           </div>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {(book.status === "running" || book.status === "paused") && book.readerUrl && (
-            <ButtonLink to={book.readerUrl} size="sm" variant="accent">
+            <ButtonLink to={book.readerUrl} size="sm" variant="primary">
               <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
               {STRINGS.library.listenLive}
             </ButtonLink>
           )}
           {renderPrimaryPlayButton(false)}
           {isReady && book.readerUrl && (
-            <ButtonLink to={book.readerUrl} size="sm" variant="secondary">
+            <ButtonLink to={book.readerUrl} size="sm" variant="ghost">
               <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
               {STRINGS.library.readBook}
             </ButtonLink>
@@ -341,35 +360,31 @@ export const BookCard = React.memo(function BookCard({
           {book.source === "folder_source" && book.onReadLive && (
             <Button
               size="sm"
-              variant="primary"
+              variant={book.isPlayingThis ? "primary" : "ghost"}
               disabled={book.isOpeningLive}
               onClick={book.onReadLive}
+              className={cn(
+                book.isPlayingThis
+                  ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]"
+                  : SOFT_BUTTON_CLASS,
+              )}
             >
               {book.isOpeningLive ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <Radio className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              {book.isOpeningLive ? "Opening..." : STRINGS.library.readLive}
-            </Button>
-          )}
-          {book.source === "folder_source" && book.onStage && (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={book.isStaging}
-              onClick={book.onStage}
-            >
-              {book.isStaging ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              ) : (
-                <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {book.isStaging ? "Opening..." : STRINGS.library.convertBook}
+              {book.isOpeningLive
+                ? "Opening..."
+                : book.isPlayingThis
+                  ? "Reading"
+                  : hasResume
+                    ? STRINGS.library.resume
+                    : STRINGS.library.readLive}
             </Button>
           )}
           {(book.status === "failed" || book.status === "cancelled") && book.onRetry && (
-            <Button size="sm" variant="secondary" onClick={book.onRetry}>
+            <Button size="sm" variant="ghost" className={SOFT_BUTTON_CLASS} onClick={book.onRetry}>
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               {STRINGS.library.retry}
             </Button>
@@ -387,46 +402,61 @@ export const BookCard = React.memo(function BookCard({
   }
 
   return (
-    <article className="group flex flex-col justify-between rounded-lg border border-[var(--c-border)]/70 p-4 transition-colors hover:bg-[var(--c-hover)]/45">
-      <div className="space-y-3">
-        <div className="flex items-start gap-3.5">
-          {coverNode("md")}
-
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 space-y-1">
-                {titleLink("line-clamp-2 text-[14.5px] font-semibold leading-snug text-[var(--c-ink)]")}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {book.source === "folder_source" && book.extension && (
-                    <Badge>{book.extension.replace(".", "").toUpperCase()}</Badge>
-                  )}
-                  {book.finished && (
-                    <Badge tone="success">
-                      <CheckCheck className="h-3 w-3" aria-hidden="true" />
-                      {STRINGS.library.finished}
-                    </Badge>
-                  )}
-                </div>
-              </div>
-              {isProcessing && <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin motion-reduce:animate-none text-[var(--c-accent)]" aria-hidden="true" />}
-              {(isPausedJob || book.status === "failed" || book.status === "cancelled") && (
-                <StatusBadge status={book.status} />
-              )}
-            </div>
-
-            {book.author && (
-              <div className="truncate text-xs text-[var(--c-ink-2)]">
-                {book.author}
-              </div>
+    <article
+      data-book-theme={bookTheme.id}
+      className="group flex min-w-0 flex-col"
+    >
+      {/* Prominent Borderless Hero Cover */}
+      <div className="relative w-full overflow-hidden rounded-md">
+        {coverNode("fill")}
+        {!isActive && hasResume && (
+          <div
+            role="progressbar"
+            aria-label={`Reading progress for ${book.title}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={playbackPct}
+            aria-valuetext={`${playbackPct}%`}
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/35"
+          >
+            <div
+              className="h-full bg-[var(--c-local)] transition-[width] duration-[var(--duration-normal)] ease-[var(--ease-out)]"
+              style={{ width: `${playbackPct}%` }}
+            />
+          </div>
+        )}
+        {(isProcessing || isPausedJob || book.finished) && (
+          <div className="pointer-events-none absolute right-2 top-2 flex flex-col items-end gap-1">
+            {isProcessing && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--c-surface)]/90 px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-[var(--c-ink)]">
+                <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                {book.status === "pending" ? "Queued" : `${progressPct}%`}
+              </span>
             )}
-
-            {metaParts.length > 0 && (
-              <p className="line-clamp-2 pt-0.5 text-[11.5px] tabular-nums text-[var(--c-ink-3)]">
-                {metaParts.join(" · ")}
-              </p>
+            {isPausedJob && <StatusBadge status="paused" />}
+            {book.finished && (
+              <Badge tone="success">
+                <CheckCheck className="h-3 w-3" aria-hidden="true" />
+                {STRINGS.library.finished}
+              </Badge>
             )}
           </div>
-        </div>
+        )}
+      </div>
+
+      {/* Minimal Metadata Directly on Canvas */}
+      <div className="mt-2.5 flex-1 space-y-1">
+        {titleLink("line-clamp-2 break-words text-[13.5px] font-semibold leading-snug text-[var(--c-ink)]")}
+        {metaParts.length > 0 && (
+          <p className="truncate text-xs tabular-nums text-[var(--c-ink-3)]">
+            {metaParts.join(" · ")}
+          </p>
+        )}
+        {(book.status === "failed" || book.status === "cancelled") && (
+          <div className="pt-0.5">
+            <StatusBadge status={book.status} />
+          </div>
+        )}
 
         {isActive && (
           <div className="space-y-1 pt-1">
@@ -435,99 +465,89 @@ export const BookCard = React.memo(function BookCard({
               accent
               label={`Conversion progress for ${book.title}`}
               valueText={`${progressPct}%`}
+              className="h-1"
             />
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--c-ink-3)]">
-              <span className="truncate">
-                {progressPct}%
-                {book.currentChapter ? ` · ${book.currentChapter}` : ""}
-              </span>
-              {book.etrStr && (
-                <span className="shrink-0 font-mono tabular-nums">{book.etrStr} left</span>
-              )}
-            </div>
+            {book.etrStr && (
+              <p className="font-mono text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                {book.etrStr} left
+              </p>
+            )}
           </div>
         )}
 
         {!isActive && hasResume && (
-          <div className="flex items-center gap-2 pt-1">
-            <div className="flex-1">
-              <ProgressBar
-                value={book.playbackProgress ?? 0}
-                accent
-                label={`Listening progress for ${book.title}`}
-                valueText={`${playbackPct}% listened`}
-                className="h-1"
-              />
-            </div>
-            <span className="text-[10.5px] font-mono tabular-nums text-[var(--c-ink-3)]">
-              {playbackPct}%
-            </span>
-          </div>
+          <p className="truncate text-[11.5px] font-medium tabular-nums text-[var(--c-ink-2)]">
+            {playbackPct}%
+            {book.savedChapterTitle ? ` · ${book.savedChapterTitle}` : ""}
+          </p>
         )}
 
         {book.warning && (
-          <p className="text-[11px] text-[var(--c-warning)] line-clamp-2">{book.warning}</p>
+          <p className="line-clamp-1 text-[11px] text-[var(--c-warning)]">{book.warning}</p>
         )}
         {book.error && (
-          <p className="text-[11.5px] text-[var(--c-danger)] line-clamp-2">{book.error}</p>
+          <p className="line-clamp-1 text-[11px] text-[var(--c-danger)]">{book.error}</p>
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-[var(--c-border)]/70 pt-3">
+      {/* Quiet Borderless Action Row */}
+      <div className="mt-2 flex items-center gap-1">
         {(book.status === "running" || book.status === "paused") && book.readerUrl && (
-          <ButtonLink to={book.readerUrl} size="sm" variant="accent" className="flex-1">
+          <ButtonLink to={book.readerUrl} size="sm" variant="ghost" className={cn(SOFT_BUTTON_CLASS, "flex-1 px-2.5")}>
             <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
             {STRINGS.library.listenLive}
           </ButtonLink>
         )}
         {renderPrimaryPlayButton(true)}
-        {isReady && book.readerUrl && (
-          <ButtonLink to={book.readerUrl} size="sm" variant="secondary">
-            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            {STRINGS.library.readBook}
-          </ButtonLink>
-        )}
         {book.source === "folder_source" && book.onReadLive && (
           <Button
             size="sm"
-            variant="primary"
+            variant={book.isPlayingThis ? "primary" : "ghost"}
             disabled={book.isOpeningLive}
             onClick={book.onReadLive}
-            className="flex-1"
+            className={cn(
+              "flex-1 px-2.5",
+              book.isPlayingThis
+                ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]"
+                : SOFT_BUTTON_CLASS,
+            )}
           >
             {book.isOpeningLive ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
               <Radio className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            {book.isOpeningLive ? "Opening..." : STRINGS.library.readLive}
-          </Button>
-        )}
-        {book.source === "folder_source" && book.onStage && (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={book.isStaging}
-            onClick={book.onStage}
-          >
-            {book.isStaging ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            ) : (
-              <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            {book.isStaging ? "Opening..." : STRINGS.library.convertBook}
+            {book.isOpeningLive
+              ? "Opening..."
+              : book.isPlayingThis
+                ? "Reading"
+                : hasResume
+                  ? STRINGS.library.resume
+                  : STRINGS.library.readLive}
           </Button>
         )}
         {(book.status === "failed" || book.status === "cancelled") && book.onRetry && (
           <Button
             size="sm"
-            variant="secondary"
+            variant="ghost"
             onClick={book.onRetry}
-            className="flex-1"
+            className={cn(SOFT_BUTTON_CLASS, "flex-1 px-2.5")}
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             {STRINGS.library.retry}
           </Button>
+        )}
+        {isReady && book.readerUrl && (
+          <ButtonLink
+            to={book.readerUrl}
+            size="sm"
+            variant="ghost"
+            aria-label={`Read ${book.title}`}
+            title={STRINGS.library.readBook}
+            className="px-2"
+          >
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+          </ButtonLink>
         )}
         {overflowItems.length > 0 && (
           <ActionMenu

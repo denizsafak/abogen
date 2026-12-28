@@ -918,7 +918,7 @@ export function ActivityPage() {
       };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
+    <div className="mx-auto max-w-4xl space-y-5">
       <PageHeader
         title="Activity"
         subtitle="Book generation, model setup, voice work and background tasks in one place."

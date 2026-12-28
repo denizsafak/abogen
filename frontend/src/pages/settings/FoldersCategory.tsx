@@ -7,6 +7,7 @@ import { DeferredValueInput } from "../../components/settings/DeferredValueInput
 import {
   Alert,
   Button,
+  Card,
   LoadingState,
   RestoreDefaultButton,
   Switch,
@@ -125,24 +126,9 @@ export function FoldersCategory() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="space-y-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[var(--c-ink)]">
-            Model Storage Folder
-          </h3>
-          <p className="text-xs text-[var(--c-ink-2)]">
-            Where downloaded GGUF model files and the shared audio.cpp runner
-            are stored. Choose the folder once, before installing models. It is
-            locked while any model is installed, until all installed models are
-            removed.
-          </p>
-        </div>
-        <ModelFoldersControl mode="full" />
-      </div>
-
-      <div
-        className="space-y-3 border-t border-[var(--c-border)] pt-5"
+    <div className="space-y-4">
+      <Card
+        className="space-y-4 p-5"
         role="group"
         aria-labelledby="settings-main-book-folders-heading"
       >
@@ -153,7 +139,7 @@ export function FoldersCategory() {
           >
             Main Book Folders
           </h3>
-          <p className="text-xs text-[var(--c-ink-2)]">
+          <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
             Folders scanned for EPUB/PDF books and existing audiobooks in your Library.
           </p>
         </div>
@@ -169,12 +155,28 @@ export function FoldersCategory() {
           }
           onRetry={() => void foldersQuery.refetch()}
         />
-      </div>
+      </Card>
+
+      <Card className="space-y-4 p-5">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--c-ink)]">
+            Model Storage Folder
+          </h3>
+          <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
+            Where downloaded GGUF model files and the shared audio.cpp runner
+            are stored. Choose the folder once, before installing models. It is
+            locked while any model is installed, until all installed models are
+            removed.
+          </p>
+        </div>
+        <ModelFoldersControl mode="full" />
+      </Card>
 
       {/* Audiobookshelf */}
+      <Card className="p-5">
       <section
         aria-labelledby="settings-audiobookshelf-heading"
-        className="border-t border-[var(--c-border)] pt-5 space-y-3"
+        className="space-y-4"
       >
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -266,8 +268,10 @@ export function FoldersCategory() {
                 setAbsBusy("test");
                 setAbsError(null);
                 try {
+                  const rawToken = String(abs.api_token ?? "");
                   const res = await api.testAudiobookshelf({
                     ...abs,
+                    api_token: rawToken.includes("\u2022") ? undefined : rawToken,
                     use_saved_token: true,
                   });
                   success(res.message);
@@ -289,8 +293,10 @@ export function FoldersCategory() {
                 setAbsBusy("folders");
                 setAbsError(null);
                 try {
+                  const rawToken = String(abs.api_token ?? "");
                   const res = await api.getAudiobookshelfFolders({
                     ...abs,
+                    api_token: rawToken.includes("\u2022") ? undefined : rawToken,
                     use_saved_token: true,
                   });
                   setAbsFolders(res.folders);
@@ -396,11 +402,13 @@ export function FoldersCategory() {
           </div>
         </div>
       </section>
+      </Card>
 
       {/* Calibre OPDS */}
+      <Card className="p-5">
       <section
         aria-labelledby="settings-calibre-heading"
-        className="border-t border-[var(--c-border)] pt-5 space-y-3"
+        className="space-y-4"
       >
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -479,8 +487,10 @@ export function FoldersCategory() {
               setCalibreTesting(true);
               setCalibreError(null);
               try {
+                const rawPassword = String(calibre.password ?? "");
                 const res = await api.testCalibre({
                   ...calibre,
+                  password: rawPassword.includes("\u2022") ? undefined : rawPassword,
                   use_saved_password: true,
                 });
                 success(res.message);
@@ -500,6 +510,7 @@ export function FoldersCategory() {
           </Alert>
         )}
       </section>
+      </Card>
     </div>
   );
 }

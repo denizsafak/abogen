@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import platform
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -100,7 +102,7 @@ async def health() -> HealthResponse:
 
 
 @router.get("/api/capabilities", response_model=CapabilitiesResponse)
-async def capabilities(request: Request) -> CapabilitiesResponse:
+def capabilities(request: Request) -> CapabilitiesResponse:
     runtime = get_runtime(request)
     manager = get_plugin_manager()
     plugins: List[PluginSummary] = []
@@ -115,8 +117,8 @@ async def capabilities(request: Request) -> CapabilitiesResponse:
                     capabilities=sorted(manifest.capabilities),
                 )
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger("abogen.http").warning("Could not list plugins for capabilities: %s", exc)
 
     cached_gpu = getattr(runtime, "_cached_gpu_available", None)
     if cached_gpu is None:
@@ -183,7 +185,8 @@ def list_fs(
     try:
         children = list(target.iterdir())
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        detail = str(exc) if runtime.local_machine else "Permission denied"
+        raise HTTPException(status_code=403, detail=detail) from exc
 
     children.sort(key=lambda p: (not p.is_dir(), p.name.lower()))
     # Bound the response (and the stat calls) for huge directories.
@@ -261,7 +264,8 @@ def mkdir_fs(payload: MkdirRequest, request: Request) -> FsEntry:
     try:
         target.mkdir(parents=False, exist_ok=False)
     except OSError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc) if runtime.local_machine else "Could not create directory"
+        raise HTTPException(status_code=400, detail=detail) from exc
     return FsEntry(
         name=target.name,
         path=_encode_public_path(target, runtime),
@@ -284,9 +288,11 @@ def open_path(payload: OpenPathRequest, request: Request) -> dict:
         if system_name == "Windows":
             os.startfile(str(reveal_target))  # type: ignore[attr-defined]
         elif system_name == "Darwin":
-            subprocess.Popen(["open", str(reveal_target)])
+            proc = subprocess.Popen(["open", str(reveal_target)], start_new_session=True)
+            threading.Thread(target=proc.wait, daemon=True).start()
         else:
-            subprocess.Popen(["xdg-open", str(reveal_target)])
+            proc = subprocess.Popen(["xdg-open", str(reveal_target)], start_new_session=True)
+            threading.Thread(target=proc.wait, daemon=True).start()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {"opened": str(reveal_target)}

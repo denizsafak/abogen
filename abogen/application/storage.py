@@ -259,7 +259,7 @@ def request_from_dict(data: Mapping[str, Any]) -> ConversionRequest:
     subtitle_input = (
         SubtitleInputConfig(
             is_timestamp_text=bool(sub_in_raw.get("is_timestamp_text", False)),
-            use_silent_gaps=bool(sub_in_raw.get("use_silent_gaps", False)),
+            use_silent_gaps=bool(sub_in_raw.get("use_silent_gaps", True)),
             subtitle_speed_method=str(sub_in_raw.get("subtitle_speed_method", "tts")),
         )
         if isinstance(sub_in_raw, Mapping)
@@ -284,20 +284,20 @@ def request_from_dict(data: Mapping[str, Any]) -> ConversionRequest:
         language=_parse_language(data.get("language", "en-US")),
         tts_provider=str(data.get("tts_provider", "kokoro") or "kokoro"),
         tts_model=str(data.get("tts_model", "") or ""),
-        voice=str(data.get("voice", "M1") or "M1"),
+        voice=str(data.get("voice", "af_heart") or "af_heart"),
         voice_profile=data.get("voice_profile"),
         speed=float(data.get("speed", 1.0)),
         use_gpu=bool(data.get("use_gpu", True)),
         supertonic_total_steps=int(data.get("supertonic_total_steps", 8)),
         output_format=_parse_output_format(data.get("output_format", "wav")),
         silence_between_chapters=float(data.get("silence_between_chapters", 2.0)),
-        chapter_intro_delay=float(data.get("chapter_intro_delay", 0.0)),
+        chapter_intro_delay=float(data.get("chapter_intro_delay", 0.5)),
         replace_single_newlines=bool(data.get("replace_single_newlines", False)),
         use_spacy_segmentation=bool(data.get("use_spacy_segmentation", True)),
         read_title_intro=bool(data.get("read_title_intro", False)),
         read_closing_outro=bool(data.get("read_closing_outro", True)),
         auto_prefix_chapter_titles=bool(data.get("auto_prefix_chapter_titles", True)),
-        normalize_chapter_opening_caps=bool(data.get("normalize_chapter_opening_caps", False)),
+        normalize_chapter_opening_caps=bool(data.get("normalize_chapter_opening_caps", True)),
         metadata_tags=dict(data.get("metadata_tags") or {}),
         subtitle=subtitle,
         save=save,

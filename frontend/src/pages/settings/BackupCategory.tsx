@@ -1,6 +1,14 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Download, ShieldCheck, Upload } from "lucide-react";
+import { api } from "../../api/client";
 import { Alert, Button } from "../../components/ui";
+import {
+  invalidateLibrary,
+  invalidateProviders,
+  invalidateVoices,
+} from "../../lib/queryInvalidation";
+import { useToast } from "../../lib/toast";
 
 export interface BackupSummary {
   imported_sections: string[];
@@ -33,26 +41,78 @@ function formatBackupSections(sections: string[]): string {
 }
 
 /**
- * Backup & Import category: one flat single-column list of actions on the
- * shared surface. No multi-column split, no extra tinted containers - each
- * action reads like a regular settings row.
+ * Backup & Import category: self-contained export/import flow rendered as
+ * one flat single-column list of actions on the shared surface. No
+ * multi-column split, no extra tinted containers: each action reads like a
+ * regular settings row.
  */
-export function BackupCategory({
-  busy,
-  busyAction,
-  error,
-  summary,
-  onExport,
-  onImport,
-}: {
-  busy: boolean;
-  busyAction?: "export" | "import" | null;
-  error: string | null;
-  summary: BackupSummary | null;
-  onExport: () => void;
-  onImport: (file: File) => void;
-}) {
+export function BackupCategory() {
+  const queryClient = useQueryClient();
+  const { success, error: toastError } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [busyAction, setBusyAction] = useState<"export" | "import" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<BackupSummary | null>(null);
+
+  const busy = busyAction !== null;
+
+  const exportBackup = async () => {
+    setBusyAction("export");
+    setError(null);
+    try {
+      const blob = await api.exportSettingsBackup();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "abogen-settings-backup.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      success("Settings backup downloaded.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to export settings";
+      setError(msg);
+      toastError(msg);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const importBackupFile = async (file: File) => {
+    setBusyAction("import");
+    setError(null);
+    setSummary(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Backup file must contain a JSON object.");
+      }
+      const res = await api.importSettingsBackup(parsed as Record<string, unknown>);
+      setSummary({
+        imported_sections: res.imported_sections,
+        warnings: res.warnings,
+        migrated_from_version: res.migrated_from_version,
+        secrets_preserved: res.secrets_preserved,
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["settings"] }),
+        queryClient.invalidateQueries({ queryKey: ["pronunciations"] }),
+        invalidateProviders(queryClient),
+        invalidateVoices(queryClient),
+        invalidateLibrary(queryClient),
+      ]);
+      success("Settings backup imported.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to import backup";
+      setError(msg);
+      toastError(msg);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const migratedFromOlder =
     summary !== null &&
     summary.migrated_from_version > 0 &&
@@ -77,7 +137,7 @@ export function BackupCategory({
             disabled={busy}
             aria-busy={busyAction === "export" || undefined}
             className="min-h-11 shrink-0 sm:min-h-0"
-            onClick={onExport}
+            onClick={() => void exportBackup()}
           >
             <Download className="h-3.5 w-3.5" />
             {busyAction === "export" ? "Exporting..." : "Export backup"}
@@ -102,7 +162,7 @@ export function BackupCategory({
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (file) onImport(file);
+              if (file) void importBackupFile(file);
             }}
           />
           <Button

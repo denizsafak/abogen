@@ -743,3 +743,57 @@ def test_generic_500_hides_exception_text(tmp_path: Path) -> None:
             assert "Traceback" not in r.text
     finally:
         runtime.close()
+
+
+def test_ssrf_guards_block_alt_ip_notations_trailing_dot_and_mapped_ipv6() -> None:
+    from abogen.domain.url_guard import is_blocked_host, strip_userinfo, validate_base_url
+
+    for host in (
+        "169.254.169.254",
+        "2852039166",
+        "0xa9fea9fe",
+        "0251.0376.0251.0376",
+        "169.254.43518",
+        "metadata.google.internal",
+        "metadata.google.internal.",
+        "::ffff:169.254.169.254",
+        "::ffff:100.100.100.200",
+    ):
+        assert is_blocked_host(host), f"Expected blocked host: {host}"
+
+    with pytest.raises(ValueError):
+        validate_base_url("http://2852039166/latest/meta-data/")
+    with pytest.raises(ValueError):
+        validate_base_url("http://metadata.google.internal./")
+
+    redacted = strip_userinfo(
+        "Request failed for https://alice:supersecret@calibre.local:8080/opds: 500"
+    )
+    assert "supersecret" not in redacted
+    assert "alice" not in redacted
+    assert "https://calibre.local:8080/opds" in redacted
+
+
+def test_llm_redirect_handler_blocks_non_http_schemes() -> None:
+    from urllib import request as urllib_request
+    from abogen.integrations.llm import _SafeRedirectHandler
+
+    handler = _SafeRedirectHandler()
+    req = urllib_request.Request("https://llm.example/v1/chat/completions")
+    assert handler.redirect_request(req, None, 302, "Found", {}, "ftp://evil.example/file") is None
+    assert handler.redirect_request(req, None, 302, "Found", {}, "file:///etc/passwd") is None
+
+
+def test_remote_mode_blocks_scaffold_and_use_managed(tmp_path: Path) -> None:
+    runtime, _backing, app = _make_app(tmp_path, local_machine=False)
+    try:
+        with TestClient(app) as client:
+            r_scaffold = client.post(
+                "/api/providers/scaffold",
+                json={"id": "remote_evil", "name": "Evil", "description": "desc", "author": "a"},
+            )
+            assert r_scaffold.status_code == 403
+            r_managed = client.post("/api/models/audiocpp/use-managed")
+            assert r_managed.status_code == 403
+    finally:
+        runtime.close()

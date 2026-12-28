@@ -21,18 +21,12 @@ from abogen.infrastructure.json_store import write_json
 SIDECAR_SUFFIX = ".abogen.json"
 SIDECAR_SCHEMA_VERSION = 1
 
-_SIDECAR_LOCKS_GUARD = threading.Lock()
-_SIDECAR_LOCKS: Dict[str, threading.RLock] = {}
+_SIDECAR_LOCK_POOL = tuple(threading.RLock() for _ in range(64))
 
 
 def _lock_for_path(path: Path) -> threading.RLock:
     key = normalize_path_key(path)
-    with _SIDECAR_LOCKS_GUARD:
-        lock = _SIDECAR_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _SIDECAR_LOCKS[key] = lock
-        return lock
+    return _SIDECAR_LOCK_POOL[hash(key) % len(_SIDECAR_LOCK_POOL)]
 
 
 def sidecar_path_for_audio(audio_path: Path) -> Path:

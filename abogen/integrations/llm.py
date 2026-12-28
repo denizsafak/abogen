@@ -63,6 +63,9 @@ class _SafeRedirectHandler(request.HTTPRedirectHandler):
     _CREDENTIAL_HEADERS = ("Authorization", "Cookie", "X-Api-Key", "Api-Key", "X-Auth-Token")
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = parse.urlparse(newurl)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return None
         new_request = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_request is None:
             return None
@@ -74,7 +77,7 @@ class _SafeRedirectHandler(request.HTTPRedirectHandler):
             if new_origin != old_origin:
                 for header in self._CREDENTIAL_HEADERS:
                     new_request.remove_header(header)
-        host = parse.urlparse(newurl).hostname or ""
+        host = parsed.hostname or ""
         if is_blocked_host(host):
             return None
         return new_request
@@ -119,7 +122,8 @@ def _perform_request(
         message = strip_userinfo(raw_message)[:240]
         raise LLMClientError(f"LLM request failed ({exc.code}): {message}") from exc
     except error.URLError as exc:  # pragma: no cover - defensive network guard
-        raise LLMClientError(f"LLM request failed: {exc.reason}") from exc
+        reason = strip_userinfo(str(exc.reason))[:240]
+        raise LLMClientError(f"LLM request failed: {reason}") from exc
     except Exception as exc:  # pragma: no cover - defensive network guard
         raise LLMClientError("LLM request failed") from exc
 

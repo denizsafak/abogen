@@ -241,7 +241,7 @@ export function LanguageBadgeList({
               setVisibleLimit(INITIAL_VISIBLE_COUNT);
             }
           }}
-          panelClassName="corner-outer-lg corner-gap-15 flex w-80 flex-col overflow-hidden p-0"
+          panelClassName="corner-outer-lg corner-gap-15 flex w-80 max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-0"
           trigger={(triggerProps) => (
             <button
               {...triggerProps}

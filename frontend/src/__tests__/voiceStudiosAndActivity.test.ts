@@ -167,7 +167,7 @@ test("AppShell shows loaded models and GPU memory with a direct unload action", 
     "the sidebar shares the Models page memory query key",
   );
   assert.ok(shell.includes("staleTime: 5_000"), "memory reads stay fresh briefly");
-  assert.ok(shell.includes("refetchInterval: 10_000"), "memory refreshes on a calm interval");
+  assert.ok(shell.includes("refetchInterval:"), "memory refreshes lazily via SSE and interval");
   assert.ok(shell.includes("loaded_models"), "loaded models come from memory status");
   assert.ok(shell.includes("GPU memory"), "the panel names GPU memory");
   assert.ok(shell.includes("handleSidebarUnload"), "the panel has a direct unload handler");
@@ -325,21 +325,26 @@ test("ActivityPage renders notification cards, a top-right copy and dismiss, gro
 
 test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a calm two-row toolbar", () => {
   const source = readSrc("pages/ModelsPage.tsx");
+  const popovers = readSrc("components/models/ModelsHeaderPopovers.tsx");
 
   assert.ok(
-    source.includes('ariaLabel="Storage and GPU memory"'),
+    source.includes("<ModelsHeaderPopovers"),
+    "ModelsPage renders the extracted ModelsHeaderPopovers component",
+  );
+  assert.ok(
+    popovers.includes('ariaLabel="Storage and GPU memory"'),
     "the storage popover is labelled for assistive tech",
   );
-  assert.ok(source.includes("ModelFoldersControl"), "the storage popover renders the shared ModelFoldersControl");
+  assert.ok(popovers.includes("ModelFoldersControl"), "the storage popover renders the shared ModelFoldersControl");
   assert.ok(source.includes("storageUsedLabel"), "the storage popover shows total space used");
   assert.ok(source.includes("storageBreakdown"), "the storage popover shows the model/runtime/cache breakdown");
   assert.ok(source.includes("Models"), "the storage breakdown names Models");
   assert.ok(source.includes("Runtimes"), "the storage breakdown names Runtimes");
   assert.ok(source.includes("Caches and temp files"), "the storage breakdown names related caches");
-  assert.ok(source.includes("GPU memory"), "GPU memory is reported");
-  assert.ok(source.includes("gpu_used_by_abogen_bytes"), "used GPU memory is shown");
-  assert.ok(source.includes("gpu_holders"), "active GPU holders are displayed");
-  assert.ok(source.includes("loaded_models"), "loaded models can be unloaded from the popover");
+  assert.ok(popovers.includes("GPU memory"), "GPU memory is reported");
+  assert.ok(popovers.includes("gpu_used_by_abogen_bytes"), "used GPU memory is shown");
+  assert.ok(popovers.includes("gpu_holders"), "active GPU holders are displayed");
+  assert.ok(popovers.includes("loaded_models"), "loaded models can be unloaded from the popover");
   assert.ok(source.includes("force: true"), "unload forces the model out of memory");
   assert.ok(
     source.includes('queryClient.invalidateQueries({ queryKey: ["models-memory"] })'),
@@ -351,7 +356,7 @@ test("ModelsPage keeps storage, GPU, and Hugging Face status in popovers with a 
   );
 
   assert.ok(
-    source.includes('ariaLabel="Hugging Face access"'),
+    popovers.includes('ariaLabel="Hugging Face access"'),
     "the Hugging Face popover is labelled",
   );
   assert.ok(source.includes("hfStatusLabel"), "the status pill reflects the connection");
@@ -766,7 +771,7 @@ test("dynamic model configuration is schema-driven and preset voices edit their 
 
 test("sidebar memory panel groups usage and per-model actions cleanly", () => {
   const shell = readSrc("components/layout/AppShell.tsx");
-  assert.ok(shell.includes("used by Abogen"), "the redesigned panel names Abogen's usage");
+  assert.ok(shell.includes("voice "), "the compact memory trigger names active voice models");
   assert.ok(shell.includes("aria-label={`Unload ${label}`}"), "each model gets an accessible unload label");
-  assert.ok(shell.includes("rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]"), "the panel uses the shared flat card surface");
+  assert.ok(shell.includes("rounded-md border border-[var(--c-border)] bg-[var(--c-surface)]"), "the compact trigger uses the shared flat surface");
 });

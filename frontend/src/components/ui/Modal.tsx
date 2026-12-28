@@ -175,7 +175,7 @@ export function Modal({
     <div
       ref={overlayRef}
       className={cn(
-        "fixed inset-0 z-[80] flex items-center justify-center overflow-hidden overscroll-contain bg-black/55 p-3 backdrop-blur-[2px] sm:p-5",
+        "fixed inset-0 z-[80] flex items-center justify-center overflow-hidden overscroll-contain bg-black/60 p-3 sm:p-5",
         closing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in",
       )}
       role="dialog"

@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, MoreHorizontal, MoreVertical, Search, X } from "lucide-react";
-import { clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { cn } from "../../lib/cn";
 import { useOverlayLayer } from "../../lib/overlayStack";
 import { foldSearchText } from "../../lib/languageSystem";
 import {
@@ -12,11 +11,6 @@ import {
   useAnchoredPanelPresence,
   useOutsideClick,
 } from "./anchoredPanel";
-
-/** Local class-name helper (kept here to avoid a circular import with primitives). */
-function cn(...inputs: Parameters<typeof clsx>) {
-  return twMerge(clsx(inputs));
-}
 
 /** One action shown by the shared {@link ActionMenu}. */
 export interface ActionMenuItem {

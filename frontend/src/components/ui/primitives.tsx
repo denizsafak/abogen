@@ -1,10 +1,9 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, type LinkProps } from "react-router-dom";
-import { clsx, type ClassValue } from "clsx";
-import { twMerge } from "tailwind-merge";
 import { AlertTriangle, CheckCircle2, Info, Loader2, RotateCcw, Search, X } from "lucide-react";
 import { Dropdown, type DropdownOption } from "./Dropdown";
+import { cn } from "../../lib/cn";
 import { clampToStep } from "../../lib/sliderMath";
 import { useOverlayLayer } from "../../lib/overlayStack";
 import {
@@ -38,9 +37,7 @@ import {
  * variant here. Do not hardcode heights, radii or focus colors in pages.
  * See `docs/design-system.md`.
  */
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
-}
+export { cn };
 
 export type CardProps = React.HTMLAttributes<HTMLDivElement>;
 
@@ -71,7 +68,7 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
     "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)] active:opacity-90 border border-transparent",
   accent:
-    "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)] active:opacity-90 border border-transparent",
+    "bg-[var(--c-accent)] text-[var(--c-accent-ink)] hover:bg-[var(--c-accent-hover)] active:opacity-90 border border-transparent",
   secondary:
     "bg-[var(--c-surface)] text-[var(--c-ink)] border border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] active:opacity-75",
   ghost:
@@ -467,7 +464,7 @@ export function Switch({
       <span
         className={cn(
           "pointer-events-none inline-block h-5 w-5 transform rounded-full transition-transform duration-[var(--duration-normal)] ease-[var(--ease-out)]",
-          checked ? "translate-x-[22px] bg-white" : "translate-x-[1px] bg-[var(--c-ink-3)]"
+          checked ? "translate-x-[22px] bg-[var(--c-accent-ink)]" : "translate-x-[1px] bg-[var(--c-ink-3)]"
         )}
       />
     </button>
@@ -1464,26 +1461,6 @@ export function ProgressBar({
   );
 }
 
-export function StatusDot({ status }: { status: string }) {
-  const colors: Record<string, string> = {
-    pending: "bg-[var(--c-ink-3)]",
-    running: "bg-[var(--c-success)] animate-pulse",
-    paused: "bg-[var(--c-warning)]",
-    completed: "bg-[var(--c-success)]",
-    failed: "bg-[var(--c-danger)]",
-    cancelled: "bg-[var(--c-ink-3)]",
-  };
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "inline-block h-2 w-2 shrink-0 rounded-full",
-        colors[status] ?? "bg-[var(--c-ink-3)]"
-      )}
-    />
-  );
-}
-
 export function EmptyState({
   icon,
   title,
@@ -1645,13 +1622,13 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-wrap items-center justify-between gap-3", className)}>
-      <div className="min-w-0 space-y-0.5">
-        <h1 className="text-[length:var(--font-title)] font-semibold tracking-[var(--tracking-tight)] text-[var(--c-ink)]">
+    <div className={cn("flex flex-wrap items-end justify-between gap-4 pb-1", className)}>
+      <div className="min-w-0 space-y-1">
+        <h1 className="text-[length:var(--font-title)] font-semibold leading-tight tracking-[var(--tracking-tight)] text-[var(--c-ink)]">
           {title}
         </h1>
         {subtitle && (
-          <p className="text-sm text-[var(--c-ink-2)]">{subtitle}</p>
+          <p className="text-[13.5px] leading-relaxed text-[var(--c-ink-2)]">{subtitle}</p>
         )}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}

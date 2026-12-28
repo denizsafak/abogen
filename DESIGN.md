@@ -8,10 +8,10 @@ For implementation mechanics (concentric corner utilities, shared `SETTINGS_REGI
 
 ## 1. Visual Theme & Atmosphere
 
-- **Editorial minimalism:** Surfaces evoke clean paper in light mode and calm slate ink-on-stone in dark mode. Content (book covers, chapter prose, voice catalogs, and controls) takes center stage with generous negative space and zero marketing chrome.
+- **Monochrome Minimal design:** Pure neutral light (`#f7f7f7` canvas / `#ffffff` surfaces) and dark (`#0f0f0f` canvas / `#181818` surfaces) palettes with zero blue, indigo, purple, pink, cyan, or teal chrome. Content (book covers, chapter prose, voice catalogs, and controls) takes center stage with generous negative space and zero marketing chrome.
 - **Strictly flat craft:** No `box-shadow`, no drop shadows, no blur halos, and no glow rings. Depth and grouping are communicated exclusively through subtle surface-step contrast, 1px hairline borders (`--border-width`), and spatial rhythm.
 - **One unified background surface:** Every raised or inset item - cards, panels, modals, the left navigation rail, inputs, dropdowns, menus, alerts, badges, pills and selected options - shares the single `--c-surface` color over the `--c-canvas` page background. `--c-hover` is the only translucent interactive tint. There are no separate near-duplicate neutral background tokens.
-- **Sparing accent use:** Warm terracotta (`--c-accent`) appears only where user attention matters most: primary creation CTAs, active reading highlights, active audio progress bars, and `RestoreDefaultButton`. Structural focus remains neutral.
+- **Restrained semantic color:** UI chrome stays monochrome (`--c-accent` is charcoal in light mode and soft white in dark mode, paired with `--c-accent-ink`). Green (`--c-local` / `--c-local-hover`) is reserved for active play/playback controls and local engine/model/voice icons; amber and red appear only for warnings and errors.
 
 ---
 
@@ -23,48 +23,50 @@ All colors live once in `:root` (light) and `html.dark` (dark) inside `frontend/
 
 | Token | Light Mode | Dark Mode | Functional Role |
 |---|---|---|---|
-| `--c-canvas` | `#f5f5f3` | `#14161a` | Main workspace background behind cards and pages, and inset segmented tracks |
-| `--c-surface` | `#ffffff` | `#1b1e24` | The one item background: sidebar, cards, panels, modals, inputs, dropdowns, menus, alerts, badges, pills, and selected options |
-| `--c-hover` | `rgba(15, 15, 15, 0.045)` | `rgba(255, 255, 255, 0.06)` | Single subtle interactive hover/active overlay and muted inset fill (tracks, skeletons) |
+| `--c-canvas` | `#f7f7f7` | `#0f0f0f` | Main workspace background behind cards and pages, and inset segmented tracks |
+| `--c-surface` | `#ffffff` | `#181818` | The one item background: sidebar, cards, panels, modals, inputs, dropdowns, menus, alerts, badges, pills, and selected options |
+| `--c-hover` | `rgba(0, 0, 0, 0.045)` | `rgba(255, 255, 255, 0.06)` | Single subtle interactive hover/active overlay and muted inset fill (tracks, skeletons) |
 
 ### Borders & Neutral Focus
 
 | Token | Light Mode | Dark Mode | Functional Role |
 |---|---|---|---|
-| `--c-border` | `rgba(15, 15, 15, 0.085)` | `rgba(255, 255, 255, 0.09)` | Hairline dividers, card borders, list separators |
-| `--c-border-strong` | `rgba(15, 15, 15, 0.16)` | `rgba(255, 255, 255, 0.17)` | Secondary button outlines, dropdown/select triggers, and pop-up/modal borders |
-| `--c-focus-border` | `#8a8a8a` | `#9aa3b2` | Neutral keyboard focus outline for `.ds-focus` controls (`--outline-width` + `--outline-offset`), never accent orange |
-| `--c-field-border-active` | `rgba(15, 15, 15, 0.24)` | `rgba(255, 255, 255, 0.28)` | Shared subdued hover and active/focus outline for text boxes, textareas and select triggers |
+| `--c-border` | `rgba(0, 0, 0, 0.085)` | `rgba(255, 255, 255, 0.09)` | Hairline dividers, card borders, list separators |
+| `--c-border-strong` | `rgba(0, 0, 0, 0.16)` | `rgba(255, 255, 255, 0.18)` | Secondary button outlines, dropdown/select triggers, and pop-up/modal borders |
+| `--c-focus-border` | `#737373` | `#a3a3a3` | Neutral keyboard focus outline for `.ds-focus` controls and range slider thumbs (`--outline-width` + `--outline-offset`) |
+| `--c-field-border-active` | `rgba(0, 0, 0, 0.28)` | `rgba(255, 255, 255, 0.28)` | Shared subdued hover and active/focus outline for text boxes, textareas and select triggers |
 
 ### Text & Primary Actions
 
 | Token | Light Mode | Dark Mode | Functional Role |
 |---|---|---|---|
-| `--c-ink` | `#171717` | `#f3f4f6` | Headings, body prose, input values, active labels |
-| `--c-ink-2` | `#525252` | `#abb1bd` | Supporting copy, descriptions, secondary icon/button labels |
-| `--c-ink-3` | `#767676` | `#7e8594` | Captions, metadata, timestamps, muted hints |
-| `--c-primary` | `#171717` | `#f3f4f6` | High-contrast monochrome primary button fill |
-| `--c-primary-hover` | `#2d2d2d` | `#e2e4e9` | Primary button hover fill |
-| `--c-primary-ink` | `#ffffff` | `#14161a` | Text color on primary action fill |
+| `--c-ink` | `#141414` | `#f5f5f5` | Headings, body prose, input values, active labels |
+| `--c-ink-2` | `#525252` | `#a3a3a3` | Supporting copy, descriptions, secondary icon/button labels |
+| `--c-ink-3` | `#737373` | `#737373` | Captions, metadata, timestamps, muted hints |
+| `--c-primary` | `#141414` | `#f5f5f5` | High-contrast monochrome primary button fill |
+| `--c-primary-hover` | `#2b2b2b` | `#e5e5e5` | Primary button hover fill |
+| `--c-primary-ink` | `#ffffff` | `#0f0f0f` | Text color on primary action fill |
 
 ### Accent & Semantic Status
 
 | Token | Light Mode | Dark Mode | Functional Role |
 |---|---|---|---|
-| `--c-accent` | `#c96442` | `#d97757` | Terracotta highlight for hero CTA (`accent` button), active reader cue, restore button |
-| `--c-accent-hover` | `#b55636` | `#e58768` | Accent button hover state |
-| `--c-accent-soft` | `rgba(201, 100, 66, 0.12)` | `rgba(217, 119, 87, 0.16)` | Soft accent badge background & active subtle fill |
-| `--c-success` | `#047857` | `#34d399` | Installed models, verified states, completed conversions |
-| `--c-success-soft` | `rgba(4, 120, 87, 0.1)` | `rgba(52, 211, 153, 0.14)` | Success badge & inline banner background |
+| `--c-accent` | `#171717` | `#e5e5e5` | Monochrome highlight for `accent` buttons, active reader cues, active progress bars, restore button |
+| `--c-accent-hover` | `#2e2e2e` | `#d4d4d4` | Accent button hover state |
+| `--c-accent-ink` | `#ffffff` | `#111111` | Text and thumb contrast color on `--c-accent` fills |
+| `--c-accent-soft` | `rgba(0, 0, 0, 0.065)` | `rgba(255, 255, 255, 0.1)` | Soft neutral badge and highlight tint |
+| `--c-success` | `#15803d` | `#4ade80` | Installed models, verified states, completed conversions |
+| `--c-success-soft` | `rgba(21, 128, 61, 0.1)` | `rgba(74, 222, 128, 0.14)` | Success badge & inline banner background |
 | `--c-warning` | `#b45309` | `#fbbf24` | Missing runtime, dirty state, non-blocking warnings |
-| `--c-warning-soft` | `rgba(180, 83, 9, 0.11)` | `rgba(251, 191, 36, 0.14)` | Warning badge & alert banner background |
+| `--c-warning-soft` | `rgba(180, 83, 9, 0.1)` | `rgba(251, 191, 36, 0.14)` | Warning badge & alert banner background |
 | `--c-danger` | `#b91c1c` | `#f87171` | Destructive actions, errors, missing files |
 | `--c-danger-soft` | `rgba(185, 28, 28, 0.1)` | `rgba(248, 113, 113, 0.14)` | Error badge & inline error banner background |
-| `--c-api` | `#1d4ed8` | `#60a5fa` | API/cloud accent: API voice badges, provider markers, cloud download icons (WCAG AA on surfaces) |
-| `--c-api-strong` | `#1e40af` | `#93c5fd` | Emphasized API labels and links on soft API tints |
-| `--c-api-soft` | `rgba(29, 78, 216, 0.11)` | `rgba(96, 165, 250, 0.15)` | Soft API/cloud chip and icon background |
-| `--c-local` | `#15803d` | `#4ade80` | Local engine, model and voice icons only, never text; distinct from `--c-success` checkmarks (>= 3:1 contrast on surfaces) |
-| `--c-local-soft` | `rgba(21, 128, 61, 0.11)` | `rgba(74, 222, 128, 0.14)` | Soft local engine/model/voice chip background |
+| `--c-api` | `#525252` | `#a3a3a3` | Neutral API/cloud marker (no blue hue) |
+| `--c-api-strong` | `#171717` | `#f5f5f5` | Emphasized API labels on neutral tints |
+| `--c-api-soft` | `rgba(0, 0, 0, 0.06)` | `rgba(255, 255, 255, 0.08)` | Soft neutral API/cloud chip and icon background |
+| `--c-local` | `#15803d` | `#4ade80` | Local engine, model and voice icons only, never text; distinct from `--c-success` checkmarks (>= 3:1 contrast on surfaces), also used for active play/selected buttons |
+| `--c-local-hover` | `#166534` | `#22c55e` | Hover fill for active green play buttons |
+| `--c-local-soft` | `rgba(21, 128, 61, 0.1)` | `rgba(74, 222, 128, 0.14)` | Soft local engine/model/voice chip background |
 
 ---
 
@@ -95,7 +97,7 @@ Every control imports from `frontend/src/components/ui/` (`primitives.tsx`, `Dro
 - **Buttons (`Button`, `ButtonLink`, `IconButton`):** Fixed shared height `--control-height` (`36px`; square icon `--control-height-icon` `36px`) and `rounded-md` (`--radius-md`). Variants: `primary`, `accent`, `secondary`, `ghost`, `danger`. `ButtonLink` and `buttonClassName` reuse the same recipe for router links and custom triggers so interactive controls are never nested inside one another. All interactive states use clean color transitions + flat active press opacity, plus `.ds-focus` for keyboard navigation.
 - **Inputs & Textareas (`Input`, `Textarea`, `SearchInput`):** Control height `--control-height`, `--c-surface` background and `--c-border` resting border matching the surrounding container, with the same subdued `--c-field-border-active` outline for both hover and active/focus and no browser outline. Disabled controls drop to 55% opacity with `cursor-not-allowed`.
 - **Language selection:** One shared language system normalizes codes across models, keeps provider lists scoped to supported languages only, maps equivalent base languages (`en-US`/`en-GB`/`en`, `pt-BR`/`pt`) when the narrator model changes, and falls back to a supported language instead of keeping a stale unsupported value.
-- **Playback & Voice Preview Controls:** Voice preview buttons and reader/player play buttons keep the monochrome primary fill (`--c-primary`) while idle. The selected voice preview button uses the shared local green background (`--c-local`, the same green as local models and voices, with `--c-primary-ink` for the checkmark) while idle, with a flat `--c-local` outline ring that plays a single pulse just outside the fill when the voice is selected (border only, no glow or shadow; it becomes a static outline under reduced motion); on hover it returns to the default primary surface and the checkmark rotates, scales and fades into the Play icon while the button color transitions with the shared duration/easing tokens and respects reduced motion. While playing, buttons switch to the accent orange fill (`--c-accent`, hover `--c-accent-hover`, white glyph); while loading or buffering they dim the orange fill to 60% opacity with a wait cursor.
+- **Playback & Voice Preview Controls:** Voice preview buttons and reader/player play buttons keep the monochrome primary fill (`--c-primary`) while idle. Selected voice preview buttons and active playing/loading buttons use the shared green (`--c-local`, hover `--c-local-hover`, glyph `--c-primary-ink`). Selected idle rows render a flat `--c-local` outline ring pulse on selection, transitioning smoothly back to the default primary surface on hover to reveal Play. Loading/buffering states dim the green fill (60% or 75% opacity) with a wait cursor.
 - **Dropdowns, Popovers & Sliders (`Select`, `Dropdown`, `ActionMenu`, `Popover`, `Slider`):** Custom accessible popovers (`--c-surface` triggers and menus, selected options stay on `--c-surface` with an accent check), anchored panels with viewport-safe placement, and track sliders (`--c-accent` fill via `.ds-slider`) with mouse-wheel step support and zero browser default chrome. `Dropdown`, `ActionMenu`, and `Popover` share placement, re-measure, outside-click and presence internals through `anchoredPanel.ts`.
 - **Badges & Status (`Badge`, `StatusBadge`, `StatusDot`, `Alert`, `ProgressBar`):** Compact pill badges (`--radius-full`), flat inline `Alert` banners (`--radius-md`) powered strictly by semantic `--c-success`, `--c-warning`, `--c-danger`, and `--c-accent` tokens, and `ProgressBar` with progressbar ARIA values (min, max, now, value text).
 - **Overlays & Escape layering (`overlayStack`):** Modals, dialogs, Popovers, Dropdowns, ActionMenus, the mobile drawer and `SelectionPill` register on one shared overlay stack. Escape closes only the topmost layer, so a nested menu or popover closes before its hosting modal, and Tab stays trapped inside the topmost modal.
@@ -121,9 +123,9 @@ Every control imports from `frontend/src/components/ui/` (`primitives.tsx`, `Dro
 
 ## 5. Layout Principles
 
-- **Spacing scale:** Defined cleanly from `--space-1` (`4px`) through `--space-2` (`8px`), `--space-3` (`12px`), `--space-4` (`16px`), `--space-5` (`20px`), and `--space-6` (`24px`).
+- **Spacing scale:** Defined cleanly from `--space-1` (`4px`) through `--space-2` (`8px`), `--space-3` (`12px`), `--space-4` (`16px`), and `--space-5` (`20px`).
 - **Page rhythm:** Pages sit inside a centered `max-w-4xl` or `max-w-5xl` column with `PageHeader` at the top, followed by hairline-separated or `Card`-grouped controls (`space-y-5` / `space-y-6`).
-- **Single-source settings layouts:** Settings sections render flat without hidden "Advanced" disclosures so users can scan or search every parameter directly.
+- **Essentials-first settings layouts:** Everyday settings stay directly visible at the top of each section, while power-user and technical settings (`advanced=True`) live inside a calm collapsible "Advanced settings" disclosure that opens automatically during search or when an advanced value differs from default.
 
 ---
 
@@ -144,15 +146,15 @@ Abogen intentionally uses **0dp flat elevation**:
 - **DO** use `.ds-focus` on interactive controls and `--c-focus-border` on text inputs.
 - **DO** use `tabular-nums` for changing numeric readouts (duration, speed, file sizes, percentages).
 - **DON'T** add `shadow-sm/md/lg`, `box-shadow`, `drop-shadow`, or `ring-*` utilities anywhere.
-- **DON'T** use accent terracotta (`--c-accent`) as an input focus border or generic decoration.
+- **DON'T** introduce blue, indigo, purple, pink, cyan, or teal UI accents for normal chrome; keep main surfaces neutral and reserve green for active playback and local/ready icons.
 - **DON'T** hardcode radii like `rounded-[14px]`, pixel heights like `h-[38px]`, or raw `<select>` / `<input type="range">` elements outside `ui/primitives.tsx`.
 
 ---
 
 ## 8. Responsive Behavior
 
-- **Desktop (`>= 768px`):** Persistent collapsible/resizable left sidebar (`--c-surface`), sticky bottom player bar when audio is active, multi-column grids where content density benefits (e.g. Library book grid, Voice Catalog groups). Toasts clear the player bar instead of overlapping it.
-- **Mobile (`< 768px`):** Sidebar collapses cleanly into an off-canvas slide-over drawer triggered by a top navigation menu button; header action bars wrap cleanly via `flex-wrap`; stacked single-column forms preserve full `--control-height` (`36px+`) tap targets and prevent horizontal overflow (`overflow-x-hidden`). Toasts sit above the combined player bar and bottom navigation with safe-area padding.
+- **Desktop (`>= 768px`):** Persistent collapsible/resizable left sidebar (`--c-surface`) holding the brand header, Quick Search (`Ctrl+K`) trigger, Workspace (`Home`, `Reader`, `Create`, `Library`) and Studio (`Voices`, `Models`, `Activity`, `Settings`) nav groups with a flat accent bar on the active item, a bottom-docked narrator voice selector (`NarratorChip`) showing the active voice's flag or mix icon, and compact status/theme footer. There is no desktop top header bar, and generous page top padding gives main content breathing room. Stable scrollbar gutter (`.stable-scroll-gutter`) prevents horizontal shift between short and tall pages; sticky bottom player bar when audio is active; multi-column grids where content density benefits. Book covers and Library cards use deterministic editorial bookcloth themes scoped via `[data-book-theme]` so every book is visually distinguishable while app chrome stays minimal. Toasts clear the player bar instead of overlapping it.
+- **Mobile (`< 768px`):** Sidebar collapses cleanly into an off-canvas slide-over drawer triggered by a compact mobile-only top bar with menu button, section title, and quick search icon; header action bars wrap cleanly via `flex-wrap`; stacked single-column forms preserve full `--control-height` (`36px+`) tap targets and prevent horizontal overflow (`overflow-x-hidden`). Toasts sit above the combined player bar and bottom navigation with safe-area padding.
 
 ---
 

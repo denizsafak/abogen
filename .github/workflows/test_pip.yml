@@ -12,7 +12,7 @@ on:
       - 'docs/**'
       - '**.md'
       - 'Dockerfile'
-      - 'docker-compose*.yml'
+      - 'docker-compose*.y*ml'
       - '.github/workflows/**'
   pull_request:
     paths:
@@ -23,7 +23,7 @@ on:
       - 'docs/**'
       - '**.md'
       - 'Dockerfile'
-      - 'docker-compose*.yml'
+      - 'docker-compose*.y*ml'
       - '.github/workflows/**'
   workflow_dispatch:
 
@@ -56,18 +56,12 @@ jobs:
           prune-cache: false
           cache-dependency-glob: pyproject.toml
 
-      - name: Install system dependencies (Ubuntu)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libegl1
-
       - name: Install dependencies
         run: uv pip install --system .[dev]
         env:
           UV_LINK_MODE: copy
 
       - name: Run tests
-        env:
-          QT_QPA_PLATFORM: offscreen
         run: pytest tests/ -v --tb=short
 
   frontend:

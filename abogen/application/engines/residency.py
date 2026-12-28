@@ -134,19 +134,6 @@ class MemorySnapshot:
         )
 
 
-def _visible_cuda_index() -> Optional[str]:
-    """Return the first numeric entry of ``CUDA_VISIBLE_DEVICES``, if any.
-
-    When the user or the app restricts CUDA to one device, memory accounting
-    must read that device, not GPU 0.
-    """
-    raw = str(os.environ.get("CUDA_VISIBLE_DEVICES", "") or "").strip()
-    if not raw:
-        return None
-    first = raw.split(",", 1)[0].strip()
-    return first if first.isdigit() else None
-
-
 def _read_gpu() -> Tuple[bool, str, int, int, int]:
     """Read primary GPU memory via the shared hardware module."""
     return _read_gpu_shared()

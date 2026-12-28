@@ -65,14 +65,18 @@ test("voice notices open the model setup pop-up instead of redirecting to Models
 
   const host = readSrc("components/models/ModelSetupProvider.tsx");
   assert.ok(host.includes("useModelSetup"), "surfaces can open the setup pop-up");
-  assert.ok(host.includes("<EngineDialog"), "the shared model setup dialog is reused");
+  assert.ok(
+    host.includes("<LazyEngineDialog") || host.includes("<EngineDialog"),
+    "the shared model setup dialog is reused (lazy-loaded)",
+  );
   assert.ok(
     host.includes('queryKey: ["models-catalog"]') &&
       host.includes('queryKey: ["providers"]'),
     "installs refresh the same queries as the Models page",
   );
   assert.ok(
-    host.includes("<EngineLicenseAcceptanceModal"),
+    host.includes("<LazyEngineLicenseAcceptanceModal") ||
+      host.includes("<EngineLicenseAcceptanceModal"),
     "gated models keep the shared license gate inside the pop-up",
   );
 

@@ -255,10 +255,6 @@ def create_default_runtime(
     activity.bind_job_events(event_bus)
     model_manager = ModelManager(event_bus, activity=activity)
     engine_service = EngineService(activity=activity)
-    engine_service.set_settings_hooks(
-        provider=settings_service.get_all,
-        updater=settings_service.update,
-    )
     ephemeral_reader = EphemeralReaderManager(event_bus)
     try:
         from abogen.application.engines.residency import get_residency_manager

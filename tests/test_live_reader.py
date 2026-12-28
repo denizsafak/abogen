@@ -290,3 +290,85 @@ class TestReaderHttpEndpoints:
         finally:
             rt.job_manager.shutdown()
             store.close()
+
+
+def test_source_book_progress_persists_and_auto_resumes_listen_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from abogen.application.book_folders import scan_book_folders_detailed
+    from abogen.application.book_sidecar import sidecar_path_for_audio
+
+    settings_dir = tmp_path / "settings"
+    settings_dir.mkdir()
+    monkeypatch.setenv("ABOGEN_SETTINGS_DIR", str(settings_dir))
+    library_dir = tmp_path / "library"
+    library_dir.mkdir()
+    src_book = library_dir / "essay.txt"
+    src_book.write_text(
+        "First sentence of the essay. Second sentence follows. Third sentence closes it.",
+        encoding="utf-8",
+    )
+
+    runtime = create_default_runtime(
+        db_path=settings_dir / "abogen.db",
+        uploads_dir=tmp_path / "uploads",
+        outputs_dir=tmp_path / "outputs",
+        fs_roots=[tmp_path],
+        auto_start_worker=False,
+        register_shutdown=False,
+    )
+    runtime.settings_service.update({"book_folders": [str(library_dir)]})
+    app = create_api_app(runtime, static_dir=tmp_path / "no_static")
+    try:
+        with TestClient(app) as client:
+            book_id = f"src:{src_book.resolve()}"
+            save_res = client.post(
+                "/api/progress",
+                json={
+                    "book_id": book_id,
+                    "audio_path": str(src_book),
+                    "title": "Essay",
+                    "position_seconds": 2,
+                    "duration_seconds": 3,
+                    "chapter_index": 0,
+                    "chapter_title": "Chapter 1",
+                    "cue_index": 1,
+                    "percent": 66.67,
+                    "completed": False,
+                },
+            )
+            assert save_res.status_code == 200
+            assert sidecar_path_for_audio(src_book).is_file()
+
+            scan = scan_book_folders_detailed([str(library_dir)])
+            assert len(scan.books) == 1
+            assert scan.books[0].progress is not None
+            assert scan.books[0].progress["cue_index"] == 1
+            assert scan.books[0].progress["percent"] == 66.67
+
+            prog_list = client.get("/api/progress")
+            assert prog_list.status_code == 200
+            assert book_id in prog_list.json()["items"]
+
+            resumed = client.post(
+                "/api/listen-only/sessions",
+                json={"source_path": str(src_book), "auto_start": False},
+            )
+            assert resumed.status_code == 201
+            manifest = resumed.json()
+            assert manifest["cursor_index"] == 1
+            assert manifest["book_id"] == book_id
+            assert manifest["source_path"] == str(src_book.resolve())
+            client.delete(f"/api/listen-only/sessions/{manifest['session_id']}")
+
+            # Direct text sessions remain purely in memory with zero sidecar writes.
+            direct = client.post(
+                "/api/listen-only/sessions",
+                json={"title": "Temp", "text": "One sentence.", "auto_start": False},
+            )
+            assert direct.status_code == 201
+            assert "source_path" not in direct.json()
+            assert "book_id" not in direct.json()
+            client.delete(f"/api/listen-only/sessions/{direct.json()['session_id']}")
+    finally:
+        runtime.close()

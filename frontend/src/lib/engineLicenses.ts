@@ -200,22 +200,6 @@ export const ENGINE_LICENSES: EngineLicenseInfo[] = [
   },
 ];
 
-/** Official terms for the preset API providers Abogen can connect to.
- *  The user contracts with each provider directly using their own key;
- *  these links are shown so the terms are reviewable in-app. */
-export const API_PROVIDER_TERMS: { name: string; terms: string; url: string }[] = [
-  { name: "OpenAI-compatible endpoints", terms: "Provider terms (varies by endpoint)", url: "https://openai.com/policies/terms-of-use" },
-  { name: "ElevenLabs", terms: "ElevenLabs Terms of Service", url: "https://elevenlabs.io/terms-of-use" },
-  { name: "Microsoft Azure Speech", terms: "Microsoft Services Agreement / Azure terms", url: "https://www.microsoft.com/en-us/servicesagreement" },
-  { name: "Google Cloud Text-to-Speech", terms: "Google Cloud Terms of Service", url: "https://cloud.google.com/terms" },
-  { name: "Google AI Studio (Gemini)", terms: "Gemini API Additional Terms of Service", url: "https://ai.google.dev/gemini-api/terms" },
-  { name: "Cartesia", terms: "Cartesia Terms of Service", url: "https://www.cartesia.ai/legal/terms" },
-  { name: "Deepgram", terms: "Deepgram Terms of Service", url: "https://deepgram.com/terms" },
-  { name: "LocalAI", terms: "MIT server (self-hosted model licenses vary)", url: "https://github.com/mudler/LocalAI" },
-  { name: "Replicate", terms: "Replicate Terms of Service & Acceptable Use Policy", url: "https://replicate.com/terms" },
-  { name: "BreezeBlue API", terms: "BreezeBlue Terms of Service (paid subscription required for commercial outputs)", url: "https://breezeblue.ai" },
-];
-
 export function licenseInfoForEngine(
   providerId: string,
   fallback?: {

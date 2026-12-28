@@ -2,30 +2,47 @@ import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { Navigate, Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Archive,
-  BookOpen,
+  ChevronDown,
   Cpu,
+  FileAudio,
+  Filter,
   FolderOpen,
-  Headphones,
   Mic2,
+  Palette,
   RotateCcw,
-  Search,
   Settings as SettingsIcon,
+  Sparkles,
   Volume2,
 } from "lucide-react";
 import { api, type SettingSchemaItem } from "../api/client";
+import { LlmSetupGuide } from "../components/settings/LlmSetupGuide";
 import { SettingsField, SettingsGroupHeading } from "../components/settings/SettingsField";
 import { providerLanguageOptions } from "../components/voices/voiceUtils";
+import {
+  Alert,
+  Button,
+  Card,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+  SearchInput,
+  ToggleChip,
+  cn,
+  useDialog,
+} from "../components/ui";
+import { STRINGS } from "../i18n/strings";
+import { useSettings } from "../lib/settings";
+import {
+  buildSectionResetPatch,
+  countModifiedBySection,
+  getModifiedSettings,
+} from "../lib/settingsCore";
+import { useToast } from "../lib/toast";
+import {
+  SettingsSearchResults,
+  type SettingsToolResult,
+} from "./settings/SettingsSearchResults";
 
-const GeneralCategory = lazy(() =>
-  import("./settings/GeneralCategory").then((m) => ({ default: m.GeneralCategory })),
-);
-const ReaderCategory = lazy(() =>
-  import("./settings/ReaderCategory").then((m) => ({ default: m.ReaderCategory })),
-);
-const AudioCategory = lazy(() =>
-  import("./settings/AudioCategory").then((m) => ({ default: m.AudioCategory })),
-);
 const FoldersCategory = lazy(() =>
   import("./settings/FoldersCategory").then((m) => ({ default: m.FoldersCategory })),
 );
@@ -40,44 +57,23 @@ const BackupCategory = lazy(() =>
 const SystemCategory = lazy(() =>
   import("./settings/SystemCategory").then((m) => ({ default: m.SystemCategory })),
 );
-import {
-  Alert,
-  Button,
-  ButtonLink,
-  Card,
-  EmptyState,
-  LoadingState,
-  SearchInput,
-  cn,
-  useDialog,
-} from "../components/ui";
-import { STRINGS } from "../i18n/strings";
-import {
-  invalidateLibrary,
-  invalidateProviders,
-  invalidateVoices,
-} from "../lib/queryInvalidation";
-import { useSettings } from "../lib/settings";
-import { useToast } from "../lib/toast";
 
 type SettingsSectionId = string;
 
 /** Icons for registry section ids (presentation only; labels, descriptions
  *  and category membership all come from the backend registry). */
-const SECTION_ICONS: Record<string, typeof BookOpen> = {
-  general: BookOpen,
+const SECTION_ICONS: Record<string, typeof Palette> = {
+  appearance: Palette,
   audio: Mic2,
+  output: FileAudio,
   pronunciations: Volume2,
   folders: FolderOpen,
-  reader: Headphones,
-  backup: Archive,
   system: Cpu,
 };
 
 interface ToolSearchItem {
   id: string;
   sectionId: SettingsSectionId;
-  /** Registry setting whose label/help describe this tool, when one exists. */
   settingKey?: string;
   title?: string;
   description?: string;
@@ -92,7 +88,7 @@ interface ToolSearchItem {
 const TOOL_SEARCH_ITEMS: ToolSearchItem[] = [
   {
     id: "tool:ai-cleanup",
-    sectionId: "audio",
+    sectionId: "folders",
     title: "AI Cleanup setup and connection test",
     description:
       "Choose an OpenAI-compatible or local AI cleanup server, fetch its model list, and test cleaned output.",
@@ -122,7 +118,7 @@ const TOOL_SEARCH_ITEMS: ToolSearchItem[] = [
   },
   {
     id: "tool:backup-import",
-    sectionId: "backup",
+    sectionId: "system",
     keywords: ["backup", "export", "import", "restore", "json", "secrets"],
   },
   {
@@ -136,19 +132,16 @@ const TOOL_SEARCH_ITEMS: ToolSearchItem[] = [
 ];
 
 /**
- * Flat, scannable Settings workspace with zero hidden "advanced options" toggles
- * and clean visual controls across all categories.
+ * Flat, scannable Settings workspace with zero hidden "advanced options" toggles,
+ * live modified-settings filtering, per-section resets, and instant search.
  */
 export function SettingsPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const params = useParams<{ section?: string }>();
   const queryClient = useQueryClient();
-  // Every control on this page reads and writes the one shared settings
-  // store: changes apply and persist immediately, broadcast to every
-  // other page showing the same setting, and notify (see lib/settings).
-  // There is deliberately no page-local draft copy and no Save button.
   const {
     values: settingValues,
+    setValues,
     resetAll,
     sections,
     categories,
@@ -175,15 +168,33 @@ export function SettingsPage() {
     staleTime: 10_000,
   });
 
-  const routeSection = params.section || searchParams.get("section") || "general";
+  const routeSection = params.section || searchParams.get("section") || "appearance";
+  const urlSearch = searchParams.get("q") || "";
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(routeSection);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(urlSearch);
+  const [showModifiedOnly, setShowModifiedOnly] = useState(false);
+  const [openAdvancedSections, setOpenAdvancedSections] = useState<Record<string, boolean>>({});
+  const [llmCardOpen, setLlmCardOpen] = useState<boolean | null>(null);
 
-  // Every category is addressable at /settings/<category>; the rail uses
-  // canonical links instead of unshareable local state.
   useEffect(() => {
     setActiveSection(routeSection);
   }, [routeSection]);
+
+  useEffect(() => {
+    if (urlSearch) {
+      setSearchQuery(urlSearch);
+      setShowModifiedOnly(false);
+    }
+  }, [urlSearch]);
+
+  const clearSearch = () => {
+    setSearchQuery("");
+    if (searchParams.has("q")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("q");
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const [llmModels, setLlmModels] = useState<{ id: string; label?: string }[]>([]);
   const [llmFetching, setLlmFetching] = useState(false);
@@ -192,17 +203,6 @@ export function SettingsPage() {
     "I'll read the 1st edition at 3:30 p.m., Dr. Smith's favorite."
   );
   const [llmOut, setLlmOut] = useState<string | null>(null);
-
-  const [backupBusyAction, setBackupBusyAction] = useState<
-    "export" | "import" | null
-  >(null);
-  const [backupError, setBackupError] = useState<string | null>(null);
-  const [backupSummary, setBackupSummary] = useState<{
-    imported_sections: string[];
-    warnings: string[];
-    migrated_from_version: number;
-    secrets_preserved: boolean;
-  } | null>(null);
 
   const { data: providersData } = useQuery({
     queryKey: ["providers"],
@@ -238,14 +238,26 @@ export function SettingsPage() {
     return map;
   }, [schemaItems]);
 
+  const modifiedItems = useMemo(
+    () => getModifiedSettings(allSchemaItems, settingValues),
+    [allSchemaItems, settingValues],
+  );
+  const modifiedBySection = useMemo(
+    () => countModifiedBySection(sections, allSchemaItems, settingValues),
+    [sections, allSchemaItems, settingValues],
+  );
+  const totalModifiedCount = modifiedItems.length;
+
+  useEffect(() => {
+    if (showModifiedOnly && totalModifiedCount === 0) {
+      setShowModifiedOnly(false);
+    }
+  }, [showModifiedOnly, totalModifiedCount]);
+
   const activeGroup =
     sections.find((sec) => sec.id === activeSection) ??
-    sections[0] ?? { id: "general", label: "", description: "", categories: [] };
+    sections[0] ?? { id: "appearance", label: "", description: "", categories: [] };
 
-  // Every schema item in the section renders flat, grouped by category
-  // with a small heading when the section spans several categories. The
-  // registry `advanced` flag is ignored by this page: no setting hides
-  // behind a disclosure anywhere in the app.
   const groupedSectionItems = useMemo(
     () =>
       activeGroup.categories
@@ -253,6 +265,16 @@ export function SettingsPage() {
         .filter((group) => group.items.length > 0),
     [activeGroup, byCategory]
   );
+
+  const activeSectionItems = useMemo(
+    () => groupedSectionItems.flatMap((group) => group.items),
+    [groupedSectionItems],
+  );
+  const activeSectionModifiedPatch = useMemo(
+    () => buildSectionResetPatch(activeSectionItems, settingValues, schemaByKey),
+    [activeSectionItems, settingValues, schemaByKey],
+  );
+  const activeSectionModifiedCount = modifiedBySection[activeGroup.id] ?? 0;
 
   const sectionLabelForCategory = useMemo(() => {
     const map = new Map<string, { id: SettingsSectionId; label: string }>();
@@ -277,9 +299,6 @@ export function SettingsPage() {
   const searchResults = useMemo(() => {
     if (searchTerms.length === 0) return [];
     return allSchemaItems
-      // Settings edited by a dedicated surface stay out of generic
-      // search unless they render as a simple inline control (voice
-      // picker, slider). The voice item covers provider/model.
       .filter(
         (item) =>
           !item.hidden_in_settings ||
@@ -309,7 +328,7 @@ export function SettingsPage() {
       });
   }, [allSchemaItems, searchTerms, sectionLabelForCategory]);
 
-  const toolSearchResults = useMemo(() => {
+  const toolSearchResults = useMemo<SettingsToolResult[]>(() => {
     if (searchTerms.length === 0) return [];
     return TOOL_SEARCH_ITEMS.map((tool) => {
       const section = sections.find((sec) => sec.id === tool.sectionId);
@@ -344,8 +363,6 @@ export function SettingsPage() {
     });
   }, [searchTerms, sections, schemaByKey]);
 
-  const totalSearchHits = searchResults.length + toolSearchResults.length;
-
   const speakerPresetNames = (speakerConfigsData?.configs ?? []).map((c) => c.name);
 
   const languageOptions = useMemo(() => {
@@ -360,8 +377,6 @@ export function SettingsPage() {
     );
   }, [providersData, settingValues.tts_provider, settingValues.language, schemaByKey]);
 
-  // --- Shared tool handlers (used by the sections and the LLM streaming
-  // status) ---
   const llmBaseUrl = String(settingValues.llm_base_url ?? "").trim();
   const llmOptionDisabled = (value: string) =>
     value === "llm" && llmStatus?.state !== "working";
@@ -370,12 +385,6 @@ export function SettingsPage() {
       ? "Configure the endpoint, choose a model and pass Test before selecting AI cleanup."
       : undefined;
 
-  /**
-   * Fetch LLM models exactly once per explicit user action. Never called
-   * on mount, render, or per keystroke: with no base URL it explains why
-   * inline instead of issuing a request the server must reject, and the
-   * busy flag makes repeat clicks a no-op rather than a request storm.
-   */
   const fetchLlmModels = async () => {
     if (llmFetching) return;
     if (!llmBaseUrl) {
@@ -386,9 +395,10 @@ export function SettingsPage() {
     }
     setLlmFetching(true);
     try {
+      const rawKey = String(settingValues.llm_api_key ?? "");
       const res = await api.listLLMModels({
         base_url: settingValues.llm_base_url,
-        api_key: settingValues.llm_api_key,
+        api_key: rawKey.includes("\u2022") ? undefined : rawKey,
         timeout: settingValues.llm_timeout,
       });
       const list = (res.models ?? []).map((m) =>
@@ -409,10 +419,11 @@ export function SettingsPage() {
     if (llmTesting) return;
     setLlmTesting(true);
     try {
+      const rawKey = String(settingValues.llm_api_key ?? "");
       const res = await api.previewLLM({
         text: llmSample,
         base_url: settingValues.llm_base_url,
-        api_key: settingValues.llm_api_key,
+        api_key: rawKey.includes("\u2022") ? undefined : rawKey,
         model: settingValues.llm_model,
         prompt: settingValues.llm_prompt,
         timeout: settingValues.llm_timeout,
@@ -424,163 +435,6 @@ export function SettingsPage() {
     } finally {
       setLlmTesting(false);
       await queryClient.invalidateQueries({ queryKey: ["llm-status"] });
-    }
-  };
-
-  const exportBackup = async () => {
-    setBackupBusyAction("export");
-    setBackupError(null);
-    try {
-      const blob = await api.exportSettingsBackup();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "abogen-settings-backup.json";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-      success("Settings backup downloaded.");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to export settings";
-      setBackupError(msg);
-      toastError(msg);
-    } finally {
-      setBackupBusyAction(null);
-    }
-  };
-
-  const importBackupFile = async (file: File) => {
-    setBackupBusyAction("import");
-    setBackupError(null);
-    setBackupSummary(null);
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("Backup file must contain a JSON object.");
-      }
-      const res = await api.importSettingsBackup(parsed as Record<string, unknown>);
-      setBackupSummary({
-        imported_sections: res.imported_sections,
-        warnings: res.warnings,
-        migrated_from_version: res.migrated_from_version,
-        secrets_preserved: res.secrets_preserved,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["settings"] }),
-        queryClient.invalidateQueries({ queryKey: ["pronunciations"] }),
-        invalidateProviders(queryClient),
-        invalidateVoices(queryClient),
-        invalidateLibrary(queryClient),
-      ]);
-      success("Settings backup imported.");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to import backup";
-      setBackupError(msg);
-      toastError(msg);
-    } finally {
-      setBackupBusyAction(null);
-    }
-  };
-
-  const searchResultKeys = useMemo(
-    () => new Set(searchResults.map((item) => item.key)),
-    [searchResults],
-  );
-
-  /** One search result setting, rendered inline through the shared field.
-   *  A child setting whose parent is not itself a result renders the
-   *  parent first, so the "shown when" context is visible and editable. */
-  const renderSearchItem = (item: SettingSchemaItem) => {
-    const parentItem = item.visible_when
-      ? schemaByKey.get(item.visible_when.key)
-      : undefined;
-    const showParent = parentItem && !searchResultKeys.has(parentItem.key);
-    return (
-      <div key={item.key}>
-        {showParent && (
-          <SettingsField
-            item={parentItem}
-            speakerPresetNames={speakerPresetNames}
-            llmModelChoices={llmModels}
-            optionDisabled={llmOptionDisabled}
-            optionTitle={llmOptionTitle}
-            languageOptions={languageOptions}
-            forceVisible
-            highlight={searchQuery.trim()}
-          />
-        )}
-        <SettingsField
-          item={item}
-          speakerPresetNames={speakerPresetNames}
-          llmModelChoices={llmModels}
-          optionDisabled={llmOptionDisabled}
-          optionTitle={llmOptionTitle}
-          languageOptions={languageOptions}
-          forceVisible
-          highlight={searchQuery.trim()}
-        />
-      </div>
-    );
-  };
-
-  /** A tool hit links to the section that owns the real tool. */
-  const renderToolResult = (entry: {
-    id: string;
-    sectionId: SettingsSectionId;
-    sectionLabel: string;
-    title: string;
-    description: string;
-  }) => (
-    <div
-      key={entry.id}
-      className="flex flex-col gap-3 border-b border-[var(--c-border)] py-4 last:border-b-0 sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div className="min-w-0">
-        <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
-          {entry.title}
-        </span>
-        {entry.description && (
-          <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
-            {entry.description}
-          </p>
-        )}
-      </div>
-      <ButtonLink
-        size="sm"
-        variant="secondary"
-        to={`/settings/${encodeURIComponent(entry.sectionId)}`}
-        onClick={() => setSearchQuery("")}
-        aria-label={`Open ${entry.sectionLabel} settings for ${entry.title}`}
-        className="min-h-11 shrink-0 sm:min-h-0"
-      >
-        Open {entry.sectionLabel}
-      </ButtonLink>
-    </div>
-  );
-
-  /** Arrow keys move between result controls; Escape clears the search. */
-  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      setSearchQuery("");
-      return;
-    }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const focusables = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((el) => el.offsetParent !== null || el === document.activeElement);
-    if (focusables.length === 0) return;
-    const idx = focusables.indexOf(document.activeElement as HTMLElement);
-    const next =
-      event.key === "ArrowDown"
-        ? focusables[Math.min(focusables.length - 1, idx + 1)]
-        : focusables[Math.max(0, idx - 1)];
-    if (next && next !== document.activeElement) {
-      event.preventDefault();
-      next.focus();
     }
   };
 
@@ -601,25 +455,36 @@ export function SettingsPage() {
     sections.length > 0 &&
     !sections.some((section) => section.id === activeSection)
   ) {
-    return <Navigate to="/settings/general" replace />;
+    return <Navigate to="/settings/appearance" replace />;
   }
 
   const loadError = schemaQuery.error ?? settingsQuery.error;
   const isLoading = schemaQuery.isLoading || settingsQuery.isLoading;
 
-  const header = (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-[var(--c-ink)]">
-          {STRINGS.settings.title}
-        </h1>
-        <p className="text-sm text-[var(--c-ink-2)]">
-          Manage app appearance, audio, folders, pronunciations, backups, and
-          system options.
-        </p>
-      </div>
+  const handleResetSection = async () => {
+    const keys = Object.keys(activeSectionModifiedPatch);
+    if (keys.length === 0) return;
+    await confirm({
+      title: `Reset ${activeGroup.label} settings?`,
+      description: `${activeSectionModifiedCount} customized ${
+        activeSectionModifiedCount === 1 ? "setting" : "settings"
+      } in ${activeGroup.label} will return to default values.`,
+      confirmLabel: "Reset section",
+      destructive: true,
+      onConfirm: async () => {
+        const ok = await setValues(activeSectionModifiedPatch, {
+          notifyTitle: `${activeGroup.label} reset to defaults`,
+        });
+        if (!ok) throw new Error("Section settings could not be reset.");
+      },
+    });
+  };
 
-      <div className="flex items-center gap-2">
+  const header = (
+    <PageHeader
+      title={STRINGS.settings.title}
+      subtitle="Manage appearance, audio, folders, pronunciations, backups, and system options."
+      actions={
         <Button
           variant="secondary"
           size="sm"
@@ -642,12 +507,12 @@ export function SettingsPage() {
           <RotateCcw className="h-3.5 w-3.5" />
           {STRINGS.settings.resetDefaults}
         </Button>
-      </div>
-    </div>
+      }
+    />
   );
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 animate-fade-up">
+    <div className="mx-auto max-w-5xl space-y-5">
       {header}
 
       {offlineRestartPending && (
@@ -689,265 +554,419 @@ export function SettingsPage() {
         />
       ) : (
         <>
-          {/* Instant Settings Search (shared SearchInput) */}
-          <SearchInput
-            value={searchQuery}
-            onChange={setSearchQuery}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setSearchQuery("");
-            }}
-            placeholder={STRINGS.settings.searchPlaceholder}
-            aria-label="Search settings"
-            clearLabel="Clear settings search"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <SearchInput
+                value={searchQuery}
+                onChange={(val) => {
+                  setSearchQuery(val);
+                  if (val.trim()) setShowModifiedOnly(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") clearSearch();
+                }}
+                placeholder={STRINGS.settings.searchPlaceholder}
+                aria-label="Search settings"
+                clearLabel="Clear settings search"
+              />
+            </div>
+            {totalModifiedCount > 0 && (
+              <ToggleChip
+                active={showModifiedOnly && !isSearching}
+                icon={<Filter className="h-3.5 w-3.5" aria-hidden="true" />}
+                onClick={() => {
+                  if (isSearching) clearSearch();
+                  setShowModifiedOnly((prev) => !prev);
+                }}
+                ariaLabel={`Show ${totalModifiedCount} modified settings`}
+                className="min-h-11 shrink-0 sm:min-h-0"
+              >
+                <span className="tabular-nums">Modified ({totalModifiedCount})</span>
+              </ToggleChip>
+            )}
+          </div>
 
           {isSearching ? (
-            <div className="space-y-4">
+            <SettingsSearchResults
+              query={searchQuery}
+              sections={sections}
+              categories={categories}
+              schemaByKey={schemaByKey}
+              sectionLabelForCategory={sectionLabelForCategory}
+              searchResults={searchResults}
+              toolSearchResults={toolSearchResults}
+              speakerPresetNames={speakerPresetNames}
+              llmModelChoices={llmModels}
+              optionDisabled={llmOptionDisabled}
+              optionTitle={llmOptionTitle}
+              languageOptions={languageOptions}
+              onClearSearch={clearSearch}
+            />
+          ) : showModifiedOnly ? (
+            <div className="space-y-6">
               <div className="flex flex-wrap items-end justify-between gap-3 px-0.5">
                 <div>
                   <h2 className="text-base font-semibold text-[var(--c-ink)]">
-                    Results for &ldquo;{searchQuery.trim()}&rdquo;
+                    Modified settings
                   </h2>
-                  <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
-                    {totalSearchHits} matching{" "}
-                    {totalSearchHits === 1 ? "result" : "results"}
+                  <p className="mt-0.5 text-xs tabular-nums text-[var(--c-ink-2)]">
+                    {totalModifiedCount}{" "}
+                    {totalModifiedCount === 1 ? "setting differs" : "settings differ"}{" "}
+                    from defaults.
                   </p>
                 </div>
                 <Button
                   size="sm"
                   variant="ghost"
                   className="min-h-11 sm:min-h-0"
-                  onClick={() => setSearchQuery("")}
+                  onClick={() => setShowModifiedOnly(false)}
                 >
-                  Clear search
+                  Show all categories
                 </Button>
               </div>
-
-              <div className="space-y-6">
-                {totalSearchHits === 0 ? (
-                  <EmptyState
-                    icon={<Search className="h-5 w-5" />}
-                    title="No matching settings"
-                    description={`No settings or tools matched "${searchQuery.trim()}". Try a different word or clear the search.`}
-                    action={
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="min-h-11 sm:min-h-0"
-                        onClick={() => setSearchQuery("")}
-                      >
-                        Clear search
-                      </Button>
-                    }
-                  />
-                ) : (
-                  <div
-                    className="space-y-8"
-                    onKeyDown={handleSearchKeyDown}
-                    role="group"
-                    aria-label="Settings search results"
-                  >
-                    {sections.map((sec) => {
-                      const secItems = searchResults.filter(
-                        (item) => sectionLabelForCategory.get(item.category)?.id === sec.id,
-                      );
-                      const secTools = toolSearchResults.filter(
-                        (entry) => entry.sectionId === sec.id,
-                      );
-                      if (secItems.length === 0 && secTools.length === 0) return null;
-                      return (
-                        <div key={sec.id} className="space-y-4">
-                          <SettingsGroupHeading>{sec.label}</SettingsGroupHeading>
-                          {secTools.length > 0 && (
-                            <div>{secTools.map((entry) => renderToolResult(entry))}</div>
-                          )}
-                          {sec.categories.map((cat) => {
-                            const catItems = secItems.filter((item) => item.category === cat);
-                            if (catItems.length === 0) return null;
-                            const catTitle = categories[cat] ?? cat;
-                            return (
-                              <div key={cat} className="space-y-2">
-                                {catTitle !== sec.label && (
-                                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-                                    {catTitle}
-                                  </h4>
-                                )}
-                                <div>{catItems.map((item) => renderSearchItem(item))}</div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                    {searchResults.some(
-                      (item) => !sectionLabelForCategory.has(item.category),
-                    ) && (
-                      <div>
-                        <SettingsGroupHeading>
-                          {categories[
-                            searchResults.find(
-                              (i) => !sectionLabelForCategory.has(i.category),
-                            )?.category ?? ""
-                          ] ?? "Other"}
-                        </SettingsGroupHeading>
-                        <div>
-                          {searchResults
-                            .filter((item) => !sectionLabelForCategory.has(item.category))
-                            .map((item) => renderSearchItem(item))}
-                        </div>
-                      </div>
-                    )}
+              {sections.map((sec) => {
+                const secItems = modifiedItems.filter(
+                  (item) => sectionLabelForCategory.get(item.category)?.id === sec.id,
+                );
+                if (secItems.length === 0) return null;
+                return (
+                  <div key={sec.id}>
+                    <SettingsGroupHeading>{sec.label}</SettingsGroupHeading>
+                    <Card className="px-5 py-4">
+                      {secItems.map((item) => (
+                        <SettingsField
+                          key={item.key}
+                          item={item}
+                          speakerPresetNames={speakerPresetNames}
+                          llmModelChoices={llmModels}
+                          optionDisabled={llmOptionDisabled}
+                          optionTitle={llmOptionTitle}
+                          languageOptions={languageOptions}
+                        />
+                      ))}
+                    </Card>
                   </div>
-                )}
-              </div>
+                );
+              })}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
-              {/* Left Settings Navigation Rail: the one surface container on
-                  the page, wrapping the categories instead of the body. */}
-              <Card className="h-fit p-2 md:col-span-3">
-                <nav className="space-y-1" aria-label="Settings categories">
-                  {sections.map((sec) => {
-                    const Icon = SECTION_ICONS[sec.id] ?? SettingsIcon;
-                    const active = activeSection === sec.id;
-                    return (
-                      <Link
-                        key={sec.id}
-                        to={`/settings/${encodeURIComponent(sec.id)}`}
-                        onClick={() => setActiveSection(sec.id)}
-                        aria-current={active ? "page" : undefined}
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
+              {/* Left Settings Navigation Rail directly on canvas */}
+              <nav className="h-fit space-y-1 md:col-span-3" aria-label="Settings categories">
+                {sections.map((sec) => {
+                  const Icon = SECTION_ICONS[sec.id] ?? SettingsIcon;
+                  const active = activeSection === sec.id;
+                  const modCount = modifiedBySection[sec.id] ?? 0;
+                  return (
+                    <Link
+                      key={sec.id}
+                      to={`/settings/${encodeURIComponent(sec.id)}`}
+                      onClick={() => setActiveSection(sec.id)}
+                      aria-current={active ? "page" : undefined}
+                      className={cn(
+                        "flex min-h-10 w-full items-center gap-2.5 rounded-md border px-3 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ds-focus",
+                        active
+                          ? "border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink)]"
+                          : "border-transparent text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
+                      )}
+                    >
+                      <Icon
                         className={cn(
-                          "flex min-h-11 w-full items-center gap-2.5 rounded-md px-3.5 py-2.5 text-left text-[13px] font-medium transition-colors cursor-pointer ds-focus",
-                          active
-                            ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
-                            : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]"
+                          "h-4 w-4 shrink-0",
+                          active ? "text-[var(--c-ink)]" : "text-[var(--c-ink-3)]"
                         )}
-                      >
-                        <Icon
-                          className={cn(
-                            "h-4 w-4 shrink-0",
-                            active ? "text-[var(--c-accent)]" : "text-[var(--c-ink-3)]"
-                          )}
-                        />
-                        <span>{sec.label}</span>
-                      </Link>
-                    );
-                  })}
-                </nav>
-              </Card>
+                      />
+                      <span className="min-w-0 flex-1 truncate">{sec.label}</span>
+                      {modCount > 0 && (
+                        <span
+                          className="shrink-0 rounded-full bg-[var(--c-accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--c-ink)]"
+                          title={`${modCount} modified`}
+                        >
+                          {modCount}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </nav>
 
-              {/* Active Section Body: flat on the canvas, no extra card. */}
-              <div className="min-w-0 md:col-span-9 space-y-4">
-                <div className="px-0.5">
-                  <h2 className="text-base font-semibold text-[var(--c-ink)]">
-                    {activeGroup.label}
-                  </h2>
-                  <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
-                    {activeGroup.description}
-                  </p>
+              {/* Active Section Body: consistent grouped Cards */}
+              <div className="min-w-0 md:col-span-9 space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-2 px-0.5">
+                  <div>
+                    <h2 className="text-base font-semibold text-[var(--c-ink)]">
+                      {activeGroup.label}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[var(--c-ink-2)]">
+                      {activeGroup.description}
+                    </p>
+                  </div>
+                  {activeSectionModifiedCount > 0 &&
+                    Object.keys(activeSectionModifiedPatch).length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 shrink-0 sm:min-h-0"
+                        onClick={() => void handleResetSection()}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        Reset section
+                      </Button>
+                    )}
                 </div>
                 <div className="space-y-5">
-                  {/* All schema fields for this section, flat and grouped by
-                      category - nothing hides behind a disclosure. */}
-                  {groupedSectionItems.map((group) => (
-                    <div key={group.category}>
-                      {groupedSectionItems.length > 1 && (
-                        <SettingsGroupHeading>
-                          {categories[group.category] ?? group.category}
-                        </SettingsGroupHeading>
-                      )}
-                      <div>
-                        {group.items.map((item) => (
-                          <SettingsField
-                            key={item.key}
-                            item={item}
-                            speakerPresetNames={speakerPresetNames}
-                            llmModelChoices={llmModels}
-                            optionDisabled={llmOptionDisabled}
-                            optionTitle={llmOptionTitle}
-                            languageOptions={languageOptions}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  ))}
+                  {(() => {
+                    const SYSTEM_CORE_KEYS = new Set([
+                      "use_gpu",
+                      "disable_kokoro_internet",
+                      "gpu_fallback_policy",
+                      "model_idle_unload_minutes",
+                    ]);
+                    const llmGroup =
+                      activeSection === "folders"
+                        ? groupedSectionItems.find((g) => g.category === "llm")
+                        : undefined;
+                    const sectionGroups =
+                      activeSection === "folders"
+                        ? groupedSectionItems.filter((g) => g.category !== "llm")
+                        : groupedSectionItems;
 
-                  {activeSection === "general" && (
-                    <Suspense fallback={<LoadingState label="Loading general settings..." />}>
-                      <GeneralCategory />
-                    </Suspense>
-                  )}
+                    const directGroups =
+                      activeSection === "pronunciations"
+                        ? sectionGroups.filter((g) => g.category !== "normalization")
+                        : activeSection === "system"
+                          ? [
+                              {
+                                category: "system_core",
+                                items: sectionGroups
+                                  .flatMap((g) => g.items)
+                                  .filter((item) => SYSTEM_CORE_KEYS.has(item.key)),
+                              },
+                            ].filter((g) => g.items.length > 0)
+                          : sectionGroups;
 
-                  {activeSection === "reader" && (
-                    <Suspense fallback={<LoadingState label="Loading reader settings..." />}>
-                      <ReaderCategory />
-                    </Suspense>
-                  )}
+                    const collapsibleGroups =
+                      activeSection === "pronunciations"
+                        ? sectionGroups.filter((g) => g.category === "normalization")
+                        : activeSection === "system"
+                          ? sectionGroups
+                              .map((g) => ({
+                                category: g.category,
+                                items: g.items.filter(
+                                  (item) => !SYSTEM_CORE_KEYS.has(item.key),
+                                ),
+                              }))
+                              .filter((g) => g.items.length > 0)
+                          : [];
 
-                  {activeSection === "audio" && (
-                    <Suspense fallback={<LoadingState label="Loading audio settings..." />}>
-                      <AudioCategory
-                        baseUrl={llmBaseUrl}
-                        status={llmStatus}
-                        fetching={llmFetching}
-                        testing={llmTesting}
-                        onFetch={() => void fetchLlmModels()}
-                        sample={llmSample}
-                        onSampleChange={setLlmSample}
-                        testDisabled={
-                          !llmBaseUrl ||
-                          !String(settingValues.llm_model ?? "").trim() ||
-                          llmTesting ||
-                          !llmSample.trim()
-                        }
-                        onTest={() => void testLlmCleanup()}
-                        output={llmOut}
-                      />
-                    </Suspense>
-                  )}
+                    const collapsibleCount = collapsibleGroups.reduce(
+                      (sum, g) => sum + g.items.length,
+                      0,
+                    );
+                    const hasModifiedCollapsible = collapsibleGroups.some((g) =>
+                      g.items.some((item) => modifiedItems.some((m) => m.key === item.key)),
+                    );
+                    const collapsibleOpen = Boolean(
+                      openAdvancedSections[activeGroup.id] || hasModifiedCollapsible,
+                    );
+                    const collapsibleLabel =
+                      activeSection === "pronunciations"
+                        ? `Detailed text normalization rules (${collapsibleCount})`
+                        : `Paths & server configuration (${collapsibleCount})`;
+                    const llmModified = Boolean(
+                      llmGroup?.items.some((item) =>
+                        modifiedItems.some((m) => m.key === item.key),
+                      ),
+                    );
+                    const isLlmOpen = llmCardOpen ?? Boolean(llmBaseUrl || llmModified);
 
-                  {activeSection === "folders" && (
-                    <Suspense fallback={<LoadingState label="Loading folder settings..." />}>
-                      <FoldersCategory />
-                    </Suspense>
-                  )}
+                    const renderCardGroups = (groups: typeof groupedSectionItems) =>
+                      groups.map((group) => (
+                        <div key={group.category}>
+                          <SettingsGroupHeading>
+                            {group.category === "system_core"
+                              ? "Hardware & General"
+                              : categories[group.category] ?? group.category}
+                          </SettingsGroupHeading>
+                          <Card className="px-5 py-4">
+                            {group.items.map((item) => (
+                              <SettingsField
+                                key={item.key}
+                                item={item}
+                                speakerPresetNames={speakerPresetNames}
+                                llmModelChoices={llmModels}
+                                optionDisabled={llmOptionDisabled}
+                                optionTitle={llmOptionTitle}
+                                languageOptions={languageOptions}
+                              />
+                            ))}
+                          </Card>
+                        </div>
+                      ));
 
-                  {activeSection === "pronunciations" && (
-                    <Suspense fallback={<LoadingState label="Loading pronunciations..." />}>
-                      <PronunciationsCategory />
-                    </Suspense>
-                  )}
+                    return (
+                      <>
+                        {activeSection === "pronunciations" && (
+                          <Suspense fallback={<LoadingState label="Loading pronunciations..." />}>
+                            <PronunciationsCategory />
+                          </Suspense>
+                        )}
 
-                  {activeSection === "backup" && (
-                    <Suspense fallback={<LoadingState label="Loading backup settings..." />}>
-                      <BackupCategory
-                        busy={backupBusyAction !== null}
-                        busyAction={backupBusyAction}
-                        error={backupError}
-                        summary={backupSummary}
-                        onExport={() => void exportBackup()}
-                        onImport={(file) => void importBackupFile(file)}
-                      />
-                    </Suspense>
-                  )}
+                        {renderCardGroups(directGroups)}
 
-                  {activeSection === "system" && (
-                    <Suspense fallback={<LoadingState label="Loading system settings..." />}>
-                      <SystemCategory
-                        userPluginsDir={
-                          providersData?.user_plugins_dir ?? "~/.abogen/plugins"
-                        }
-                        localMachine={Boolean(caps?.local_machine)}
-                      />
-                    </Suspense>
-                  )}
+                        {activeSection === "folders" && (
+                          <Suspense fallback={<LoadingState label="Loading folder settings..." />}>
+                            <FoldersCategory />
+                          </Suspense>
+                        )}
+
+                        {activeSection === "folders" && llmGroup && (
+                          <Card className="overflow-hidden">
+                            <button
+                              type="button"
+                              aria-expanded={isLlmOpen}
+                              onClick={() => setLlmCardOpen(!isLlmOpen)}
+                              className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <Sparkles className="h-4 w-4 shrink-0 text-[var(--c-ink-2)]" aria-hidden="true" />
+                                <div className="min-w-0">
+                                  <span className="block text-[13.5px] font-medium text-[var(--c-ink)]">
+                                    AI Text Cleanup (Optional)
+                                  </span>
+                                  <span className="block truncate text-xs text-[var(--c-ink-3)]">
+                                    {llmStatus?.label ?? "Connect a local or hosted AI cleanup server"}
+                                  </span>
+                                </div>
+                              </div>
+                              <ChevronDown
+                                className={cn(
+                                  "h-4 w-4 shrink-0 text-[var(--c-ink-3)] transition-transform duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                                  isLlmOpen && "rotate-180",
+                                )}
+                                aria-hidden="true"
+                              />
+                            </button>
+                            {isLlmOpen && (
+                              <div className="space-y-4 border-t border-[var(--c-border)] px-5 pb-5 pt-4">
+                                <div>
+                                  {llmGroup.items.map((item) => (
+                                    <SettingsField
+                                      key={item.key}
+                                      item={item}
+                                      speakerPresetNames={speakerPresetNames}
+                                      llmModelChoices={llmModels}
+                                      optionDisabled={llmOptionDisabled}
+                                      optionTitle={llmOptionTitle}
+                                      languageOptions={languageOptions}
+                                    />
+                                  ))}
+                                </div>
+                                <LlmSetupGuide
+                                  baseUrl={llmBaseUrl}
+                                  status={llmStatus}
+                                  fetching={llmFetching}
+                                  testing={llmTesting}
+                                  onFetch={() => void fetchLlmModels()}
+                                  sample={llmSample}
+                                  onSampleChange={setLlmSample}
+                                  testDisabled={
+                                    !llmBaseUrl ||
+                                    !String(settingValues.llm_model ?? "").trim() ||
+                                    llmTesting ||
+                                    !llmSample.trim()
+                                  }
+                                  onTest={() => void testLlmCleanup()}
+                                  output={llmOut}
+                                />
+                              </div>
+                            )}
+                          </Card>
+                        )}
+
+                        {activeSection === "system" && (
+                          <div>
+                            <SettingsGroupHeading>Backup & Restore</SettingsGroupHeading>
+                            <Card className="p-5">
+                              <Suspense fallback={<LoadingState label="Loading backup settings..." />}>
+                                <BackupCategory />
+                              </Suspense>
+                            </Card>
+                          </div>
+                        )}
+
+                        {activeSection === "system" && (
+                          <Suspense fallback={<LoadingState label="Loading system settings..." />}>
+                            <SystemCategory
+                              userPluginsDir={
+                                providersData?.user_plugins_dir ?? "~/.abogen/plugins"
+                              }
+                              localMachine={Boolean(caps?.local_machine)}
+                            />
+                          </Suspense>
+                        )}
+
+                        {collapsibleCount > 0 && (
+                          <Card className="overflow-hidden">
+                            <button
+                              type="button"
+                              aria-expanded={collapsibleOpen}
+                              onClick={() =>
+                                setOpenAdvancedSections((prev) => ({
+                                  ...prev,
+                                  [activeGroup.id]: !collapsibleOpen,
+                                }))
+                              }
+                              className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-4 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus"
+                            >
+                              <span className="text-[13.5px] font-medium text-[var(--c-ink)] tabular-nums">
+                                {collapsibleLabel}
+                              </span>
+                              <ChevronDown
+                                className={cn(
+                                  "h-4 w-4 shrink-0 text-[var(--c-ink-3)] transition-transform duration-[var(--duration-fast)] ease-[var(--ease-out)] motion-reduce:transition-none",
+                                  collapsibleOpen && "rotate-180",
+                                )}
+                                aria-hidden="true"
+                              />
+                            </button>
+                            {collapsibleOpen && (
+                              <div className="space-y-5 border-t border-[var(--c-border)] px-5 pb-5 pt-4">
+                                {collapsibleGroups.map((group) => (
+                                  <div key={group.category}>
+                                    {collapsibleGroups.length > 1 && (
+                                      <SettingsGroupHeading>
+                                        {categories[group.category] ?? group.category}
+                                      </SettingsGroupHeading>
+                                    )}
+                                    <div>
+                                      {group.items.map((item) => (
+                                        <SettingsField
+                                          key={item.key}
+                                          item={item}
+                                          speakerPresetNames={speakerPresetNames}
+                                          llmModelChoices={llmModels}
+                                          optionDisabled={llmOptionDisabled}
+                                          optionTitle={llmOptionTitle}
+                                          languageOptions={languageOptions}
+                                        />
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </Card>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
           )}
         </>
       )}
-
     </div>
   );
 }

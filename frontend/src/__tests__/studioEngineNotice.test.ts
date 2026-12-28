@@ -8,8 +8,8 @@ function readSrc(rel: string): string {
 
 test("first-run engine notice sends users to the Models page", () => {
   const page = readSrc("../pages/NewAudiobookPage.tsx");
-  assert.ok(page.includes("No voice engine is installed yet"));
+  assert.ok(page.includes("Install a voice to get started"));
   assert.ok(page.includes('onClick={() => navigate("/models")}'));
   assert.ok(!page.includes("openEngineSetup"));
-  assert.ok(page.includes('Choose an engine'));
+  assert.ok(page.includes("Browse voices & models"));
 });

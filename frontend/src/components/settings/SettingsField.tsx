@@ -1,4 +1,4 @@
-import { Suspense, lazy, useState, type ReactNode } from "react";
+import { Suspense, lazy, memo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { api } from "../../api/client";
@@ -18,11 +18,9 @@ import {
   SegmentedControl,
   Select,
   Switch,
-  ToggleChip,
   cn,
 } from "../ui";
 import { LanguageSelect } from "../voices/LanguageSelect";
-import { LanguageFlagIcon } from "../voices/VoiceIcons";
 import { CommitSlider } from "./CommitSlider";
 import { DeferredValueInput } from "./DeferredValueInput";
 
@@ -49,12 +47,9 @@ const SEGMENTED_KEYS = new Set([
  */
 export function SettingsGroupHeading({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-center gap-3 pb-4">
-      <h3 className="text-xs font-semibold tracking-tight text-[var(--c-ink-3)]">
-        {children}
-      </h3>
-      <span className="h-px flex-1 bg-[var(--c-border)]" aria-hidden="true" />
-    </div>
+    <h3 className="px-0.5 pb-2 text-xs font-semibold tracking-tight text-[var(--c-ink-2)]">
+      {children}
+    </h3>
   );
 }
 
@@ -188,10 +183,10 @@ export interface SettingsFieldProps {
  * `DeferredValueInput`). While the value differs from its default, an
  * icon-only restore-to-default button sits next to the title.
  */
-export function SettingsField({
+export const SettingsField = memo(function SettingsField({
   item,
   categoryLabel,
-  speakerPresetNames = [],
+  speakerPresetNames: _speakerPresetNames = [],
   llmModelChoices = [],
   value: controlledValue,
   onValueChange,
@@ -239,28 +234,6 @@ export function SettingsField({
       );
     }
 
-    // 3. Speaker preset selector
-    if (item.key === "speaker_preset") {
-      const current = String(value ?? "");
-      return (
-        <Select
-          value={current}
-          onChange={(e) => commit(e.target.value)}
-          aria-label={title}
-        >
-          <option value="">None (Use narrator voice)</option>
-          {speakerPresetNames.map((name) => (
-            <option key={name} value={`speaker:${name}`}>
-              {name}
-            </option>
-          ))}
-          {current && !speakerPresetNames.some((n) => `speaker:${n}` === current) && (
-            <option value={current}>{current}</option>
-          )}
-        </Select>
-      );
-    }
-
     // 3b. Language dropdown with flag icons. The option list comes from
     // the registry definition (`option_labels`), or a provider-filtered subset
     // when supplied by a caller.
@@ -279,38 +252,6 @@ export function SettingsField({
           options={options}
           ariaLabel={title}
         />
-      );
-    }
-
-    // 4. Random cast languages -> multi-select chips (commit immediately).
-    // Codes and labels come from the registry `option_labels`.
-    if (item.key === "speaker_random_languages") {
-      const selected = new Set(Array.isArray(value) ? value.map(String) : []);
-      const langOptions = Object.entries(item.option_labels ?? {}).map(([code, label]) => ({
-        code,
-        label,
-      }));
-      return (
-        <div className="flex flex-wrap gap-1.5">
-          {langOptions.map((lang) => {
-            const active = selected.has(lang.code);
-            return (
-              <ToggleChip
-                key={lang.code}
-                active={active}
-                icon={<LanguageFlagIcon code={lang.code} label={lang.label} />}
-                onClick={() => {
-                  const next = new Set(selected);
-                  if (active) next.delete(lang.code);
-                  else next.add(lang.code);
-                  commit(Array.from(next));
-                }}
-              >
-                {lang.label}
-              </ToggleChip>
-            );
-          })}
-        </div>
       );
     }
 
@@ -565,7 +506,7 @@ export function SettingsField({
       <div className="min-h-0 overflow-hidden">
     <div
       className={cn(
-        "flex gap-3 border-b border-[var(--c-border)] py-4",
+        "flex gap-3 border-b border-[var(--c-border)] py-3.5",
         // Toggles stay on the title row at every width (switch right-aligned);
         // other controls sit in the right column on desktop and stack below
         // the label on mobile for full width.
@@ -589,7 +530,7 @@ export function SettingsField({
           {categoryLabel && <Badge>{categoryLabel}</Badge>}
         </div>
         {help && (
-          <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-2)]">
+          <p className="mt-1 max-w-xl text-xs leading-relaxed text-[var(--c-ink-3)]">
             {highlightMatches(help, highlight)}
           </p>
         )}
@@ -599,7 +540,7 @@ export function SettingsField({
         className={
           isToggle
             ? "shrink-0"
-            : "w-full shrink-0 sm:w-72 sm:pt-0.5"
+            : "w-full shrink-0 sm:w-64 sm:pt-0.5"
         }
       >
         {renderControl()}
@@ -608,7 +549,7 @@ export function SettingsField({
       </div>
     </div>
   );
-}
+});
 
 /**
  * The inline narrator-voice control: shows the one selected voice and

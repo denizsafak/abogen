@@ -83,13 +83,16 @@ def test_settings_service_schema_scopes() -> None:
     all_schema = svc.get_schema()
     server_schema = svc.get_schema(scope="server")
     desktop_schema = svc.get_schema(scope="desktop")
+    pyqt_schema = svc.get_schema(scope="pyqt")
 
     all_keys = {entry["key"] for entry in all_schema}
     server_keys = {entry["key"] for entry in server_schema}
     desktop_keys = {entry["key"] for entry in desktop_schema}
+    pyqt_keys = {entry["key"] for entry in pyqt_schema}
 
     assert "check_updates" in all_keys
-    assert "check_updates" in desktop_keys
+    assert "check_updates" in pyqt_keys
+    assert "check_updates" not in desktop_keys
     assert "check_updates" not in server_keys
     assert "speed" in server_keys
     assert "llm_api_key" in all_keys

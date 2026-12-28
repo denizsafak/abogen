@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from abogen.adapters.http.routers.jobs import _to_job_response
 from abogen.adapters.http.deps import get_runtime, no_store_headers
+from abogen.adapters.http.runtime import AppRuntime
 from abogen.adapters.http.schemas import (
     CommitDraftRequest,
     CreatePathDraftRequest,
@@ -25,41 +26,14 @@ from abogen.adapters.http.schemas import (
     UpdateDraftRequest,
 )
 from abogen.adapters.http.security import get_ephemeral_upload_dir, resolve_allowed_path
+from abogen.adapters.http.uploads import env_cap_mb as _env_cap_mb
+from abogen.adapters.http.uploads import stream_upload_to_path as _stream_upload_to_path
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
 
 # Upload caps (override with ABOGEN_MAX_UPLOAD_MB / ABOGEN_MAX_COVER_MB).
-def _env_cap_mb(name: str, default_mb: int) -> int:
-    try:
-        return max(1, int(os.environ.get(name, "") or default_mb))
-    except (TypeError, ValueError):
-        return default_mb
-
-
 _MAX_UPLOAD_BYTES = _env_cap_mb("ABOGEN_MAX_UPLOAD_MB", 2048) * 1024 * 1024
 _MAX_COVER_BYTES = _env_cap_mb("ABOGEN_MAX_COVER_MB", 25) * 1024 * 1024
-
-
-async def _stream_upload_to_path(
-    upload: UploadFile, dest: Path, max_bytes: int
-) -> int:
-    """Copy an upload to disk in chunks, offloading blocking writes/fsync."""
-    await run_in_threadpool(partial(dest.parent.mkdir, parents=True, exist_ok=True))
-    handle = await run_in_threadpool(dest.open, "wb")
-    total = 0
-    try:
-        while True:
-            chunk = await upload.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise HTTPException(status_code=413, detail="Uploaded file is too large")
-            await run_in_threadpool(handle.write, chunk)
-        await run_in_threadpool(handle.flush)
-        return total
-    finally:
-        await run_in_threadpool(handle.close)
 
 
 def _entity_content_cache_key(chapters: Any) -> str:
@@ -80,10 +54,21 @@ def _entity_content_cache_key(chapters: Any) -> str:
     return hasher.hexdigest()
 
 
+def _serialize_draft(draft: Any, runtime: AppRuntime) -> DraftResponse:
+    data = draft.to_dict()
+    if not runtime.local_machine:
+        if data.get("source_path"):
+            data["source_path"] = Path(str(data["source_path"])).name
+        if data.get("cover_image_path"):
+            data["cover_image_path"] = Path(str(data["cover_image_path"])).name
+    return DraftResponse(**data)
+
+
 @router.get("")
 def list_drafts(request: Request) -> dict:
-    drafts = get_runtime(request).draft_service.list_drafts()
-    return {"drafts": [DraftResponse(**d.to_dict()) for d in drafts]}
+    runtime = get_runtime(request)
+    drafts = runtime.draft_service.list_drafts()
+    return {"drafts": [_serialize_draft(d, runtime) for d in drafts]}
 
 
 @router.post("/upload", response_model=DraftResponse, status_code=201)
@@ -117,7 +102,7 @@ async def create_draft_from_upload(
         raise HTTPException(
             status_code=400, detail="Could not parse the uploaded file."
         ) from exc
-    return DraftResponse(**draft.to_dict())
+    return _serialize_draft(draft, runtime)
 
 
 @router.post("/path", response_model=DraftResponse, status_code=201)
@@ -134,7 +119,7 @@ def create_draft_from_path(payload: CreatePathDraftRequest, request: Request) ->
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return DraftResponse(**draft.to_dict())
+    return _serialize_draft(draft, runtime)
 
 
 @router.post("/text", response_model=DraftResponse, status_code=201)
@@ -147,24 +132,26 @@ def create_draft_from_text(payload: CreateTextDraftRequest, request: Request) ->
         title=payload.title,
         options=payload.options,
     )
-    return DraftResponse(**draft.to_dict())
+    return _serialize_draft(draft, runtime)
 
 
 @router.get("/{draft_id}", response_model=DraftResponse)
 def get_draft(draft_id: str, request: Request) -> DraftResponse:
-    draft = get_runtime(request).draft_service.get(draft_id)
+    runtime = get_runtime(request)
+    draft = runtime.draft_service.get(draft_id)
     if draft is None:
         raise HTTPException(status_code=404, detail="Draft not found")
-    return DraftResponse(**draft.to_dict())
+    return _serialize_draft(draft, runtime)
 
 
 @router.patch("/{draft_id}", response_model=DraftResponse)
 def update_draft(draft_id: str, payload: UpdateDraftRequest, request: Request) -> DraftResponse:
+    runtime = get_runtime(request)
     patch: Dict[str, Any] = payload.model_dump(exclude_none=True)
-    updated = get_runtime(request).draft_service.update(draft_id, patch)
+    updated = runtime.draft_service.update(draft_id, patch)
     if updated is None:
         raise HTTPException(status_code=404, detail="Draft not found")
-    return DraftResponse(**updated.to_dict())
+    return _serialize_draft(updated, runtime)
 
 
 @router.delete("/{draft_id}")
@@ -257,7 +244,7 @@ def analyze_draft_entities(draft_id: str, request: Request) -> DraftResponse:
             "stats": asdict(result.stats) if hasattr(result, "stats") else {},
         }
     updated = runtime.draft_service.update(draft_id, {"entity_summary": summary})
-    return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
+    return _serialize_draft(updated, runtime)  # type: ignore[union-attr]
 
 
 @router.get("/{draft_id}/cover")
@@ -326,7 +313,7 @@ async def upload_draft_cover(
             },
         )
     )
-    return DraftResponse(**updated.to_dict())  # type: ignore[union-attr]
+    return _serialize_draft(updated, runtime)  # type: ignore[union-attr]
 
 
 @router.post("/{draft_id}/chapters/preview-processed")

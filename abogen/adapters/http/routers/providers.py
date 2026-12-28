@@ -1517,6 +1517,12 @@ class CustomEngine(Engine):
 
 @router.post("/scaffold", status_code=201)
 def scaffold_provider(payload: ScaffoldProviderRequest, request: Request) -> Dict[str, Any]:
+    runtime = get_runtime(request)
+    if not _is_local_machine(runtime):
+        raise HTTPException(
+            status_code=403,
+            detail="Plugin scaffolding is only available in local mode.",
+        )
     plugin_id = payload.id.strip().lower().replace("-", "_")
     if not _VALID_SLUG_RE.match(plugin_id):
         raise HTTPException(
@@ -1569,7 +1575,6 @@ def scaffold_provider(payload: ScaffoldProviderRequest, request: Request) -> Dic
 
     manager.reload()
     invalidate_providers_cache()
-    runtime = get_runtime(request)
     data = build_providers_payload(runtime, refresh=True)
     if _is_local_machine(runtime):
         data["created_dir"] = str(target_dir)

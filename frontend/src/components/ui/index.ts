@@ -12,3 +12,4 @@ export * from "./SelectionPill";
 export * from "./PresetButtons";
 export * from "./CopyButton";
 export * from "./BookDropzone";
+export * from "./ErrorBoundary";

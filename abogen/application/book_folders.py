@@ -802,6 +802,8 @@ def scan_book_folders_detailed(
                     finished_at = (
                         str(src_sidecar["finished_at"]) if src_sidecar.get("finished_at") else None
                     )
+                    if isinstance(src_sidecar.get("progress"), dict):
+                        progress = src_sidecar.get("progress")
             elif is_audio:
                 sidecar, sidecar_warning = _read_sidecar_cached(
                     file_path, directory_index=directory_index
@@ -879,6 +881,8 @@ def scan_book_folders_detailed(
                     finished_at = (
                         str(src_sidecar["finished_at"]) if src_sidecar.get("finished_at") else None
                     )
+                    if isinstance(src_sidecar.get("progress"), dict):
+                        progress = src_sidecar.get("progress")
 
             items.append(
                 FolderBookItem(

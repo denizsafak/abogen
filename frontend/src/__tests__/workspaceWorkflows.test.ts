@@ -3,8 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import {
   isBookInsideFolders,
+  normalizeTimestampSeconds,
+  pickLatestProgress,
   readerRouteForActiveBook,
   resolveCommitOverrides,
+  resolveProgressRatio,
   sortLibraryBooks,
 } from "../lib/workflowUtils.ts";
 import type { StudioOptionsState } from "../components/studio/BookSettingsPanel.tsx";
@@ -62,6 +65,19 @@ test("workflowUtils resolves commit overrides, folder membership, routes, and so
     readerRouteForActiveBook({ listenSessionId: "s-1" }),
     "/listen/s-1",
   );
+  // Progress normalization and freshness comparison work for both audiobooks and source books.
+  assert.equal(normalizeTimestampSeconds("2026-01-01T00:00:00Z"), 1767225600);
+  assert.equal(normalizeTimestampSeconds(1234), 1234);
+  assert.equal(normalizeTimestampSeconds(null), 0);
+  const picked = pickLatestProgress(
+    { position_seconds: 10, duration_seconds: 100, percent: 10, last_played_at: 100 },
+    { position_seconds: 25, duration_seconds: 100, percent: 25, last_played_at: 200 },
+  );
+  assert.equal(picked?.position_seconds, 25);
+  assert.equal(resolveProgressRatio(picked), 0.25);
+  assert.equal(resolveProgressRatio({ position_seconds: 0, duration_seconds: 100, percent: 0, completed: false }), undefined);
+  assert.equal(resolveProgressRatio({ position_seconds: 99, duration_seconds: 100, percent: 99, completed: true }), undefined);
+  assert.equal(resolveProgressRatio({ position_seconds: 1, duration_seconds: 200, percent: 0.5, completed: false }), 0.01);
   assert.equal(
     readerRouteForActiveBook({ jobId: "j-1" }),
     "/books/j-1/reader",

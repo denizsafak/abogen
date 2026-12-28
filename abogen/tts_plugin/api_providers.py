@@ -1041,18 +1041,16 @@ class ApiProviderStore:
         return {"version": 1, "providers": {}}
 
     def _write_raw(self, payload: Mapping[str, Any]) -> None:
-        # The file holds literal API keys: create the temp file 0600 so
-        # secrets are never world-readable, even briefly, then replace.
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload, indent=2, ensure_ascii=False))
-        os.replace(tmp, self._path)
-        try:
-            os.chmod(self._path, 0o600)
-        except OSError:
-            pass
+        # The file holds literal API keys: atomic 0600 temp file + fsync +
+        # replace with cleanup on failure so secrets are never truncated or
+        # world-readable.
+        from abogen.domain.path_utils import atomic_write_text
+
+        atomic_write_text(
+            self._path,
+            json.dumps(payload, indent=2, ensure_ascii=False),
+            mode=0o600,
+        )
 
     def list_providers(self, *, enabled_only: bool = False) -> List[ApiProviderConfig]:
         raw = self._read_raw()

@@ -28,6 +28,7 @@ import {
   EmptyState,
   Modal,
   PageHeader,
+  ProgressBar,
   SearchInput,
   SegmentedControl,
   Select,
@@ -39,12 +40,19 @@ import {
 import { useLiveReaderLauncher } from "../hooks/useLiveReaderLauncher";
 import { STRINGS } from "../i18n/strings";
 import { useBookPlayerCore } from "../lib/bookPlayer";
+import { resolveBookTheme } from "../lib/bookTheme";
 import { errorMessage } from "../lib/errors";
 import { formatDuration } from "../lib/format";
 import { invalidateLibrary } from "../lib/queryInvalidation";
 import { useScrollMemoryKey } from "../lib/scrollMemory";
 import { useToast } from "../lib/toast";
-import { sortLibraryBooks, type LibrarySortOption } from "../lib/workflowUtils";
+import {
+  normalizeTimestampSeconds,
+  pickLatestProgress,
+  resolveProgressRatio,
+  sortLibraryBooks,
+  type LibrarySortOption,
+} from "../lib/workflowUtils";
 
 type StatusFilter = "all" | "active" | "ready" | "source" | "finished";
 
@@ -77,8 +85,14 @@ function sameBookCardData(a: BookCardModel, b: BookCardModel): boolean {
 export function LibraryPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { activeBook, playing, togglePlay, loadBook, getBookProgress } =
-    useBookPlayerCore();
+  const {
+    activeBook,
+    playing,
+    listenSession,
+    togglePlay,
+    loadBook,
+    getBookProgress,
+  } = useBookPlayerCore();
   const { success, error: toastError } = useToast();
   const { confirm } = useDialog();
   const { busyKey: liveBusyKey, launchPath } = useLiveReaderLauncher();
@@ -88,7 +102,22 @@ export function LibraryPage() {
   const [folderFilter, setFolderFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<LibrarySortOption>("recent");
   const [search, setSearch] = useState("");
-  const [viewMode, setViewMode] = useState<"list" | "grid">("list");
+  const [viewMode, setViewModeState] = useState<"list" | "grid">(() => {
+    try {
+      const saved = window.localStorage.getItem("abogen.libraryViewMode");
+      return saved === "grid" || saved === "list" ? saved : "list";
+    } catch {
+      return "list";
+    }
+  });
+  const setViewMode = (next: "list" | "grid") => {
+    setViewModeState(next);
+    try {
+      window.localStorage.setItem("abogen.libraryViewMode", next);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [foldersModalOpen, setFoldersModalOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [stagingPath, setStagingPath] = useState<string | null>(null);
@@ -110,7 +139,7 @@ export function LibraryPage() {
   } = useQuery({
     queryKey: ["jobs"],
     queryFn: () => api.listJobs(),
-    refetchOnWindowFocus: true,
+    staleTime: 30_000,
   });
 
   const {
@@ -123,7 +152,7 @@ export function LibraryPage() {
   } = useQuery({
     queryKey: ["book-folders"],
     queryFn: api.listBookFolders,
-    refetchOnMount: "always",
+    staleTime: 30_000,
   });
 
   const {
@@ -140,8 +169,7 @@ export function LibraryPage() {
         folderFilter !== "all" ? { folder: folderFilter } : {},
       ),
     placeholderData: keepPreviousData,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: true,
+    staleTime: 30_000,
   });
 
   const folders = useMemo(() => foldersData?.folders ?? [], [foldersData]);
@@ -286,49 +314,37 @@ export function LibraryPage() {
       const isAudio = fb.kind === "audiobook";
       const bookId = fb.book_id || `fs:${fb.path}`;
 
-      // Prefer progress read directly from adjacent .abogen.json sidecar, with player state fallback
-      const sidecarProg = fb.progress;
-      const saved = sidecarProg
-        ? {
-            position_seconds: Number(sidecarProg.position_seconds ?? 0),
-            duration_seconds: Number(sidecarProg.duration_seconds ?? fb.duration_seconds ?? 0),
-            chapter_title: sidecarProg.chapter_title ? String(sidecarProg.chapter_title) : "",
-            percent: Number(sidecarProg.percent ?? 0),
-            completed: Boolean(sidecarProg.completed),
-            last_played_at: Number(
-              typeof sidecarProg.last_played_at === "string"
-                ? Date.parse(sidecarProg.last_played_at) / 1000 || 0
-                : sidecarProg.last_played_at ?? 0,
-            ),
-          }
-        : getBookProgress(bookId, {
-            jobId: fb.job_id,
-            audioPath: fb.path,
-          });
-
-      const hasPartial =
-        Boolean(saved) &&
-        (saved?.position_seconds ?? 0) > 2 &&
-        !saved?.completed;
-      const playbackRatio =
-        hasPartial && saved && saved.duration_seconds > 0
-          ? Math.min(0.99, Math.max(0.01, saved.position_seconds / saved.duration_seconds))
-          : hasPartial && saved && fb.duration_seconds && fb.duration_seconds > 0
-            ? Math.min(0.99, Math.max(0.01, saved.position_seconds / fb.duration_seconds))
-            : undefined;
+      // Pick whichever progress snapshot is fresher (disk sidecar vs live player state)
+      const saved = pickLatestProgress(
+        fb.progress,
+        getBookProgress(bookId, {
+          jobId: fb.job_id,
+          audioPath: fb.path,
+        }),
+        fb.duration_seconds ?? 0,
+      );
+      const playbackRatio = resolveProgressRatio(saved, fb.duration_seconds ?? 0);
       const remainingSeconds =
-        hasPartial && saved && saved.duration_seconds > saved.position_seconds
+        isAudio &&
+        playbackRatio !== undefined &&
+        saved &&
+        saved.duration_seconds > saved.position_seconds
           ? saved.duration_seconds - saved.position_seconds
           : undefined;
       const readable = Boolean(fb.subtitle_path || fb.has_subtitles);
       const readerUrl = readable
         ? `/library/reader?path=${encodeURIComponent(fb.path)}`
         : undefined;
-      const isPlayingThis =
-        playing &&
-        (activeBook?.id === bookId ||
-          activeBook?.audioPath === fb.path ||
-          (Boolean(fb.job_id) && activeBook?.jobId === fb.job_id));
+      const isPlayingThis = isAudio
+        ? playing &&
+          (activeBook?.id === bookId ||
+            activeBook?.audioPath === fb.path ||
+            (Boolean(fb.job_id) && activeBook?.jobId === fb.job_id))
+        : Boolean(
+            listenSession &&
+              (listenSession.book_id === bookId ||
+                listenSession.source_path === fb.path),
+          );
 
       const data: BookCardModel = {
         id: `fs:${fb.path}`,
@@ -341,7 +357,7 @@ export function LibraryPage() {
         status: isAudio ? "ready" : "folder_source",
         extension: fb.extension,
         playbackProgress: playbackRatio,
-        lastPlayedAt: saved?.last_played_at,
+        lastPlayedAt: normalizeTimestampSeconds(saved?.last_played_at),
         savedChapterTitle: saved?.chapter_title,
         remainingSeconds,
         isPlayingThis,
@@ -491,6 +507,8 @@ export function LibraryPage() {
     activeBook?.id,
     activeBook?.jobId,
     activeBook?.audioPath,
+    listenSession?.book_id,
+    listenSession?.source_path,
     playing,
     caps?.local_machine,
     stagingPath,
@@ -503,7 +521,7 @@ export function LibraryPage() {
       bookModels
         .filter(
           (b) =>
-            b.hasAudio &&
+            (b.hasAudio || b.source === "folder_source") &&
             !b.finished &&
             typeof b.playbackProgress === "number" &&
             b.playbackProgress > 0 &&
@@ -554,11 +572,15 @@ export function LibraryPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 animate-fade-up">
+    <div className="mx-auto max-w-5xl space-y-6">
       {/* Header Row */}
       <PageHeader
         title={STRINGS.library.title}
-        subtitle={STRINGS.library.subtitle}
+        subtitle={
+          !isLoading && bookModels.length > 0
+            ? `${statusCounts.ready} ${statusCounts.ready === 1 ? "audiobook" : "audiobooks"} · ${statusCounts.source} ${statusCounts.source === 1 ? "book" : "books"}${folders.length > 0 ? ` across ${folders.length} ${folders.length === 1 ? "folder" : "folders"}` : ""}`
+            : STRINGS.library.subtitle
+        }
         actions={
           <>
             <Button
@@ -723,11 +745,11 @@ export function LibraryPage() {
         </div>
       )}
 
-      {/* Lightweight Continue Listening Row */}
+      {/* Lightweight Continue Reading Row */}
       {continueListening.length > 0 && !search.trim() && statusFilter === "all" && (
         <section className="space-y-2.5">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-            Continue Listening
+            Continue Reading
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {continueListening.map((book) => {
@@ -736,22 +758,32 @@ export function LibraryPage() {
                 book.remainingSeconds && book.remainingSeconds > 0
                   ? formatDuration(book.remainingSeconds)
                   : "";
+              const bookTheme = resolveBookTheme({
+                title: book.title,
+                author: book.author,
+                extension: book.extension,
+                kind: book.source,
+              });
               return (
                 <div
                   key={`resume-${book.id}`}
-                  className="flex items-center gap-3 rounded-md border border-[var(--c-border)]/70 p-3 transition-colors hover:bg-[var(--c-hover)]"
+                  data-book-theme={bookTheme.id}
+                  className="flex items-center gap-3.5 rounded-lg bg-[var(--c-surface)]/80 p-3.5 transition-colors hover:bg-[var(--c-surface)]"
                 >
                   {book.detailUrl ? (
                     <Link
                       to={book.detailUrl}
-                      className="shrink-0 rounded-xs ds-focus"
+                      className="shrink-0 rounded-sm ds-focus"
                       aria-label={`Open ${book.title}`}
                     >
                       <BookCover
                         title={book.title}
                         author={book.author}
                         coverUrl={book.coverUrl}
-                        size="sm"
+                        extension={book.extension}
+                        kind={book.source}
+                        themeId={bookTheme.id}
+                        size="list"
                         decorative
                       />
                     </Link>
@@ -760,25 +792,40 @@ export function LibraryPage() {
                       title={book.title}
                       author={book.author}
                       coverUrl={book.coverUrl}
-                      size="sm"
+                      extension={book.extension}
+                      kind={book.source}
+                      themeId={bookTheme.id}
+                      size="list"
                       decorative
                     />
                   )}
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="truncate text-[13.5px] font-medium text-[var(--c-ink)]">
                       {book.title}
                     </div>
                     <div className="truncate text-[11.5px] tabular-nums text-[var(--c-ink-3)]">
-                      {book.savedChapterTitle ? `${book.savedChapterTitle} · ` : ""}
-                      {pct}%{leftLabel ? ` · ${leftLabel} left` : ""}
+                      {pct}%
+                      {book.savedChapterTitle ? ` · ${book.savedChapterTitle}` : ""}
+                      {leftLabel ? ` · ${leftLabel} left` : ""}
                     </div>
+                    <ProgressBar
+                      value={book.playbackProgress ?? 0}
+                      accent
+                      label={`Reading progress for ${book.title}`}
+                      valueText={`${pct}%`}
+                      className="h-1"
+                    />
                     <div className="flex items-center gap-2 pt-0.5">
-                      {book.onPlay && (
+                      {book.onPlay ? (
                         <Button
                           size="sm"
-                          variant={book.isPlayingThis ? "primary" : "accent"}
+                          variant="primary"
                           onClick={book.onPlay}
-                          className="rounded-md px-2.5 text-xs"
+                          className={cn(
+                            "rounded-md px-2.5 text-xs",
+                            book.isPlayingThis &&
+                              "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]",
+                          )}
                         >
                           {book.isPlayingThis ? (
                             <>
@@ -792,7 +839,26 @@ export function LibraryPage() {
                             </>
                           )}
                         </Button>
-                      )}
+                      ) : book.onReadLive ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={book.isOpeningLive}
+                          onClick={book.onReadLive}
+                          className={cn(
+                            "rounded-md px-2.5 text-xs",
+                            book.isPlayingThis &&
+                              "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]",
+                          )}
+                        >
+                          {book.isOpeningLive ? (
+                            <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                          ) : (
+                            <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                          )}
+                          {book.isPlayingThis ? "Reading" : STRINGS.library.resume}
+                        </Button>
+                      ) : null}
                       {book.readerUrl && (
                         <ButtonLink
                           to={book.readerUrl}
@@ -813,8 +879,8 @@ export function LibraryPage() {
         </section>
       )}
 
-      {/* Search + categories, grouped with even spacing */}
-      <div className="space-y-4">
+      {/* Search + categories, grouped with compact spacing */}
+      <div className="space-y-3">
       {/* Search above the categories (shared SearchInput). */}
       <SearchInput
         value={search}
@@ -979,7 +1045,7 @@ export function LibraryPage() {
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {filteredBooks.map((book) => (
             <BookCard key={book.id} book={book} viewMode="grid" />
           ))}

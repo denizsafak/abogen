@@ -101,11 +101,11 @@ test("connection gate replaces the shell until the backend answers", () => {
 
   const screens = readSrc("../components/layout/ConnectionScreens.tsx");
   for (const marker of [
-    "Cannot connect to Abogen",
+    "Cannot reach Abogen",
     "Connection lost",
-    "Sign-in required",
+    "Sign in to Abogen",
     "Try again now",
-    "Use a different token",
+    "Enter sign-in code",
     "ReconnectingNote",
   ]) {
     assert.ok(screens.includes(marker), `connection screens must include ${marker}`);

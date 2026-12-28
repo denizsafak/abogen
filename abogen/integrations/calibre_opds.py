@@ -634,6 +634,95 @@ class CalibreOPDSClient:
             return dataclasses.replace(start_feed, entries=collected)
         return dataclasses.replace(start_feed, entries=[])
 
+    def _stream_to_file(
+        self,
+        client: httpx.Client,
+        target: str,
+        dest_path: Path,
+        *,
+        max_bytes: int = _MAX_DOWNLOAD_BYTES,
+        require_same_origin: bool = False,
+    ) -> Tuple[str, str]:
+        """Stream a download directly to ``dest_path`` with manual redirect
+        handling, size cap, and same-origin-only credential attachment."""
+        base_for_check = self._base_url if require_same_origin else None
+        try:
+            current = assert_fetch_url(target, base_for_check)
+        except ValueError as exc:
+            raise CalibreOPDSError(str(exc)) from exc
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        for hop in range(6):
+            headers: Dict[str, str] = {}
+            if self._username and same_origin(current, self._base_url):
+                token = base64.b64encode(
+                    f"{self._username}:{self._password}".encode("utf-8")
+                ).decode("ascii")
+                headers["Authorization"] = f"Basic {token}"
+            with client.stream(
+                "GET",
+                current,
+                headers=headers or None,
+                follow_redirects=False,
+            ) as response:
+                if response.is_redirect:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise CalibreOPDSError(
+                            f"Download failed with status {response.status_code}"
+                        )
+                    try:
+                        current = assert_fetch_url(
+                            urljoin(current, location), base_for_check
+                        )
+                    except ValueError as exc:
+                        raise CalibreOPDSError(str(exc)) from exc
+                    continue
+                response.raise_for_status()
+                total = 0
+                try:
+                    with dest_path.open("wb") as handle:
+                        for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise CalibreOPDSError(
+                                    "Calibre OPDS response exceeded the size limit"
+                                )
+                            handle.write(chunk)
+                except Exception:
+                    dest_path.unlink(missing_ok=True)
+                    raise
+                mime_type = (
+                    response.headers.get("Content-Type", "application/octet-stream")
+                    .split(";")[0]
+                    .strip()
+                )
+                filename = self._deduce_filename(response, current, mime_type)
+                return filename, mime_type
+        raise CalibreOPDSError("Calibre OPDS request redirected too many times")
+
+    def download_to_file(self, href: str, dest_path: Path) -> Tuple[str, str]:
+        """Stream an OPDS acquisition link to ``dest_path`` and return ``(filename, mime_type)``."""
+        if not href:
+            raise ValueError("Download link missing")
+        target = self._make_url(href, allow_cross_origin=True)
+        try:
+            with self._open_client() as client:
+                return self._stream_to_file(
+                    client,
+                    target,
+                    dest_path,
+                    max_bytes=self._MAX_DOWNLOAD_BYTES,
+                    require_same_origin=False,
+                )
+        except httpx.HTTPStatusError as exc:  # pragma: no cover - thin wrapper
+            dest_path.unlink(missing_ok=True)
+            raise CalibreOPDSError(
+                f"Download failed with status {exc.response.status_code}"
+            ) from exc
+        except httpx.HTTPError as exc:  # pragma: no cover - thin wrapper
+            dest_path.unlink(missing_ok=True)
+            raise CalibreOPDSError(f"Download failed: {exc}") from exc
+
     def download(self, href: str) -> DownloadedResource:
         if not href:
             raise ValueError("Download link missing")

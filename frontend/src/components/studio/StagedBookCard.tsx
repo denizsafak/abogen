@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import {
   ChevronRight,
-  Clock,
+  FolderOpen,
   FolderPlus,
   Headphones,
   ImagePlus,
@@ -15,29 +15,40 @@ import {
   Users,
 } from "lucide-react";
 import { api, type BookFolderInfo, type DraftDTO } from "../../api/client";
-import { STRINGS, t } from "../../i18n/strings";
-import type { SaveDestination } from "../../lib/workflowUtils";
+import { STRINGS } from "../../i18n/strings";
+import { resolveBookTheme } from "../../lib/bookTheme";
 import { BookCover } from "../books/BookCover";
+import { FolderPicker } from "../FolderPicker";
 import {
   Alert,
-  Badge,
   Button,
+  Card,
   Input,
-  SegmentedControl,
   Select,
 } from "../ui";
+import { GenderIcon, LanguageFlagIcon } from "../voices/VoiceIcons";
 import { estimateDurationSeconds, formatEstimatedDuration } from "./chapterUtils";
+
+export interface SaveLocationOption {
+  value: string;
+  label: string;
+}
 
 export interface StagedBookCardProps {
   draft: DraftDTO;
   activeVoiceLabel: string;
+  voiceId?: string;
+  voiceLanguage?: string;
+  voiceLanguageLabel?: string;
   speed: number;
   submitting: "live" | "queue" | null;
-  destination: SaveDestination;
-  onDestinationChange: (dest: SaveDestination) => void;
-  folders: BookFolderInfo[];
-  selectedLibraryFolder: string;
-  onSelectedLibraryFolderChange: (path: string) => void;
+  saveLocationValue: string;
+  saveLocationOptions: SaveLocationOption[];
+  onSaveLocationChange: (value: string) => void;
+  libraryFolder: BookFolderInfo | null;
+  outputFolder: string;
+  onOutputFolderChange: (path: string) => void;
+  speakerSummary?: string;
   onCreateDefaultFolder: () => Promise<void>;
   creatingFolder?: boolean;
   onStartLive: () => void;
@@ -52,20 +63,26 @@ export interface StagedBookCardProps {
 
 /**
  * Clean, single-purpose Book View for the Create studio.
- * Focuses strictly on preparing and saving an audiobook: cover/metadata,
- * save destination (Library vs custom location), preparation rows, and
- * two clear actions (Create & Open Reader or Add to Queue).
+ * Organizes cover/metadata, row-by-row preparation steps (Chapters, Voice,
+ * Characters & Pronunciations), a single Save location dropdown (with
+ * Library as one option alongside all standard save modes), and a focused
+ * 2-action footer inside one flat themed card.
  */
 export function StagedBookCard({
   draft,
   activeVoiceLabel,
+  voiceId = "",
+  voiceLanguage = "en-US",
+  voiceLanguageLabel,
   speed,
   submitting,
-  destination,
-  onDestinationChange,
-  folders,
-  selectedLibraryFolder,
-  onSelectedLibraryFolderChange,
+  saveLocationValue,
+  saveLocationOptions,
+  onSaveLocationChange,
+  libraryFolder,
+  outputFolder,
+  onOutputFolderChange,
+  speakerSummary = "Single narrator",
   onCreateDefaultFolder,
   creatingFolder = false,
   onStartLive,
@@ -136,169 +153,273 @@ export function StagedBookCard({
     }
   };
 
-  return (
-    <section className="space-y-5">
-      {/* Header Summary */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-        <div className="relative group shrink-0 self-start">
-          <BookCover title={title} author={author} coverUrl={coverUrl} size="lg" />
-          <button
-            type="button"
-            disabled={coverBusy}
-            onClick={() => {
-              setCoverError(null);
-              coverInputRef.current?.click();
-            }}
-            title="Upload custom cover image"
-            aria-label={
-              coverBusy ? "Uploading cover image" : "Upload custom cover image"
-            }
-            aria-busy={coverBusy || undefined}
-            className="absolute inset-0 flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-[var(--c-ink)]/45 text-[var(--c-surface)] opacity-100 transition-all cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-60 md:bg-transparent md:opacity-0 md:group-hover:bg-[var(--c-ink)]/55 md:group-hover:opacity-100 md:group-focus-within:bg-[var(--c-ink)]/55 md:group-focus-within:opacity-100 motion-reduce:transition-none"
-          >
-            {coverBusy ? (
-              <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" />
-            ) : (
-              <ImagePlus className="h-5 w-5" />
-            )}
-          </button>
-          <input
-            ref={coverInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            disabled={coverBusy}
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              await handleCoverFile(file);
-            }}
-          />
-        </div>
+  const cleanVoiceLabel = activeVoiceLabel.replace(/^(?:profile|speaker):/, "");
+  const isProfileVoice =
+    voiceId.startsWith("profile:") || voiceId.startsWith("speaker:");
+  const speedText = `${speed.toFixed(2).replace(/\.?0+$/, "")}x`;
+  const bookTheme = resolveBookTheme({
+    title,
+    author,
+    extension: draft.source_type,
+  });
+  const metaParts = [
+    draft.source_type.toUpperCase(),
+    `Est. ${estDuration}`,
+    !isSubtitle ? `${enabledChapters.length} of ${draft.chapters.length} chapters` : "",
+  ].filter(Boolean);
 
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge tone="accent">{STRINGS.studio.stagedReady}</Badge>
-                <Badge>{draft.source_type.toUpperCase()}</Badge>
-                <span className="inline-flex items-center gap-1 text-xs tabular-nums text-[var(--c-ink-3)]">
-                  <Clock className="h-3 w-3" aria-hidden="true" />
-                  {t(STRINGS.studio.estimatedDuration, { duration: estDuration })}
-                </span>
+  const outputFolderName = outputFolder
+    ? outputFolder.split(/[\\/]/).filter(Boolean).pop() || outputFolder
+    : "";
+  const selectedSaveOption = saveLocationOptions.find(
+    (opt) => opt.value === saveLocationValue,
+  );
+
+  const destinationSummary = (() => {
+    if (saveLocationValue === "library") {
+      return libraryFolder
+        ? `Saves to ${libraryFolder.name} (Library)`
+        : "No library folder linked yet";
+    }
+    if (saveLocationValue === "choose_output_folder") {
+      return outputFolderName
+        ? `Saves to ${outputFolderName}`
+        : "Choose an output folder";
+    }
+    if (saveLocationValue === "save_next_to_input") return "Saves next to book file";
+    if (saveLocationValue === "save_to_desktop") return "Saves to Desktop";
+    return selectedSaveOption?.label || "Uses configured save location";
+  })();
+
+  return (
+    <Card data-book-theme={bookTheme.id} className="overflow-hidden">
+      {/* Band 1: Book Identity Header */}
+      <div className="p-5">
+        <div className="flex items-start gap-5">
+          <div className="relative group shrink-0 self-start">
+            <BookCover
+              title={title}
+              author={author}
+              coverUrl={coverUrl}
+              extension={draft.source_type}
+              themeId={bookTheme.id}
+              size="lg"
+            />
+            <button
+              type="button"
+              disabled={coverBusy}
+              onClick={() => {
+                setCoverError(null);
+                coverInputRef.current?.click();
+              }}
+              title="Upload custom cover image"
+              aria-label={
+                coverBusy ? "Uploading cover image" : "Upload custom cover image"
+              }
+              aria-busy={coverBusy || undefined}
+              className="absolute inset-0 flex min-h-11 min-w-11 items-center justify-center rounded-md bg-[var(--c-ink)]/45 text-[var(--c-surface)] opacity-100 transition-all cursor-pointer ds-focus disabled:cursor-not-allowed disabled:opacity-60 md:bg-transparent md:opacity-0 md:group-hover:bg-[var(--c-ink)]/55 md:group-hover:opacity-100 md:group-focus-within:bg-[var(--c-ink)]/55 md:group-focus-within:opacity-100 motion-reduce:transition-none"
+            >
+              {coverBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
+              ) : (
+                <ImagePlus className="h-4 w-4" />
+              )}
+            </button>
+            <input
+              ref={coverInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              disabled={coverBusy}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                await handleCoverFile(file);
+              }}
+            />
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                {editingMeta ? (
+                  <MetaInlineEditor
+                    initialTitle={title}
+                    initialAuthor={author}
+                    onSave={handleMetaUpdate}
+                    onCancel={() => setEditingMeta(false)}
+                  />
+                ) : (
+                  <>
+                    <div className="flex items-center gap-1">
+                      <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--c-ink)]">
+                        {title}
+                      </h2>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 min-w-11 shrink-0 px-2 sm:min-h-0 sm:min-w-0"
+                        aria-label="Edit title and author"
+                        title="Edit title and author"
+                        onClick={() => setEditingMeta(true)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <p className="truncate text-[13px] text-[var(--c-ink-2)]">
+                      {author || "No author"}
+                    </p>
+                    <p className="text-xs tabular-nums text-[var(--c-ink-3)]">
+                      {metaParts.join(" · ")}
+                    </p>
+                  </>
+                )}
               </div>
 
-              {editingMeta ? (
-                <MetaInlineEditor
-                  initialTitle={title}
-                  initialAuthor={author}
-                  onSave={handleMetaUpdate}
-                  onCancel={() => setEditingMeta(false)}
-                />
-              ) : (
-                <div className="flex items-start gap-1">
-                  <div className="min-w-0">
-                    <h2 className="text-lg font-semibold tracking-tight text-[var(--c-ink)]">
-                      {title}
-                    </h2>
-                    <p className="text-xs text-[var(--c-ink-2)]">
-                      {author || "No author added yet."}
-                    </p>
-                  </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {onOpenSettingsDrawer && (
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="min-h-11 min-w-11 shrink-0 px-2 sm:min-h-0 sm:min-w-0"
-                    aria-label="Edit title and author"
-                    title="Edit title and author"
-                    onClick={() => setEditingMeta(true)}
+                    onClick={onOpenSettingsDrawer}
+                    className="min-h-11 min-w-11 lg:hidden"
+                    title={STRINGS.studio.settingsDrawer}
+                    aria-label={STRINGS.studio.settingsDrawer}
                   >
-                    <Pencil className="h-3.5 w-3.5" />
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
                   </Button>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1">
-              {onOpenSettingsDrawer && (
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={onOpenSettingsDrawer}
-                  className="min-h-11 min-w-11 lg:hidden"
-                  title={STRINGS.studio.settingsDrawer}
-                  aria-label={STRINGS.studio.settingsDrawer}
+                  onClick={onRemove}
+                  title={STRINGS.studio.removeBook}
+                  aria-label={STRINGS.studio.removeBook}
+                  className="min-h-11 sm:min-h-0"
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">{STRINGS.studio.removeBook}</span>
                 </Button>
-              )}
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={onRemove}
-                title={STRINGS.studio.removeBook}
-                aria-label={STRINGS.studio.removeBook}
-                className="min-h-11 sm:min-h-0"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">{STRINGS.studio.removeBook}</span>
-              </Button>
+              </div>
             </div>
+
+            {coverError && (
+              <Alert tone="danger" title="Could not upload cover">
+                {coverError}
+              </Alert>
+            )}
           </div>
-          {coverError && (
-            <Alert tone="danger" title="Could not upload cover">
-              {coverError}
-            </Alert>
-          )}
         </div>
       </div>
 
-      {/* Save Destination */}
-      <div className="space-y-3 rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-medium text-[var(--c-ink-2)]">
-            Where should this audiobook be saved?
+      {/* Band 2: Row-by-Row Setup List */}
+      <div className="divide-y divide-[var(--c-border)] border-t border-[var(--c-border)]">
+        {!isSubtitle && (
+          <button
+            type="button"
+            onClick={onOpenChapters}
+            className="flex min-h-12 w-full cursor-pointer items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus"
+          >
+            <span className="flex min-w-0 items-center gap-3">
+              <Layers className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+              <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
+                Chapters
+              </span>
+            </span>
+            <span className="flex shrink-0 items-center gap-2">
+              <span className="tabular-nums text-xs text-[var(--c-ink-2)]">
+                {enabledChapters.length} / {draft.chapters.length} selected
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenVoicePicker}
+          className="flex min-h-12 w-full cursor-pointer items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus"
+        >
+          <span className="flex min-w-0 items-center gap-3">
+            <Mic2 className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+            <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
+              Voice
+            </span>
           </span>
-          <SegmentedControl
-            ariaLabel="Save destination"
-            size="sm"
-            className="w-auto"
-            value={destination}
-            onChange={(val) => onDestinationChange(val as SaveDestination)}
-            options={[
-              { value: "library", label: "Save in Library" },
-              { value: "custom", label: "Custom location" },
-            ]}
-          />
+          <span className="flex min-w-0 items-center gap-2">
+            {isProfileVoice ? (
+              <GenderIcon gender="Mixed" className="h-3.5 w-3.5" decorative />
+            ) : (
+              <LanguageFlagIcon
+                code={voiceLanguage}
+                label={voiceLanguageLabel}
+                decorative
+              />
+            )}
+            <span className="truncate text-xs text-[var(--c-ink-2)]">
+              {cleanVoiceLabel} · {speedText}
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSpeakersAndDetails}
+          className="flex min-h-12 w-full cursor-pointer items-center justify-between gap-4 px-5 py-3.5 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus"
+        >
+          <span className="flex min-w-0 items-center gap-3">
+            <Users className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+            <span className="text-[13.5px] font-medium text-[var(--c-ink)]">
+              {STRINGS.studio.bookDetails}
+            </span>
+          </span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-xs text-[var(--c-ink-3)]">
+              {speakerSummary}
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+          </span>
+        </button>
+      </div>
+
+      {/* Band 3: Single Save Location Dropdown */}
+      <div className="space-y-2.5 border-t border-[var(--c-border)] px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label
+            htmlFor="staged-save-location"
+            className="flex items-center gap-3 text-[13.5px] font-medium text-[var(--c-ink)]"
+          >
+            <FolderOpen className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
+            Save location
+          </label>
+          <Select
+            id="staged-save-location"
+            value={saveLocationValue}
+            onChange={(e) => onSaveLocationChange(e.target.value)}
+            aria-label="Save location"
+            className="w-full sm:w-64"
+          >
+            {saveLocationOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
         </div>
 
-        {destination === "library" && (
-          folders.length > 0 ? (
-            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-              <label
-                htmlFor="staged-library-folder"
-                className="text-xs font-medium text-[var(--c-ink-2)]"
-              >
-                Library folder
-              </label>
-              <Select
-                id="staged-library-folder"
-                value={selectedLibraryFolder}
-                onChange={(e) => onSelectedLibraryFolderChange(e.target.value)}
-                aria-label="Target library folder"
-                className="sm:w-72"
-              >
-                {folders.map((folder) => (
-                  <option key={folder.path} value={folder.path}>
-                    {folder.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
+        {saveLocationValue === "library" ? (
+          libraryFolder ? (
+            <p
+              className="truncate font-mono text-[11px] text-[var(--c-ink-3)] sm:pl-7"
+              title={libraryFolder.path}
+            >
+              {libraryFolder.path}
+            </p>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-[var(--c-ink-2)]">
-                No Library folder is set up yet. Create a default folder to keep your audiobooks organized.
+            <div className="flex flex-wrap items-center justify-between gap-3 sm:pl-7">
+              <p className="text-xs text-[var(--c-ink-3)]">
+                No library folder linked yet.
               </p>
               <Button
                 size="sm"
@@ -320,123 +441,73 @@ export function StagedBookCard({
               </Button>
             </div>
           )
+        ) : saveLocationValue === "choose_output_folder" ? (
+          <div className="sm:pl-7">
+            <FolderPicker
+              value={outputFolder}
+              onChange={onOutputFolderChange}
+              placeholder="Choose output folder..."
+              buttonLabel="Browse"
+              allowClear
+              modalTitle="Choose output folder"
+            />
+          </div>
+        ) : (
+          <p className="text-xs text-[var(--c-ink-3)] sm:pl-7">
+            {saveLocationValue === "save_next_to_input"
+              ? "Saves beside the original book file."
+              : saveLocationValue === "save_to_desktop"
+                ? "Saves directly to your Desktop."
+                : "Uses your configured save location."}
+          </p>
         )}
       </div>
 
-      {/* Row-by-Row Book Preparation Options */}
-      <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
-        {!isSubtitle && (
-          <button
-            type="button"
-            onClick={onOpenChapters}
-            className="flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-1 py-3 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus cursor-pointer"
+      {/* Band 4: Action Footer */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--c-border)] bg-[var(--c-canvas)]/45 px-5 py-3.5">
+        <p className="min-w-0 truncate text-xs text-[var(--c-ink-3)]" title={destinationSummary}>
+          {destinationSummary}
+        </p>
+        <div className="flex flex-wrap items-center justify-end gap-2.5">
+          <Button
+            size="md"
+            variant="secondary"
+            disabled={submitting !== null}
+            aria-busy={submitting === "queue" || undefined}
+            className="min-h-11 sm:min-h-0"
+            onClick={onAddToQueue}
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <Layers className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
-              <div className="min-w-0">
-                <div className="text-[13.5px] font-medium text-[var(--c-ink)]">
-                  {STRINGS.studio.chaptersAndText}
-                </div>
-                <div className="text-xs tabular-nums text-[var(--c-ink-3)]">
-                  {t(STRINGS.studio.chaptersSelected, {
-                    selected: enabledChapters.length,
-                    total: draft.chapters.length,
-                  })}
-                </div>
-              </div>
-            </div>
-            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--c-ink-2)]">
-              Review
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            </span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onOpenVoicePicker}
-          className="flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-1 py-3 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus cursor-pointer"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <Mic2 className="h-4 w-4 shrink-0 text-[var(--c-accent)]" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-medium text-[var(--c-ink)]">
-                Narrator Voice
-              </div>
-              <div className="truncate text-xs text-[var(--c-ink-3)]">
-                {activeVoiceLabel}
-              </div>
-            </div>
-          </div>
-          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--c-accent)]">
-            Change
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenSpeakersAndDetails}
-          className="flex min-h-11 w-full items-center justify-between gap-4 rounded-md px-1 py-3 text-left transition-colors hover:bg-[var(--c-hover)] ds-focus cursor-pointer"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <Users className="h-4 w-4 shrink-0 text-[var(--c-ink-3)]" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="text-[13.5px] font-medium text-[var(--c-ink)]">
-                {STRINGS.studio.bookDetails}
-              </div>
-              <div className="text-xs text-[var(--c-ink-3)]">
-                Assign character voices or custom word pronunciations for this book.
-              </div>
-            </div>
-          </div>
-          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--c-ink-2)]">
-            Configure
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </span>
-        </button>
+            {submitting === "queue" ? (
+              <Loader2
+                className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : (
+              <ListPlus className="h-4 w-4" aria-hidden="true" />
+            )}
+            {submitting === "queue" ? "Queueing..." : STRINGS.studio.addToQueue}
+          </Button>
+          <Button
+            size="md"
+            variant="primary"
+            disabled={submitting !== null}
+            aria-busy={submitting === "live" || undefined}
+            className="min-h-11 sm:min-h-0"
+            onClick={onStartLive}
+          >
+            {submitting === "live" ? (
+              <Loader2
+                className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+            ) : (
+              <Headphones className="h-4 w-4" aria-hidden="true" />
+            )}
+            {submitting === "live" ? "Starting..." : "Create & Open Reader"}
+          </Button>
+        </div>
       </div>
-
-      {/* Focused 2-Action Bar */}
-      <div className="flex flex-wrap items-center justify-end gap-2.5">
-        <Button
-          size="md"
-          variant="secondary"
-          disabled={submitting !== null}
-          aria-busy={submitting === "queue" || undefined}
-          className="min-h-11 sm:min-h-0"
-          onClick={onAddToQueue}
-        >
-          {submitting === "queue" ? (
-            <Loader2
-              className="h-4 w-4 animate-spin motion-reduce:animate-none"
-              aria-hidden="true"
-            />
-          ) : (
-            <ListPlus className="h-4 w-4" aria-hidden="true" />
-          )}
-          {submitting === "queue" ? "Queueing..." : STRINGS.studio.addToQueue}
-        </Button>
-        <Button
-          size="md"
-          variant="accent"
-          disabled={submitting !== null}
-          aria-busy={submitting === "live" || undefined}
-          className="min-h-11 sm:min-h-0"
-          onClick={onStartLive}
-        >
-          {submitting === "live" ? (
-            <Loader2
-              className="h-4 w-4 animate-spin motion-reduce:animate-none"
-              aria-hidden="true"
-            />
-          ) : (
-            <Headphones className="h-4 w-4" aria-hidden="true" />
-          )}
-          {submitting === "live" ? "Starting..." : "Create & Open Reader"}
-        </Button>
-      </div>
-    </section>
+    </Card>
   );
 }
 

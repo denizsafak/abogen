@@ -173,15 +173,15 @@ test("motion tokens stay in sync between CSS and the JS mirror", () => {
     "animate-modal-out",
     "animate-backdrop-in",
     "animate-backdrop-out",
-    "animate-drawer-in",
-    "animate-drawer-out",
+    "animate-drawer-left-in",
+    "animate-drawer-left-out",
     "animate-dropdown-out",
   ]) {
     assert.ok(css.includes(`.${animationClass}`), `globals.css must define .${animationClass}`);
   }
   const reducedMotion = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
   assert.ok(reducedMotion.includes(".animate-modal-in"), "reduced motion must cover modal entrances");
-  assert.ok(reducedMotion.includes(".animate-drawer-in"), "reduced motion must cover drawer entrances");
+  assert.ok(reducedMotion.includes(".animate-drawer-left-in"), "reduced motion must cover drawer entrances");
 });
 
 test("no operating-system dialogs remain; the shared dialog system replaces them", () => {
@@ -339,17 +339,19 @@ test("shared foundation exposes accessible primitives, overlay layering and lazy
 
 test("settings and studio surfaces expose loading, error, accessible and touch states", () => {
   const settings = readSrc("../pages/SettingsPage.tsx");
+  const searchResults = readSrc("../pages/settings/SettingsSearchResults.tsx");
   for (const marker of [
     "LoadingState",
     "Could not load settings",
     "TOOL_SEARCH_ITEMS",
-    "ButtonLink",
+    "SettingsSearchResults",
     "EmptyState",
     'aria-current={active ? "page" : undefined}',
     "ds-focus",
   ]) {
     assert.ok(settings.includes(marker), `SettingsPage must provide ${marker}`);
   }
+  assert.ok(searchResults.includes("ButtonLink"), "SettingsSearchResults must use ButtonLink for tool jumps");
   assert.ok(!settings.includes("custom:ai-cleanup-test"), "custom search tools jump to sections instead of duplicating controls");
   assert.ok(!settings.includes('sectionLabel: "Audio"'), "search labels derive from the registry sections");
   assert.ok(!settings.includes("border-amber-500"), "settings banners use semantic tokens");
@@ -405,20 +407,24 @@ test("settings and studio surfaces expose loading, error, accessible and touch s
   assert.ok(field.includes("formatNumericValue"), "slider values and presets share one formatter");
 
   const studio = readSrc("../pages/NewAudiobookPage.tsx");
+  const calibreTab = readSrc("../components/studio/CalibreCatalogTab.tsx");
+  const speakersModal = readSrc("../components/studio/BookSpeakersModal.tsx");
   assert.ok(!studio.includes("role=\"button\""), "the upload dropzone no longer nests buttons inside role=button");
   for (const marker of [
     "prefersReducedMotion",
     "detectSpeakers",
-    "EmptyState",
-    "LoadingState",
-    "ButtonLink",
-    "aria-label=\"Search Calibre books or authors\"",
+    "CalibreCatalogTab",
+    "BookSpeakersModal",
     "aria-label=\"Book or article title\"",
     "aria-label=\"Book text\"",
-    "label=\"Multi-speaker dialogue mode\"",
-    "Could not detect speakers",
   ]) {
     assert.ok(studio.includes(marker), `NewAudiobookPage must provide ${marker}`);
+  }
+  for (const marker of ["EmptyState", "LoadingState", "ButtonLink", "aria-label=\"Search Calibre books or authors\""]) {
+    assert.ok(calibreTab.includes(marker), `CalibreCatalogTab must provide ${marker}`);
+  }
+  for (const marker of ["label=\"Multi-speaker dialogue mode\"", "Could not detect speakers"]) {
+    assert.ok(speakersModal.includes(marker), `BookSpeakersModal must provide ${marker}`);
   }
 
   const staged = readSrc("../components/studio/StagedBookCard.tsx");
@@ -463,8 +469,8 @@ test("connection screens, setup modal exit and EngineAboutModal stay accessible 
     "sign-in copy points to the Use a different token dialog instead of a stale position",
   );
   assert.ok(
-    screens.includes("select Use a different token"),
-    "sign-in copy names the token dialog action",
+    screens.includes("Enter sign-in code"),
+    "sign-in copy names the sign-in code dialog action",
   );
 
   const host = readSrc("../components/models/ModelSetupProvider.tsx");

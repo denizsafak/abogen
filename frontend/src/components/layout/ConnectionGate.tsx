@@ -40,7 +40,7 @@ export interface ConnectionState {
   connected: boolean;
 }
 
-const READY_MIN_MS = 700;
+const READY_MIN_MS = 0;
 const INITIAL_GRACE_MS = 2500;
 const LOST_GRACE_MS = 25000;
 const LOST_MIN_FAILURES = 3;
@@ -119,7 +119,7 @@ export function ConnectionGate({
         }
         const previous = phaseRef.current;
         setPhase("ready");
-        if (previous !== "ready") {
+        if (previous === "lost" || previous === "unauthorized") {
           void queryClient.invalidateQueries();
         }
         return;

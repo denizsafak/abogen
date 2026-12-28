@@ -21,6 +21,7 @@ from starlette.responses import JSONResponse, RedirectResponse
 
 from abogen.adapters.http.runtime import AppRuntime
 from abogen.domain.path_utils import is_path_within, resolve_path, same_path
+from abogen.domain.url_guard import _bare_host
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
@@ -116,25 +117,20 @@ def _is_loopback_client(scope) -> bool:
     )
 
 
-def _is_loopback_host(host_header: str) -> bool:
-    """True when the Host header names this machine (127.0.0.1/localhost/::1)."""
+def _host_header_name(host_header: str) -> str:
+    """Extract a normalized bare hostname from an HTTP Host header (stripping port)."""
     normalized = (host_header or "").strip().lower()
     if normalized.startswith("["):
         bare = normalized[1:].split("]", 1)[0]
     else:
         bare = normalized.split(":", 1)[0]
+    return _bare_host(bare)
+
+
+def _is_loopback_host(host_header: str) -> bool:
+    """True when the Host header names this machine (127.0.0.1/localhost/::1)."""
+    bare = _host_header_name(host_header)
     return bare in {"127.0.0.1", "localhost", "::1"} or bare.startswith("127.")
-
-
-def _bare_host(normalized: str) -> str:
-    """Strip an optional port (and IPv6 brackets) from a Host value."""
-    value = normalized.strip().lower()
-    if value.startswith("["):
-        end = value.find("]")
-        return value[1:end] if end > 0 else value
-    if value.count(":") == 1:
-        return value.split(":", 1)[0]
-    return value
 
 
 def _is_host_allowed(host_header: str, allowed_hosts: Set[str]) -> bool:
@@ -144,8 +140,8 @@ def _is_host_allowed(host_header: str, allowed_hosts: Set[str]) -> bool:
     allowed_lower = {entry.strip().lower() for entry in allowed_hosts}
     if normalized in allowed_lower:
         return True
-    bare = _bare_host(normalized)
-    return bare in allowed_lower or bare in {_bare_host(e) for e in allowed_lower}
+    bare = _host_header_name(normalized)
+    return bare in allowed_lower or bare in {_host_header_name(e) for e in allowed_lower}
 
 
 class AbogenSecurityMiddleware:
@@ -176,11 +172,22 @@ class AbogenSecurityMiddleware:
 
     def _token_attempt_blocked(self, client_key: str) -> bool:
         now = time.monotonic()
+        if len(self._token_failures) > 1000:
+            stale = [
+                key
+                for key, times in self._token_failures.items()
+                if not any(now - t < self._TOKEN_FAIL_WINDOW_SEC for t in times)
+            ]
+            for key in stale:
+                self._token_failures.pop(key, None)
         attempts = [
             t for t in self._token_failures.get(client_key, [])
             if now - t < self._TOKEN_FAIL_WINDOW_SEC
         ]
-        self._token_failures[client_key] = attempts
+        if attempts:
+            self._token_failures[client_key] = attempts
+        else:
+            self._token_failures.pop(client_key, None)
         return len(attempts) >= self._TOKEN_FAIL_LIMIT
 
     def _record_token_failure(self, client_key: str) -> None:
@@ -307,12 +314,14 @@ class AbogenSecurityMiddleware:
         # (mutating cookie-auth requests need the X-Abogen-Client header
         # and a matching Origin, which cross-origin pages cannot forge).
         auto_login_cookie: Optional[str] = None
+        _AUTO_LOGIN_EXCLUDED_PATHS = ("/favicon.ico", "/icon.png", "/theme-bootstrap.js")
         if (
             self._config.auth_token
             and self._config.loopback_auto_login
             and request.method in ("GET", "HEAD")
             and not is_api
             and not path.startswith("/assets/")
+            and path not in _AUTO_LOGIN_EXCLUDED_PATHS
             and _is_loopback_client(scope)
             and _is_loopback_host(host_header)
             and not _session_cookie_valid(

@@ -290,7 +290,12 @@ def _build_conversion_request(payload: CreateJobRequest, runtime: AppRuntime) ->
     if payload.source_path:
         source_path = resolve_allowed_path(payload.source_path, runtime)
         if not source_path.exists():
-            raise HTTPException(status_code=404, detail=f"Source file not found: {source_path}")
+            detail = (
+                f"Source file not found: {source_path}"
+                if runtime.local_machine
+                else "Source file not found"
+            )
+            raise HTTPException(status_code=404, detail=detail)
     elif not payload.direct_text:
         raise HTTPException(status_code=400, detail="Either source_path or direct_text is required")
 
@@ -874,6 +879,24 @@ def reader_manifest(job_id: str, request: Request) -> dict:
         JobStatus.CANCELLED if job.state.cancel_requested else job.state.status
     )
     is_live = effective_status in {JobStatus.PENDING, JobStatus.RUNNING, JobStatus.PAUSED}
+    public_metadata = metadata_payload
+    if not runtime.local_machine and isinstance(metadata_payload, dict):
+        public_metadata = dict(metadata_payload)
+        for key in (
+            "sidecar_path",
+            "subtitle_path",
+            "cover_path",
+            "epub_path",
+            "audio_path",
+            "source_path",
+            "output_folder",
+            "subtitle_file",
+            "cover_file",
+            "epub_file",
+        ):
+            value = public_metadata.get(key)
+            if isinstance(value, str) and value:
+                public_metadata[key] = Path(value).name
     return {
         "job_id": job.id,
         "title": job.request.metadata_tags.get("title") or job.request.original_filename or "Untitled Book",
@@ -905,7 +928,7 @@ def reader_manifest(job_id: str, request: Request) -> dict:
             for chunk in live_chunks
         ],
         "cues": cues,
-        "metadata": metadata_payload,
+        "metadata": public_metadata,
     }
 
 
@@ -960,6 +983,11 @@ def send_to_audiobookshelf(job_id: str, request: Request) -> dict:
             subtitles=job.result.subtitle_paths if config.send_subtitles else None,
         )
     except AudiobookshelfUploadError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        from abogen.domain.url_guard import strip_userinfo
+
+        raise HTTPException(
+            status_code=502,
+            detail=strip_userinfo(str(exc))[:300] or "Audiobookshelf upload failed",
+        ) from exc
 
     return {"status": "uploaded"}

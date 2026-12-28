@@ -691,6 +691,8 @@ export interface EphemeralSessionManifest {
   session_id: string;
   title: string;
   author?: string;
+  source_path?: string | null;
+  book_id?: string | null;
   tts_provider: string;
   tts_model?: string;
   voice: string;

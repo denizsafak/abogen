@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Copy, Download, Loader2, Mic, Pencil, PlugZap, Plus, Trash2, Upload } from "lucide-react";
@@ -9,7 +9,31 @@ import {
   type ProviderDescriptor,
   type SpeakerConfigEntry,
 } from "../api/client";
-import { ApiProviderModal } from "../components/models/ApiProviderModal";
+const LazyApiProviderModal = lazy(() =>
+  import("../components/models/ApiProviderModal").then((m) => ({
+    default: m.ApiProviderModal,
+  })),
+);
+const LazyKokoroVoiceMixerModal = lazy(() =>
+  import("../components/voices/KokoroVoiceMixerModal").then((m) => ({
+    default: m.KokoroVoiceMixerModal,
+  })),
+);
+const LazyModelVoiceClonerModal = lazy(() =>
+  import("../components/voices/ModelVoiceClonerModal").then((m) => ({
+    default: m.ModelVoiceClonerModal,
+  })),
+);
+const LazyModelVoiceDesignerModal = lazy(() =>
+  import("../components/voices/ModelVoiceDesignerModal").then((m) => ({
+    default: m.ModelVoiceDesignerModal,
+  })),
+);
+const LazyDynamicModelConfigModal = lazy(() =>
+  import("../components/models/DynamicModelConfigModal").then((m) => ({
+    default: m.DynamicModelConfigModal,
+  })),
+);
 import { useModelSetup } from "../components/models/ModelSetupProvider";
 import {
   ActionMenu,
@@ -29,12 +53,8 @@ import {
   GlobalNarratorSettingsButton,
   GlobalNarratorSettingsModal,
 } from "../components/voices/GlobalNarratorSettingsModal";
-import { KokoroVoiceMixerModal } from "../components/voices/KokoroVoiceMixerModal";
-import { LanguageSelect } from "../components/voices/LanguageSelect";
-import { ModelVoiceClonerModal } from "../components/voices/ModelVoiceClonerModal";
-import { ModelVoiceDesignerModal } from "../components/voices/ModelVoiceDesignerModal";
 import { NoPresetVoicesNotice } from "../components/voices/NoPresetVoicesNotice";
-import { DynamicModelConfigModal } from "../components/models/DynamicModelConfigModal";
+import { LanguageSelect } from "../components/voices/LanguageSelect";
 import { EngineLicenseAcceptanceModal } from "../components/voices/EngineLicenseAcceptanceModal";
 import { VoiceCatalog } from "../components/voices/VoiceCatalog";
 import { useVoiceCatalogData } from "../components/voices/useVoiceCatalogData";
@@ -409,7 +429,7 @@ export function VoicesPage() {
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
+    <div className="mx-auto max-w-4xl space-y-5">
       {/* Header + Add API Provider + Sample Sentence */}
       <PageHeader
         title={STRINGS.voices.title}
@@ -418,11 +438,11 @@ export function VoicesPage() {
           <>
             <Button
               size="sm"
-              variant="accent"
+              variant="secondary"
               onClick={() => navigate("/models")}
             >
               <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-              Manage providers
+              Manage Voice Models
             </Button>
             {/* Global narrator settings */}
             <GlobalNarratorSettingsButton
@@ -805,35 +825,39 @@ export function VoicesPage() {
         onClose={() => setNarratorSettingsOpen(false)}
       />
 
-      <KokoroVoiceMixerModal
-        open={mixerOpen}
-        onClose={() => setMixerOpen(false)}
-        kokoroVoices={kokoroVoices}
-        profiles={profiles}
-        initialProfileName={mixerProfileName}
-        sampleText={sampleText}
-        onUseProfile={async (profileName) => {
-          const kokoroProvider = providers.find((item) => item.id === "kokoro");
-          const nextLanguage = resolveProviderLanguage(
-            kokoroProvider,
-            String(settingValues.language || "en-US"),
-            schemaByKey.get("language")?.option_labels ?? {},
-          );
-          const ok = await setSettings(
-            {
-              tts_provider: "kokoro",
-              tts_model: "kokoro-82m",
-              voice: `profile:${profileName}`,
-              language: nextLanguage,
-            },
-            { notify: false },
-          );
-          if (ok) {
-            await invalidateProviders(queryClient);
-            success(`Active narrator set to ${profileName} (Kokoro).`);
-          }
-        }}
-      />
+      {mixerOpen && (
+        <Suspense fallback={null}>
+          <LazyKokoroVoiceMixerModal
+            open={mixerOpen}
+            onClose={() => setMixerOpen(false)}
+            kokoroVoices={kokoroVoices}
+            profiles={profiles}
+            initialProfileName={mixerProfileName}
+            sampleText={sampleText}
+            onUseProfile={async (profileName) => {
+              const kokoroProvider = providers.find((item) => item.id === "kokoro");
+              const nextLanguage = resolveProviderLanguage(
+                kokoroProvider,
+                String(settingValues.language || "en-US"),
+                schemaByKey.get("language")?.option_labels ?? {},
+              );
+              const ok = await setSettings(
+                {
+                  tts_provider: "kokoro",
+                  tts_model: "kokoro-82m",
+                  voice: `profile:${profileName}`,
+                  language: nextLanguage,
+                },
+                { notify: false },
+              );
+              if (ok) {
+                await invalidateProviders(queryClient);
+                success(`Active narrator set to ${profileName} (Kokoro).`);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       <EngineLicenseAcceptanceModal
         info={pendingLicense}
@@ -856,53 +880,69 @@ export function VoicesPage() {
         }}
       />
 
-      <DynamicModelConfigModal
-        open={settingsProvider !== null}
-        provider={settingsProvider}
-        onClose={() => setSettingsProvider(null)}
-      />
+      {settingsProvider !== null && (
+        <Suspense fallback={null}>
+          <LazyDynamicModelConfigModal
+            open
+            provider={settingsProvider}
+            onClose={() => setSettingsProvider(null)}
+          />
+        </Suspense>
+      )}
 
-      <ModelVoiceClonerModal
-        open={cloneModalOpen}
-        provider={clonerProvider}
-        initialVoice={clonerInitial}
-        onClose={closeCloner}
-        onSaved={() => {
-          void invalidateVoices(queryClient);
-        }}
-        onUseVoice={(voiceId, displayName) => {
-          const prov = clonerProvider ?? cloningProvider;
-          if (!prov) return;
-          void handleUseAsCurrent(buildVoicePayload(prov, voiceId, displayName));
-        }}
-      />
+      {cloneModalOpen && (
+        <Suspense fallback={null}>
+          <LazyModelVoiceClonerModal
+            open={cloneModalOpen}
+            provider={clonerProvider}
+            initialVoice={clonerInitial}
+            onClose={closeCloner}
+            onSaved={() => {
+              void invalidateVoices(queryClient);
+            }}
+            onUseVoice={(voiceId, displayName) => {
+              const prov = clonerProvider ?? cloningProvider;
+              if (!prov) return;
+              void handleUseAsCurrent(buildVoicePayload(prov, voiceId, displayName));
+            }}
+          />
+        </Suspense>
+      )}
 
-      <ModelVoiceDesignerModal
-        open={designerProvider !== null}
-        provider={designerProvider}
-        initialVoice={designerInitial}
-        onClose={closeDesigner}
-        onSaved={() => {
-          void invalidateVoices(queryClient);
-        }}
-        onUseVoice={(voiceId, displayName) => {
-          if (!designerProvider) return;
-          void handleUseAsCurrent(
-            buildVoicePayload(designerProvider, voiceId, displayName),
-          );
-        }}
-      />
+      {designerProvider !== null && (
+        <Suspense fallback={null}>
+          <LazyModelVoiceDesignerModal
+            open
+            provider={designerProvider}
+            initialVoice={designerInitial}
+            onClose={closeDesigner}
+            onSaved={() => {
+              void invalidateVoices(queryClient);
+            }}
+            onUseVoice={(voiceId, displayName) => {
+              if (!designerProvider) return;
+              void handleUseAsCurrent(
+                buildVoicePayload(designerProvider, voiceId, displayName),
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
-      <ApiProviderModal
-        open={apiModalOpen}
-        onClose={() => setApiModalOpen(false)}
-        presets={presets}
-        editingProvider={editingProvider}
-        onSaved={() => {
-          void invalidateProviders(queryClient);
-          success("API provider updated.");
-        }}
-      />
+      {apiModalOpen && (
+        <Suspense fallback={null}>
+          <LazyApiProviderModal
+            open={apiModalOpen}
+            onClose={() => setApiModalOpen(false)}
+            presets={presets}
+            editingProvider={editingProvider}
+            onSaved={() => {
+              void invalidateProviders(queryClient);
+              success("API provider updated.");
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

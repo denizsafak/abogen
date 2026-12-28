@@ -1,10 +1,9 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   BookOpen,
-  Command,
   Cpu,
   Home,
   Library,
@@ -15,6 +14,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PlusCircle,
+  Search,
   Settings,
   Sun,
   X,
@@ -22,6 +22,12 @@ import {
 import { api } from "../../api/client";
 import { usePresence } from "../../hooks/usePresence";
 import { useScrollLock } from "../../hooks/useScrollLock";
+import {
+  SIDEBAR_COLLAPSED_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  useSidebarResize,
+} from "../../hooks/useSidebarResize";
 import { STRINGS } from "../../i18n/strings";
 import { formatBytes, modelMemoryBytes, usageRatio } from "../../lib/format";
 import {
@@ -33,17 +39,10 @@ import {
 import { invalidateModels } from "../../lib/queryInvalidation";
 import { useTheme } from "../../lib/theme";
 import { BookPlayerBar } from "../player/BookPlayerBar";
+import { NarratorChip } from "../voices/NarratorChip";
 import { useToast } from "../../lib/toast";
-import { Button, ProgressBar, cn } from "../ui";
+import { Button, Popover, ProgressBar, cn } from "../ui";
 import { CommandPalette } from "./CommandPalette";
-
-/** Sidebar width limits (Task D3): sensible bounds so content never breaks. */
-const SIDEBAR_DEFAULT_WIDTH = 232;
-const SIDEBAR_MIN_WIDTH = 208;
-const SIDEBAR_MAX_WIDTH = 320;
-const SIDEBAR_COLLAPSED_WIDTH = 56;
-const SIDEBAR_WIDTH_STORAGE_KEY = "abogen.sidebarWidth";
-const SIDEBAR_COLLAPSED_STORAGE_KEY = "abogen.sidebarCollapsed";
 
 // Some activities are driven from an open, foreground UI surface that already
 // shows inline status, error cards, or the CPU fallback dialog (Voice
@@ -56,34 +55,22 @@ const FOREGROUND_VOICE_KINDS: ReadonlySet<string> = new Set([
   "voice_clone",
 ]);
 
-function clampSidebarWidth(width: number): number {
-  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.round(width)));
-}
+type NavGroup = "workspace" | "studio";
 
-function readStoredSidebarWidth(): number {
-  try {
-    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
-    const parsed = raw ? Number(raw) : NaN;
-    return Number.isFinite(parsed) ? clampSidebarWidth(parsed) : SIDEBAR_DEFAULT_WIDTH;
-  } catch {
-    return SIDEBAR_DEFAULT_WIDTH;
-  }
-}
-
-function readStoredCollapsed(): boolean {
-  try {
-    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-const NAV_ITEMS = [
+const NAV_ITEMS: Array<{
+  to: string;
+  label: string;
+  icon: typeof Home;
+  mobileBar: boolean;
+  group: NavGroup;
+  match: (path: string) => boolean;
+}> = [
   {
     to: "/",
     label: STRINGS.nav.home,
     icon: Home,
     mobileBar: true,
+    group: "workspace",
     match: (path: string) => path === "/",
   },
   {
@@ -91,6 +78,7 @@ const NAV_ITEMS = [
     label: STRINGS.nav.reader,
     icon: BookOpen,
     mobileBar: true,
+    group: "workspace",
     match: (path: string) =>
       path === "/reader" ||
       path === "/library/reader" ||
@@ -102,6 +90,7 @@ const NAV_ITEMS = [
     label: STRINGS.nav.newAudiobook,
     icon: PlusCircle,
     mobileBar: true,
+    group: "workspace",
     match: (path: string) => path.startsWith("/new") || path.startsWith("/studio"),
   },
   {
@@ -109,6 +98,7 @@ const NAV_ITEMS = [
     label: STRINGS.nav.library,
     icon: Library,
     mobileBar: true,
+    group: "workspace",
     match: (path: string) =>
       path === "/library" ||
       (path.startsWith("/books") && !/^\/books\/[^/]+\/reader\/?$/.test(path)),
@@ -118,6 +108,7 @@ const NAV_ITEMS = [
     label: STRINGS.nav.voices,
     icon: Mic2,
     mobileBar: false,
+    group: "studio",
     match: (path: string) => path.startsWith("/voices"),
   },
   {
@@ -125,6 +116,7 @@ const NAV_ITEMS = [
     label: STRINGS.nav.models,
     icon: Cpu,
     mobileBar: false,
+    group: "studio",
     match: (path: string) => path.startsWith("/models"),
   },
   {
@@ -132,6 +124,7 @@ const NAV_ITEMS = [
     label: STRINGS.nav.activity,
     icon: Activity,
     mobileBar: true,
+    group: "studio",
     match: (path: string) => path.startsWith("/activity"),
   },
   {
@@ -139,8 +132,28 @@ const NAV_ITEMS = [
     label: STRINGS.nav.settings,
     icon: Settings,
     mobileBar: false,
+    group: "studio",
     match: (path: string) => path.startsWith("/settings"),
   },
+];
+
+const PRELOADED_ROUTES = new Set<string>();
+
+function preloadRouteChunk(to: string): void {
+  if (PRELOADED_ROUTES.has(to)) return;
+  PRELOADED_ROUTES.add(to);
+  if (to === "/models") void import("../../pages/ModelsPage");
+  else if (to === "/library") void import("../../pages/LibraryPage");
+  else if (to === "/reader") void import("../../pages/ReaderPage");
+  else if (to === "/voices") void import("../../pages/VoicesPage");
+  else if (to === "/new") void import("../../pages/NewAudiobookPage");
+  else if (to === "/activity") void import("../../pages/ActivityPage");
+  else if (to === "/settings") void import("../../pages/SettingsPage");
+}
+
+const NAV_GROUPS: Array<{ id: NavGroup; label: string }> = [
+  { id: "workspace", label: "Workspace" },
+  { id: "studio", label: "Studio" },
 ];
 
 function getHeaderTitle(pathname: string): string {
@@ -179,78 +192,19 @@ export function AppShell({
   const navigate = useNavigate();
   const location = useLocation();
   const { resolvedTheme, setTheme } = useTheme();
-  const [collapsed, setCollapsed] = useState<boolean>(() => readStoredCollapsed());
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStoredSidebarWidth());
-  const [resizing, setResizing] = useState(false);
-  const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
+  const {
+    collapsed,
+    setCollapsed,
+    sidebarWidth,
+    resizing,
+    onResizePointerDown,
+    onResizeKeyDown,
+    resetWidth,
+  } = useSidebarResize();
   const [mobileOpen, setMobileOpen] = useState(false);
   const drawerRef = useRef<HTMLElement | null>(null);
   const drawerReturnFocusRef = useRef<HTMLElement | null>(null);
   const drawerId = `mobile-drawer-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(collapsed));
-    } catch {
-      // Storage unavailable (private mode); sidebar still works in-memory.
-    }
-  }, [collapsed]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
-    } catch {
-      // Storage unavailable; keep the in-memory width.
-    }
-  }, [sidebarWidth]);
-
-  /** Drag the sidebar edge to resize it (Task D3), with keyboard support. */
-  const onResizePointerDown = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (collapsed) return;
-      event.preventDefault();
-      resizeStartRef.current = { x: event.clientX, width: sidebarWidth };
-      setResizing(true);
-      const handle = event.currentTarget;
-      handle.setPointerCapture(event.pointerId);
-      const previousCursor = document.body.style.cursor;
-      const previousSelect = document.body.style.userSelect;
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-      const onMove = (moveEvent: PointerEvent) => {
-        const start = resizeStartRef.current;
-        if (!start) return;
-        setSidebarWidth(clampSidebarWidth(start.width + (moveEvent.clientX - start.x)));
-      };
-      const onUp = () => {
-        resizeStartRef.current = null;
-        setResizing(false);
-        document.body.style.cursor = previousCursor;
-        document.body.style.userSelect = previousSelect;
-        handle.removeEventListener("pointermove", onMove);
-        handle.removeEventListener("pointerup", onUp);
-        handle.removeEventListener("pointercancel", onUp);
-      };
-      handle.addEventListener("pointermove", onMove);
-      handle.addEventListener("pointerup", onUp);
-      handle.addEventListener("pointercancel", onUp);
-    },
-    [collapsed, sidebarWidth],
-  );
-
-  const onResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      event.preventDefault();
-      const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 24 : 8);
-      setSidebarWidth((width) => clampSidebarWidth(width + delta));
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      setSidebarWidth(SIDEBAR_MIN_WIDTH);
-    } else if (event.key === "End") {
-      event.preventDefault();
-      setSidebarWidth(SIDEBAR_MAX_WIDTH);
-    }
-  };
   const { mounted: mobileDrawerMounted, closing: mobileDrawerClosing } = usePresence(mobileOpen, 120);
   const [paletteOpen, setPaletteOpen] = useState(false);
   useScrollLock(mobileOpen || mobileDrawerMounted);
@@ -313,7 +267,8 @@ export function AppShell({
     queryKey: ["models-memory"],
     queryFn: api.getMemoryStatus,
     staleTime: 5_000,
-    refetchInterval: 10_000,
+    refetchInterval: (query) =>
+      (query.state.data?.loaded_models?.length ?? 0) > 0 ? 30_000 : false,
   });
   const loadedModels = memoryData?.loaded_models ?? [];
   const loadedCount = loadedModels.length;
@@ -409,8 +364,11 @@ export function AppShell({
   }, [navigate]);
 
   const sectionTitle = getHeaderTitle(location.pathname);
+  useEffect(() => {
+    document.title = `${sectionTitle} | Abogen`;
+  }, [sectionTitle]);
   // Only the actual reader routes fill the viewport without scrolling.
-  // Settings sections such as /settings/reader must keep the normal
+  // Settings sections such as /settings/appearance must keep the normal
   // scrollable main area.
   const isReaderRoute =
     location.pathname === "/library/reader" ||
@@ -418,6 +376,7 @@ export function AppShell({
     /^\/books\/[^/]+\/reader\/?$/.test(location.pathname);
   const connectionLabel = sseConnected ? "Live updates connected" : "Reconnecting...";
   const hardwareLabel = caps?.gpu_available ? STRINGS.nav.gpuReady : STRINGS.nav.cpuMode;
+  const statusLabel = sseConnected ? "Ready" : "Reconnecting...";
   const themeToggleLabel =
     resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme";
 
@@ -425,7 +384,7 @@ export function AppShell({
     <div className="flex h-full flex-col">
       {/* Brand & Collapse. The subtitle (Task D1) sits under the app name
           and is hidden cleanly while the panel is minimized. */}
-      <div className="flex items-start justify-between px-3 pb-2 pt-3">
+      <div className="flex items-start justify-between px-3 pb-2.5 pt-4">
         {!collapsed ? (
           <Link to="/" className="flex min-w-0 items-center gap-2.5 rounded-sm text-sm font-semibold tracking-tight ds-focus">
             <img
@@ -479,10 +438,47 @@ export function AppShell({
         </Button>
       </div>
 
+      {/* Quick Search */}
+      <div className={cn("px-2 pt-1", collapsed ? "pb-1" : "pb-2")}>
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              setPaletteOpen(true);
+            }}
+            aria-label="Quick search (Ctrl+K)"
+            aria-keyshortcuts="Control+K Meta+K"
+            title="Quick search (Ctrl+K)"
+            className="flex w-full cursor-pointer items-center justify-center rounded-md px-3 py-2 text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus"
+          >
+            <Search className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              setPaletteOpen(true);
+            }}
+            aria-label="Quick search (Ctrl+K)"
+            aria-keyshortcuts="Control+K Meta+K"
+            title="Quick search (Ctrl+K)"
+            className="flex h-[var(--control-height)] w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-canvas)] px-2.5 text-xs text-[var(--c-ink-3)] transition-colors hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)] ds-focus"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Search...</span>
+            </span>
+            <kbd className="shrink-0 rounded-xs border border-[var(--c-border)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--c-ink-3)]">
+              Ctrl+K
+            </kbd>
+          </button>
+        )}
+      </div>
+
       {/* Primary Workflow Destinations */}
-      <nav className="flex-1 overflow-y-auto px-2 py-2 space-y-1" aria-label="Main navigation">
-        {/* Task D2: when minimized, the expand button sits above "New",
-            aligned with the other panel items. */}
+      <nav className="flex-1 overflow-y-auto px-2 py-2 space-y-3" aria-label="Main navigation">
         {collapsed && (
           <button
             type="button"
@@ -494,195 +490,189 @@ export function AppShell({
             <PanelLeftOpen className="h-4 w-4" />
           </button>
         )}
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = item.match(location.pathname);
-          const prefetchRoute = () => {
-            if (item.to === "/models") {
-              void queryClient.prefetchQuery({
-                queryKey: ["models-catalog"],
-                queryFn: api.getModelsCatalog,
-                staleTime: 30_000,
-              });
-              void queryClient.prefetchQuery({
-                queryKey: ["providers"],
-                queryFn: api.getProviders,
-                staleTime: 60_000,
-              });
-            } else if (item.to === "/library" || item.to === "/reader") {
-              void queryClient.prefetchQuery({
-                queryKey: ["book-folders"],
-                queryFn: api.listBookFolders,
-                staleTime: 30_000,
-              });
-              void queryClient.prefetchQuery({
-                queryKey: ["library-books", "all"],
-                queryFn: () => api.listLibraryBooks(),
-                staleTime: 30_000,
-              });
-            } else if (item.to === "/voices") {
-              void queryClient.prefetchQuery({
-                queryKey: ["providers"],
-                queryFn: api.getProviders,
-                staleTime: 60_000,
-              });
-              void queryClient.prefetchQuery({
-                queryKey: ["voice-profiles"],
-                queryFn: api.getVoiceProfiles,
-                staleTime: 30_000,
-              });
-            }
-          };
+        {NAV_GROUPS.map((group, groupIndex) => {
+          const items = NAV_ITEMS.filter((item) => item.group === group.id);
           return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              onClick={() => setMobileOpen(false)}
-              onMouseEnter={prefetchRoute}
-              onFocus={prefetchRoute}
-              aria-current={isActive ? "page" : undefined}
-              className={cn(
-                "relative flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors ds-focus",
-                isActive
-                  ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
-                  : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
-                collapsed && "justify-center px-0"
+            <div key={group.id} className="space-y-0.5">
+              {groupIndex > 0 && collapsed && (
+                <div className="mx-2 my-2 h-px bg-[var(--c-border)]" aria-hidden="true" />
               )}
-              title={collapsed ? item.label : undefined}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="truncate">{item.label}</span>}
-              {item.to === "/activity" && activityBadge > 0 && (
-                <span
-                  className={cn(
-                    "ml-auto inline-flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums",
-                    failedCount > 0
-                      ? "bg-[var(--c-danger-soft)] text-[var(--c-danger)]"
-                      : "bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
-                    collapsed && "absolute right-1.5 top-1 h-1.5 min-w-0 p-0",
-                  )}
-                  aria-label={`${activityBadge} activity items`}
-                >
-                  {collapsed ? "" : activityBadge}
-                </span>
+              {!collapsed && (
+                <div className="px-3 pb-1 text-[11px] font-medium text-[var(--c-ink-3)]">
+                  {group.label}
+                </div>
               )}
-            </NavLink>
+              {items.map((item) => {
+                const Icon = item.icon;
+                const isActive = item.match(location.pathname);
+                const prefetchRoute = () => preloadRouteChunk(item.to);
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setMobileOpen(false)}
+                    onMouseEnter={prefetchRoute}
+                    onFocus={prefetchRoute}
+                    aria-current={isActive ? "page" : undefined}
+                    className={cn(
+                      "relative flex items-center gap-2.5 rounded-md px-3 py-2 text-[13.5px] font-medium transition-colors ds-focus",
+                      isActive
+                        ? "bg-[var(--c-hover)] text-[var(--c-ink)]"
+                        : "text-[var(--c-ink-2)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)]",
+                      collapsed && "justify-center px-0"
+                    )}
+                    title={collapsed ? item.label : undefined}
+                  >
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--c-ink)]"
+                      />
+                    )}
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {!collapsed && <span className="truncate">{item.label}</span>}
+                    {item.to === "/activity" && activityBadge > 0 && (
+                      <span
+                        className={cn(
+                          "ml-auto inline-flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums",
+                          failedCount > 0
+                            ? "bg-[var(--c-danger-soft)] text-[var(--c-danger)]"
+                            : "bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
+                          collapsed && "absolute right-1.5 top-1 h-1.5 min-w-0 p-0",
+                        )}
+                        aria-label={`${activityBadge} activity items`}
+                      >
+                        {collapsed ? "" : activityBadge}
+                      </span>
+                    )}
+                  </NavLink>
+                );
+              })}
+            </div>
           );
         })}
       </nav>
 
-      {/* Loaded models and GPU memory, always in reach above the footer. */}
+      {/* Compact loaded-model status popover above the footer. */}
       {!collapsed && loadedCount > 0 && memoryData && (
-        <section
-          aria-label="Loaded models"
-          className="mx-2 mb-2 overflow-hidden rounded-lg border border-[var(--c-border)] bg-[var(--c-surface)]"
-        >
-          <div className="flex items-start gap-2.5 px-3 pt-3">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] text-[var(--c-ink-2)]">
-              <MemoryStick className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--c-ink-3)]">
-                  {memoryData.gpu_available ? "GPU memory" : "Memory"}
-                </span>
-                <span className="shrink-0 text-[10.5px] font-medium tabular-nums text-[var(--c-ink-2)]">
-                  {memoryData.gpu_available
-                    ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} / ${formatBytes(memoryData.gpu_total_bytes)}`
-                    : `${formatBytes(memoryData.ram_free_bytes)} free`}
-                </span>
-              </div>
-              <ProgressBar
-                className="h-1"
-                label={memoryData.gpu_available ? "GPU memory usage" : "Memory usage"}
-                valueText={
-                  memoryData.gpu_available
-                    ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} of ${formatBytes(memoryData.gpu_total_bytes)}`
-                    : `${formatBytes(memoryData.ram_used_bytes)} of ${formatBytes(memoryData.ram_total_bytes)}`
-                }
-                value={
-                  memoryData.gpu_available
-                    ? usageRatio(
-                        memoryData.gpu_used_by_abogen_bytes,
-                        memoryData.gpu_total_bytes,
-                      )
-                    : usageRatio(
-                        memoryData.ram_used_bytes,
-                        memoryData.ram_total_bytes,
-                      )
-                }
-              />
-              <div className="flex items-center justify-between gap-2 text-[10px] tabular-nums text-[var(--c-ink-3)]">
-                <span className="truncate">
-                  {memoryData.gpu_available
-                    ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} used by Abogen`
-                    : `${formatBytes(memoryData.ram_used_bytes)} used`}
-                </span>
-                <span className="shrink-0">
-                  {memoryData.gpu_available
-                    ? `${formatBytes(memoryData.gpu_free_bytes)} free`
-                    : `${formatBytes(memoryData.ram_free_bytes)} free`}
-                </span>
-              </div>
-            </div>
-          </div>
-          <ul className="mt-2.5 space-y-0.5 border-t border-[var(--c-border)] p-1.5">
-            {loadedModels.map((model) => {
-              const key = `${model.engine_id}:${model.variant_id}:${model.device || "gpu"}`;
-              const isCpu = String(model.device || "").toLowerCase().startsWith("cpu");
-              const label = isCpu ? `${model.variant_name} (CPU)` : model.variant_name;
-              const loading = model.state === "loading";
-              return (
-                <li
-                  key={key}
-                  className="flex items-center gap-2 rounded-md px-1.5 py-1.5"
-                >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-[var(--c-surface)] text-[var(--c-ink-3)]">
-                    {isCpu ? (
-                      <Cpu className="h-3 w-3" aria-hidden="true" />
-                    ) : (
-                      <MemoryStick className="h-3 w-3" aria-hidden="true" />
-                    )}
+        <div className="mx-2 mb-1.5">
+          <Popover
+            ariaLabel="Loaded voice models and memory"
+            align="start"
+            panelClassName="w-72 p-3"
+            trigger={(triggerProps) => (
+              <button
+                {...triggerProps}
+                type="button"
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:text-[var(--c-ink)] ds-focus"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <MemoryStick className="h-3.5 w-3.5 shrink-0 text-[var(--c-accent)]" aria-hidden="true" />
+                  <span className="truncate font-medium">
+                    {loadedCount} voice {loadedCount === 1 ? "model" : "models"} active
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className="truncate text-[11px] font-medium leading-4 text-[var(--c-ink)]"
-                      title={label}
-                    >
-                      {model.variant_name}
-                    </div>
-                    <div className="flex items-center gap-1.5 text-[10px] tabular-nums leading-4 text-[var(--c-ink-3)]">
-                      <span>{isCpu ? "CPU" : "GPU"}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {formatBytes(modelMemoryBytes(model))}
-                      </span>
-                      {loading && (
-                        <span className="text-[var(--c-accent)]">Loading</span>
-                      )}
-                    </div>
+                </span>
+                <span className="shrink-0 tabular-nums text-[10.5px] text-[var(--c-ink-3)]">
+                  Manage
+                </span>
+              </button>
+            )}
+          >
+            <div className="space-y-3" aria-label="Loaded models">
+                <div className="space-y-1.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--c-ink)]">
+                      {memoryData.gpu_available ? "GPU memory" : "System memory"}
+                    </span>
+                    <span className="text-[11px] tabular-nums text-[var(--c-ink-2)]">
+                      {memoryData.gpu_available
+                        ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} / ${formatBytes(memoryData.gpu_total_bytes)}`
+                        : `${formatBytes(memoryData.ram_free_bytes)} free`}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleSidebarUnload(model)}
-                    disabled={
-                      unloadingMemoryKey === `${model.engine_id}:${model.variant_id}`
+                  <ProgressBar
+                    className="h-1.5"
+                    label={memoryData.gpu_available ? "GPU memory usage" : "Memory usage"}
+                    valueText={
+                      memoryData.gpu_available
+                        ? `${formatBytes(memoryData.gpu_used_by_abogen_bytes)} of ${formatBytes(memoryData.gpu_total_bytes)}`
+                        : `${formatBytes(memoryData.ram_used_bytes)} of ${formatBytes(memoryData.ram_total_bytes)}`
                     }
-                    aria-label={`Unload ${label}`}
-                    title={`Unload ${label}`}
-                    className="shrink-0 cursor-pointer rounded-sm px-1.5 py-0.5 text-[10px] font-medium text-[var(--c-ink-3)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    Unload
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
+                    value={
+                      memoryData.gpu_available
+                        ? usageRatio(
+                            memoryData.gpu_used_by_abogen_bytes,
+                            memoryData.gpu_total_bytes,
+                          )
+                        : usageRatio(
+                            memoryData.ram_used_bytes,
+                            memoryData.ram_total_bytes,
+                          )
+                    }
+                  />
+                </div>
+                <ul className="space-y-1 border-t border-[var(--c-border)] pt-2">
+                  {loadedModels.map((model) => {
+                    const key = `${model.engine_id}:${model.variant_id}:${model.device || "gpu"}`;
+                    const isCpu = String(model.device || "").toLowerCase().startsWith("cpu");
+                    const label = isCpu ? `${model.variant_name} (CPU)` : model.variant_name;
+                    const loading = model.state === "loading";
+                    return (
+                      <li
+                        key={key}
+                        className="flex items-center gap-2 rounded-md px-1.5 py-1.5"
+                      >
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-[var(--c-hover)] text-[var(--c-ink-3)]">
+                          {isCpu ? (
+                            <Cpu className="h-3 w-3" aria-hidden="true" />
+                          ) : (
+                            <MemoryStick className="h-3 w-3" aria-hidden="true" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate text-xs font-medium text-[var(--c-ink)]"
+                            title={label}
+                          >
+                            {model.variant_name}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
+                            <span>{isCpu ? "CPU" : "GPU"}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatBytes(modelMemoryBytes(model))}</span>
+                            {loading && (
+                              <span className="text-[var(--c-accent)]">Loading</span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleSidebarUnload(model)}
+                          disabled={
+                            unloadingMemoryKey === `${model.engine_id}:${model.variant_id}`
+                          }
+                          aria-label={`Unload ${label}`}
+                          title={`Unload ${label}`}
+                          className="shrink-0 cursor-pointer rounded-sm px-2 py-1 text-[11px] font-medium text-[var(--c-ink-2)] transition-colors hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] ds-focus disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          Unload
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+          </Popover>
+        </div>
       )}
 
-      {/* Footer Status & Utilities (no top border per design) */}
-      <div className="px-2 pb-2.5 pt-1 space-y-1">
+      {/* Bottom-Docked Narrator Voice Selector */}
+      <div className="border-t border-[var(--c-border)] px-2 pb-1.5 pt-2">
+        <NarratorChip variant="sidebar" compact={collapsed} />
+      </div>
+
+      {/* Footer Status & Utilities */}
+      <div className="px-2 pb-2.5 pt-0.5 space-y-1">
         <div className={cn("flex items-center gap-1", collapsed && "flex-col")}>
           {!collapsed && (
             <div
@@ -700,7 +690,7 @@ export function AppShell({
                 )}
               />
               <Cpu className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{hardwareLabel}</span>
+              <span className="truncate">{statusLabel}</span>
             </div>
           )}
           {collapsed && (
@@ -737,17 +727,6 @@ export function AppShell({
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => setPaletteOpen(true)}
-            title="Quick Command (Ctrl+K)"
-            aria-label="Quick Command (Ctrl+K)"
-            aria-keyshortcuts="Control+K Meta+K"
-            className="rounded-sm px-2"
-          >
-            <Command className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
             onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
             title={themeToggleLabel}
             aria-label={themeToggleLabel}
@@ -768,7 +747,7 @@ export function AppShell({
     <div className="flex h-full overflow-hidden bg-[var(--c-canvas)] text-[var(--c-ink)]">
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-[200] rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 py-2 text-sm font-medium text-[var(--c-ink)] ds-focus"
+        className="visually-hidden focus:absolute focus:left-3 focus:top-3 focus:z-[200] rounded-md border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3 py-2 text-sm font-medium text-[var(--c-ink)] ds-focus"
       >
         Skip to main content
       </a>
@@ -793,7 +772,7 @@ export function AppShell({
             aria-valuemax={SIDEBAR_MAX_WIDTH}
             onPointerDown={onResizePointerDown}
             onKeyDown={onResizeKeyDown}
-            onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+            onDoubleClick={resetWidth}
             className={cn(
               "group absolute inset-y-0 right-0 z-20 hidden w-2 translate-x-1/2 cursor-col-resize touch-none rounded-full md:block ds-focus",
               resizing && "cursor-col-resize"
@@ -813,7 +792,7 @@ export function AppShell({
       {mobileDrawerMounted && (
         <div
           className={cn(
-            "fixed inset-0 z-40 flex overflow-hidden overscroll-contain md:hidden bg-black/50 backdrop-blur-[1px]",
+            "fixed inset-0 z-40 flex overflow-hidden overscroll-contain md:hidden bg-black/55",
             mobileDrawerClosing ? "animate-backdrop-out pointer-events-none" : "animate-backdrop-in"
           )}
           onClick={() => setMobileOpen(false)}
@@ -838,30 +817,42 @@ export function AppShell({
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--c-canvas)]">
-        {/* Clean Minimal Global Header (Zero Model Selector) */}
-        <header className="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-[var(--c-border)]/70 px-4 md:px-6">
-          <div className="flex min-w-0 items-center gap-2.5">
+        {/* Mobile-only navigation bar (no desktop top header) */}
+        {!isReaderRoute && (
+          <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--c-border)]/70 px-3 md:hidden">
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={openMobileDrawer}
+                className="min-h-11 min-w-11 rounded-sm px-2"
+                aria-label="Open navigation menu"
+                aria-haspopup="dialog"
+                aria-expanded={mobileOpen}
+                aria-controls={mobileOpen ? drawerId : undefined}
+              >
+                <Menu className="h-4 w-4" />
+              </Button>
+              <div
+                className="truncate text-sm font-semibold tracking-tight text-[var(--c-ink)]"
+                title={sectionTitle}
+              >
+                {sectionTitle}
+              </div>
+            </div>
+
             <Button
               size="sm"
               variant="ghost"
-              onClick={openMobileDrawer}
-              className="md:hidden min-h-11 min-w-11 rounded-sm px-2"
-              aria-label="Open navigation menu"
-              aria-haspopup="dialog"
-              aria-expanded={mobileOpen}
-              aria-controls={mobileOpen ? drawerId : undefined}
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Quick search (Ctrl+K)"
+              title="Quick search (Ctrl+K)"
+              className="min-h-11 min-w-11 rounded-sm px-2 text-[var(--c-ink-2)] hover:text-[var(--c-ink)]"
             >
-              <Menu className="h-4 w-4" />
+              <Search className="h-4 w-4" aria-hidden="true" />
             </Button>
-            <div
-              className="truncate text-sm font-semibold tracking-tight text-[var(--c-ink)]"
-              title={sectionTitle}
-            >
-              {sectionTitle}
-            </div>
-          </div>
-
-        </header>
+          </header>
+        )}
 
         <main
           id="main-content"
@@ -870,7 +861,7 @@ export function AppShell({
             "flex-1 focus:outline-none",
             isReaderRoute
               ? "flex min-h-0 flex-col overflow-hidden p-0"
-              : "overflow-y-auto px-4 pb-8 pt-5 md:px-8"
+              : "stable-scroll-gutter overflow-y-auto px-5 pb-14 pt-8 md:px-10 md:pt-12"
           )}
         >
           {children}
@@ -894,7 +885,7 @@ export function AppShell({
                 aria-current={isActive ? "page" : undefined}
                 className={cn(
                   "flex min-w-0 min-h-11 flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1 text-[11px] font-medium leading-tight transition-colors ds-focus",
-                  isActive ? "text-[var(--c-accent)]" : "text-[var(--c-ink-2)]"
+                  isActive ? "text-[var(--c-ink)]" : "text-[var(--c-ink-2)]"
                 )}
               >
                 <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />

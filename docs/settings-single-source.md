@@ -21,9 +21,12 @@ setting.
 ## How pages use it
 
 - Settings shows every non-hidden setting, grouped by the registry
-  sections/categories. Search results render the same `SettingsField`
-  inline, grouped the same way, with the parent setting shown first for
-  dependent (child) settings.
+  sections/categories. Everyday essentials stay directly visible; settings
+  marked `advanced=True` sit inside a collapsible "Advanced settings"
+  disclosure per section that opens automatically during search or when an
+  advanced value differs from default. Search results render the same
+  `SettingsField` inline, grouped the same way, with the parent setting
+  shown first for dependent (child) settings.
 - The New page shows a subset through the same `SettingsField`. The
   narrator voice, language and speech speed there are the global
   settings themselves (edits write through the store and appear

@@ -101,7 +101,7 @@ export function BookDropzone({
         className={cn(
           "flex items-center justify-center rounded-md border border-[var(--c-border)] bg-[var(--c-accent-soft)] text-[var(--c-accent)]",
           compact ? "mb-3 h-10 w-10" : "mb-4 h-12 w-12",
-          dragOver && "bg-[var(--c-accent)] text-white",
+          dragOver && "bg-[var(--c-accent)] text-[var(--c-accent-ink)]",
         )}
       >
         {busy ? (

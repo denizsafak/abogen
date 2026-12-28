@@ -124,8 +124,18 @@ def get_settings_schema(
     # Integration settings live outside the main registry as one nested
     # object; include their defaults so the UI can offer the same
     # restore-to-default affordance for them as for registry settings.
+    schema = runtime.settings_service.get_schema(scope=effective_scope)
+    if not runtime.local_machine:
+        _local_only_keys = {
+            "audiocpp_binary_path",
+            "espeak_data_path",
+            "espeak_library_path",
+            "mecab_library_path",
+            "unidic_data_path",
+        }
+        schema = [item for item in schema if item.get("key") not in _local_only_keys]
     return {
-        "schema": runtime.settings_service.get_schema(scope=effective_scope),
+        "schema": schema,
         "sections": SETTINGS_SECTIONS,
         "categories": SETTINGS_CATEGORIES,
         "integration_defaults": integration_defaults(),

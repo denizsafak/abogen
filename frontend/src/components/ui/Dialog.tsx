@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { MODAL_EXIT_MS } from "../../lib/motion";
 import { Button, Input } from "./primitives";
@@ -213,6 +213,15 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
       }),
     [showNext],
   );
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const finish = useCallback(
     (value: boolean | string | null) => {

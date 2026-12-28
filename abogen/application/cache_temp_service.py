@@ -64,6 +64,7 @@ CLEARABLE_CACHE_FILE_PATTERNS: Tuple[str, ...] = (
 
 #: System temp directory prefixes owned by Abogen processes.
 SYSTEM_TEMP_PREFIXES: Tuple[str, ...] = (
+    "abogen-ref-",
     "abogen-ref-cache-",
     "abogen-audiocpp-",
     "abogen-whisper-",
@@ -79,10 +80,7 @@ DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB
 DEFAULT_STALE_TEMP_SECONDS = 3600.0  # 1 hour
 
 
-def _safe_component(value: str) -> str:
-    text = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(value or ""))
-    text = text.strip(".-")
-    return text or "item"
+from abogen.domain.path_utils import safe_component as _safe_component
 
 
 def _entry_size_bytes(path: Path) -> int:

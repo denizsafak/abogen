@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, Check, Copy, Info, X } from "lucide-react";
+import { useBookPlayerCore } from "../../lib/bookPlayer";
 import { useToast, type ToastRecord, type ToastTone } from "../../lib/toast";
 import { copyToClipboard } from "../../lib/clipboard";
 import { MOTION, prefersReducedMotion } from "../../lib/motion";
@@ -243,7 +244,7 @@ function ToastItem({
   const progress = item.progress === undefined ? undefined : clampProgress(item.progress);
 
   const iconButtonClass =
-    "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] opacity-70 transition-opacity duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] hover:opacity-100 ds-focus";
+    "inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xs text-[var(--c-ink-3)] opacity-70 transition-opacity duration-[var(--duration-fast)] ease-[var(--ease-out)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] hover:opacity-100 ds-focus sm:h-6 sm:w-6";
 
   return (
     <div
@@ -260,7 +261,11 @@ function ToastItem({
         if (!dragRef.current) onResume(item.id);
       }}
       onFocus={() => onPause(item.id)}
-      onBlur={() => onResume(item.id)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          onResume(item.id);
+        }
+      }}
       onKeyDown={handleKeyDown}
       onAnimationEnd={handleAnimationEnd}
       style={{ touchAction: "pan-y" }}
@@ -380,7 +385,7 @@ function measureBottomBarInset(): number {
  * Re-measures on window/visual-viewport resize, bar resize and DOM changes
  * (the player bar mounts when a book becomes active and unmounts on close).
  */
-function useBottomBarInset(enabled: boolean): number {
+function useBottomBarInset(enabled: boolean, hasActiveBook: boolean): number {
   const [inset, setInset] = useState(0);
 
   useLayoutEffect(() => {
@@ -392,46 +397,31 @@ function useBottomBarInset(enabled: boolean): number {
       const next = measureBottomBarInset();
       setInset((previous) => (previous === next ? previous : next));
     };
-    update();
-    window.addEventListener("resize", update);
-    window.visualViewport?.addEventListener("resize", update);
     const resizeObserver =
       typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
-    const observed = new Set<Element>();
     const observeBars = () => {
       if (!resizeObserver) return;
-      const bars = BOTTOM_BAR_SELECTORS.map((selector) =>
-        document.querySelector(selector),
-      ).filter((element): element is Element => element !== null);
-      for (const bar of bars) {
-        if (!observed.has(bar)) {
-          resizeObserver.observe(bar);
-          observed.add(bar);
-        }
-      }
-      for (const bar of Array.from(observed)) {
-        if (!bars.includes(bar)) {
-          resizeObserver.unobserve(bar);
-          observed.delete(bar);
-        }
+      resizeObserver.disconnect();
+      for (const selector of BOTTOM_BAR_SELECTORS) {
+        const bar = document.querySelector(selector);
+        if (bar) resizeObserver.observe(bar);
       }
     };
     observeBars();
-    let mutationObserver: MutationObserver | null = null;
-    if (typeof MutationObserver !== "undefined") {
-      mutationObserver = new MutationObserver(() => {
-        observeBars();
-        update();
-      });
-      mutationObserver.observe(document.body, { childList: true, subtree: true });
-    }
+    update();
+    const rafId = window.requestAnimationFrame(() => {
+      observeBars();
+      update();
+    });
+    window.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("resize", update);
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("resize", update);
       resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
     };
-  }, [enabled]);
+  }, [enabled, hasActiveBook]);
 
   return inset;
 }
@@ -442,7 +432,8 @@ function useBottomBarInset(enabled: boolean): number {
  */
 export function ToastContainer() {
   const { toasts, dismiss, pause, resume, markEntered, markExited } = useToast();
-  const bottomBarInset = useBottomBarInset(toasts.length > 0);
+  const hasActiveBook = Boolean(useBookPlayerCore().activeBook);
+  const bottomBarInset = useBottomBarInset(toasts.length > 0, hasActiveBook);
   if (toasts.length === 0) return null;
 
   return (

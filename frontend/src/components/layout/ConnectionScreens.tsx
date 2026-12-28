@@ -240,19 +240,24 @@ export function ConnectionLostScreen({
       </div>
 
       <h1 className="mt-5 text-[22px] font-semibold tracking-tight">
-        {neverConnected ? "Cannot connect to Abogen" : "Connection lost"}
+        {neverConnected ? "Cannot reach Abogen" : "Connection lost"}
       </h1>
       <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--c-ink-2)]">
         {fileOrigin
-          ? "This page was opened from a local file, so it has no backend to talk to. Open Abogen through its web-server address (for example http://127.0.0.1:8808) instead."
+          ? "This page was opened as a local file instead of through Abogen. Open Abogen's web address (such as http://127.0.0.1:8808) to continue."
           : neverConnected
-            ? "Abogen could not reach its backend, so the studio cannot load. If Abogen is not running, start it with abogen-server or the desktop app."
-            : "Abogen lost its connection to the backend. Nothing can be loaded or saved until it returns. If the backend stopped, start it again."}
+            ? "Abogen is not responding yet. Make sure the app is running, and this page will open automatically once it is ready."
+            : "Abogen lost touch with the app on your computer. Your place is safe, and this page will reconnect automatically when it comes back."}
       </p>
       {detail && (
-        <p className="mt-3 max-w-full break-words font-mono text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-          {detail}
-        </p>
+        <details className="mt-3 w-full rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-3 py-2 text-left">
+          <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--c-ink-3)]">
+            Technical details
+          </summary>
+          <p className="mt-1.5 break-words font-mono text-[11px] leading-relaxed text-[var(--c-ink-2)]">
+            {detail}
+          </p>
+        </details>
       )}
 
       <ReconnectingNote
@@ -302,34 +307,34 @@ export function UnauthorizedScreen({
         <KeyRound size={28} strokeWidth={1.7} aria-hidden="true" />
       </div>
 
-      <h1 className="mt-5 text-[22px] font-semibold tracking-tight">Sign-in required</h1>
+      <h1 className="mt-5 text-[22px] font-semibold tracking-tight">Sign in to Abogen</h1>
       <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--c-ink-2)]">
-        The Abogen backend answered, but this browser has no valid sign-in for it, so the
-        studio cannot load. Open the Abogen launch link - it signs this browser in
-        automatically - or select Use a different token to enter a token manually.
+        This browser needs permission to connect. Open the link Abogen printed when it started, or paste your sign-in code below.
       </p>
       {detail && (
-        <p className="mt-3 max-w-full break-words font-mono text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-          {detail}
-        </p>
+        <details className="mt-3 w-full rounded-md border border-[var(--c-border)] bg-[var(--c-surface)] px-3 py-2 text-left">
+          <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--c-ink-3)]">
+            Technical details
+          </summary>
+          <p className="mt-1.5 break-words font-mono text-[11px] leading-relaxed text-[var(--c-ink-2)]">
+            {detail}
+          </p>
+        </details>
       )}
 
       <ReconnectingNote
         attempt={attempt}
         nextRetryInSeconds={nextRetryInSeconds}
-        stillTryingHint="Sign in from another tab, or select Use a different token - this page will continue on its own when the backend accepts this browser."
+        stillTryingHint="Sign in from another tab, or enter your sign-in code below. This page will open automatically once accepted."
       />
 
       <div className="mt-8 flex flex-wrap items-center justify-center gap-2.5">
-        <Button onClick={onUseDifferentToken}>Use a different token</Button>
+        <Button onClick={onUseDifferentToken}>Enter sign-in code</Button>
         <Button variant="ghost" onClick={onRetry} disabled={retrying}>
           {retrying && <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
           Try again now
         </Button>
       </div>
-      <p className="mt-5 text-[12px] text-[var(--c-ink-3)]">
-        Launch links look like http://127.0.0.1:8808/?t=...
-      </p>
     </ConnectionShell>
   );
 }

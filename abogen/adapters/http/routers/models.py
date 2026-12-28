@@ -674,7 +674,13 @@ def audiocpp_update(
 @router.post("/audiocpp/use-managed")
 def audiocpp_use_managed(request: Request) -> dict:
     """Clear a custom binary path setting and switch to the managed runtime."""
-    result = get_runtime(request).engine_service.switch_to_managed_runtime()
+    runtime = get_runtime(request)
+    if not runtime.local_machine:
+        raise HTTPException(
+            status_code=403,
+            detail="Changing runtime binary paths is only available in local mode.",
+        )
+    result = runtime.engine_service.switch_to_managed_runtime()
     if not result.get("started") and not result.get("switched"):
         raise HTTPException(status_code=409, detail=result.get("message") or result)
     return result

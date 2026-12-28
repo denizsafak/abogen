@@ -17,6 +17,8 @@ well-known metadata endpoints, which are the realistic SSRF targets.
 from __future__ import annotations
 
 import ipaddress
+import re
+import socket
 from typing import Dict, Iterable, Mapping, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
@@ -39,7 +41,37 @@ def _bare_host(host: str) -> str:
     value = (host or "").strip().lower()
     if value.startswith("[") and value.endswith("]"):
         value = value[1:-1]
-    return value
+    return value.rstrip(".")
+
+
+_ALT_IPV4_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+)){0,3}$")
+
+
+def _parse_ip_address(bare: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    try:
+        return ipaddress.ip_address(bare)
+    except ValueError:
+        pass
+    # Normalize decimal (2852039166), hex (0xa9fea9fe), octal, and shorthand
+    # IPv4 notations that OS resolvers accept.
+    if _ALT_IPV4_RE.fullmatch(bare):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(bare))
+        except OSError:
+            return None
+    return None
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_blocked_ip(ip.ipv4_mapped)
+    if str(ip) in _BLOCKED_IPS:
+        return True
+    if ip.is_unspecified:
+        return True
+    # Link-local unicast (169.254.0.0/16, fe80::/10): where metadata
+    # services and link-local chatter live, never a TTS/LLM/catalogue.
+    return ip.is_link_local
 
 
 def is_blocked_host(host: str) -> bool:
@@ -47,15 +79,10 @@ def is_blocked_host(host: str) -> bool:
     bare = _bare_host(host)
     if not bare or bare in _BLOCKED_HOSTNAMES or bare in _BLOCKED_IPS:
         return True
-    try:
-        ip = ipaddress.ip_address(bare)
-    except ValueError:
+    ip = _parse_ip_address(bare)
+    if ip is None:
         return False
-    if ip.is_unspecified:
-        return True
-    # Link-local unicast (169.254.0.0/16, fe80::/10): where metadata
-    # services and link-local chatter live, never a TTS/LLM/catalogue.
-    return ip.is_link_local
+    return _is_blocked_ip(ip)
 
 
 def origin_of(url: str) -> Optional[Tuple[str, str, Optional[int]]]:
@@ -174,22 +201,21 @@ def with_bearer_auth(
     return result
 
 
+_URL_USERINFO_RE = re.compile(r"(?i)(https?://)([^/@\s]+)@")
+
+
 def strip_userinfo(url: str) -> str:
-    """URL without embedded credentials, safe to put in error messages."""
-    try:
-        parsed = urlparse(url or "")
-    except ValueError:
-        return url or ""
-    if not parsed.username and not parsed.password:
-        return url or ""
-    host = parsed.hostname or ""
-    netloc = f"[{host}]" if ":" in host else host
-    if parsed.port:
-        netloc = f"{netloc}:{parsed.port}"
-    return parsed._replace(netloc=netloc).geturl()
+    """Strip embedded URL credentials from a URL or prose error message."""
+    text = url or ""
+    if not text:
+        return ""
+    if "@" not in text:
+        return text
+    return _URL_USERINFO_RE.sub(r"\1", text)
 
 
 __all__ = [
+    "_bare_host",
     "assert_fetch_url",
     "is_blocked_host",
     "join_api_url",

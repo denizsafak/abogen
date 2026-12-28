@@ -198,7 +198,8 @@ frontend/src/
 ├── hooks/
 │   ├── usePresence.ts         # Smooth enter/exit mount animation hook
 │   ├── useScrollbarPadding.ts # Scrollbar gutter handling
-│   └── useScrollLock.ts       # Modal and drawer scroll lock
+│   ├── useScrollLock.ts       # Modal and drawer scroll lock
+│   └── useSidebarResize.ts    # Persisted sidebar width, collapse, pointer & keyboard resize
 │
 ├── i18n/
 │   └── strings.ts             # Shared UI strings
@@ -206,6 +207,7 @@ frontend/src/
 ├── lib/
 │   ├── bookPlayer.tsx         # Book player context and state
 │   ├── clipboard.ts           # Clipboard helpers
+│   ├── commandSearch.ts       # Pure multi-entity search/ranking for CommandPalette
 │   ├── connection.ts          # Backend connection and sign-in state
 │   ├── engineLicenses.ts      # Engine license metadata and acceptance keys
 │   ├── errors.ts              # Error formatting helpers
@@ -233,16 +235,19 @@ frontend/src/
 │   ├── layout/                # AppShell, CommandPalette, ConnectionGate,
 │   │                          # ConnectionScreens, ScrollManager
 │   ├── books/                 # BookCard, BookCover, BookFoldersManager
-│   ├── models/                # ApiProviderModal, EngineDialog,
+│   ├── home/                  # GettingStartedCard (first-run onboarding checklist)
+│   ├── models/                # ApiProviderModal, AudioCppRuntimeBanners, EngineDialog,
 │   │                          # EngineAboutModal, CapabilityList, DeviceChip,
 │   │                          # DynamicModelConfigModal, ModelFoldersControl,
-│   │                          # ModelSetupProvider, hardwareLabel, setupSteps
+│   │                          # ModelsHeaderPopovers, ModelSetupProvider,
+│   │                          # hardwareLabel, setupSteps
 │   ├── player/                # BookPlayerBar
 │   ├── reader/                # ReaderView, readerSearch
 │   ├── settings/              # SettingsField, CommitSlider, DeferredValueInput,
 │   │                          # LlmSetupGuide
-│   ├── studio/                # BookSettingsPanel, ChapterEditorModal,
-│   │                          # StagedBookCard, chapterUtils
+│   ├── studio/                # BookSettingsPanel, BookSpeakersModal, CalibreCatalogTab,
+│   │                          # ChapterEditorModal, StagedBookCard, chapterUtils,
+│   │                          # studioOptions
 │   ├── voices/                # VoiceCatalog, VoicePickerModal, VoiceIcons,
 │   │                          # KokoroVoiceMixerModal, ModelVoiceClonerModal,
 │   │                          # ModelVoiceDesignerModal, EngineLicenseAcceptanceModal,
@@ -261,9 +266,9 @@ frontend/src/
 │   ├── ModelsPage.tsx         # Local engines, API providers and offline cache
 │   ├── ActivityPage.tsx       # Activity history
 │   ├── SettingsPage.tsx       # Searchable settings workspace
-│   └── settings/              # GeneralCategory, AudioCategory, FoldersCategory,
-│                              # PronunciationsCategory, ReaderCategory,
-│                              # SystemCategory, BackupCategory
+│   └── settings/              # AudioCategory, FoldersCategory,
+│                              # PronunciationsCategory, BackupCategory, SystemCategory,
+│                              # SettingsSearchResults, SystemCategory, BackupCategory
 │
 ├── styles/
 │   └── globals.css            # Design tokens (darker content canvas, lighter sidebar)

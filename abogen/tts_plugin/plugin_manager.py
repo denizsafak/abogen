@@ -71,6 +71,7 @@ class PluginManager:
         self._engines: Dict[str, Engine] = {}
         self._load_errors: List[Dict[str, str]] = []
         self._loaded = False
+        self._loading = False
         self._registry: Any = None
 
     def _engine_registry(self) -> Any:
@@ -98,6 +99,15 @@ class PluginManager:
 
     def discover(self, plugins_dir: Optional[str] = None) -> None:
         """Discover and load all plugins from built-in/user dirs or explicit ``plugins_dir``."""
+        if self._loading:
+            return
+        self._loading = True
+        try:
+            self._discover_locked(plugins_dir)
+        finally:
+            self._loading = False
+
+    def _discover_locked(self, plugins_dir: Optional[str] = None) -> None:
         from abogen.tts_plugin.loader import load_plugin_from_dir
 
         self._plugins.clear()

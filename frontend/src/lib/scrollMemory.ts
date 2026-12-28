@@ -15,7 +15,7 @@ import { useLocation } from "react-router-dom";
 const STORAGE_KEY = "abogen.scrollPositions.v1";
 const MAX_STORED_KEYS = 120;
 const RESTORE_WINDOW_MS = 3_000;
-const RESTORE_RETRY_MS = 50;
+const RESTORE_RETRY_MS = 100;
 
 interface ScrollPosition {
   top: number;
@@ -191,6 +191,17 @@ function restoreScroll(key: string): void {
   if (!isBrowser()) return;
   stopRestoreTimers();
   const target = readPositions()[key] ?? { top: 0, left: 0 };
+  if (target.top === 0 && target.left === 0) {
+    const scroller = getScrollContainer();
+    if (scroller) {
+      scroller.scrollTop = 0;
+      scroller.scrollLeft = 0;
+    } else {
+      window.scrollTo(0, 0);
+    }
+    finishRestore(key, { top: 0, left: 0 });
+    return;
+  }
   // Preserve the desired target if the user navigates away before async page
   // content grows enough to reach it.
   lastPosition = target;

@@ -8,7 +8,6 @@ import {
   Cloud,
   Cpu,
   Download,
-  Folder,
   Info,
   Languages,
   Loader2,
@@ -39,8 +38,9 @@ import { DeviceChip } from "../components/models/DeviceChip";
 import { formatHardwareLabel, formatHardwareTitle } from "../components/models/hardwareLabel";
 import { EngineAboutModal } from "../components/models/EngineAboutModal";
 import { EngineDialog } from "../components/models/EngineDialog";
+import { AudioCppRuntimeBanners } from "../components/models/AudioCppRuntimeBanners";
 import { LanguageBadgeList } from "../components/models/LanguageBadgeList";
-import { ModelFoldersControl } from "../components/models/ModelFoldersControl";
+import { ModelsHeaderPopovers } from "../components/models/ModelsHeaderPopovers";
 import { LanguageFlagIcon } from "../components/voices/VoiceIcons";
 import {
   compareLanguagesByPopularity,
@@ -62,7 +62,6 @@ import {
   Dropdown,
   EmptyState,
   IconButton,
-  Input,
   ListSection,
   ListSectionRow,
   PageHeader,
@@ -85,7 +84,7 @@ import {
   type EngineLicenseInfo,
 } from "../lib/engineLicenses";
 import { errorMessage } from "../lib/errors";
-import { formatBytes, modelMemoryBytes, usageRatio } from "../lib/format";
+import { formatBytes } from "../lib/format";
 import {
   invalidateActivity,
   invalidateModels,
@@ -111,10 +110,6 @@ const CAPABILITY_FILTERS = [
     return { value: visual.key, label: visual.label };
   }),
 ];
-
-/** Quiet pill used for the header's storage and Hugging Face controls. */
-const chipTriggerClass =
-  "ds-focus inline-flex h-[var(--control-height-icon)] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--c-border)] bg-[var(--c-surface)] px-2.5 text-xs font-medium text-[var(--c-ink-2)] transition-colors hover:border-[var(--c-border-strong)] hover:bg-[var(--c-hover)] hover:text-[var(--c-ink)] motion-reduce:transition-none";
 
 /** Small uppercase section label shared by the popover sections. */
 const kickerClass =
@@ -1142,7 +1137,7 @@ export function ModelsPage() {
     languageFilter;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5 animate-fade-up">
+    <div className="mx-auto max-w-4xl space-y-5">
       <PageHeader
         title="Models"
         subtitle="Install voice engines, connect cloud APIs, and manage spaCy languages."
@@ -1157,246 +1152,28 @@ export function ModelsPage() {
                 {hardwareLabel}
               </span>
             )}
-            <Popover
-              ariaLabel="Storage and GPU memory"
-              panelClassName="w-[21rem] max-w-[calc(100vw-2rem)] space-y-3"
-              trigger={(triggerProps) => (
-                <button {...triggerProps} type="button" className={chipTriggerClass}>
-                  <Folder className="h-3.5 w-3.5" aria-hidden="true" />
-                  {diskFreeLabel ? `${diskFreeLabel} free` : "Storage"}
-                </button>
-              )}
-            >
-              {catalogData || storageData ? (
-                <>
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className={kickerClass}>Storage</div>
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="text-lg font-semibold tabular-nums text-[var(--c-ink)]">
-                            {storageUsedLabel}
-                          </span>
-                          <span className="text-[11px] text-[var(--c-ink-3)]">
-                            used
-                          </span>
-                        </div>
-                      </div>
-                      {diskFreeLabel && (
-                        <span className="shrink-0 whitespace-nowrap pt-4 text-[11px] tabular-nums text-[var(--c-ink-3)]">
-                          {diskFreeLabel} free
-                        </span>
-                      )}
-                    </div>
-                    {storageBreakdown.some((item) => item.bytes > 0) && (
-                      <div className="space-y-1">
-                        {storageBreakdown.map((item) => (
-                          <div
-                            key={item.key}
-                            className="flex items-center justify-between gap-3 text-[11px]"
-                          >
-                            <span className="text-[var(--c-ink-2)]">
-                              {item.label}
-                            </span>
-                            <span className="shrink-0 tabular-nums text-[var(--c-ink-3)]">
-                              {item.size_label || formatBytes(item.bytes)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5 border-t border-[var(--c-border)] pt-2.5">
-                    <div className={kickerClass}>Model folder</div>
-                    <ModelFoldersControl mode="compact" />
-                  </div>
-
-                  <div className="space-y-2 border-t border-[var(--c-border)] pt-2.5">
-                    <div className={kickerClass}>GPU memory</div>
-                    {!memory ? (
-                      <p className="text-[11px] text-[var(--c-ink-3)]">
-                        Memory status is unavailable right now.
-                      </p>
-                    ) : !memory.gpu_available ? (
-                      <p className="text-[11px] text-[var(--c-ink-3)]">
-                        No GPU detected. Engines run on the CPU.
-                      </p>
-                    ) : (
-                      <>
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="min-w-0 truncate text-[11.5px] font-medium text-[var(--c-ink)]">
-                            {memory.gpu_name || "GPU"}
-                          </span>
-                          <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                            {formatBytes(memory.gpu_total_bytes)} total
-                          </span>
-                        </div>
-                        <ProgressBar
-                          className="h-1"
-                          value={usageRatio(
-                            memory.gpu_used_by_abogen_bytes,
-                            memory.gpu_total_bytes,
-                          )}
-                        />
-                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                          <span>
-                            {formatBytes(memory.gpu_used_by_abogen_bytes)} used by Abogen
-                          </span>
-                          <span>{formatBytes(memory.gpu_free_bytes)} free</span>
-                        </div>
-                      </>
-                    )}
-
-                    {loadedModels.length > 0 && (
-                      <div className="space-y-1">
-                        {loadedModels.length > 1 && (
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              className={inlineActionClass}
-                              disabled={unloading === "all"}
-                              onClick={() => void handleUnload()}
-                            >
-                              Unload all
-                            </button>
-                          </div>
-                        )}
-                        {loadedModels.map((model) => {
-                          const key = `${model.engine_id}:${model.variant_id}`;
-                          return (
-                            <div
-                              key={key}
-                              className="flex items-center justify-between gap-2 text-[11.5px]"
-                            >
-                              <span className="min-w-0 truncate text-[var(--c-ink-2)]">
-                                {model.variant_name}
-                                <span className="ml-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                                  {formatBytes(modelMemoryBytes(model))}
-                                </span>
-                              </span>
-                              <button
-                                type="button"
-                                className={inlineActionClass}
-                                disabled={unloading === key}
-                                onClick={() =>
-                                  void handleUnload({
-                                    engine_id: model.engine_id,
-                                    variant_id: model.variant_id,
-                                  })
-                                }
-                              >
-                                Unload
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {gpuHolders.length > 0 && (
-                      <div className="space-y-1 border-t border-[var(--c-border)] pt-2">
-                        <div className={kickerClass}>Holding the GPU</div>
-                        {gpuHolders.map((holder) => (
-                          <div
-                            key={`${holder.engine_id}:${holder.variant_id}`}
-                            className="flex items-center justify-between gap-2 text-[11.5px]"
-                          >
-                            <span className="min-w-0 truncate text-[var(--c-ink-2)]">
-                              {holder.variant_name}
-                              <span className="ml-1 text-[10.5px] tabular-nums text-[var(--c-ink-3)]">
-                                {formatBytes(modelMemoryBytes(holder))}
-                              </span>
-                            </span>
-                            <span className="shrink-0 text-[10.5px] text-[var(--c-ink-3)]">
-                              {holder.state === "loading" ? "Loading" : "In use"}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <p className="text-[11px] text-[var(--c-ink-3)]">
-                  Storage information is loading.
-                </p>
-              )}
-            </Popover>
-
-            <Popover
-              ariaLabel="Hugging Face access"
-              open={hfOpen}
-              onOpenChange={(open) => {
-                setHfOpen(open);
-                if (!open) setHfTokenDraft("");
-              }}
-              panelClassName="w-72 space-y-2.5"
-              trigger={(triggerProps) => (
-                <button {...triggerProps} type="button" className={chipTriggerClass}>
-                  <span className="max-w-[85vw] truncate sm:max-w-none">
-                    {hfStatusLabel}
-                  </span>
-                </button>
-              )}
-            >
-              <div className="space-y-1">
-                <div className={kickerClass}>Hugging Face</div>
-                <p className="text-[11px] leading-relaxed text-[var(--c-ink-3)]">
-                  Optional. Needed for gated models and higher download limits.
-                </p>
-              </div>
-              <Input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={hfTokenDraft}
-                onChange={(event) => setHfTokenDraft(event.target.value)}
-                placeholder={
-                  hfConfigured
-                    ? catalogData?.hf_token?.masked || "hf_..."
-                    : "hf_..."
-                }
-                aria-label="Hugging Face read token"
-                className="font-mono text-xs"
-              />
-              {hfConfigured && (
-                <p className="text-[10.5px] text-[var(--c-ink-3)]">
-                  {catalogData?.hf_token?.source === "environment"
-                    ? "Using the HF_TOKEN environment variable."
-                    : "Saved on this computer."}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={hfBusy}
-                  onClick={() => void handleHfTest()}
-                >
-                  Test
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={hfBusy || !hfTokenDraft.trim()}
-                  onClick={() => void handleHfSave()}
-                >
-                  Save
-                </Button>
-                {hfConfigured && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="hover:text-[var(--c-danger)]"
-                    disabled={hfBusy}
-                    onClick={() => void handleHfRemove()}
-                  >
-                    Remove
-                  </Button>
-                )}
-              </div>
-            </Popover>
+            <ModelsHeaderPopovers
+              catalogData={catalogData}
+              storageData={storageData}
+              memory={memory}
+              loadedModels={loadedModels}
+              gpuHolders={gpuHolders}
+              storageUsedLabel={storageUsedLabel}
+              diskFreeLabel={diskFreeLabel}
+              storageBreakdown={storageBreakdown}
+              unloading={unloading}
+              onUnload={(payload) => void handleUnload(payload)}
+              hfOpen={hfOpen}
+              onHfOpenChange={setHfOpen}
+              hfConfigured={hfConfigured}
+              hfStatusLabel={hfStatusLabel}
+              hfTokenDraft={hfTokenDraft}
+              onHfTokenDraftChange={setHfTokenDraft}
+              hfBusy={hfBusy}
+              onHfTest={() => void handleHfTest()}
+              onHfSave={() => void handleHfSave()}
+              onHfRemove={() => void handleHfRemove()}
+            />
 
             <IconButton
               title="Refresh"
@@ -1672,197 +1449,19 @@ export function ModelsPage() {
         </div>
       )}
 
-      {(() => {
-        const audiocpp = catalogData?.audiocpp;
-        const releaseTag = audiocpp?.release_tag || (audiocpp?.pinned_version ? `v${audiocpp.pinned_version}` : "");
-        const installedVersion = audiocpp?.version
-          ? `v${String(audiocpp.version).replace(/^v/, "")}`
-          : "";
-        if (audiocppUpdating) {
-          return (
-            <Alert
-              tone="info"
-              title={`Updating audio.cpp runtime${releaseTag ? ` to ${releaseTag}` : ""}`}
-            >
-              <div className="space-y-1.5" role="status" aria-live="polite">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--c-ink-2)]">
-                    <Loader2
-                      className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate font-medium text-[var(--c-ink)]">
-                      {runtimeUpdateLive
-                        ? runtimeUpdateLive.label
-                        : `Downloading pinned audio.cpp${releaseTag ? ` ${releaseTag}` : ""}...`}
-                    </span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {runtimeUpdateLive && (
-                      <span className="shrink-0 rounded-full bg-[var(--c-surface)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
-                        {runtimeUpdateLive.percent}%
-                      </span>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void handleCancelAudioCppUpdate()}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                </div>
-                <ProgressBar
-                  value={runtimeUpdateLive?.progress ?? 0}
-                  accent
-                  label="audio.cpp runtime update progress"
-                  className="h-1"
-                />
-              </div>
-            </Alert>
-          );
-        }
-        if (audiocpp?.state === "update_required") {
-          if (audiocpp.custom_binary_path) {
-            return (
-              <Alert
-                tone="warning"
-                title={`Custom audio.cpp binary does not match ${releaseTag || "pinned release"}`}
-              >
-                <p>{audiocpp.reason}</p>
-                {audiocpp.custom_binary_from_env && (
-                  <p className="mt-1 text-[11px]">
-                    <code>ABOGEN_AUDIOCPP_BINARY</code> is set in the environment. Unset it and
-                    restart Abogen to switch to the managed runtime.
-                  </p>
-                )}
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={switchingToManaged || Boolean(audiocpp.custom_binary_from_env)}
-                    onClick={() => void handleUseManagedAudioCpp()}
-                  >
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    {switchingToManaged
-                      ? "Switching..."
-                      : `Switch to managed audio.cpp${releaseTag ? ` (${releaseTag})` : ""}`}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => navigate("/settings")}
-                  >
-                    <SettingsIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                    Settings
-                  </Button>
-                </div>
-              </Alert>
-            );
-          }
-          return (
-            <Alert
-              tone="warning"
-              title={`audio.cpp ${releaseTag || "runtime"} update required`}
-            >
-              <p>
-                {installedVersion
-                  ? `Installed: ${installedVersion}. Required for this version of Abogen: ${releaseTag}. `
-                  : `This version of Abogen requires audio.cpp ${releaseTag}. `}
-                Downloaded models and saved voices stay untouched.
-              </p>
-              {audiocpp.offline_mode && (
-                <p className="mt-1 text-[11px]">
-                  Strict Offline Mode paused automatic updates. Disable it once in Settings to
-                  update audio.cpp.
-                </p>
-              )}
-              <div className="mt-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void handleUpdateAudioCpp()}
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  {`Update audio.cpp${releaseTag ? ` to ${releaseTag}` : ""}`}
-                </Button>
-              </div>
-            </Alert>
-          );
-        }
-        return null;
-      })()}
-
-      {catalogData?.audiocpp?.espeak?.available && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--c-ink-3)]">
-          <span>
-            Phonemizers: eSpeak NG ({catalogData.audiocpp.espeak.source || catalogData.audiocpp.espeak.mode})
-          </span>
-          {catalogData.audiocpp.japanese?.backend && (
-            <span>
-              - Japanese Kokoro ({catalogData.audiocpp.japanese.backend})
-            </span>
-          )}
-        </div>
-      )}
-      {catalogData?.audiocpp?.espeak && !catalogData.audiocpp.espeak.available && (
-        <Alert tone="warning" title="eSpeak NG is needed for some local engines">
-          <p>{catalogData.audiocpp.espeak.reason}</p>
-          <p className="mt-1">{catalogData.audiocpp.espeak.setup_instructions}</p>
-          <p className="mt-1 text-[11px]">
-            Engines that do not use eSpeak NG and the shared forced aligner work without it.
-          </p>
-        </Alert>
-      )}
-
-      {catalogData?.aligner && !catalogData.aligner.installed && (
-        <Alert tone="warning" title="Shared word-level aligner not downloaded yet">
-          <p>
-            Download {catalogData.aligner.name} ({catalogData.aligner.size_label}) to get
-            exact word-level subtitles and Reader highlighting across every TTS
-            engine. Without it, subtitles fall back to sentence or chunk timing.
-          </p>
-          {alignerBusy ? (
-            <div className="mt-2 space-y-1.5" role="status" aria-live="polite">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--c-ink-2)]">
-                  <Loader2
-                    className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--c-accent)] motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate font-medium text-[var(--c-ink)]">
-                    {alignerLive
-                      ? alignerLive.label
-                      : "Starting the aligner download..."}
-                  </span>
-                </span>
-                {alignerLive && (
-                  <span className="shrink-0 rounded-full bg-[var(--c-surface)] px-2 py-0.5 tabular-nums text-[var(--c-ink-3)]">
-                    {alignerLive.percent}%
-                  </span>
-                )}
-              </div>
-              <ProgressBar
-                value={alignerLive?.progress ?? 0}
-                accent
-                label={`${catalogData.aligner.name} download progress`}
-                className="h-1"
-              />
-            </div>
-          ) : (
-            <div className="mt-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => void handleDownloadAligner()}
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Download Qwen3 Forced Aligner 0.6B
-              </Button>
-            </div>
-          )}
-        </Alert>
-      )}
+      <AudioCppRuntimeBanners
+        catalogData={catalogData}
+        audiocppUpdating={audiocppUpdating}
+        runtimeUpdateLive={runtimeUpdateLive}
+        switchingToManaged={switchingToManaged}
+        alignerBusy={alignerBusy}
+        alignerLive={alignerLive}
+        onUpdateAudioCpp={() => void handleUpdateAudioCpp()}
+        onCancelAudioCppUpdate={() => void handleCancelAudioCppUpdate()}
+        onUseManagedAudioCpp={() => void handleUseManagedAudioCpp()}
+        onDownloadAligner={() => void handleDownloadAligner()}
+        onOpenSettings={() => navigate("/settings")}
+      />
 
       {/* Tab 1: Local engines. One flat list row per engine; details and model
           choice live in the engine dialog. */}

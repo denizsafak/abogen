@@ -4,21 +4,16 @@ import { test } from "node:test";
 
 const readSrc = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
-test("every settings category has a route and its own lazy module", () => {
+test("every settings category has a route and dedicated custom modules load lazily", () => {
   const app = readSrc("App.tsx");
   assert.ok(app.includes('path="/settings/:section"'), "settings routes are addressable by category");
 
   const page = readSrc("pages/SettingsPage.tsx");
-  const mapping: Record<string, string> = {
-    general: "GeneralCategory",
-    audio: "AudioCategory",
-    reader: "ReaderCategory",
+  const lazyModules: Record<string, string> = {
     folders: "FoldersCategory",
     pronunciations: "PronunciationsCategory",
-    backup: "BackupCategory",
     system: "SystemCategory",
   };
-  // The backend registry is the source of section ids.
   const registry = readFileSync(
     new URL("../../../abogen/domain/settings_core.py", import.meta.url),
     "utf8",
@@ -26,11 +21,8 @@ test("every settings category has a route and its own lazy module", () => {
   const sectionIds = [...registry.matchAll(/\{"id": "([a-z_]+)", "label"/g)].map(
     (match) => match[1],
   );
-  assert.ok(sectionIds.length >= 7, "registry sections were found");
-  for (const section of sectionIds) {
-    assert.ok(mapping[section], `registry section ${section} has a frontend module`);
-  }
-  for (const [section, component] of Object.entries(mapping)) {
+  assert.ok(sectionIds.length >= 6, "registry sections were found");
+  for (const [section, component] of Object.entries(lazyModules)) {
     assert.ok(
       page.includes(`./settings/${component}`),
       `${section} is lazy loaded from its own module`,
@@ -39,6 +31,14 @@ test("every settings category has a route and its own lazy module", () => {
     assert.ok(module.includes(`export function ${component}`), `${component} exports the category`);
     assert.ok(page.includes(`activeSection === "${section}"`), `${section} renders its module`);
   }
+  assert.ok(
+    page.includes("./settings/BackupCategory") && page.includes('activeSection === "system"'),
+    "BackupCategory renders inside the System & Backup section",
+  );
+  assert.ok(
+    page.includes("<LlmSetupGuide") && page.includes('activeSection === "folders"'),
+    "AI Text Cleanup setup lives together with its fields inside Library & Integrations",
+  );
   assert.ok(page.includes("<Suspense"), "category modules render behind Suspense");
 });
 

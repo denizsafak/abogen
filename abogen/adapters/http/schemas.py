@@ -69,12 +69,12 @@ class CreateJobRequest(BaseModel):
     supertonic_total_steps: int = 8
     output_format: str = "wav"
     silence_between_chapters: float = 2.0
-    chapter_intro_delay: float = 0.0
+    chapter_intro_delay: float = 0.5
     replace_single_newlines: bool = False
     read_title_intro: bool = False
     read_closing_outro: bool = True
     auto_prefix_chapter_titles: bool = True
-    normalize_chapter_opening_caps: bool = False
+    normalize_chapter_opening_caps: bool = True
     metadata_tags: Dict[str, Any] = Field(default_factory=dict)
     subtitle_mode: str = "Disabled"
     subtitle_format: str = "srt"
@@ -96,7 +96,7 @@ class CreateJobRequest(BaseModel):
     fix_nonstandard_punctuation: bool = False
     is_subtitle_input: bool = False
     is_timestamp_text: bool = False
-    use_silent_gaps: bool = False
+    use_silent_gaps: bool = True
     subtitle_speed_method: str = "tts"
     chapters: List[Dict[str, Any]] = Field(default_factory=list)
     chunks: List[Dict[str, Any]] = Field(default_factory=list)
@@ -328,6 +328,7 @@ class AudiobookshelfTestRequest(BaseModel):
     base_url: Optional[str] = None
     api_token: Optional[str] = None
     library_id: Optional[str] = None
+    verify_ssl: Optional[bool] = None
     use_saved_token: bool = True
 
 

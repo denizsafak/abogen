@@ -93,36 +93,10 @@ class ImportDraftToLibraryRequest(BaseModel):
     folder: Optional[str] = None
 
 
-def _env_cap_mb(name: str, default_mb: int) -> int:
-    try:
-        return max(1, int(os.environ.get(name, "") or default_mb))
-    except (TypeError, ValueError):
-        return default_mb
-
+from abogen.adapters.http.uploads import env_cap_mb as _env_cap_mb
+from abogen.adapters.http.uploads import stream_upload_to_path as _stream_upload_to_path
 
 _MAX_UPLOAD_BYTES = _env_cap_mb("ABOGEN_MAX_UPLOAD_MB", 2048) * 1024 * 1024
-
-
-async def _stream_upload_to_path(
-    upload: UploadFile, dest: Path, max_bytes: int
-) -> int:
-    """Copy an upload to disk in chunks, enforcing a hard byte cap."""
-    await run_in_threadpool(partial(dest.parent.mkdir, parents=True, exist_ok=True))
-    handle = await run_in_threadpool(dest.open, "wb")
-    total = 0
-    try:
-        while True:
-            chunk = await upload.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise HTTPException(status_code=413, detail="Uploaded file is too large")
-            await run_in_threadpool(handle.write, chunk)
-        await run_in_threadpool(handle.flush)
-        return total
-    finally:
-        await run_in_threadpool(handle.close)
 
 
 def _ensure_default_library_folder(runtime: AppRuntime) -> Path:
@@ -475,7 +449,7 @@ async def import_draft_to_library(
 
 
 @router.delete("/books")
-async def delete_library_book(
+def delete_library_book(
     request: Request, path: str = Query(...)
 ) -> Dict[str, Any]:
     """Delete a book or audiobook file (and its adjacent sidecar) from a Library folder."""
@@ -492,7 +466,8 @@ async def delete_library_book(
     try:
         candidate.unlink()
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"Could not delete file: {exc}") from exc
+        detail = f"Could not delete file: {exc}" if runtime.local_machine else "Could not delete file"
+        raise HTTPException(status_code=500, detail=detail) from exc
 
     try:
         if sidecar.is_file():

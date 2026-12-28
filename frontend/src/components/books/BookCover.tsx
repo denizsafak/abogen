@@ -1,78 +1,165 @@
 import { useEffect, useState } from "react";
+import {
+  resolveBookTheme,
+  type BookCoverPattern,
+  type BookThemeId,
+} from "../../lib/bookTheme";
 import { cn } from "../ui";
 
-const COVER_PALETTES = [
-  "from-stone-700 via-stone-800 to-neutral-900 text-stone-100",
-  "from-[var(--c-accent)] via-stone-800 to-stone-950 text-stone-100",
-  "from-slate-700 via-slate-800 to-zinc-950 text-slate-100",
-  "from-[var(--c-local)] via-slate-900 to-zinc-950 text-stone-100",
-  "from-[var(--c-danger)] via-stone-900 to-neutral-950 text-stone-100",
-  "from-[var(--c-api)] via-slate-900 to-zinc-950 text-stone-100",
-];
-
-function hashTitle(value: string): number {
-  let h = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    h = (h * 31 + value.charCodeAt(i)) >>> 0;
-  }
-  return h;
+function getCoverFormatLabel(
+  extension?: string | null,
+  kind?: string | null,
+): string {
+  const cleanExt = (extension || "").trim().replace(/^\./, "").toUpperCase();
+  if (cleanExt) return cleanExt;
+  const cleanKind = (kind || "").trim().toLowerCase();
+  if (cleanKind === "audiobook" || cleanKind === "folder_audiobook") return "AUDIO";
+  return "";
 }
 
-function getInitials(title: string): string {
-  const words = title
-    .replace(/\.[^.]+$/, "")
-    .trim()
-    .split(/[\s_-]+/)
-    .filter(Boolean);
-  if (words.length === 0) return "AB";
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0] ?? ""}${words[1][0] ?? ""}`.toUpperCase();
+function buildGradientBackground(
+  pattern: BookCoverPattern,
+  variant: number,
+): string {
+  const x = variant % 2 === 0 ? "18%" : "82%";
+  const invX = variant % 2 === 0 ? "86%" : "14%";
+  const y = variant >= 2 ? "22%" : "30%";
+  const invY = variant >= 2 ? "84%" : "76%";
+
+  switch (pattern) {
+    case "aurora":
+      return `radial-gradient(circle at ${x} ${y}, var(--bt-grad-b) 0%, transparent 62%), radial-gradient(circle at ${invX} ${invY}, var(--bt-grad-a) 0%, transparent 58%), linear-gradient(155deg, var(--bt-grad-c) 0%, var(--bt-grad-a) 100%)`;
+    case "halo":
+      return `radial-gradient(ellipse 92% 68% at 50% ${y}, var(--bt-grad-a) 0%, var(--bt-grad-b) 44%, var(--bt-grad-c) 100%)`;
+    case "dusk":
+      return `radial-gradient(circle at ${invX} 16%, var(--bt-grad-a) 0%, transparent 54%), linear-gradient(180deg, var(--bt-grad-b) 0%, var(--bt-grad-c) 92%)`;
+    case "bloom":
+      return `radial-gradient(circle at ${x} ${invY}, var(--bt-grad-b) 0%, transparent 60%), radial-gradient(circle at ${invX} 24%, var(--bt-grad-b) 0%, transparent 52%), linear-gradient(145deg, var(--bt-grad-a) 0%, var(--bt-grad-c) 100%)`;
+    case "mist":
+      return `radial-gradient(ellipse 110% 75% at ${x} 85%, var(--bt-grad-a) 0%, transparent 64%), linear-gradient(165deg, var(--bt-grad-c) 0%, var(--bt-grad-b) 55%, var(--bt-grad-a) 100%)`;
+    case "prism":
+      return `linear-gradient(130deg, var(--bt-grad-a) 0%, var(--bt-grad-b) 52%, var(--bt-grad-c) 100%)`;
+  }
+}
+
+function CoverMinimalAccent({
+  pattern,
+  variant,
+}: {
+  pattern: BookCoverPattern;
+  variant: number;
+}) {
+  const flipX = variant % 2 === 1;
+  const transform = flipX ? "translate(200 0) scale(-1 1)" : undefined;
+
+  return (
+    <svg
+      viewBox="0 0 200 300"
+      preserveAspectRatio="xMidYMid slice"
+      className="pointer-events-none absolute inset-0 h-full w-full"
+      aria-hidden="true"
+    >
+      <g transform={transform}>
+        {pattern === "halo" && (
+          <circle
+            cx="100"
+            cy="118"
+            r="64"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            opacity="0.22"
+          />
+        )}
+        {pattern === "aurora" && (
+          <path
+            d="M-20 220 C 50 155, 130 245, 220 135"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            opacity="0.2"
+          />
+        )}
+        {pattern === "dusk" && (
+          <line
+            x1="28"
+            y1="205"
+            x2="172"
+            y2="205"
+            stroke="currentColor"
+            strokeWidth="1.25"
+            opacity="0.22"
+          />
+        )}
+        {pattern === "bloom" && (
+          <circle cx="148" cy="198" r="78" fill="currentColor" opacity="0.07" />
+        )}
+        {pattern === "mist" && (
+          <path
+            d="M-10 138 Q 100 96, 210 148 L210 300 L-10 300 Z"
+            fill="currentColor"
+            opacity="0.06"
+          />
+        )}
+        {pattern === "prism" && (
+          <polygon
+            points="0,248 200,118 200,300 0,300"
+            fill="currentColor"
+            opacity="0.08"
+          />
+        )}
+      </g>
+    </svg>
+  );
 }
 
 export interface BookCoverProps {
   title: string;
   author?: string;
   coverUrl?: string | null;
-  size?: "xs" | "sm" | "md" | "lg";
+  extension?: string | null;
+  kind?: string | null;
+  themeId?: BookThemeId;
+  size?: "xs" | "sm" | "list" | "md" | "lg" | "fill";
   className?: string;
   /**
    * True when the cover sits next to a visible title (or inside a link that
-   * already has its own accessible name). The image and the typographic
-   * fallback are then hidden from assistive technology so the book is not
-   * announced twice.
+   * already has its own accessible name). The artwork is then hidden from
+   * assistive technology so the book is not announced twice.
    */
   decorative?: boolean;
 }
 
 const SIZE_CLASSES: Record<NonNullable<BookCoverProps["size"]>, string> = {
-  xs: "h-10 w-8 text-[10px]",
-  sm: "h-12 w-9 text-xs",
-  md: "h-28 w-20 text-base",
-  lg: "h-40 w-28 text-xl",
+  xs: "h-10 w-8",
+  sm: "h-14 w-10",
+  list: "h-16 w-11",
+  md: "h-32 w-22",
+  lg: "h-40 w-28",
+  fill: "w-full aspect-[2/3]",
 };
 
-/**
- * Cover radius per size, from the shared scale's own levels. Covers sit
- * inset by a full card padding (16px) or more, comparable to the parent
- * radius, so they take their size level instead of a concentric radius
- * (see the nesting rules in docs/design-system.md).
- */
 const SIZE_RADIUS_CLASSES: Record<NonNullable<BookCoverProps["size"]>, string> = {
   xs: "rounded-xs",
   sm: "rounded-xs",
+  list: "rounded-sm",
   md: "rounded-md",
-  lg: "rounded-lg",
+  lg: "rounded-md",
+  fill: "rounded-md",
 };
 
 /**
- * Renders extracted EPUB/custom cover art with a clean deterministic
- * typographic fallback when no cover image is available. Image covers
- * clip through `overflow-hidden` so artwork never pokes past the corners.
+ * Renders extracted EPUB/custom cover art or a modern, minimal multi-stop
+ * gradient cover when no artwork is available (no left spine borders and no
+ * duplicate book title text).
  */
 export function BookCover({
   title,
   author,
   coverUrl,
+  extension,
+  kind,
+  themeId,
   size = "md",
   className,
   decorative = false,
@@ -84,14 +171,17 @@ export function BookCover({
   }, [coverUrl]);
 
   const showImage = Boolean(coverUrl) && !imgFailed;
-  const palette = COVER_PALETTES[hashTitle(title || "Book") % COVER_PALETTES.length];
-  const initials = getInitials(title || "Book");
+  const resolved = resolveBookTheme({ title, author, extension, kind });
+  const activeThemeId = themeId ?? resolved.id;
+  const isLarge = size === "md" || size === "lg" || size === "fill";
+  const isFill = size === "fill";
+  const formatLabel = isLarge ? getCoverFormatLabel(extension, kind) : "";
 
   if (showImage && coverUrl) {
     return (
       <div
         className={cn(
-          "relative shrink-0 overflow-hidden border border-[var(--c-border-strong)] bg-[var(--c-surface)]",
+          "relative shrink-0 overflow-hidden bg-[var(--c-surface)]",
           SIZE_RADIUS_CLASSES[size],
           SIZE_CLASSES[size],
           className
@@ -121,10 +211,14 @@ export function BookCover({
 
   return (
     <div
+      data-book-theme={activeThemeId}
+      style={{
+        background: buildGradientBackground(resolved.pattern, resolved.variant),
+      }}
       className={cn(
-        "relative flex shrink-0 flex-col justify-between overflow-hidden border border-[var(--c-border-strong)] bg-gradient-to-br p-2 select-none",
+        "relative flex shrink-0 items-start overflow-hidden text-[var(--bt-cover-ink)] select-none",
+        isFill ? "p-3.5" : isLarge ? "p-2.5" : "p-0",
         SIZE_RADIUS_CLASSES[size],
-        palette,
         SIZE_CLASSES[size],
         className
       )}
@@ -132,20 +226,18 @@ export function BookCover({
       aria-label={decorative ? undefined : title}
       aria-hidden={decorative ? "true" : undefined}
     >
-      {/* Subtle spine accent */}
-      <div className="pointer-events-none absolute inset-y-0 left-0 w-1 bg-white/15" aria-hidden="true" />
-      <div className="pl-1 font-semibold tracking-tight leading-none opacity-90" aria-hidden="true">
-        {initials}
-      </div>
-      {(size === "md" || size === "lg") && (
-        <div className="pl-1 space-y-0.5" aria-hidden="true">
-          <div className="line-clamp-2 text-[10px] font-medium leading-tight opacity-90">
-            {title}
-          </div>
-          {author && (
-            <div className="truncate text-[9px] opacity-65">{author}</div>
+      <CoverMinimalAccent pattern={resolved.pattern} variant={resolved.variant} />
+
+      {formatLabel && (
+        <span
+          className={cn(
+            "relative font-semibold uppercase tracking-widest leading-none text-[var(--bt-cover-ink)] opacity-75",
+            isFill ? "text-[10px]" : "text-[8.5px]",
           )}
-        </div>
+          aria-hidden="true"
+        >
+          {formatLabel}
+        </span>
       )}
     </div>
   );

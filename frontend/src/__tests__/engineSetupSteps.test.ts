@@ -1089,16 +1089,17 @@ test("shared model download progress matches by variant id", () => {
 
 test("aligner download surfaces inline progress in Models and Settings", () => {
   const page = readSrc("../pages/ModelsPage.tsx");
+  const banners = readSrc("../components/models/AudioCppRuntimeBanners.tsx");
   const settings = readSrc("../pages/settings/SystemCategory.tsx");
   assert.ok(page.includes("findVariantActivityProgress"));
   assert.ok(page.includes("handleDownloadAligner"));
-  const alignerStart = page.indexOf("Shared word-level aligner not downloaded yet");
-  const alignerEnd = page.indexOf("</Alert>", alignerStart);
-  const section = page.slice(alignerStart, alignerEnd);
+  assert.ok(page.includes("<AudioCppRuntimeBanners"));
+  const alignerStart = banners.indexOf("Shared word-level aligner not downloaded yet");
+  const alignerEnd = banners.indexOf("</Alert>", alignerStart);
+  const section = banners.slice(alignerStart, alignerEnd);
   assert.ok(section.includes("<ProgressBar"), "Models aligner shows a progress bar");
   assert.ok(section.includes("Starting the aligner download..."));
-  assert.ok(settings.includes("findVariantActivityProgress"));
-  assert.ok(settings.includes("download progress"), "Settings aligner shows live progress");
+  assert.ok(settings.includes('to="/models"'), "Settings links cleanly to Models for runtime and aligner setup");
 });
 
 test("dynamic license fallback uses the catalog license summary", () => {

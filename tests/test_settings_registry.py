@@ -9,6 +9,7 @@ from abogen.domain.settings_core import (
     FLOAT_SETTINGS,
     INT_SETTINGS,
     get_setting,
+    is_setting_visible,
     validate_setting,
     settings_defaults,
     settings_schema,
@@ -146,3 +147,42 @@ class TestEnrichedSchema:
             assert entry["label"], f"{entry['key']} missing label"
             if entry["key"] in SHARED_KEYS and not entry["advanced"]:
                 assert entry["help_text"], f"{entry['key']} missing help_text"
+
+
+class TestSettingVisibility:
+    def test_llm_children_hidden_when_base_url_empty_or_whitespace(self):
+        for key in ("llm_api_key", "llm_model", "llm_timeout", "llm_prompt"):
+            assert is_setting_visible(key, {"llm_base_url": ""}) is False
+            assert is_setting_visible(key, {"llm_base_url": None}) is False
+            assert is_setting_visible(key, {"llm_base_url": "   "}) is False
+            assert is_setting_visible(key, {}) is False
+            assert is_setting_visible(key, {"llm_base_url": "http://localhost:11434/v1"}) is True
+
+    def test_subtitle_and_apostrophe_children_follow_parent(self):
+        assert is_setting_visible("max_subtitle_words", {"subtitle_mode": "Disabled"}) is False
+        assert is_setting_visible("max_subtitle_words", {"subtitle_mode": "Sentence"}) is True
+        for key in (
+            "normalization_apostrophes_contractions",
+            "normalization_apostrophes_plural_possessives",
+            "normalization_apostrophes_sibilant_possessives",
+            "normalization_apostrophes_decades",
+            "normalization_apostrophes_leading_elisions",
+        ):
+            assert is_setting_visible(key, {"normalization_apostrophe_mode": "off"}) is False
+            assert is_setting_visible(key, {"normalization_apostrophe_mode": "spacy"}) is True
+
+    def test_contraction_sub_toggles_follow_parent(self):
+        for key in (
+            "normalization_contraction_aux_be",
+            "normalization_contraction_aux_have",
+            "normalization_contraction_modal_will",
+            "normalization_contraction_modal_would",
+            "normalization_contraction_negation_not",
+            "normalization_contraction_let_us",
+        ):
+            assert is_setting_visible(key, {"normalization_apostrophes_contractions": False}) is False
+            assert is_setting_visible(key, {"normalization_apostrophes_contractions": True}) is True
+
+    def test_year_style_follows_normalization_numbers(self):
+        assert is_setting_visible("normalization_numbers_year_style", {"normalization_numbers": False}) is False
+        assert is_setting_visible("normalization_numbers_year_style", {"normalization_numbers": True}) is True

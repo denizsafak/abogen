@@ -292,16 +292,16 @@ test("api providers render in ModelsPage; the modal configures one provider", ()
     false,
     "the uninstalled-engines banner is removed from Voices",
   );
-  for (const [label, message] of [
-    ["Manage providers", "Voices exposes Manage providers beside its tabs"],
-    ["Save Cast Preset", "the cast preset action stays available"],
+  for (const [label, message, expectedVariant] of [
+    ["Manage Voice Models", "Voices exposes Manage Voice Models beside its tabs", 'variant="secondary"'],
+    ["Save Cast Preset", "the cast preset action stays available", 'variant="accent"'],
   ]) {
     const index = voicesPage.indexOf(label);
     const button = voicesPage.slice(voicesPage.lastIndexOf("<Button", index), index);
     assert.ok(index > -1, message);
-    assert.ok(button.includes('variant="accent"'), `${label} uses the accent CTA`);
+    assert.ok(button.includes(expectedVariant), `${label} uses ${expectedVariant}`);
   }
-  const manageProvidersIndex = voicesPage.indexOf("Manage providers");
+  const manageProvidersIndex = voicesPage.indexOf("Manage Voice Models");
   const manageProvidersButton = voicesPage.slice(
     voicesPage.lastIndexOf("<Button", manageProvidersIndex),
     voicesPage.indexOf("</Button>", manageProvidersIndex),

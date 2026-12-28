@@ -90,7 +90,7 @@ export function ReaderLaunchpad() {
   }, [folderBooks, libraryFilter, search]);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 animate-fade-up">
+    <div className="mx-auto max-w-3xl space-y-6">
       <PageHeader
         title={STRINGS.reader.launchpadTitle}
         subtitle="Read any file or pasted text aloud live in memory with zero files saved, or open a book from your library."
@@ -298,14 +298,20 @@ export function ReaderLaunchpad() {
             }
           />
         ) : (
-          <div className="divide-y divide-[var(--c-border)] border-y border-[var(--c-border)]">
+          <Card className="overflow-hidden divide-y divide-[var(--c-border)]">
             {filteredBooks.slice(0, 20).map((book) => {
               const isAudio = book.kind === "audiobook";
               const isOpening = busyKey === `path:${book.path}`;
+              const typeLabel = isAudio
+                ? "Audio"
+                : book.extension.replace(".", "").toUpperCase();
+              const meta = [book.author || book.name, typeLabel]
+                .filter(Boolean)
+                .join(" · ");
               return (
                 <div
                   key={book.path}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--c-hover)]"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <BookCover
@@ -316,16 +322,11 @@ export function ReaderLaunchpad() {
                       decorative
                     />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium text-[var(--c-ink)]">
-                          {book.title || book.name}
-                        </span>
-                        <Badge>
-                          {isAudio ? "AUDIO" : book.extension.replace(".", "").toUpperCase()}
-                        </Badge>
+                      <div className="truncate text-sm font-medium text-[var(--c-ink)]">
+                        {book.title || book.name}
                       </div>
                       <div className="truncate text-xs text-[var(--c-ink-3)]">
-                        {book.author || book.name}
+                        {meta}
                       </div>
                     </div>
                   </div>
@@ -341,7 +342,7 @@ export function ReaderLaunchpad() {
                   ) : (
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="secondary"
                       disabled={busy}
                       onClick={() => void launchPath(book.path)}
                     >
@@ -359,7 +360,7 @@ export function ReaderLaunchpad() {
                 </div>
               );
             })}
-          </div>
+          </Card>
         )}
       </section>
 

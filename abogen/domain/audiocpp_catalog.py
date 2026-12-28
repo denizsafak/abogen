@@ -21,7 +21,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from abogen.domain.audiocpp_specs import (
     AudioCppModelSpec,
-    configured_spec_dirs,
+    bundled_specs_dir,
+    env_spec_dirs,
     load_model_specs,
 )
 
@@ -725,7 +726,10 @@ def catalog_families() -> Dict[str, AudioCppCatalogFamily]:
     raw_payload = load_audiocpp_catalog()
     raw_families = raw_payload.get("families") or {}
     sizes = catalog_package_sizes()
-    specs = load_model_specs(configured_spec_dirs())
+    # Keep the module-level catalog deterministic (bundled specs + explicit
+    # env overrides only) so host-synced specs under ~/.config/abogen do not
+    # leak into static manifests before runtime/tests configure paths.
+    specs = load_model_specs((bundled_specs_dir(), *env_spec_dirs()))
     result: Dict[str, AudioCppCatalogFamily] = {}
     for family_id, spec in specs.items():
         if not is_installable_tts_spec(spec):

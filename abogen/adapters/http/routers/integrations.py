@@ -19,7 +19,7 @@ from abogen.adapters.http.schemas import (
     LLMPreviewRequest,
 )
 from abogen.adapters.http.security import get_ephemeral_upload_dir
-from abogen.application.settings_service import is_env_reference
+from abogen.application.settings_service import _is_masked_placeholder, is_env_reference
 from abogen.domain.metadata_overrides import normalize_opds_metadata
 from abogen.domain.url_guard import same_origin, strip_userinfo
 from abogen.integrations.audiobookshelf import AudiobookshelfClient, AudiobookshelfConfig
@@ -112,7 +112,8 @@ def calibre_test(payload: CalibreTestRequest, request: Request) -> dict:
         raise HTTPException(status_code=400, detail="Base URL is required")
     _reject_env_reference(payload.password, "Calibre password")
     saved_password = str(saved.get("password") or "").strip()
-    password = payload.password
+    raw_password = (payload.password or "").strip()
+    password = "" if _is_masked_placeholder(raw_password) else raw_password
     if (not password) and payload.use_saved_password and saved_password:
         _require_saved_secret_origin(base_url, str(saved.get("base_url") or ""))
         password = saved_password
@@ -142,6 +143,7 @@ def calibre_import(payload: CalibreImportRequest, request: Request) -> DraftResp
     if not base_url:
         raise HTTPException(status_code=400, detail="Calibre OPDS base URL is not configured")
 
+    tmp_dest = get_ephemeral_upload_dir() / f"{uuid.uuid4().hex}.download"
     try:
         client = CalibreOPDSClient(
             base_url=base_url,
@@ -149,13 +151,18 @@ def calibre_import(payload: CalibreImportRequest, request: Request) -> DraftResp
             password=calibre_cfg.get("password"),
             verify=bool(calibre_cfg.get("verify_ssl", True)),
         )
-        resource = client.download(href)
+        filename_raw, _mime = client.download_to_file(href, tmp_dest)
     except Exception as exc:
+        tmp_dest.unlink(missing_ok=True)
         raise HTTPException(status_code=502, detail=_safe_detail(exc)) from exc
 
-    filename = Path(resource.filename or f"{uuid.uuid4().hex}.epub").name
+    filename = Path(filename_raw or f"{uuid.uuid4().hex}.epub").name
     dest = get_ephemeral_upload_dir() / f"{uuid.uuid4().hex}_{filename}"
-    dest.write_bytes(resource.content)
+    try:
+        tmp_dest.replace(dest)
+    except OSError:
+        tmp_dest.unlink(missing_ok=True)
+        raise
     try:
         draft = runtime.draft_service.create_from_path(
             dest,
@@ -174,7 +181,9 @@ def calibre_import(payload: CalibreImportRequest, request: Request) -> DraftResp
         overrides = normalize_opds_metadata(payload.metadata)
         if overrides:
             draft = runtime.draft_service.update(draft.id, {"metadata_tags": overrides}) or draft
-    return DraftResponse(**draft.to_dict())
+    from abogen.adapters.http.routers.drafts import _serialize_draft
+
+    return _serialize_draft(draft, runtime)
 
 
 @router.post("/audiobookshelf/test")
@@ -182,7 +191,8 @@ def audiobookshelf_test(payload: AudiobookshelfTestRequest, request: Request) ->
     runtime = get_runtime(request)
     saved = runtime.settings_service.get_all().get("integrations", {}).get("audiobookshelf", {})
     base_url = (payload.base_url or saved.get("base_url") or "").strip()
-    api_token = (payload.api_token or "").strip()
+    raw_token = (payload.api_token or "").strip()
+    api_token = "" if _is_masked_placeholder(raw_token) else raw_token
     _reject_env_reference(api_token, "Audiobookshelf API token")
     saved_token = str(saved.get("api_token") or "").strip()
     if not api_token and payload.use_saved_token and saved_token:
@@ -190,8 +200,15 @@ def audiobookshelf_test(payload: AudiobookshelfTestRequest, request: Request) ->
         api_token = saved_token
     if not base_url or not api_token:
         raise HTTPException(status_code=400, detail="Base URL and API token are required")
+    verify_ssl = (
+        bool(payload.verify_ssl)
+        if payload.verify_ssl is not None
+        else bool(saved.get("verify_ssl", True))
+    )
     try:
-        client = AudiobookshelfClient(AudiobookshelfConfig(base_url=base_url, api_token=api_token))
+        client = AudiobookshelfClient(
+            AudiobookshelfConfig(base_url=base_url, api_token=api_token, verify_ssl=verify_ssl)
+        )
         client.get_libraries()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=_safe_detail(exc)) from exc
@@ -203,7 +220,8 @@ def audiobookshelf_folders(payload: AudiobookshelfTestRequest, request: Request)
     runtime = get_runtime(request)
     saved = runtime.settings_service.get_all().get("integrations", {}).get("audiobookshelf", {})
     base_url = (payload.base_url or saved.get("base_url") or "").strip()
-    api_token = (payload.api_token or "").strip()
+    raw_token = (payload.api_token or "").strip()
+    api_token = "" if _is_masked_placeholder(raw_token) else raw_token
     _reject_env_reference(api_token, "Audiobookshelf API token")
     saved_token = str(saved.get("api_token") or "").strip()
     if not api_token and payload.use_saved_token and saved_token:
@@ -212,9 +230,19 @@ def audiobookshelf_folders(payload: AudiobookshelfTestRequest, request: Request)
     library_id = (payload.library_id or saved.get("library_id") or "").strip()
     if not base_url or not api_token or not library_id:
         raise HTTPException(status_code=400, detail="Base URL, API token, and library ID are required")
+    verify_ssl = (
+        bool(payload.verify_ssl)
+        if payload.verify_ssl is not None
+        else bool(saved.get("verify_ssl", True))
+    )
     try:
         client = AudiobookshelfClient(
-            AudiobookshelfConfig(base_url=base_url, api_token=api_token, library_id=library_id)
+            AudiobookshelfConfig(
+                base_url=base_url,
+                api_token=api_token,
+                library_id=library_id,
+                verify_ssl=verify_ssl,
+            )
         )
         folders = client.list_folders()
     except Exception as exc:
@@ -254,7 +282,8 @@ def llm_models(payload: LLMModelsRequest, request: Request) -> dict:
     base_url = (payload.base_url or settings.get("llm_base_url") or "").strip()
     if not base_url:
         raise HTTPException(status_code=400, detail="LLM base URL is required")
-    explicit_key = payload.api_key or payload.api_token or ""
+    raw_key = payload.api_key or payload.api_token or ""
+    explicit_key = "" if _is_masked_placeholder(raw_key) else raw_key
     _reject_env_reference(explicit_key, "LLM API key")
     api_key = explicit_key or settings.get("llm_api_key") or ""
     if not explicit_key and api_key:
@@ -287,17 +316,22 @@ def llm_preview(payload: LLMPreviewRequest, request: Request) -> dict:
     runtime = get_runtime(request)
     settings = runtime.settings_service.get_all()
     preview_base_url = (payload.base_url or settings.get("llm_base_url") or "").strip()
-    _reject_env_reference(payload.api_key, "LLM API key")
-    if payload.api_key is None and str(settings.get("llm_api_key") or "").strip():
+    raw_preview_key = payload.api_key
+    preview_key = (
+        None
+        if raw_preview_key is None or _is_masked_placeholder(raw_preview_key)
+        else raw_preview_key
+    )
+    _reject_env_reference(preview_key, "LLM API key")
+    if preview_key is None and str(settings.get("llm_api_key") or "").strip():
         _require_saved_secret_origin(
             preview_base_url, str(settings.get("llm_base_url") or "")
         )
     overrides: Dict[str, Any] = {
         "llm_base_url": preview_base_url,
-        "llm_api_key": payload.api_key if payload.api_key is not None else settings.get("llm_api_key", ""),
+        "llm_api_key": preview_key if preview_key is not None else settings.get("llm_api_key", ""),
         "llm_model": (payload.model or settings.get("llm_model") or "").strip(),
         "llm_prompt": payload.prompt or settings.get("llm_prompt"),
-        "llm_context_mode": payload.context_mode or settings.get("llm_context_mode"),
         "llm_timeout": payload.timeout or float(settings.get("llm_timeout") or 30.0),
         "normalization_apostrophe_mode": "llm",
     }

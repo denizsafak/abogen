@@ -5,7 +5,7 @@ import { AppShell } from "./components/layout/AppShell";
 import { ScrollManager } from "./components/layout/ScrollManager";
 import { ConnectionGate } from "./components/layout/ConnectionGate";
 import { ModelSetupProvider } from "./components/models/ModelSetupProvider";
-import { DialogProvider, LoadingState, ToastContainer } from "./components/ui";
+import { DialogProvider, ErrorBoundary, LoadingState, ToastContainer } from "./components/ui";
 import { BookPlayerProvider } from "./lib/bookPlayer";
 import { SettingsProvider } from "./lib/settings";
 import { ThemeProvider } from "./lib/theme";
@@ -58,28 +58,30 @@ function AppRoutes({ connected }: { connected: boolean }) {
   return (
     <AppShell sseConnected={connected}>
       <ScrollManager />
-      <Suspense fallback={<RouteLoadingFallback />}>
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          {/* Routes render only behind the connection gate (see App). */}
-          <Route path="/reader" element={<ReaderPage />} />
-          <Route path="/new" element={<NewAudiobookPage />} />
-          <Route path="/new/:draftId" element={<NewAudiobookPage />} />
-          <Route path="/studio/:draftId" element={<NewAudiobookPage />} />
-          <Route path="/library" element={<LibraryPage />} />
-          <Route path="/library/reader" element={<ReaderPage />} />
-          <Route path="/listen/:sessionId" element={<ReaderPage mode="listen-only" />} />
-          <Route path="/books/:jobId" element={<BookDetailPage />} />
-          <Route path="/books/:jobId/reader" element={<ReaderPage />} />
-          <Route path="/voices" element={<VoicesPage />} />
-          <Route path="/activity" element={<ActivityPage />} />
-          <Route path="/models" element={<ModelsPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="/settings/:section" element={<SettingsPage />} />
+      <ErrorBoundary scope="routes">
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            {/* Routes render only behind the connection gate (see App). */}
+            <Route path="/reader" element={<ReaderPage />} />
+            <Route path="/new" element={<NewAudiobookPage />} />
+            <Route path="/new/:draftId" element={<NewAudiobookPage />} />
+            <Route path="/studio/:draftId" element={<NewAudiobookPage />} />
+            <Route path="/library" element={<LibraryPage />} />
+            <Route path="/library/reader" element={<ReaderPage />} />
+            <Route path="/listen/:sessionId" element={<ReaderPage mode="listen-only" />} />
+            <Route path="/books/:jobId" element={<BookDetailPage />} />
+            <Route path="/books/:jobId/reader" element={<ReaderPage />} />
+            <Route path="/voices" element={<VoicesPage />} />
+            <Route path="/activity" element={<ActivityPage />} />
+            <Route path="/models" element={<ModelsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/settings/:section" element={<SettingsPage />} />
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Suspense>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </ErrorBoundary>
     </AppShell>
   );
 }
@@ -101,28 +103,30 @@ function AppRoutes({ connected }: { connected: boolean }) {
  */
 export function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <SettingsProvider>
-          <ThemeProvider>
-            <DialogProvider>
-              <BookPlayerProvider>
-                <ConnectionGate>
-                  {({ connected }) => (
-                    <BrowserRouter>
-                      <ModelSetupProvider>
-                        <AppRoutes connected={connected} />
-                      </ModelSetupProvider>
-                    </BrowserRouter>
-                  )}
-                </ConnectionGate>
-                <ToastContainer />
-              </BookPlayerProvider>
-            </DialogProvider>
-          </ThemeProvider>
-        </SettingsProvider>
-      </ToastProvider>
-    </QueryClientProvider>
+    <ErrorBoundary scope="root">
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <SettingsProvider>
+            <ThemeProvider>
+              <DialogProvider>
+                <BookPlayerProvider>
+                  <ConnectionGate>
+                    {({ connected }) => (
+                      <BrowserRouter>
+                        <ModelSetupProvider>
+                          <AppRoutes connected={connected} />
+                        </ModelSetupProvider>
+                      </BrowserRouter>
+                    )}
+                  </ConnectionGate>
+                  <ToastContainer />
+                </BookPlayerProvider>
+              </DialogProvider>
+            </ThemeProvider>
+          </SettingsProvider>
+        </ToastProvider>
+      </QueryClientProvider>
+    </ErrorBoundary>
   );
 }
 

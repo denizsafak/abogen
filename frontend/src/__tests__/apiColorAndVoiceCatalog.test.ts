@@ -113,7 +113,7 @@ test("globals.css defines the API blue tokens for both light and dark themes", (
     assert.match(dark!, declaration, `${token} is defined in the dark theme`);
   }
 
-  // The base token is blue, not emerald/green, in both themes.
+  // The base token is neutral monochrome (no blue/green hue) in both themes.
   const lightApi = /--c-api\s*:\s*([^;]+);/.exec(light!);
   const darkApi = /--c-api\s*:\s*([^;]+);/.exec(dark!);
   assert.ok(lightApi && darkApi, "the base API token has a value in both themes");
@@ -125,8 +125,8 @@ test("globals.css defines the API blue tokens for both light and dark themes", (
     const rgb = parseHex(value);
     assert.ok(rgb, `${theme} --c-api is a hex colour`);
     assert.ok(
-      rgb!.b > rgb!.r && rgb!.b > rgb!.g,
-      `${theme} --c-api is blue (blue channel dominates): ${value.trim()}`,
+      rgb!.r === rgb!.g && rgb!.g === rgb!.b,
+      `${theme} --c-api is neutral monochrome: ${value.trim()}`,
     );
   }
 });
@@ -355,8 +355,10 @@ test("pop-up footers render through the Modal footer prop with full-width divide
   assert.ok(bodyStart > footerStart, "the license modal body follows the footer prop");
 
   const newPage = readSrc("pages/NewAudiobookPage.tsx");
+  const speakersModal = readSrc("components/studio/BookSpeakersModal.tsx");
+  assert.ok(newPage.includes("<BookSpeakersModal"), "NewAudiobookPage renders BookSpeakersModal");
   assert.ok(
-    newPage.includes("footer={\n            <ModalFooter>"),
+    speakersModal.includes("footer={\n        <ModalFooter>"),
     "the Speakers and Pronunciations modal passes ModalFooter through the footer prop",
   );
 });

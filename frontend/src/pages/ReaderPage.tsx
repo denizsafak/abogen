@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
@@ -17,6 +17,10 @@ import { useToast } from "../lib/toast";
 export interface ReaderPageProps {
   mode?: "auto" | "listen-only";
 }
+
+const EMPTY_JOB_CHAPTERS: JobChapterDTO[] = [];
+const NOOP_INDEX = (_idx: number) => {};
+const ASYNC_NOOP_PRONUNCIATION = async () => {};
 
 /**
  * Unified Book Player & Reader route handler supporting:
@@ -65,12 +69,22 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
   const [cancellingLiveJob, setCancellingLiveJob] = useState(false);
   const loadedTrackKeyRef = useRef<string | null>(null);
 
-  // Settings query so Reader appearance/typography/layout preferences load cleanly
-  const { data: settingsData } = useQuery({
-    queryKey: ["settings"],
-    queryFn: api.getSettings,
-    staleTime: 60_000,
-  });
+  const handleListenSeek = useCallback(
+    (idx: number) => seek(Math.round(idx), true),
+    [seek],
+  );
+  const handleStandardSeek = useCallback(
+    (sec: number) => seek(sec, true),
+    [seek],
+  );
+  const handleOpenListenVoice = useCallback(
+    () => setListenVoiceModalOpen(true),
+    [],
+  );
+  const handleOpenChapterVoicePicker = useCallback(
+    (idx: number) => setVoiceChapterIdx(idx),
+    [],
+  );
 
   const {
     data: jobManifest,
@@ -287,13 +301,92 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
   // Pronunciation dictionaries use two-letter language codes; derive the
   // rule language from the shared language setting instead of hardcoding en.
   const pronunciationLanguage = useMemo(() => {
-    const raw = settingsData?.settings?.language;
+    const raw = settingValues.language;
     const primary =
       typeof raw === "string" && raw.trim()
         ? raw.trim().split(/[-_]/)[0].toLowerCase()
         : "";
     return primary || "en";
-  }, [settingsData?.settings?.language]);
+  }, [settingValues.language]);
+
+  const handleSavePronunciation = useCallback(
+    async (
+      word: string,
+      pronunciation: string,
+      regenerateChapterIndex?: number,
+    ) => {
+      try {
+        await api.savePronunciation({
+          language: pronunciationLanguage,
+          token: word,
+          pronunciation,
+        });
+        success(`Saved pronunciation rule for "${word}".`);
+        await queryClient.invalidateQueries({ queryKey: ["pronunciations"] });
+        if (regenerateChapterIndex !== undefined && jobId) {
+          const nextJob = await api.regenerateJobChapter(
+            jobId,
+            regenerateChapterIndex,
+            {},
+          );
+          await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+          await queryClient.invalidateQueries({ queryKey: ["job-chapters", jobId] });
+          navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
+        }
+      } catch (err) {
+        const message = errorMessageOrString(
+          err,
+          "Failed to save the pronunciation rule.",
+        );
+        toastError(message);
+        throw err instanceof Error ? err : new Error(message);
+      }
+    },
+    [jobId, navigate, pronunciationLanguage, queryClient, success, toastError],
+  );
+
+  const handleRegenerateChapter = useCallback(
+    async (idx: number) => {
+      if (!jobId) return;
+      try {
+        const nextJob = await api.regenerateJobChapter(jobId, idx, {});
+        await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+        navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
+      } catch (err) {
+        toastError(
+          err instanceof Error ? err.message : "Failed to regenerate chapter",
+        );
+      }
+    },
+    [jobId, navigate, queryClient, toastError],
+  );
+
+  const handleCancelLiveJob = useCallback(async () => {
+    if (!jobId || cancellingLiveJob) return;
+    setCancellingLiveJob(true);
+    try {
+      await api.cancelJob(jobId);
+      queryClient.setQueryData<ReaderManifest>(
+        ["reader-manifest", jobId],
+        (prev) =>
+          prev ? { ...prev, status: "cancelled", is_live: false } : prev,
+      );
+      window.dispatchEvent(
+        new CustomEvent("abogen:job-status", {
+          detail: { job_id: jobId, status: "cancelled" },
+        }),
+      );
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+      success("Conversion cancelled.");
+    } catch (err) {
+      toastError(
+        err instanceof Error ? err.message : "Could not cancel conversion.",
+      );
+    } finally {
+      setCancellingLiveJob(false);
+    }
+  }, [jobId, cancellingLiveJob, queryClient, success, toastError]);
 
   if (isListenOnly) {
     if (listenLoading || (!listenOnlyManifest && !listenError)) {
@@ -342,7 +435,7 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
       <>
         <ReaderView
           manifest={listenOnlyManifest}
-          jobChapters={[]}
+          jobChapters={EMPTY_JOB_CHAPTERS}
           providers={providers}
           canEditChapters={false}
           isListenOnly
@@ -354,17 +447,17 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
           currentTime={listenSentenceTime}
           duration={duration}
           playbackRate={playbackRate}
-          initialReaderSettings={settingsData?.settings}
+          initialReaderSettings={settingValues}
           onChangePlaybackRate={setPlaybackRate}
-          onChangeListenOnlyVoice={() => setListenVoiceModalOpen(true)}
+          onChangeListenOnlyVoice={handleOpenListenVoice}
           onTogglePlay={togglePlay}
-          onSeek={(idx) => seek(Math.round(idx), true)}
+          onSeek={handleListenSeek}
           onSelectCue={selectListenOnlySentence}
           onSelectChapter={selectListenOnlyChapter}
           onSkipBy={skipBy}
-          onOpenChapterVoicePicker={() => {}}
-          onRegenerateChapter={() => {}}
-          onSavePronunciation={async () => {}}
+          onOpenChapterVoicePicker={NOOP_INDEX}
+          onRegenerateChapter={NOOP_INDEX}
+          onSavePronunciation={ASYNC_NOOP_PRONUNCIATION}
         />
 
         <VoicePickerModal
@@ -478,39 +571,6 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
     );
   }
 
-  const handleSavePronunciation = async (
-    word: string,
-    pronunciation: string,
-    regenerateChapterIndex?: number,
-  ) => {
-    try {
-      await api.savePronunciation({
-        language: pronunciationLanguage,
-        token: word,
-        pronunciation,
-      });
-      success(`Saved pronunciation rule for "${word}".`);
-      await queryClient.invalidateQueries({ queryKey: ["pronunciations"] });
-      if (regenerateChapterIndex !== undefined && jobId) {
-        const nextJob = await api.regenerateJobChapter(
-          jobId,
-          regenerateChapterIndex,
-          {},
-        );
-        await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-        await queryClient.invalidateQueries({ queryKey: ["job-chapters", jobId] });
-        navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
-      }
-    } catch (err) {
-      const message = errorMessageOrString(
-        err,
-        "Failed to save the pronunciation rule.",
-      );
-      toastError(message);
-      throw err instanceof Error ? err : new Error(message);
-    }
-  };
-
   return (
     <>
       <ReaderView
@@ -523,55 +583,17 @@ export function ReaderPage({ mode = "auto" }: ReaderPageProps) {
         currentTime={currentTime}
         duration={duration}
         playbackRate={playbackRate}
-        initialReaderSettings={settingsData?.settings}
+        initialReaderSettings={settingValues}
         onChangePlaybackRate={setPlaybackRate}
         onTogglePlay={togglePlay}
-        onSeek={(sec) => seek(sec, true)}
+        onSeek={handleStandardSeek}
         onSkipBy={skipBy}
-        onOpenChapterVoicePicker={(idx) => setVoiceChapterIdx(idx)}
+        onOpenChapterVoicePicker={handleOpenChapterVoicePicker}
         onCancelLiveJob={
-          jobId && standardManifest.is_live
-            ? async () => {
-                if (cancellingLiveJob) return;
-                setCancellingLiveJob(true);
-                try {
-                  await api.cancelJob(jobId);
-                  queryClient.setQueryData<ReaderManifest>(
-                    ["reader-manifest", jobId],
-                    (prev) =>
-                      prev ? { ...prev, status: "cancelled", is_live: false } : prev,
-                  );
-                  window.dispatchEvent(
-                    new CustomEvent("abogen:job-status", {
-                      detail: { job_id: jobId, status: "cancelled" },
-                    }),
-                  );
-                  void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-                  void queryClient.invalidateQueries({ queryKey: ["activity"] });
-                  success("Conversion cancelled.");
-                } catch (err) {
-                  toastError(
-                    err instanceof Error ? err.message : "Could not cancel conversion.",
-                  );
-                } finally {
-                  setCancellingLiveJob(false);
-                }
-              }
-            : undefined
+          jobId && standardManifest.is_live ? handleCancelLiveJob : undefined
         }
         cancellingLiveJob={cancellingLiveJob}
-        onRegenerateChapter={async (idx) => {
-          if (!jobId) return;
-          try {
-            const nextJob = await api.regenerateJobChapter(jobId, idx, {});
-            await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-            navigate(`/books/${encodeURIComponent(nextJob.id)}/reader`);
-          } catch (err) {
-            toastError(
-              err instanceof Error ? err.message : "Failed to regenerate chapter",
-            );
-          }
-        }}
+        onRegenerateChapter={handleRegenerateChapter}
         onSavePronunciation={handleSavePronunciation}
       />
 

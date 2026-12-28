@@ -449,16 +449,26 @@ export function useVoicePreview() {
     (expectedId?: number) => voicePreviewController.consumeError(expectedId),
     [],
   );
+  const togglePreview = useCallback(
+    (key: string, params: VoicePreviewParams) =>
+      voicePreviewController.toggle(key, params),
+    [],
+  );
+  const stopPreview = useCallback(() => voicePreviewController.stop(), []);
+  const clearError = useCallback(() => voicePreviewController.clearError(), []);
+  const retryWithCpuFallback = useCallback(
+    () => voicePreviewController.retryWithCpuFallback(),
+    [],
+  );
 
   return {
     ...snap,
-    togglePreview: (key: string, params: VoicePreviewParams) =>
-      voicePreviewController.toggle(key, params),
-    stopPreview: () => voicePreviewController.stop(),
+    togglePreview,
+    stopPreview,
     /** Claim the current error once; duplicates and stale ids get false. */
     consumeError,
     /** Clear without claiming (kept for callers that only need a reset). */
-    clearError: () => voicePreviewController.clearError(),
-    retryWithCpuFallback: () => voicePreviewController.retryWithCpuFallback(),
+    clearError,
+    retryWithCpuFallback,
   };
 }

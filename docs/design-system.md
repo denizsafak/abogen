@@ -15,7 +15,7 @@ radii, spacing, animation timings or focus colours.
 
 All color (`--c-*`), semantic status (`--c-success`, `--c-warning`,
 `--c-danger` + `-soft`), API/cloud accent (`--c-api`, `--c-api-strong`,
-`--c-api-soft`), spacing (`--space-1`..`--space-6`), typography
+`--c-api-soft`), spacing (`--space-1`..`--space-5`), typography
 (`--font-xs/sm/md/section/lg/title`, `--tracking-tight`), and flat geometry
 tokens are defined once in `:root` (light) and `html.dark` (dark) inside
 `frontend/src/styles/globals.css` and cataloged with hex values in
@@ -42,11 +42,13 @@ or SVG.
 
 - **Continuous corners:** inside `@supports (corner-shape: squircle)` the
   shared block retunes the scale tokens (~1.33x) and sets
-  `corner-shape: squircle` once for the app. Engines without support keep clean
-  circular corners.
-  corners from the same tokens. `rounded-full` and `rounded-2xs` keep
-  `corner-shape: round` explicitly. Borders, outlines, focus rings and
-  overflow clipping follow `corner-shape` natively.
+  `corner-shape: squircle` on the rounded utility classes
+  (`.rounded-xs`..`.rounded-2xl`, `.rounded-concentric`) rather than a
+  universal `*` selector so unrounded text/layout nodes stay fast.
+  Engines without support keep clean circular corners from the same tokens.
+  `rounded-full` and `rounded-2xs` keep `corner-shape: round` explicitly.
+  Borders, outlines, focus rings and overflow clipping follow `corner-shape`
+  natively.
 - **Concentric nesting:** a child flush near a rounded parent's corner
   uses `inner = max(--radius-xs, outer - gap - --border-width)`, where
   `outer` is the parent's scale level and `gap` is the full distance
@@ -100,7 +102,7 @@ or SVG.
 | `UnderlineTabs` | Page/filter/view tab rows with an accent underline on the active tab. |
 | `ToggleChip` | Pill toggle for tag/multi-select rows (language chips, quick templates, shortcuts), with `accent` (default) and `amber` (favorite) tones. |
 | `Checkbox` | Shared checkbox. |
-| `Card`, `Badge`, `ProgressBar`, `StatusDot`, `EmptyState` | Surfaces and status primitives. `ProgressBar` renders `role="progressbar"` with `aria-label`, `aria-valuemin`, `aria-valuemax`, `aria-valuenow` and optional `aria-valuetext`; its 0..1 ratio is clamped before painting. |
+| `Card`, `Badge`, `ProgressBar`, `EmptyState`, `ErrorBoundary` | Surfaces, error recovery, and status primitives. `ProgressBar` renders `role="progressbar"` with `aria-label`, `aria-valuemin`, `aria-valuemax`, `aria-valuenow` and optional `aria-valuetext`; its 0..1 ratio is clamped before painting. |
 | `ListSection` / `ListSectionRow` | The one grouped list surface (Models local engines, API providers and spaCy languages): a single `Card` supplies the `lg` corner level and clipping, optional header kicker/description, and flat rows separated by hairline dividers. Never nest another bordered, rounded container inside a list; rows stay flat so the outer radius is the only radius. |
 | `Modal` | Pop-ups/dialogs with shared header/body/footer, Escape handling, a Tab focus trap, initial focus and focus return to the opener (nested modals close one layer at a time). Two body layouts: `bodyLayout="scroll"` (default) makes the body the scroll container with `p-5` padding and scrollbar compensation; `bodyLayout="fill"` makes a fixed app shell - the body never scrolls or pads, the panel takes the `height` class (mirroring `maxWidth`), and the content fills the body height with its own internal scroll regions. Use fill for workspace pop-ups (the Kokoro Voice Mixer); never fake flush edges inside a scrolling body with negative margins or scrollbar-width variables. Entrance/exit are the shared `animate-modal-*` / `animate-backdrop-*` keyframe animations driven by `usePresence`, so they play on every open - including first mount and quick reopen - and respect reduced-motion. |
 | `ModalFooter` | The shared footer layout for every pop-up and dialog: optional info on the left, actions (Cancel/Save) right-aligned. |
@@ -227,10 +229,9 @@ opens the one voice picker and writes the shared selection; language
 and speed write through the store), so edits there update Settings,
 Voices and the Reader immediately. The language option list on this
 page is provider-derived (the chosen engine's supported languages).
-No setting anywhere hides behind a
-collapsible "Advanced options" disclosure - the registry `advanced`
-flag is ignored by the web UI and every field shows flat, grouped by
-category.
+Everyday settings render at the top of each section; technical `advanced`
+settings sit inside a collapsible "Advanced settings" disclosure that opens
+automatically when searching or when an advanced value is modified.
 
 ## Connection gate and notifications
 
@@ -276,10 +277,24 @@ chrome at every breakpoint.
 ## Layout notes
 
 - The left panel is resizable by dragging its edge (208px to 320px,
-  keyboard-adjustable) and remembers its width and minimized state in
-  `localStorage`. When minimized it collapses to 56px, hides the
-  "Audiobook generator" subtitle, and shows the expand button above the
-  "New" nav item.
+  keyboard-adjustable via `hooks/useSidebarResize.ts`) and remembers its
+  width and minimized state in `localStorage`. When minimized it collapses
+  to 56px, hides the "Audiobook generator" subtitle, separates Workspace
+  and Studio nav groups with a hairline divider, and shows the expand
+  button above the first nav item.
+- The universal Command Palette (`Ctrl+K` / `Cmd+K`, powered by
+  `lib/commandSearch.ts`) searches Pages & Actions, Library Books,
+  Settings (deep-linking to `/settings/<section>?q=<label>`), and Voices
+  (updating the global narrator selection), with IME-safe Enter handling.
+- Settings exposes a `Modified (N)` filter chip, per-section modified
+  counts on the category rail, a confirmed `Reset section` action, and
+  `?q=` deep-linking.
+- Home displays `GettingStartedCard` when no local voice engine or Library
+  folder is set up yet (auto-hides once both are ready, dismissible for
+  the session), and includes a one-click narrator voice preview.
+- Create's `BookSettingsPanel` surfaces a live count of per-book overrides
+  (`countBookOverrides` in `components/studio/studioOptions.ts`) with a
+  one-click `Reset overrides` control.
 - Marks such as a book's finished state live next to the book's audio in
   its `.abogen.json` sidecar (see `abogen/application/book_sidecar.py`),
   never in app storage.

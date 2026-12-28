@@ -62,11 +62,6 @@ export function isTopmostOverlay(id: string): boolean {
   return overlayStack.length > 0 && overlayStack[overlayStack.length - 1].id === id;
 }
 
-/** Id of the newest active overlay layer, if any. */
-export function getTopmostOverlayId(): string | null {
-  return overlayStack.length > 0 ? overlayStack[overlayStack.length - 1].id : null;
-}
-
 /** React hook: register a layer while `active` and call `onEscape` when topmost. */
 export function useOverlayLayer(id: string, active: boolean, onEscape: () => void): void {
   const onEscapeRef = useRef(onEscape);

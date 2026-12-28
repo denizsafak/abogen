@@ -142,10 +142,13 @@ test("book player separates core state from the external playback clock", () => 
 
   assert.ok(player.includes("useSyncExternalStore"), "progress subscription uses an external clock store");
   assert.ok(player.includes("createPlayerClockStore"), "clock store is narrow and reusable");
+  assert.ok(player.includes("createPlayerVolumeStore"), "volume store is isolated from core state");
   assert.ok(player.includes("export function useBookPlayerCore"), "stable core hook is exported");
   assert.ok(player.includes("export function useBookPlayerProgress"), "progress hook is exported");
+  assert.ok(player.includes("export function useBookPlayerVolume"), "volume hook is exported");
   assert.ok(player.includes("export function useBookPlayer"), "public combined hook is preserved");
   assert.equal(player.includes("const [currentTime, setCurrentTime] = useState(0)"), false, "clock no longer lives in provider state");
+  assert.equal(player.includes("const [volume, setVolume] = useState(1.0)"), false, "volume no longer lives in provider state");
   assert.ok(player.includes("if (!rafActiveRef.current) setPlaybackTime(nextTime)"), "native timeupdate no longer duplicates RAF updates");
 
   const coreBlock = sliceBetween(

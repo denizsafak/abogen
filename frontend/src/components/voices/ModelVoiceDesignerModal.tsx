@@ -1381,9 +1381,9 @@ export function ModelVoiceDesignerModal({
                         className={cn(
                           "group/play relative flex h-7 w-7 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full border-0 p-0 cursor-pointer ds-focus transition-[background-color,color,opacity] duration-[var(--duration-normal)] ease-[var(--ease-out)] motion-reduce:transition-none sm:min-h-0 sm:min-w-0",
                           isLoadingTake
-                            ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                            ? "cursor-wait bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-60"
                             : isPlaying
-                              ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
+                              ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]"
                               : isSelected
                                 ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary)] hover:text-[var(--c-primary-ink)]"
                                 : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",

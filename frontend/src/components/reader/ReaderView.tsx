@@ -8,8 +8,7 @@ import {
   useState,
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import ePub, { type Book, type NavItem, type Rendition } from "epubjs";
-import JSZip from "jszip";
+import type { Book, NavItem, Rendition } from "epubjs";
 import {
   ArrowDown,
   ArrowLeft,
@@ -42,6 +41,7 @@ import type {
 import { STRINGS } from "../../i18n/strings";
 import { ApiVoiceBadge } from "../voices/VoiceIcons";
 import { useSettings } from "../../lib/settings";
+import { isTopmostOverlay, useOverlayLayer } from "../../lib/overlayStack";
 import {
   Alert,
   Button,
@@ -357,9 +357,14 @@ const CueSegment = memo(function CueSegment({
     handleActivate(false);
   };
 
+  const setRef = useCallback(
+    (node: HTMLSpanElement | null) => onRegisterCue(cue.id, node),
+    [cue.id, onRegisterCue],
+  );
+
   return (
     <span
-      ref={(node) => onRegisterCue(cue.id, node)}
+      ref={setRef}
       role="button"
       tabIndex={0}
       onClick={handleClick}
@@ -473,7 +478,7 @@ const ChapterSection = memo(function ChapterSection({
   return (
     <section
       data-chapter-index={group.chapterIndex}
-      className="space-y-6"
+      className="reader-chapter-section space-y-6"
     >
       <div className="border-b border-current/12 pb-3 space-y-1">
         <div className="font-sans text-[10.5px] font-semibold uppercase tracking-[0.14em] opacity-45">
@@ -761,6 +766,18 @@ export function ReaderView({
     activeCueChapterIndex,
   ]);
 
+  // Register fullscreen and mobile chapters drawer on the shared overlay stack
+  // so Escape closes only the topmost layer (modals/popovers first).
+  useOverlayLayer("reader-fullscreen", fullScreen, () => {
+    setFullScreen(false);
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  });
+  useOverlayLayer("reader-chapters-drawer", chaptersOpen, () => {
+    setChaptersOpen(false);
+  });
+
   // Fullscreen API + Keyboard shortcuts
   useEffect(() => {
     const onFsChange = () => {
@@ -769,14 +786,10 @@ export function ReaderView({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (fullScreen) {
-          setFullScreen(false);
-          if (document.fullscreenElement) {
-            void document.exitFullscreen().catch(() => {});
-          }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        if (!isTopmostOverlay("reader-fullscreen") && !isTopmostOverlay("reader-chapters-drawer")) {
+          // Allow search shortcut even inside Reader when no modal blocks it.
         }
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         setAppearanceOpen(false);
         setSearchOpen(true);
@@ -886,10 +899,10 @@ export function ReaderView({
       const palette = EPUB_THEME_COLORS[paperTheme];
       const fontStack =
         fontFamily === "mono"
-          ? "'IBM Plex Mono', ui-monospace, monospace"
+          ? "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace"
           : fontFamily === "sans"
-            ? "'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif"
-            : "'Source Serif 4', ui-serif, Georgia, serif";
+            ? "'Inter', system-ui, sans-serif"
+            : "Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', serif";
       try {
         rendition.themes.override("font-family", fontStack);
         rendition.themes.override("line-height", String(lineSpacing));
@@ -904,31 +917,53 @@ export function ReaderView({
     },
     [fontSizePx, paperTheme, fontFamily, lineSpacing, textAlign],
   );
+  const applyEpubPreferencesRef = useRef(applyEpubPreferences);
+  applyEpubPreferencesRef.current = applyEpubPreferences;
 
-  // EPUB 3 render when selected
+  // Dynamically load epubjs + jszip only when Original EPUB mode is opened,
+  // and keep preference updates separate so resizing text never destroys the book.
   useEffect(() => {
     if (viewMode !== "epub" || !manifest.epub_url || !epubViewerRef.current) return;
-    (window as unknown as Record<string, unknown>).JSZip = JSZip;
-    const book: Book = ePub(manifest.epub_url);
-    const rendition = book.renderTo(epubViewerRef.current, {
-      width: "100%",
-      height: "100%",
-      spread: "none",
-    });
-    renditionRef.current = rendition;
-    void rendition.display().then(() => applyEpubPreferences(rendition));
-    book.loaded.navigation
-      .then((nav) => setEpubToc(nav.toc ?? []))
-      .catch(() => setEpubToc([]));
+    let cancelled = false;
+    let activeBook: Book | null = null;
+    const container = epubViewerRef.current;
+
+    void Promise.all([import("epubjs"), import("jszip")]).then(
+      ([epubModule, jszipModule]) => {
+        if (cancelled || !container) return;
+        const ePubFn = epubModule.default;
+        const JSZipCtor = jszipModule.default;
+        (window as unknown as Record<string, unknown>).JSZip = JSZipCtor;
+        const book: Book = ePubFn(manifest.epub_url!);
+        activeBook = book;
+        const rendition = book.renderTo(container, {
+          width: "100%",
+          height: "100%",
+          spread: "none",
+          allowScriptedContent: false,
+        });
+        renditionRef.current = rendition;
+        void rendition.display().then(() => applyEpubPreferencesRef.current(rendition));
+        book.loaded.navigation
+          .then((nav) => {
+            if (!cancelled) setEpubToc(nav.toc ?? []);
+          })
+          .catch(() => {
+            if (!cancelled) setEpubToc([]);
+          });
+      },
+    );
+
     return () => {
+      cancelled = true;
       renditionRef.current = null;
       try {
-        book.destroy();
+        activeBook?.destroy();
       } catch {
         // ignore
       }
     };
-  }, [viewMode, manifest.epub_url, applyEpubPreferences]);
+  }, [viewMode, manifest.epub_url]);
 
   useEffect(() => {
     applyEpubPreferences(renditionRef.current);
@@ -970,6 +1005,8 @@ export function ReaderView({
     matchingCueIds.length > 0
       ? matchingCueIds[matchIdx % matchingCueIds.length]
       : null;
+  const activeMatchChapterIndex =
+    activeMatchCueId !== null ? cueById.get(activeMatchCueId)?.chapter_index ?? null : null;
 
   useEffect(() => {
     if (activeMatchCueId === null) return;
@@ -1062,16 +1099,20 @@ export function ReaderView({
     else cueRefs.current.delete(id);
   }, []);
 
-  const handleSeekCue = useCallback(
-    (cue: ReaderCue) => {
-      if (isListenOnly && onSelectCue) {
-        onSelectCue(cue.id);
-      } else {
-        onSeek(cue.start);
-      }
-    },
-    [isListenOnly, onSelectCue, onSeek],
-  );
+  const onSeekRef = useRef(onSeek);
+  onSeekRef.current = onSeek;
+  const onSelectCueRef = useRef(onSelectCue);
+  onSelectCueRef.current = onSelectCue;
+  const isListenOnlyRef = useRef(isListenOnly);
+  isListenOnlyRef.current = isListenOnly;
+
+  const handleSeekCue = useCallback((cue: ReaderCue) => {
+    if (isListenOnlyRef.current && onSelectCueRef.current) {
+      onSelectCueRef.current(cue.id);
+    } else {
+      onSeekRef.current(cue.start);
+    }
+  }, []);
 
   const handleSaveFix = async (regenerate: boolean) => {
     if (!fixModalWord || !fixModalWord.word.trim() || savingPron) return;
@@ -1572,7 +1613,10 @@ export function ReaderView({
                   size="sm"
                   variant="secondary"
                   className={TEXT_TOUCH_TARGET}
-                  onClick={onChangeListenOnlyVoice}
+                  onClick={() => {
+                    setAppearanceOpen(false);
+                    onChangeListenOnlyVoice();
+                  }}
                 >
                   Change
                 </Button>
@@ -1943,7 +1987,11 @@ export function ReaderView({
                       activeCueId={
                         isChapterActive || isListenOnly ? activeCueId : null
                       }
-                      activeMatchCueId={activeMatchCueId}
+                      activeMatchCueId={
+                        group.chapterIndex === activeMatchChapterIndex
+                          ? activeMatchCueId
+                          : null
+                      }
                       normalizedSearch={normalizedSearch}
                       currentTime={isChapterActive ? currentTime : -1}
                       lineSpacing={lineSpacing}
@@ -2014,7 +2062,7 @@ export function ReaderView({
         <div
           role="group"
           aria-label="Playback controls"
-          className="animate-popover-in fixed bottom-5 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)]/95 px-4 py-2 backdrop-blur-md"
+          className="animate-popover-in fixed bottom-5 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-4 py-2"
         >
           <Button
             size="sm"
@@ -2036,9 +2084,9 @@ export function ReaderView({
             className={cn(
               "flex h-9 w-9 cursor-pointer items-center justify-center rounded-full transition-colors ds-focus min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 motion-reduce:transition-none",
               waitingForChunk
-                ? "cursor-wait bg-[var(--c-accent)] text-white opacity-60"
+                ? "cursor-wait bg-[var(--c-local)] text-[var(--c-primary-ink)] opacity-60"
                 : playing
-                  ? "bg-[var(--c-accent)] text-white hover:bg-[var(--c-accent-hover)]"
+                  ? "bg-[var(--c-local)] text-[var(--c-primary-ink)] hover:bg-[var(--c-local-hover)]"
                   : "bg-[var(--c-primary)] text-[var(--c-primary-ink)] hover:bg-[var(--c-primary-hover)]",
             )}
           >

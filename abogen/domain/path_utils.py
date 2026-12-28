@@ -382,14 +382,39 @@ def atomic_swap_dir(
                     pass
 
 
+def chmod_private(path: PathLike, mode: int = DEFAULT_PRIVATE_FILE_MODE) -> None:
+    """Best-effort chmod to owner-only permissions."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def ensure_private_dir(path: PathLike, mode: int = 0o700) -> Path:
+    """Create ``path`` (with parents) and apply owner-only directory permissions."""
+    target = Path(path)
+    target.mkdir(parents=True, exist_ok=True)
+    chmod_private(target, mode)
+    return target
+
+
+def safe_component(value: str, fallback: str = "item") -> str:
+    """Sanitize a single path segment using ASCII alphanumerics, dot, underscore, hyphen."""
+    text = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in str(value or ""))
+    text = text.strip(".-")
+    return text or fallback
+
+
 __all__ = [
     "DEFAULT_PRIVATE_FILE_MODE",
     "atomic_swap_dir",
     "atomic_write_bytes",
     "atomic_write_text",
+    "chmod_private",
     "cleanup_temp_files",
     "dedupe_paths",
     "disk_free_bytes",
+    "ensure_private_dir",
     "expand_user_path",
     "is_path_within",
     "is_path_within_any",
@@ -397,6 +422,7 @@ __all__ = [
     "path_relative_to",
     "resolve_path",
     "resolve_settings_dir",
+    "safe_component",
     "safe_resolve",
     "same_path",
     "sha256_file",

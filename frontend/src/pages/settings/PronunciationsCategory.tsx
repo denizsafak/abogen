@@ -5,7 +5,9 @@ import { api } from "../../api/client";
 import {
   Alert,
   Button,
+  Card,
   CopyButton,
+  Dropdown,
   EmptyState,
   Input,
   LoadingState,
@@ -27,6 +29,24 @@ export function PronunciationsCategory() {
   const { values, schemaByKey } = useSettings();
   const { success, error: toastError } = useToast();
   const { playingKey, loadingKey, togglePreview } = useVoicePreview();
+
+  const { data: providersData } = useQuery({
+    queryKey: ["providers"],
+    queryFn: api.getProviders,
+    staleTime: 60_000,
+  });
+  const voiceFilterOptions = useMemo(() => {
+    const opts = [{ value: "", label: "All voices" }];
+    for (const provider of providersData?.providers ?? []) {
+      for (const v of provider.voices ?? []) {
+        opts.push({
+          value: v.id,
+          label: `${v.display_name || v.id} (${provider.name})`,
+        });
+      }
+    }
+    return opts;
+  }, [providersData]);
 
   const [language, setLanguage] = useState("en");
   const [token, setToken] = useState("");
@@ -138,8 +158,9 @@ export function PronunciationsCategory() {
   };
 
   return (
-    <div className="space-y-5">
-      <div className="space-y-2">
+    <div className="space-y-4">
+      <Card className="space-y-4 p-5">
+      <div className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
             <h3 className="text-xs font-semibold text-[var(--c-ink)]">
@@ -203,14 +224,15 @@ export function PronunciationsCategory() {
               htmlFor="pronunciation-voice"
               className="block text-[11px] font-medium text-[var(--c-ink-2)]"
             >
-              Voice filter (optional)
+              Voice (optional)
             </label>
-            <Input
+            <Dropdown
               id="pronunciation-voice"
               value={voice}
-              onChange={(event) => setVoice(event.target.value)}
-              placeholder="Limit to one voice id"
-              aria-label="Voice filter"
+              onValueChange={(val) => setVoice(val)}
+              options={voiceFilterOptions}
+              searchable
+              ariaLabel="Voice filter"
             />
           </div>
         </div>
@@ -322,8 +344,10 @@ export function PronunciationsCategory() {
         )}
       </div>
 
-      <div className="space-y-2.5 border-t border-[var(--c-border)] pt-4">
-        <h3 className="text-xs font-semibold text-[var(--c-ink)]">
+      </Card>
+
+      <Card className="space-y-3 p-5">
+        <h3 className="text-sm font-semibold text-[var(--c-ink)]">
           Live text cleanup tester
         </h3>
         <div className="space-y-1">
@@ -417,7 +441,7 @@ export function PronunciationsCategory() {
             </div>
           </div>
         )}
-      </div>
+      </Card>
     </div>
   );
 }

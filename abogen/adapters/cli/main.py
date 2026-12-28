@@ -8,21 +8,29 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from abogen.adapters.http.launcher import launch_local_server
-from abogen.adapters.http.server import DEFAULT_WEB_PORT
-from abogen.application.conversion_config import Epub3ExportConfig, SaveConfig
-from abogen.application.conversion_ports import ConversionCancelled
-from abogen.application.conversion_request import ConversionRequest
-from abogen.application.conversion_result import ConversionResult
-from abogen.application.conversion_service import run_conversion
-from abogen.application.events import EventBus
-from abogen.application.model_manager import ModelManager
-from abogen.bootstrap import bootstrap_process
-from abogen.domain.config_types import SubtitleConfig
-from abogen.domain.enums import Language, OutputFormat, SaveMode, SubtitleFormat, SubtitleMode
-from abogen.utils import setup_console_logging
-
 _SUBCOMMANDS = frozenset({"local", "convert", "models"})
+_DEFAULT_WEB_PORT = 8808
+
+
+def launch_local_server(*args: Any, **kwargs: Any) -> int:
+    """Lazy wrapper keeping ``abogen-cli --help`` fast and patchable."""
+    from abogen.adapters.http.launcher import launch_local_server as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def run_conversion(*args: Any, **kwargs: Any) -> Any:
+    """Lazy wrapper keeping ``abogen-cli --help`` fast and patchable."""
+    from abogen.application.conversion_service import run_conversion as _impl
+
+    return _impl(*args, **kwargs)
+
+
+def ModelManager(*args: Any, **kwargs: Any) -> Any:
+    """Lazy wrapper keeping ``abogen-cli --help`` fast and patchable."""
+    from abogen.application.model_manager import ModelManager as _impl
+
+    return _impl(*args, **kwargs)
 
 
 class _ConsoleConversionEvents:
@@ -47,19 +55,31 @@ class _ConsoleConversionEvents:
             print(f"Progress: {pct_i}%{suffix}", flush=True)
 
     def check_cancelled(self) -> None:
+        from abogen.application.conversion_ports import ConversionCancelled
+
         if self._cancelled:
             raise ConversionCancelled("Conversion cancelled by user")
 
 
-def _parse_language(raw: str) -> Language:
+def _parse_language(raw: str) -> Any:
+    from abogen.domain.enums import Language
+
     return Language.from_str(raw.strip())
 
 
 def _run_convert_command(
     args: argparse.Namespace,
     *,
-    conversion_runner: Optional[Callable[[ConversionRequest, Any], ConversionResult]] = None,
+    conversion_runner: Optional[Callable[[Any, Any], Any]] = None,
 ) -> int:
+    from abogen.application.conversion_config import Epub3ExportConfig, SaveConfig
+    from abogen.application.conversion_ports import ConversionCancelled
+    from abogen.application.conversion_request import ConversionRequest
+    from abogen.bootstrap import bootstrap_process
+    from abogen.domain.config_types import SubtitleConfig
+    from abogen.domain.enums import OutputFormat, SaveMode, SubtitleFormat, SubtitleMode
+    from abogen.utils import setup_console_logging
+
     bootstrap_process()
     setup_console_logging()
     runner = conversion_runner or run_conversion
@@ -126,8 +146,12 @@ def _run_convert_command(
 def _run_models_command(
     args: argparse.Namespace,
     *,
-    manager_factory: Optional[Callable[[EventBus], ModelManager]] = None,
+    manager_factory: Optional[Callable[[Any], Any]] = None,
 ) -> int:
+    from abogen.application.events import EventBus
+    from abogen.bootstrap import bootstrap_process
+    from abogen.utils import setup_console_logging
+
     bootstrap_process()
     setup_console_logging()
     bus = EventBus()
@@ -170,7 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--port",
         type=int,
         default=None,
-        help=f"Local loopback port (default: {DEFAULT_WEB_PORT} or $ABOGEN_PORT)",
+        help=f"Local loopback port (default: {_DEFAULT_WEB_PORT} or $ABOGEN_PORT)",
     )
     p_desktop.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
     p_desktop.add_argument("-v", "--verbose", action="store_true", help="Verbose terminal logs")

@@ -83,7 +83,7 @@ export const STRINGS = {
     resumeBook: "Resume",
     listenLive: "Listen Live",
     readBook: "Read & Listen",
-    stageInStudio: "Open in New Audiobook",
+    stageInStudio: "Create Audiobook",
     openDetails: "Details",
     retry: "Retry",
     pause: "Pause",

@@ -348,6 +348,11 @@ def import_settings_backup(
         # Roll back all stores atomically on any failure
         try:
             settings_service._save_fn(prev_raw_settings)
+            if hasattr(settings_service, "_clear_cache_locked"):
+                settings_service._clear_cache_locked()
+            from abogen.utils import _clear_settings_dependent_caches
+
+            _clear_settings_dependent_caches()
         except Exception:
             pass
         try:

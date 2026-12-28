@@ -13,44 +13,21 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from abogen.adapters.http.deps import get_runtime, no_store_headers
+from abogen.adapters.http.routers.progress import _library_roots
 from abogen.adapters.http.security import get_ephemeral_upload_dir, resolve_allowed_path
+from abogen.application.book_sidecar import read_book_sidecar
 from abogen.application.draft_service import analyze_source
 from abogen.application.ephemeral_reader import ListenOnlyLimitError
+from abogen.domain.path_utils import is_path_within
 from abogen.domain.voice_profiles import resolve_web_effective_language
 
 router = APIRouter(prefix="/api/listen-only", tags=["listen-only"])
 
 
-def _env_cap_mb(name: str, default_mb: int) -> int:
-    try:
-        return max(1, int(os.environ.get(name, "") or default_mb))
-    except (TypeError, ValueError):
-        return default_mb
-
+from abogen.adapters.http.uploads import env_cap_mb as _env_cap_mb
+from abogen.adapters.http.uploads import stream_upload_to_path as _stream_upload_to_path
 
 _MAX_UPLOAD_BYTES = _env_cap_mb("ABOGEN_MAX_UPLOAD_MB", 2048) * 1024 * 1024
-
-
-async def _stream_upload_to_path(
-    upload: UploadFile, dest: Path, max_bytes: int
-) -> int:
-    """Stream an upload to disk in chunks, enforcing a hard byte cap."""
-    await run_in_threadpool(partial(dest.parent.mkdir, parents=True, exist_ok=True))
-    handle = await run_in_threadpool(dest.open, "wb")
-    total = 0
-    try:
-        while True:
-            chunk = await upload.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise HTTPException(status_code=413, detail="Uploaded file is too large")
-            await run_in_threadpool(handle.write, chunk)
-        await run_in_threadpool(handle.flush)
-        return total
-    finally:
-        await run_in_threadpool(handle.close)
 
 
 def _word_substitutions_from_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
@@ -100,6 +77,7 @@ class CreateListenOnlyRequest(BaseModel):
     speed: float = 1.0
     supertonic_total_steps: int = 8
     auto_start: bool = True
+    start_sentence_id: Optional[int] = None
 
 
 class CursorSeekRequest(BaseModel):
@@ -132,6 +110,9 @@ async def create_listen_only_session(
     chapters_input: List[Dict[str, Any]] = [
         {"title": ch.title, "text": ch.text} for ch in payload.chapters
     ]
+    session_source_path: Optional[str] = None
+    session_book_id: Optional[str] = None
+    start_cursor_index = int(payload.start_sentence_id) if payload.start_sentence_id is not None else 0
 
     if payload.draft_id:
         draft = runtime.draft_service.get(payload.draft_id)
@@ -179,6 +160,24 @@ async def create_listen_only_session(
             )
         if not chapters_input:
             chapters_input = _extract_chapters_from_dicts(analysis.chapters)
+        roots = _library_roots(runtime)
+        if any(is_path_within(path, root) for root in roots):
+            session_book_id = f"src:{path}"
+            session_source_path = str(path) if runtime.local_machine else path.name
+            if payload.start_sentence_id is None:
+                saved_prog: Optional[Dict[str, Any]] = None
+                sidecar = await run_in_threadpool(read_book_sidecar, path)
+                if sidecar and isinstance(sidecar.get("progress"), dict):
+                    saved_prog = sidecar.get("progress")
+                if saved_prog is None:
+                    with runtime.ephemeral_progress_lock:
+                        eph = runtime.ephemeral_progress.get(session_book_id)
+                        if isinstance(eph, dict):
+                            saved_prog = eph
+                if saved_prog and not bool(saved_prog.get("completed", False)):
+                    cue_idx = saved_prog.get("cue_index")
+                    if isinstance(cue_idx, int) and cue_idx > 0:
+                        start_cursor_index = cue_idx
     elif not chapters_input and payload.text.strip():
         chapters_input = [{"title": title or "Chapter 1", "text": payload.text}]
 
@@ -210,8 +209,11 @@ async def create_listen_only_session(
             ),
             word_substitutions=_word_substitutions_from_settings(settings),
             normalize_chapter_opening_caps=bool(
-                settings.get("normalize_chapter_opening_caps", False)
+                settings.get("normalize_chapter_opening_caps", True)
             ),
+            source_path=session_source_path,
+            book_id=session_book_id,
+            start_cursor_index=start_cursor_index,
         )
     except ListenOnlyLimitError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -301,7 +303,7 @@ async def upload_listen_only_session(
             ),
             word_substitutions=_word_substitutions_from_settings(settings),
             normalize_chapter_opening_caps=bool(
-                settings.get("normalize_chapter_opening_caps", False)
+                settings.get("normalize_chapter_opening_caps", True)
             ),
         )
     except ListenOnlyLimitError as exc:

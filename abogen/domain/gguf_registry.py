@@ -1793,7 +1793,12 @@ def _load_catalog_models() -> None:
             kwargs.setdefault("storage", "folder")
             try:
                 spec = GgufModelSpec(**kwargs)
-            except Exception:
+            except Exception as exc:
+                import logging
+
+                logging.getLogger("abogen.gguf_registry").warning(
+                    "Skipping invalid catalog spec for %s: %s", engine_id, exc
+                )
                 continue
             if not spec.estimated_vram_bytes:
                 vram_gb = float(spec.vram_gb_estimate or spec.min_vram_gb or 0.0)
