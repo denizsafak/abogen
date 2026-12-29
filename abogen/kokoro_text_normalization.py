@@ -141,6 +141,10 @@ _NUMBER_SPACE_RANGE_RE = re.compile(
 )
 _FRACTION_SLASHES = "/⁄"
 _FRACTION_SLASH_CLASS = re.escape(_FRACTION_SLASHES)
+_MIXED_FRACTION_RE = re.compile(
+    rf"(?<![\w.$£€¥{_FRACTION_SLASH_CLASS}])(?P<whole>{_NUMBER_CORE_PATTERN})"
+    r"[ \u00a0\u202f]*(?P<fraction>[¼½¾⅐-⅞])(?!\w)"
+)
 _FRACTION_RE = re.compile(
     rf"(?<!\w)(?P<numerator>-?\d+)\s*[{_FRACTION_SLASH_CLASS}]\s*(?P<denominator>-?\d+)(?![\w{_FRACTION_SLASH_CLASS}])"
 )
@@ -540,6 +544,20 @@ def _replace_space_separated_range(match: re.Match[str], language: str) -> str:
         return match.group(0)
 
     return f"{left_words} to {right_words}"
+
+
+def _replace_mixed_fraction(match: re.Match[str], language: str) -> str:
+    # Decompose only the fraction so NFKC cannot turn 1½ into 11⁄2.
+    whole = _coerce_int_token(match.group("whole"))
+    if not whole:
+        return match.group(0)
+    fraction = unicodedata.normalize("NFKC", match.group("fraction"))
+    numerator, denominator = map(int, fraction.split("⁄"))
+    whole_words = _int_to_words(whole, language)
+    fraction_words = _format_fraction_words(numerator, denominator, language)
+    if not whole_words or not fraction_words:
+        return match.group(0)
+    return f"{whole_words} and {fraction_words}"
 
 
 def _replace_fraction(match: re.Match[str], language: str) -> str:
@@ -2395,6 +2413,11 @@ def normalize_for_pipeline(
 
     # Pre-normalization that must happen before number/url parsing.
     if runtime_settings.get("normalization_numbers", True):
+        language = (cfg.number_lang or "en").strip() or "en"
+        if mode != "llm" and language.lower().startswith("en"):
+            normalized = _MIXED_FRACTION_RE.sub(
+                lambda m: _replace_mixed_fraction(m, language), normalized
+            )
         normalized = _normalize_dates(normalized, cfg.number_lang)
         normalized = _normalize_times(normalized)
         normalized = _normalize_dotted_acronyms(normalized)

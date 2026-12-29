@@ -111,6 +111,31 @@ def test_simple_fractions_are_spoken() -> None:
     assert "one half" in normalized.lower()
 
 
+@pytest.mark.parametrize("mode", ["off", "spacy"])
+@pytest.mark.parametrize(
+    ("quantity", "spoken"),
+    [
+        ("1½", "one and one half"),
+        ("2¾", "two and three quarters"),
+        ("12⅝", "twelve and five eighths"),
+        ("1 ¼", "one and one quarter"),
+        ("-3⅓", "minus three and one third"),
+        ("-0½", "minus one half"),
+        ("½", "one half"),
+        ("11/2", "eleven halves"),
+    ],
+)
+def test_unicode_mixed_numbers(quantity: str, spoken: str, mode: str) -> None:
+    normalized = _normalize_text(
+        f"Measure {quantity} inches.",
+        normalization_overrides={
+            "normalization_apostrophe_mode": mode,
+            "normalization_numbers": True,
+        },
+    )
+    assert normalized == f"Measure {spoken} inches."
+
+
 def test_plain_numbers_are_spelled_out() -> None:
     normalized = _normalize_text("He rolled a 42.")
     assert "forty-two" in normalized.lower()
